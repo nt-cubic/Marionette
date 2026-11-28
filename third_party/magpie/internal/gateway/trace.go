@@ -53,6 +53,12 @@ type Route struct {
 	// key (acezan on Discord). None for a request without one.
 	CallerKey     string `json:"callerKey,omitempty"`
 	CallerKeyName string `json:"callerKeyName,omitempty"`
+	// Client: the other computer the request came from (clientOf), by its
+	// address and its name when known; none for one made on this
+	// computer. The Routing page draws each computer's agent apart. The
+	// trace is told to this computer alone (gatewayTrace).
+	Client        string `json:"client,omitempty"`
+	ClientName    string `json:"clientName,omitempty"`
 	imageTurn     string
 	imageCaller   string
 	imageProvider string
@@ -328,6 +334,7 @@ type Weighed struct {
 	Model    string  `json:"model"`
 	Fixed    string  `json:"fixed,omitempty"` // the effort the group's member it is of is fixed at
 	Fast     bool    `json:"fast,omitempty"`  // the group's member it is of is sent fast
+	Ultra    bool    `json:"ultra,omitempty"` // and Ultrafast, where the account offers it (Group.Ultra, an Ultrafast pick)
 	Routing  string  `json:"routing"`         // its provider's: "", order, rotate, usage
 	Fallback bool    `json:"fallback,omitempty"`
 	Shared   bool    `json:"shared,omitempty"` // its provider has more than one on
@@ -363,6 +370,7 @@ type Weighed struct {
 	LateTTFT float64           `json:"lateTtft,omitempty"` // speed first: its ms to the first token lately, 0 if not measured (speed.go)
 	LateTPS  float64           `json:"lateTps,omitempty"`  // speed first: its tokens a second lately, 0 if not told
 	Price    *SeatPrice        `json:"price,omitempty"`    // cheapest first: what its model costs on it now, nil if not known
+	Context  int               `json:"context,omitempty"`  // small context first: its model's context window there, 0 if not known
 	Turn     bool              `json:"turn,omitempty"`     // in turn: it was this one's turn
 	Fit      int               `json:"fit,omitempty"`      // keyFit
 	Speaks   provider.Protocol `json:"speaks,omitempty"`   // a key made for one protocol only
@@ -409,6 +417,12 @@ type Weighed struct {
 	// share, CapBack when the last window at or past it renews
 	Capped  int        `json:"capped,omitempty"`
 	CapBack *time.Time `json:"capBack,omitempty"`
+	// CapTurn: held short of Capped, as its next turn is taken to spend
+	// this many points (nearCapHeld)
+	CapTurn float64 `json:"capTurn,omitempty"`
+	// CapAhead: of CapTurn, what its turns no reading has yet are taken
+	// to spend (turnSpends.ahead)
+	CapAhead float64 `json:"capAhead,omitempty"`
 	// CapAmount: held (Capped) at a window's fixed amount of its own unit
 	// rather than a share: CapCount of it used, in CapUnit
 	CapAmount float64 `json:"capAmount,omitempty"`
@@ -432,13 +446,15 @@ type Weighed struct {
 	Spent       float64    `json:"spent,omitempty"`
 	SpendPeriod string     `json:"spendPeriod,omitempty"`
 	SpendSince  *time.Time `json:"spendSince,omitempty"`
-	// Credits: a Codex account that goes on past its allowance on its
-	// credits, and is let spend them: all but used up, it still answers,
-	// and goes before those used up with nothing to go on with
+	// Credits: an account that goes on past its allowance on its credits
+	// (spendsCredits: a Codex account let spend them, a plugin's holding a
+	// trial's): all but used up, it still answers, and goes before those
+	// used up with nothing to go on with
 	Credits bool `json:"credits,omitempty"`
-	// CreditsLast: such an account, on its credits now, that the user set
-	// to spend them only after everything else: tried after every
-	// candidate not on its credits (restLast)
+	// CreditsLast: such an account, on its credits now, tried after every
+	// candidate not on its credits: a Codex account the user set to spend
+	// them only after everything else (restLast), or a plugin's, after its
+	// provider's other accounts (creditsBehind)
 	CreditsLast bool `json:"creditsLast,omitempty"`
 	// Busy: the load its plugin reported for the model, a percent over
 	// the user's settings.BusyLoad, so it was tried after every ready
@@ -529,6 +545,10 @@ type Try struct {
 	Served  string `json:"served,omitempty"`
 	Swapped bool   `json:"swapped,omitempty"`
 	Routed  bool   `json:"routed,omitempty"`
+	// Wire: the model id it went out to the vendor under, when that is
+	// another than Model (usage.Record.Wire): a name the user gave the
+	// model upstream, or the variant a plugin picked
+	Wire string `json:"wire,omitempty"`
 	// Upstream: the provider an aggregator said answered behind it
 	// (OpenRouter's DeepInfra, Novita …)
 	Upstream string `json:"upstream,omitempty"`
@@ -611,10 +631,14 @@ type planned struct {
 	// model is, though no other can read it
 	unlisted  []candidate
 	unlistedW []Weighed
+	// routing, when grouped, is the routing a group was planned by: its
+	// own, or the calling key's (keyRouted)
+	routing string
+	grouped bool
 }
 
 func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from provider.Protocol) Weighed {
-	w := Weighed{ID: c.rest, Provider: p.ID, Name: p.Name, Icon: p.Icon, Preset: p.Preset, Model: c.model, Fixed: c.effort, Fast: c.fast,
+	w := Weighed{ID: c.rest, Provider: p.ID, Name: p.Name, Icon: p.Icon, Preset: p.Preset, Model: c.model, Fixed: c.effort, Fast: c.fast, Ultra: c.fast && c.ultra,
 		Routing: p.Routing, Fallback: fallback, Shared: c.rest != p.ID, Rank: c.rank, NoURL: c.noURL, Reserve: c.reserve, UseFirst: c.p.UseFirst}
 	switch {
 	case c.p.Account != nil:
@@ -635,6 +659,7 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 	}
 	if l, ok := wg.lefts[c.allowanceKey()]; ok {
 		w.Known, w.Used, w.Renews, w.Pace, w.Credits, w.CreditsFirst = true, l.used, l.renews, l.pace, l.credits, l.first
+		w.CreditsLast = wg.behind[c.rest]
 		w.Unreached, w.Soon = l.unreached, l.soon
 		if !l.lapse.IsZero() {
 			lp := l.lapse
@@ -683,6 +708,9 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 	}
 	if pr, ok := wg.price[c.restID()]; ok {
 		w.Price = &SeatPrice{Input: pr.in, Output: pr.out, CacheRead: pr.cache, Peak: pr.peak}
+	}
+	if n, ok := wg.window[c.restID()]; ok {
+		w.Context = n
 	}
 	if sinks(p.Sink, p.Routing) {
 		markSunk(&w, c)
@@ -771,6 +799,7 @@ func (t *trace) changed() {
 // told it: one begun without (begin alone) is told to no held key.
 func (t *trace) beginFor(req *http.Request, r Route) *Route {
 	r.CallerKey, r.CallerKeyName = callerKeyOf(req.Context())
+	r.Client, r.ClientName = clientOf(req)
 	rt := t.begin(r)
 	noteRoute(req.Context(), rt)
 	return rt

@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/pii/guard"
 	"github.com/yetone/magpie/internal/redact"
 )
@@ -17,7 +16,8 @@ import (
 // AstrLink Guard (QuantumNous/astrlink-guard, Apache-2.0) is the second
 // local model: a 37 MB int8 token classifier for Chinese and English,
 // run in magpie's own process by internal/pii/guard, on the CPU of every
-// system and through CoreML on a Mac, with nothing native to download. Its files are fetched from
+// system, through CoreML on a Mac, and through Level Zero on a Windows
+// Intel NPU, with nothing native to download. Its files are fetched from
 // Hugging Face at the revision their sha256 were pinned at (the
 // publisher's own listing), and are loaded on the first request that
 // needs them and let go after idleAfter with none.
@@ -42,9 +42,9 @@ var guardBase = "https://huggingface.co/QuantumNous/astrlink-guard/resolve/"
 func guardURL(f pinned) string { return guardBase + guardRev + "/" + f.path }
 
 // guardRoot is where AstrLink Guard's files are kept, in magpie's cache
-// beside Privacy Filter's folder: a folder per revision, and the found
+// beside Privacy Filter's folder (Root): a folder per revision, and the found
 // file (cache.go).
-var guardRoot = func() string { return filepath.Join(appdir.Cache(), "astrlink-guard") }
+var guardRoot = func() string { return filepath.Join(Root(), guardFolder) }
 
 func guardDir() string { return filepath.Join(guardRoot(), guardRev[:12]) }
 
@@ -139,6 +139,10 @@ type spanFinder interface {
 // backender is a model that says what reads it (guard.Model.Backend).
 type backender interface {
 	Backend() (via, device string, err error)
+}
+
+type npuHardware interface {
+	HasNPU() bool
 }
 
 // guardLoad reads the model; a var for tests.
@@ -331,6 +335,10 @@ type guardModel struct{}
 
 func (guardModel) ID() string { return AstrLinkGuard }
 
+func (guardModel) ManagesWeights() bool { return true }
+
+func (guardModel) Generation() string { return "" }
+
 func (guardModel) Supported() bool { return true }
 
 func (guardModel) Installed() bool { return guardInstalled() }
@@ -344,7 +352,7 @@ func (guardModel) Find(ctx context.Context, texts []string) ([][]redact.Found, e
 }
 
 func (guardModel) Now() Status {
-	s := Status{Model: AstrLinkGuard, Supported: true, Installed: guardInstalled(), Size: guardSize(), Rosetta: translated(), Emulated: emulated()}
+	s := Status{Model: AstrLinkGuard, ManagedWeights: true, Supported: true, Installed: guardInstalled(), Size: guardSize(), Rosetta: translated(), Emulated: emulated()}
 	gdl.fill(&s)
 	gsrv.mu.Lock()
 	if gsrv.m != nil {
@@ -355,6 +363,9 @@ func (guardModel) Now() Status {
 				s.GPUError = err.Error()
 			}
 		}
+		if n, ok := gsrv.m.(npuHardware); ok && n.HasNPU() {
+			s.NPU = true
+		}
 	}
 	s.Failed, s.Loading = gsrv.failed, gsrv.loading
 	gsrv.mu.Unlock()
@@ -362,7 +373,12 @@ func (guardModel) Now() Status {
 	return s
 }
 
-func (guardModel) Download(done func()) error { return gdl.run(guardSize(), guardInstall, done) }
+func (guardModel) Download(done func()) error {
+	if err := downloadable(); err != nil {
+		return err
+	}
+	return gdl.run(guardSize(), guardInstall, done)
+}
 
 func (guardModel) Cancel() { gdl.stop() }
 
@@ -386,6 +402,9 @@ func (guardModel) Stop() {
 }
 
 func (g guardModel) Remove() error {
+	if moving() {
+		return errMoving
+	}
 	g.Cancel()
 	g.Stop()
 	gdl.mu.Lock()

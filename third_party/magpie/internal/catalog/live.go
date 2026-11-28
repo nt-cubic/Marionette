@@ -283,6 +283,24 @@ func LiveKinded(provider string) bool {
 	return err == nil && f.Kinded
 }
 
+// LiveOutdated is whether the provider's fetched list was saved under
+// rules older than the fetch's now, and is fetched again once: a list
+// saved before lists kept the models made for other APIs (LiveKinded),
+// or a Jina AI list saved with the ids its API doesn't take
+// ("jina-ai/jina-embeddings-v3"), its jina-clip and jina-colbert models
+// among the chat models (fenglian980510 on X). A list that can't be read
+// is fetched again too.
+func LiveOutdated(provider string) bool {
+	f, err := readLive(provider)
+	if err != nil || !f.Kinded {
+		return true
+	}
+	if !JinaAPI(f.Base) {
+		return false
+	}
+	return slices.ContainsFunc(f.Models, func(m Model) bool { return strings.HasPrefix(m.ID, "jina-ai/") })
+}
+
 // Chat is ms without the models that draw, make videos or are made for
 // another API (Model.Serves).
 func Chat(ms []Model) []Model {
@@ -352,6 +370,9 @@ func Unique(ms []Model) []Model {
 		}
 		if len(k.Via) == 0 {
 			k.Via = m.Via
+		}
+		if k.Prefers == "" {
+			k.Prefers = m.Prefers
 		}
 		if k.ImageInput == nil && m.ImageInput != nil {
 			k.ImageInput, k.Images = m.ImageInput, m.Images
@@ -606,6 +627,7 @@ func FetchAtListed(ctx context.Context, base, key string, anthropic bool, header
 	}
 
 	var errs []string
+	var refused *ListError
 	for _, u := range urls {
 		ms, err := fetchOne(ctx, u, key, anthropic, headers)
 		listed.record(auth, u, ms)
@@ -616,11 +638,31 @@ func FetchAtListed(ctx context.Context, base, key string, anthropic bool, header
 			err = errors.New(u + ": no models listed")
 		}
 		errs = append(errs, err.Error())
+		if le := (*ListError)(nil); errors.As(err, &le) && refused == nil {
+			refused = le
+		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return nil, "", errors.New("no model list: " + strings.Join(errs, "; "))
+	return nil, "", ListsFailed{"no model list: " + strings.Join(errs, "; "), refused}
+}
+
+// ListsFailed is a model list asked at none of its URLs, in the words
+// each was refused with, carrying the first error status a vendor
+// answered (ListError) for errors.As to find.
+type ListsFailed struct {
+	Msg    string
+	Status *ListError
+}
+
+func (e ListsFailed) Error() string { return e.Msg }
+
+func (e ListsFailed) Unwrap() error {
+	if e.Status == nil {
+		return nil
+	}
+	return e.Status
 }
 
 // listAuthFor names how a list request is authenticated, which is half of
@@ -869,6 +911,11 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		for k, v := range headers {
 			PutUserHeader(req.Header, k, v)
 		}
+		if sign := listSignerOf(ctx); sign != nil {
+			if err := sign(req); err != nil {
+				return nil, nil, err
+			}
+		}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return nil, nil, err
@@ -894,10 +941,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 	}
 	if res.StatusCode != http.StatusOK {
-		if msg := errorMessage(b); msg != "" {
-			return nil, false, "", fmt.Errorf("%s: %s (%s)", url, res.Status, msg)
-		}
-		return nil, false, "", fmt.Errorf("%s: %s", url, res.Status)
+		return nil, false, "", &ListError{URL: url, Status: res.StatusCode, StatusText: res.Status, Msg: errorMessage(b)}
 	}
 	var v struct {
 		Data    []liveModel `json:"data"`
@@ -905,17 +949,23 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		HasMore bool        `json:"has_more"`
 		LastID  string      `json:"last_id"`
 	}
-	if err := json.Unmarshal(b, &v); err != nil {
-		return nil, false, "", fmt.Errorf("%s: not a model list", url)
-	}
-	rows := v.Data
 	// each row as it was sent too, for one that is a Codex catalog entry
 	// (Model.Codex): rows decoded, so these decode alike
 	var raw struct {
 		Data   []json.RawMessage `json:"data"`
 		Models []json.RawMessage `json:"models"`
 	}
-	json.Unmarshal(b, &raw)
+	if err := json.Unmarshal(b, &v); err != nil {
+		// Together AI's list is the array alone, no "data" around it
+		// (together-python's models.list reads the answer as a list)
+		if json.Unmarshal(b, &v.Data) != nil {
+			return nil, false, "", fmt.Errorf("%s: not a model list", url)
+		}
+		json.Unmarshal(b, &raw.Data)
+	} else {
+		json.Unmarshal(b, &raw)
+	}
+	rows := v.Data
 	raws := raw.Data
 	if len(rows) == 0 {
 		rows, raws = v.Models, raw.Models
@@ -931,11 +981,21 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 	// Anthropic's and OpenAI's /v1/models both page with has_more and
 	// last_id.
 	var out []Model
-	vercel := VercelGateway(url)
+	vercel, together, jina := VercelGateway(url), TogetherAPI(url), JinaAPI(url)
 	for i, r := range rows {
 		id := r.ID
 		if id == "" {
 			id = r.Name
+		}
+		// Jina AI's list names each model "jina-ai/<model>", the shape
+		// OpenRouter asks of the providers it lists, but its API takes
+		// "<model>" alone: every request schema in its OpenAPI spec
+		// (api.jina.ai/openapi.json) picks its shape by a bare id
+		// ("jina-embeddings-v3", "jina-reranker-v3", "jina-ocr-v1"). So
+		// the model is the id its API and docs use, the one a request
+		// goes on with (fenglian980510 on X)
+		if jina {
+			id = strings.TrimPrefix(id, "jina-ai/")
 		}
 		var codex json.RawMessage
 		if i < len(raws) && CodexEntry(raws[i]) {
@@ -954,12 +1014,23 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		// Another magpie's list is already what its user exposed. Keep
 		// its retrieval models too; a vendor's general list still leaves
 		// out models agents can't chat with.
-		decision := r.Kind == "decision"
+		decision := r.Kind == "decision" || strings.EqualFold(r.Type, "decision")
 		ins, outs := Kinds(r.Modalities.Input), Kinds(r.Modalities.Output)
 		if ins == nil && outs == nil {
 			// Volcengine Ark's names: {"input_modalities": […],
 			// "output_modalities": ["video"]}
 			ins, outs = Kinds(r.Modalities.InputModalities), Kinds(r.Modalities.OutputModalities)
+		}
+		if ins == nil && outs == nil && (r.Inputs != nil || r.Outputs != nil) {
+			// the same names at the row's top level, the shape OpenRouter
+			// asks of a provider's list (Jina AI's): "output_modalities":
+			// ["embeddings"] for an embedding model
+			ins, outs = Kinds(strs(r.Inputs)), Kinds(strs(r.Outputs))
+		}
+		if ins == nil && r.Modalities.Flat != nil {
+			// a flat "modalities": ["text", "image"] array, where no input
+			// list was named separately
+			ins = Kinds(r.Modalities.Flat)
 		}
 		// a model the list says makes videos: another magpie's kind, or,
 		// where the list marks no kind, Ark's domain "VideoGeneration" or
@@ -991,6 +1062,38 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		// elevenlabs/scribe-v2) serve their own APIs. A "-batch" id
 		// (anthropic/claude-sonnet-4.6-batch) is for its batch API alone:
 		// "Synchronous requests don't accept -batch IDs"
+		// Together AI's says it too (together-python's ModelType: chat,
+		// language, code, image, embedding, moderation, rerank, audio,
+		// transcribe, video), and its ids often don't: its embedding
+		// togethercomputer/m2-bert-80M-32k-retrieval, its reranker
+		// Salesforce/Llama-Rank-V1. Another list's row that says
+		// "embedding" or "rerank" means the same
+		// a model whose only output is embeddings (Jina's jina-clip-v2 and
+		// jina-colbert-v2, whose ids don't say so) is one for that API
+		if serves == "" && !drawer && !films && !decision && headers["X-Magpie-Drawers"] == "" && !slices.Contains(outs, "text") &&
+			(slices.Contains(outs, "embeddings") || slices.Contains(outs, "embedding")) {
+			serves = ServesEmbedding
+		}
+		switch strings.ToLower(r.Type) {
+		case "embedding", "embeddings":
+			drawer, films, serves = false, false, ServesEmbedding
+		case "rerank", "reranking":
+			drawer, films, serves = false, false, ServesRerank
+		}
+		if together {
+			switch r.Type {
+			case "moderation":
+				continue
+			case "image":
+				drawer, films, serves = true, false, ""
+			case "video":
+				drawer, films, serves = false, true, ""
+			case "audio":
+				serves = ServesSpeech
+			case "transcribe":
+				serves = ServesTranscription
+			}
+		}
 		if vercel {
 			if strings.HasSuffix(id, "-batch") {
 				continue
@@ -1062,9 +1165,17 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 		if codex != nil {
 			codexFacts(&m, r, codex)
+		} else if n, ok := r.MaxWindow.(float64); ok && headers["X-Magpie-Drawers"] != "" && m.Context > 0 && int(n) > m.Context {
+			// another magpie's word on the most its model may be raised
+			// to above context_length (Copilot's tiered windows, #7296)
+			m.MaxContext = int(n)
 		}
 		kimiFacts(&m, r)
+		m.Free = m.Free || goFree(r.Go)
 		m.Via = slices.Clip(r.Via)
+		if p := EndpointAPIs([]string{r.Prefers}); len(p) == 1 {
+			m.Prefers = p[0]
+		}
 		out = append(out, m)
 	}
 	return out, v.HasMore, v.LastID, nil
@@ -1097,17 +1208,48 @@ func errorMessage(b []byte) string {
 	return msg
 }
 
+// liveModalities decodes a vendor row's modalities whether it is an object
+// (OpenCode/models.dev or Volcengine Ark), a flat string list, or an
+// unexpected JSON value that should be ignored rather than failing the list.
+type liveModalities struct {
+	Input            []string
+	Output           []string
+	InputModalities  []string
+	OutputModalities []string
+	Flat             []string
+}
+
+func (m *liveModalities) UnmarshalJSON(data []byte) error {
+	*m = liveModalities{}
+	var obj struct {
+		Input            []string `json:"input"`
+		Output           []string `json:"output"`
+		InputModalities  []string `json:"input_modalities"`
+		OutputModalities []string `json:"output_modalities"`
+	}
+	if json.Unmarshal(data, &obj) == nil {
+		m.Input = obj.Input
+		m.Output = obj.Output
+		m.InputModalities = obj.InputModalities
+		m.OutputModalities = obj.OutputModalities
+		return nil
+	}
+	var flat []string
+	if json.Unmarshal(data, &flat) == nil {
+		m.Flat = flat
+		return nil
+	}
+	return nil
+}
+
 type liveModel struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	DisplayName string `json:"display_name"`
-	Modalities  struct {
-		Input  []string `json:"input"`
-		Output []string `json:"output"`
-		// Volcengine Ark's
-		InputModalities  []string `json:"input_modalities"`
-		OutputModalities []string `json:"output_modalities"`
-	} `json:"modalities"`
+	// object ({"input":[…],"output":[…]} or Volcengine Ark's
+	// {"input_modalities":[…],"output_modalities":[…]}), or a flat string
+	// array (["text","image"]); any odd value mustn't lose the whole list
+	Modalities liveModalities `json:"modalities"`
 	// what Volcengine Ark's list says a model is for: "LLM",
 	// "VideoGeneration", "ImageGeneration"…
 	Domain string `json:"domain"`
@@ -1148,6 +1290,11 @@ type liveModel struct {
 	// the magpies another magpie's model passes through to its vendor,
 	// itself last (magpie_via.go)
 	Via []string `json:"magpie_via"`
+	// the path another magpie asks the model on best (magpie_prefers): its
+	// provider's own best API for it, or a routing group's
+	// (provider.PreferredEndpoint), which native_endpoints, in the order
+	// that magpie's provider speaks them, doesn't tell
+	Prefers string `json:"magpie_prefers"`
 	// the protocol family PipeLLM routes the model by: openai, anthropic
 	// or gemini
 	TypeTarget string `json:"type_target"`
@@ -1163,6 +1310,10 @@ type liveModel struct {
 	Window    any    `json:"context_window"`
 	MaxWindow any    `json:"max_context_window"`
 	Inputs    any    `json:"input_modalities"`
+	// what a model gives, at the row's top level: OpenRouter's shape for
+	// a provider's list (Jina AI's), ["embeddings"] for an embedding
+	// model. any, as an odd value mustn't lose the whole list
+	Outputs any `json:"output_modalities"`
 	// what Kimi Code's list (/coding/v1/models) says of a model's
 	// thinking and tools, flat and nested: supports_thinking_type
 	// "only" is a model that always thinks, supports_dynamic_tools one
@@ -1174,6 +1325,25 @@ type liveModel struct {
 	ThinkEfforts any `json:"think_efforts"`
 	Reasoning    any `json:"reasoning"`
 	Tools        any `json:"tools"`
+	// what OpenCode Go's list (/zen/go/v1/models) says of a model on its
+	// plans: monthly_usage, the requests each plan's month holds, is null
+	// on a model its windows don't count, one of its free ones (beam-free,
+	// hy4-flash-free), which Go serves with every window used up (#7496).
+	// Raw, as an odd value mustn't lose the whole list
+	Go json.RawMessage `json:"go"`
+}
+
+// goFree says OpenCode Go's word on a model (liveModel's Go) is that its
+// plan's windows don't count it: a monthly_usage that is null, not left
+// out. An object Go fills in per plan, or anything else, is a model that
+// draws on them.
+func goFree(raw json.RawMessage) bool {
+	var g map[string]json.RawMessage
+	if json.Unmarshal(raw, &g) != nil {
+		return false
+	}
+	u, ok := g["monthly_usage"]
+	return ok && string(bytes.TrimSpace(u)) == "null"
 }
 
 // kimiFacts reads what Kimi Code's model list says of a model's thinking
@@ -1386,9 +1556,53 @@ func (p Price) sane() bool {
 	return true
 }
 
+// TogetherAPI says u is Together AI's API, whose model list says what
+// each model is for (its "type").
+func TogetherAPI(u string) bool {
+	x, err := url.Parse(strings.TrimSpace(u))
+	return err == nil && strings.EqualFold(x.Hostname(), "api.together.xyz")
+}
+
+// JinaAPI reports whether u is at Jina AI's API (api.jina.ai), whose
+// model list names a model by an id its API doesn't take (fetchPage).
+func JinaAPI(u string) bool {
+	x, err := url.Parse(strings.TrimSpace(u))
+	return err == nil && strings.EqualFold(x.Hostname(), "api.jina.ai")
+}
+
+// strs is the strings of v, a JSON array read as any; nil for anything
+// else.
+func strs(v any) []string {
+	xs, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := []string{}
+	for _, x := range xs {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // VercelGateway reports whether u is at Vercel's AI Gateway
 // (ai-gateway.vercel.sh), whose model list marks each row's type.
 func VercelGateway(u string) bool {
 	x, err := url.Parse(strings.TrimSpace(u))
 	return err == nil && strings.EqualFold(x.Hostname(), "ai-gateway.vercel.sh")
+}
+
+// ListError is a model list the vendor answered with an error status:
+// Status is it, for a caller to tell a refused key (401) from the rest.
+type ListError struct {
+	URL, StatusText, Msg string
+	Status               int
+}
+
+func (e *ListError) Error() string {
+	if e.Msg != "" {
+		return fmt.Sprintf("%s: %s (%s)", e.URL, e.StatusText, e.Msg)
+	}
+	return fmt.Sprintf("%s: %s", e.URL, e.StatusText)
 }

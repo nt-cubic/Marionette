@@ -313,7 +313,59 @@ var (
 	// provSettling is set while Settle runs: no refresh starts, nor goes
 	// on to a newer invalidation, to start a host in a folder going away.
 	provSettling bool
+	// provOwn is set by an invalidation of magpie's own (a plugin added,
+	// an account signed in from magpie) since the last listing began,
+	// which is listed at once; one the host told (forgetProvidersBy)
+	// waits its turn (relistWait). provEnd is when the last listing
+	// ended, and provStreak how many began, each this soon after the one
+	// before, for what the host told alone. provWaiting is set while a
+	// listing waits its turn.
+	provOwn     bool
+	provEnd     time.Time
+	provStreak  int
+	provWaiting bool
+	// provDone is closed when the background listing under way (provBusy)
+	// ends, for WaitListed
+	provDone chan struct{}
 )
+
+// What the host tells (a plugin saving a sign-in) starts listings again
+// at this pace at most: the first relistFree of a streak at once, then
+// relistStep, doubled each time, up to relistMost. A listing that begins
+// within relistGap of the last one's end is in its streak. Each listing
+// asks every plugin its models, and a plugin's models hook may download
+// its vendor's whole catalog: a host telling of a save as each listing
+// ran had every plugin listed again at once, without end (JackChen on
+// Discord: 5 GB in minutes).
+var (
+	relistGap  = 10 * time.Second
+	relistFree = 2
+	relistStep = time.Second
+	relistMost = 10 * time.Minute
+)
+
+// relistWait is how long the listing about to begin waits, under
+// provMu: none for magpie's own invalidation, else its place in the
+// streak of listings the host's events began.
+func relistWait() time.Duration {
+	if provOwn {
+		provOwn, provStreak = false, 0
+		return 0
+	}
+	if !provEnd.IsZero() && time.Since(provEnd) < relistGap {
+		provStreak++
+	} else {
+		provStreak = 0
+	}
+	if provStreak < relistFree {
+		return 0
+	}
+	d := relistStep
+	for i := relistFree; i < provStreak && d < relistMost; i++ {
+		d *= 2
+	}
+	return min(d, relistMost)
+}
 
 func providersPath() string { return filepath.Join(settings.Dir(), "plugin-providers.json") }
 
@@ -327,15 +379,45 @@ func ListedAt() (time.Time, bool) {
 	return st.ModTime(), true
 }
 
-func forgetProviders() {
+func forgetProviders() { forgetProvidersBy(false) }
+
+// forgetProvidersBy has the plugins listed again. One magpie made
+// stops a listing under way and is listed at once; one the host told
+// lets the listing under way end, and the next waits its turn
+// (relistWait): a save a plugin made as it was being listed stopped that
+// listing and began the next, which saved again.
+func forgetProvidersBy(host bool) {
 	provMu.Lock()
 	provGood = false
 	provTried = false
 	provEpoch++
-	if provCancel != nil {
-		provCancel()
+	if !host {
+		provOwn = true
+		if provCancel != nil {
+			provCancel()
+		}
 	}
 	provMu.Unlock()
+}
+
+// listFailed is whether the plugins' last list said the provider's
+// account at key fell back to its defaults or failed: a sign-in saved
+// again may be what it lacked.
+func listFailed(provider, key string) bool {
+	provMu.Lock()
+	defer provMu.Unlock()
+	for _, p := range provCache {
+		if p.ID != provider {
+			continue
+		}
+		for _, a := range p.Accounts {
+			if a.Key == key && (a.FellBack || a.ListError != "") {
+				return true
+			}
+		}
+		return p.FellBack || p.ListError != ""
+	}
+	return false
 }
 
 // Providers asks the plugins for their providers, starting the host if
@@ -455,10 +537,26 @@ func refreshProvidersWithRetry(ctx context.Context, epoch uint64) {
 func refreshProvidersInBackground(ctx context.Context, epoch uint64) {
 	defer refreshing.Done()
 	for {
-		if Running() || HasBun() {
+		provMu.Lock()
+		wait := relistWait()
+		provWaiting = wait > 0
+		provMu.Unlock()
+		if wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				// magpie's own change (listed at once) or Settle: the
+				// loop below goes on to it, or ends
+			}
+			provMu.Lock()
+			provWaiting = false
+			provMu.Unlock()
+		}
+		if ctx.Err() == nil && (Running() || HasBun()) {
 			refreshProvidersWithRetry(ctx, epoch)
 		}
 		provMu.Lock()
+		provEnd = time.Now()
 		provCancel()
 		if provEpoch != epoch && !provGood && !provTried && !provSettling {
 			epoch = provEpoch
@@ -468,8 +566,31 @@ func refreshProvidersInBackground(ctx context.Context, epoch uint64) {
 			continue
 		}
 		provBusy, provCancel = false, nil
+		close(provDone)
 		provMu.Unlock()
 		return
+	}
+}
+
+// WaitListed waits, up to ctx, for the plugins' answer to the latest
+// change of them or their sign-ins: at once when what Cached keeps is
+// that answer, else for the background listing Cached begins (or the one
+// under way) to end. It asks nothing itself: the listing is the one
+// every caller waiting shares, started at the pace relistWait keeps. A
+// caller that asked the plugins directly instead (OnSignIn's handler,
+// told of an account it couldn't find) began a listing of every plugin
+// for each thing a host said, beside the paced one (#8064).
+func WaitListed(ctx context.Context) {
+	Cached()
+	provMu.Lock()
+	busy, done := provBusy, provDone
+	provMu.Unlock()
+	if !busy {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -679,10 +800,15 @@ func Answered() bool {
 func Settle() {
 	provMu.Lock()
 	provSettling = true
+	// a listing waiting its turn (relistWait) is not waited for
+	if provWaiting && provCancel != nil {
+		provCancel()
+	}
 	provMu.Unlock()
 	defer func() {
 		provMu.Lock()
 		provSettling = false
+		provEnd, provStreak, provOwn = time.Time{}, 0, false
 		provMu.Unlock()
 	}()
 	refreshing.Wait()
@@ -703,6 +829,9 @@ func Settle() {
 	for _, h := range hs {
 		h.stop()
 	}
+	// nor a sync the library started when a host noted its tools, which
+	// writes agents' settings in the folder (#7611)
+	toolsNoting.Wait()
 	// nor is the restart, or a sign-in a host saved, told in the next test
 	Told()
 	// and the plugins go with the folder: the next test's, in a folder of
@@ -712,6 +841,7 @@ func Settle() {
 	cancelCatalogSyncs()
 	// nor a Bun download, which writes in the test's folder
 	endBunFetches()
+	SetEfficiencyMode(false)
 }
 
 // Cached is the plugins' providers as last asked, without starting the
@@ -769,6 +899,7 @@ func Cached() []Provider {
 		if start {
 			ctx, provCancel = context.WithCancel(context.Background())
 			provBusy, provTried = true, true
+			provDone = make(chan struct{})
 			refreshing.Add(1)
 		}
 		epoch := provEpoch
@@ -1196,30 +1327,66 @@ type Options struct {
 
 var (
 	optMu    sync.Mutex
-	optCache = map[string]Options{}
+	optCache = map[string]optEntry{}
 	optGen   int64
 )
+
+// optEntry is a loader's options, with the sign-in they were made from
+// (signInOf). Another magpie may save the account again (the window while
+// the gateway runs as a service): its host's "auth" event reaches only
+// its own magpie, so what was made from the old sign-in is made again
+// when the sign-in on disk reads otherwise (mayne_wong on X).
+type optEntry struct {
+	o    Options
+	from string
+}
+
+// signInOf is account's sign-in as plugin-auth.json has it, every one of
+// the provider's for account "" (its first, which may change).
+func signInOf(provider, account string) string {
+	raw := authRaw()
+	if account != "" {
+		return string(raw[account])
+	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		if ProviderOf(k) == provider {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte(0)
+		b.Write(raw[k])
+		b.WriteByte(0)
+	}
+	return b.String()
+}
 
 // LoaderOptions runs the provider's auth loader for account (once per
 // sign-in and host) and gives what it returned; account "" is the
 // provider's first.
 func LoaderOptions(ctx context.Context, provider, account string) (Options, error) {
 	ck := provider + "\x00" + account
+	from := signInOf(provider, account)
 	optMu.Lock()
 	if optGen != generation.Load() {
-		optCache, optGen = map[string]Options{}, generation.Load()
+		optCache, optGen = map[string]optEntry{}, generation.Load()
 	}
-	o, ok := optCache[ck]
+	e, ok := optCache[ck]
 	optMu.Unlock()
-	if ok {
-		return o, nil
+	if ok && e.from == from {
+		return e.o, nil
 	}
+	var o Options
 	if err := Call(ctx, "load", map[string]any{"provider": provider, "account": account, "proxy": proxyOf(ctx)}, &o); err != nil {
 		return Options{}, err
 	}
 	optMu.Lock()
 	if optGen == generation.Load() {
-		optCache[ck] = o
+		optCache[ck] = optEntry{o, from}
 	}
 	optMu.Unlock()
 	return o, nil
@@ -1228,7 +1395,7 @@ func LoaderOptions(ctx context.Context, provider, account string) (Options, erro
 func init() {
 	OnChange(func() {
 		optMu.Lock()
-		optCache = map[string]Options{}
+		optCache = map[string]optEntry{}
 		optMu.Unlock()
 	})
 }
@@ -1354,6 +1521,11 @@ type UsageWindow struct {
 	// apart from the window's reset (WorkBuddy's packages)
 	RunsOutAt string  `json:"runsOutAt"`
 	RunsOut   float64 `json:"runsOut"`
+	// Credits: used up, the window doesn't stop the account, which goes on
+	// past it on credits it holds and its vendor spends after the
+	// window's (a Kiro trial's). Sent with Aside, which a magpie that
+	// doesn't know it goes by (provider.QuotaWindow.Credits).
+	Credits bool `json:"credits"`
 	// Balance is how much is left in Unit, a prepaid wallet's reading,
 	// with no share to tell (#3950); nil when the plugin didn't say.
 	Balance *float64 `json:"balance"`

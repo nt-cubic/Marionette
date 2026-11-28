@@ -5,9 +5,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -23,19 +26,28 @@ type advisedUpstream struct {
 	exec    []string // the executor's requests
 	advisor []string // the advisor model's
 	fail    int      // the advisor model's status, 0 = answers
+	empty   bool     // the advisor model answers 200 with no text
 }
 
 func (u *advisedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/models" {
+		io.WriteString(w, `{"data":[{"id":"gemini-4-hydrogen","name":"gemini-4-hydrogen","model_picker_enabled":true,"policy":{"state":"enabled"},"supported_endpoints":["/chat/completions"],"capabilities":{"type":"chat"}}]}`)
+		return
+	}
 	b, _ := io.ReadAll(r.Body)
 	q := gjson.ParseBytes(b)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
-	if q.Get("model").String() == "adv-pro" {
+	if q.Get("model").String() == "adv-pro" || q.Get("model").String() == "gemini-4-hydrogen" {
 		u.advisor = append(u.advisor, string(b))
 		if u.fail != 0 {
 			w.WriteHeader(u.fail)
 			io.WriteString(w, `{"error":{"message":"slow down","type":"rate_limit_error"}}`)
+			return
+		}
+		if u.empty {
+			io.WriteString(w, chatSSE("", "", ""))
 			return
 		}
 		io.WriteString(w, chatSSE("Check the tests first.", "", ""))
@@ -60,6 +72,11 @@ func (u *advisedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // advisedSetup saves an executor provider (v, glm-5.1) and an advisor's
 // (adv, adv-pro) at one advisedUpstream.
 func advisedSetup(t *testing.T) *advisedUpstream {
+	u, _ := advisedSetupWithURL(t)
+	return u
+}
+
+func advisedSetupWithURL(t *testing.T) (*advisedUpstream, string) {
 	t.Helper()
 	fresh(t)
 	u := &advisedUpstream{}
@@ -73,7 +90,7 @@ func advisedSetup(t *testing.T) *advisedUpstream {
 			t.Fatal(err)
 		}
 	}
-	return u
+	return u, srv.URL
 }
 
 // sendAdvised is Claude Code's advised turn, body, streamed or not, and
@@ -194,6 +211,40 @@ func TestAdvisorServedForAVendorModel(t *testing.T) {
 	}
 }
 
+// A Copilot Gemini advisor gets the same thinking room as an ordinary
+// Copilot request. adviceFor starts at 4096, then the translated Chat
+// request must leave room for Gemini's default thinking.
+func TestAdvisorCopilotGeminiGetsThinkingRoom(t *testing.T) {
+	u, apiURL := advisedSetupWithURL(t)
+	os.MkdirAll(filepath.Dir(provider.Path()), 0o755)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(provider.Path()), "logins.json"), mustJSON([]map[string]any{
+		{"agent": "copilot", "user": "hubot", "plan": "Pro", "on": true, "seen": time.Now(), "auth": map[string]string{"oauth_token": "gho_hubot_advisor"}},
+	}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/token") {
+			json.NewEncoder(w).Encode(map[string]any{"token": "sess-advisor", "expires_at": time.Now().Add(time.Hour).Unix(), "endpoints": map[string]string{"api": apiURL}})
+			return
+		}
+		io.WriteString(w, `{"copilot_plan":"individual"}`)
+	}))
+	t.Cleanup(gh.Close)
+	oldTok, oldUser := provider.CopilotTokenURL, provider.CopilotUserURL
+	provider.CopilotTokenURL, provider.CopilotUserURL = gh.URL+"/token", gh.URL+"/user"
+	t.Cleanup(func() { provider.CopilotTokenURL, provider.CopilotUserURL = oldTok, oldUser })
+
+	sendAdvised(t, New(), advisorTurn("v/glm-5.1", "copilot/gemini-4-hydrogen"), false)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.advisor) != 1 {
+		t.Fatalf("%d advisor requests, want 1", len(u.advisor))
+	}
+	if got := gjson.Get(u.advisor[0], "max_tokens").Int(); got != adviceMaxTokens+24000 {
+		t.Fatalf("advisor max_tokens %d, want %d: %s", got, adviceMaxTokens+24000, u.advisor[0])
+	}
+}
+
 // The next turn has the advisor's blocks in the assistant's message, as
 // Claude Code echoes them back: they go to the model as its call and the
 // call's result, the assistant's message split around them.
@@ -246,6 +297,47 @@ func TestAdvisorFailureIsAnErrorCode(t *testing.T) {
 	content, _ := blocks[2]["content"].(map[string]any)
 	if content["type"] != "advisor_tool_result_error" || content["error_code"] == "" {
 		t.Fatalf("result %v", blocks[2])
+	}
+}
+
+// A failed advisor call is in app.log with what the gateway knows of it
+// (#7354: the call ran and was billed, the client got only error_code
+// "unavailable", and app.log held nothing of it, so a timeout, a broken
+// reply and a refused request looked the same): the advisor's model, how
+// long the ask took, the upstream's status and message, and the code the
+// client is told. A 200 with no advice in it is logged too — the call the
+// provider answers and bills while its result never reaches the model.
+func TestAdvisorFailureIsLogged(t *testing.T) {
+	u := advisedSetup(t)
+	u.fail = 503
+	l := catchLog(t)
+	blocks := sendAdvised(t, New(), advisorTurn("v/glm-5.1", "adv/adv-pro"), false)
+	content, _ := blocks[2]["content"].(map[string]any)
+	if content["error_code"] != "overloaded" {
+		t.Fatalf("error_code %v", content)
+	}
+	line := l.String()
+	for _, want := range []string{"advisor", "adv/adv-pro", "503", "slow down", `"overloaded"`} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("the log holds no %q: %s", want, line)
+		}
+	}
+
+	// the call the upstream answers and bills, with nothing in it for the
+	// model: the client is told "unavailable", and the log says the answer
+	// came back empty rather than failed
+	u.mu.Lock()
+	u.fail, u.empty = 0, true
+	u.mu.Unlock()
+	blocks = sendAdvised(t, New(), advisorTurn("v/glm-5.1", "adv/adv-pro"), false)
+	content, _ = blocks[2]["content"].(map[string]any)
+	if content["error_code"] != "unavailable" {
+		t.Fatalf("error_code %v", content)
+	}
+	line = l.String()
+	if !strings.Contains(line, "no advice") || !strings.Contains(line, `"unavailable"`) ||
+		!strings.Contains(line, `stop_reason "end_turn"`) || !strings.Contains(line, "output tokens of 4096") {
+		t.Fatalf("the empty answer isn't logged: %s", line)
 	}
 }
 

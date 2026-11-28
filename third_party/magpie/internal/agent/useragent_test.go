@@ -22,6 +22,7 @@ func TestAgentOf(t *testing.T) {
 		"dsh":                                      "dsh", // a record kept by an id already
 		"pi":                                       "pi",
 		"grok-pager/0.2.1":                         "grok",
+		"kigi/0.1.22 (linux; x86_64)":              "kigi", // Kigi 0.1.22's own
 		"ZCode/3.10.1":                             "zcode",
 		"Alma/1.2.0":                               "alma",
 		"HanaAgent/1.0":                            "hanako",
@@ -40,6 +41,9 @@ func TestAgentOf(t *testing.T) {
 		"kimi-code-cli/2.4.1":     "kimi",
 		"kimi-code-desktop/1.2.1": "kimi-code-desktop",
 		"KimiCLI/1.4.0":           "kimi",
+		// Bub's settings.USER_AGENT; a name it begins isn't its
+		"bub/0.6.2":    "bub",
+		"bubble/1.0.0": "bubble",
 	}
 	for ua, want := range cases {
 		if got := usage.AgentOf(ua); got != want {

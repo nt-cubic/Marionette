@@ -13,6 +13,7 @@ import (
 	"github.com/yetone/magpie/internal/daemon"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/gui"
+	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/stats"
 )
@@ -88,8 +89,17 @@ func webCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer stopGatewayOnSignal(w.Close)()
-	if !w.ServesGateway() {
+	// a SIGTERM drains, as serve's (serve_drain.go)
+	defer stopGatewayOnSignalAs(func(sig os.Signal) {
+		drainOnSignal(gui.ServedGateway(), sig)
+		w.Close()
+	})()
+	if w.ServesGateway() {
+		// a Remote magpie's skills and prompts, as the app's KeepLinked
+		// reads them (frankittee); another magpie serving the gateway
+		// (the app, the service) reads them itself
+		go library.KeepBorrowing(context.Background(), 30*time.Second)
+	} else {
 		// another magpie has the gateway (the service, magpie serve, the
 		// app): this page shows its settings and accounts, read from the
 		// same files, and takes the gateway up when that one stops
@@ -191,27 +201,18 @@ func webLink(addr, key string) string {
 }
 
 // proxyLink is the page's link through a reverse proxy in front of a page
-// served on loopback (#1479), with the key: MAGPIE_WEB_URL, the page's own
-// address there (https://magpie.example.com), or else MAGPIE_PUBLIC_URL
-// with no port of its own, as NetworkLinks takes it (#372). One with a
-// port names a host whose ports are published, not a proxy. "" with
-// neither, or a MAGPIE_WEB_URL that isn't a plain http(s) address.
+// served on loopback (#1479), with the key: gui.PageAt, MAGPIE_WEB_URL
+// (the page's own address there), else MAGPIE_PUBLIC_URL when it names a
+// proxy. "" with neither, or a MAGPIE_WEB_URL that isn't a plain http(s)
+// address.
 func proxyLink(key string) string {
-	if v := strings.TrimSpace(os.Getenv("MAGPIE_WEB_URL")); v != "" {
-		if !strings.Contains(v, "://") {
-			v = "https://" + v
-		}
-		u, err := url.Parse(v)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-			return ""
-		}
-		return strings.TrimRight(u.String(), "/") + key
-	}
-	u, err := url.Parse(gateway.PublicURL())
-	if err != nil || u.Host == "" || u.Port() != "" {
+	if os.Getenv("MAGPIE_WEB_URL") != "" && gui.WebURL() == "" {
 		return ""
 	}
-	return strings.TrimRight(u.String(), "/") + key
+	if u := gui.PageAt(); u != "" {
+		return u + key
+	}
+	return ""
 }
 
 // serveCmd: magpie serve [--web[=host:port]] — the gateway, and with
@@ -245,11 +246,17 @@ func serveCmd(args []string) error {
 	go stats.Run(version, "serve")
 	// the models a Remote magpie's agents are on, as the app follows them
 	go agent.KeepFollowingRemote(context.Background(), 30*time.Second)
+	// and a Remote magpie's skills and prompts (frankittee)
+	go library.KeepBorrowing(context.Background(), 30*time.Second)
 	w, err := gui.StartWeb(web, version)
 	if err != nil {
 		return err
 	}
-	defer stopGatewayOnSignal(w.Close)()
+	// a SIGTERM drains, as serve's (serve_drain.go)
+	defer stopGatewayOnSignalAs(func(sig os.Signal) {
+		drainOnSignal(gui.ServedGateway(), sig)
+		w.Close()
+	})()
 	public := advertisedURL()
 	fmt.Println(green.Render("●"), "magpie gateway on", bold.Render(gateway.URL()))
 	fmt.Println(muted.Render("  OpenAI  "), public+"/v1/chat/completions", muted.Render("·"), public+"/v1/responses")

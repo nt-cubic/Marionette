@@ -2,7 +2,7 @@
 // masking rules can't (internal/redact's Model): a name or an address in
 // free text, a password with nothing around it to say so.
 //
-// It runs one of two models, the user's pick (Choose, Models):
+// Its built-in models are:
 // AstrLink Guard (astrlink.go), a 39 MB int8 token classifier for Chinese
 // and English, run in this process by internal/pii/guard, the default for
 // a user who never had the other; or Privacy Filter, below, which masks
@@ -38,9 +38,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
-	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/pii/guard"
 	"github.com/yetone/magpie/internal/redact"
 )
@@ -76,10 +76,11 @@ func Supported() bool { return serveSHA[target()] != "" }
 // Size is how much turning the model on downloads.
 func Size() int64 { return modelSize }
 
-// dir is where the model and pf-serve are kept: magpie's cache, since
-// either can be downloaded again, and never the settings' folder, which a
-// sync carries to the user's other computers.
-var dir = func() string { return filepath.Join(appdir.Cache(), "privacy-filter") }
+// dir is where the model and pf-serve are kept: in Root, magpie's cache
+// unless the user picked a folder (folder.go), since either can be
+// downloaded again, and never the settings' folder, which a sync carries to
+// the user's other computers.
+var dir = func() string { return filepath.Join(Root(), pfFolder) }
 
 func modelPath() string { return filepath.Join(dir(), modelName()) }
 
@@ -141,10 +142,12 @@ var ErrNotInstalled = errors.New("the local masking model isn't downloaded; down
 
 // Status is what Settings → Privacy shows of the model.
 type Status struct {
-	Model     string `json:"model"`
-	Supported bool   `json:"supported"`
-	Installed bool   `json:"installed"`
-	Size      int64  `json:"size"`
+	Model          string `json:"model"`
+	Name           string `json:"name,omitempty"`
+	ManagedWeights bool   `json:"managedWeights"`
+	Supported      bool   `json:"supported"`
+	Installed      bool   `json:"installed"`
+	Size           int64  `json:"size"`
 	// a download under way, or the last one's error
 	Downloading bool   `json:"downloading,omitempty"`
 	Done        int64  `json:"done,omitempty"`
@@ -154,11 +157,12 @@ type Status struct {
 	// to start
 	Running bool   `json:"running,omitempty"`
 	Device  string `json:"device,omitempty"`
-	// Via is the runtime AstrLink Guard runs on, "CoreML" on a Mac where
-	// it does (Device then the one its plan puts most of the model on, or
-	// ""); "" for magpie's own Go code on the CPU
+	// Via is the runtime AstrLink Guard runs on: "CoreML" on a Mac (Device
+	// then the one its plan puts most of the model on, or "") or "Level Zero"
+	// on an Intel NPU; "" for magpie's own Go code on the CPU
 	Via      string `json:"via,omitempty"`
 	GPU      bool   `json:"gpu,omitempty"`
+	NPU      bool   `json:"npu,omitempty"`
 	LoadMS   int    `json:"loadMs,omitempty"`
 	GPUError string `json:"gpuError,omitempty"`
 	// GPUReset says the GPU was lost to its driver resetting it
@@ -183,7 +187,7 @@ type Status struct {
 
 // Now is the model's status.
 func Now() Status {
-	s := Status{Model: PrivacyFilter, Supported: Supported(), Installed: Installed(), Size: modelSize}
+	s := Status{Model: PrivacyFilter, ManagedWeights: true, Supported: Supported(), Installed: Installed(), Size: modelSize}
 	dl.fill(&s)
 	srv.mu.Lock()
 	if srv.h != nil {
@@ -204,6 +208,9 @@ func Now() Status {
 
 // Remove ends pf-serve and deletes the model and pf-serve.
 func Remove() error {
+	if moving() {
+		return errMoving
+	}
 	Cancel()
 	Stop()
 	dl.mu.Lock()
@@ -224,6 +231,10 @@ type Model interface {
 	ID() string
 	Supported() bool
 	Installed() bool
+	// ManagesWeights reports whether Magpie downloads and can delete the weights.
+	ManagesWeights() bool
+	// Generation distinguishes revisions of a model that share a selection ID.
+	Generation() string
 	// Size is how much turning it on downloads.
 	Size() int64
 	// MinScore is its default threshold: masking drops what it is less
@@ -237,13 +248,31 @@ type Model interface {
 	Cancel()
 	// Warm loads it in the background, where it is on disk.
 	Warm()
-	// Stop lets it go; Remove stops it and deletes it.
+	// Stop lets it go; Remove also deletes weights managed by Magpie.
 	Stop()
 	Remove() error
 }
 
 // Models are the local models, Privacy Filter first.
-func Models() []Model { return []Model{pfModel{}, guardModel{}} }
+func Models() []Model {
+	models := builtInModels()
+	for _, m := range registeredPluginModels() {
+		models = append(models, refreshWeights(m))
+	}
+	return models
+}
+
+func builtInModels() []Model { return []Model{pfModel{}, guardModel{}} }
+
+// ManagedModelInstalled tells whether Magpie previously downloaded a model.
+func ManagedModelInstalled() bool {
+	for _, m := range builtInModels() {
+		if m.Installed() {
+			return true
+		}
+	}
+	return false
+}
 
 // Floor is the lowest threshold a user can set (settings.RedactModelScore):
 // what either model sends is at least this sure. pf-serve's default
@@ -262,8 +291,19 @@ func Threshold(set map[string]float64, m Model) float64 {
 
 // Of is the model id names; AstrLink Guard's for an id there's none of.
 func Of(id string) Model {
-	if id == PrivacyFilter {
+	switch id {
+	case PrivacyFilter:
 		return pfModel{}
+	case AstrLinkGuard:
+		return guardModel{}
+	}
+	if strings.HasPrefix(id, externalPrefix) {
+		for _, model := range registeredPluginModels() {
+			if model.ID() == id {
+				return refreshWeights(model)
+			}
+		}
+		return &externalModel{id: id}
 	}
 	return guardModel{}
 }
@@ -276,6 +316,9 @@ func Of(id string) Model {
 // before there was a choice isn't held back while AstrLink Guard
 // downloads (masking.picked starts that download).
 func Choose(name string, on bool) string {
+	if strings.HasPrefix(name, externalPrefix) {
+		return name
+	}
 	switch name {
 	case PrivacyFilter, AstrLinkGuard:
 		return name
@@ -290,6 +333,8 @@ func Choose(name string, on bool) string {
 type pfModel struct{}
 
 func (pfModel) ID() string                 { return PrivacyFilter }
+func (pfModel) ManagesWeights() bool       { return true }
+func (pfModel) Generation() string         { return "" }
 func (pfModel) Supported() bool            { return Supported() }
 func (pfModel) Installed() bool            { return Installed() }
 func (pfModel) Size() int64                { return Size() }

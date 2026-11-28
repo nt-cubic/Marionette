@@ -64,6 +64,9 @@ type claudeLocal struct {
 	Servers []string `json:"servers,omitempty"`
 	// Off are the names magpie put in its disabledMcpServers
 	Off []string `json:"off,omitempty"`
+	// Call is the tool timeout magpie wrote in the hub's entry there
+	// (callKeys): one other than it is the user's
+	Call float64 `json:"call,omitempty"`
 }
 
 // claudeRoot is the key Claude Code keeps dir's project under: the main
@@ -145,6 +148,8 @@ func (l *Library) projectHubs(p *Project) map[string]*Server {
 			}
 		}
 		hs.URL += url.PathEscape(gateway.HubProjectSep + projectKey(p.Dir))
+		// the project's own servers' call timeouts, beside the agent's
+		hs.CallTimeout = hubEntryCall(l.hubServers(id + gateway.HubProjectSep + projectKey(p.Dir)))
 		out[id] = hs
 	}
 	return out
@@ -213,7 +218,7 @@ func (l *Library) syncClaudeLocal(p *Project, hub *Server, fail func(what string
 	}
 	rec := &claudeLocal{Root: root}
 	if p.Claude != nil {
-		rec.Servers, rec.Off = p.Claude.Servers, p.Claude.Off
+		rec.Servers, rec.Off, rec.Call = p.Claude.Servers, p.Claude.Off, p.Claude.Call
 	}
 	// the hub's entry
 	var servers []string
@@ -237,14 +242,20 @@ func (l *Library) syncClaudeLocal(p *Project, hub *Server, fail func(what string
 			}
 		}
 		if hub != nil {
-			if err := edit.SetJSON(path, edit.KV{Path: base + ".mcpServers." + hub.Name, Value: (&mcpFile{Format: fmtClaude}).merged(hub, old)}); err != nil {
+			f := &mcpFile{Format: fmtClaude}
+			hub = withWrote(hub, timesWrote{call: rec.Call})
+			if err := edit.SetJSON(path, edit.KV{Path: base + ".mcpServers." + hub.Name, Value: f.merged(hub, old)}); err != nil {
 				fail("claude", err)
 			} else {
 				servers = append(servers, hub.Name)
+				rec.Call = f.callWritten(hub, old)
 			}
 		}
 	}
 	rec.Servers = servers
+	if hub == nil || !slices.Contains(servers, hub.Name) {
+		rec.Call = 0
+	}
 	// the servers turned off: the user's own names there stay theirs
 	var cur []string
 	if raw, ok := edit.GetJSONRaw(path, base+".disabledMcpServers"); ok {
@@ -414,7 +425,8 @@ func (l *Library) syncSkillsOff(p *Project, fail func(what string, err error)) {
 	}
 	sort.Strings(mine)
 	p.Overrides = mine
-	if len(mine) == 0 {
+	// the file holds the project's plugins' hooks too (project_plugins.go)
+	if len(mine) == 0 && len(p.HookRecs["claude"]) == 0 && len(p.ClaudeWrote) == 0 {
 		p.dropMadeFile(claudeSettingsRel)
 	}
 }
@@ -450,9 +462,13 @@ func (p *Project) dropMadeFile(rel string) {
 // one of them. A worktree gone from disk takes its records with it:
 // nothing of magpie's is left there to take back. Claude Code keeps a
 // worktree's project under the main worktree's record (claudeRoot), so
-// that one serves them all.
+// that one serves them all. A project kept to its own checkout (MainOnly)
+// has no worktree that follows it: each is taken back out.
 func (l *Library) syncTrees(p *Project, res *Result, hubs map[string]*Server) {
-	dirs := p.treeDirs()
+	var dirs []string
+	if !p.MainOnly {
+		dirs = p.treeDirs()
+	}
 	var trees []*Project
 	for _, d := range dirs {
 		t := p.tree(d)
@@ -460,7 +476,8 @@ func (l *Library) syncTrees(p *Project, res *Result, hubs map[string]*Server) {
 			t = &Project{Dir: d}
 		}
 		t.Copy, t.Skills, t.Servers, t.ServersOff, t.SkillsOff, t.Subagents = p.Copy, p.Skills, p.Servers, p.ServersOff, p.SkillsOff, p.Subagents
-		t.Instr, t.InstrAgents = p.Instr, p.InstrAgents
+		t.Instr, t.InstrAgents, t.Plugins, t.ClaudePlugins, t.Hooks, t.Pi = p.Instr, p.InstrAgents, p.Plugins, p.ClaudePlugins, p.Hooks, p.Pi
+		t.piFromOld = p.piFromOld
 		l.syncFolder(t, res, hubs)
 		trees = append(trees, t)
 	}
@@ -474,7 +491,7 @@ func (l *Library) syncTrees(p *Project, res *Result, hubs map[string]*Server) {
 		// no longer one of the repository's worktrees, or no longer the
 		// project's: what magpie put there comes out
 		t.Skills, t.Servers, t.ServersOff, t.SkillsOff, t.Subagents = nil, nil, nil, nil, nil
-		t.Instr, t.InstrAgents = "", nil
+		t.Instr, t.InstrAgents, t.Plugins, t.ClaudePlugins, t.Hooks, t.Pi = "", nil, nil, nil, nil, nil
 		l.syncFolder(t, res, nil)
 		if t.holds() {
 			trees = append(trees, t)
@@ -497,7 +514,7 @@ func (p *Project) tree(dir string) *Project {
 
 // holds says whether magpie has anything of its own in the folder still.
 func (p *Project) holds() bool {
-	return len(p.Placed) > 0 || len(p.Wrote) > 0 || len(p.CodexOff) > 0 || len(p.Overrides) > 0 || len(p.MadeFiles) > 0 || len(p.AgentFiles) > 0 || len(p.InstrFiles) > 0
+	return len(p.Placed) > 0 || len(p.Wrote) > 0 || len(p.CodexOff) > 0 || len(p.Overrides) > 0 || len(p.MadeFiles) > 0 || len(p.AgentFiles) > 0 || len(p.InstrFiles) > 0 || len(p.HookRecs) > 0 || len(p.ClaudeWrote) > 0 || len(p.PiRecs) > 0
 }
 
 // ignored are the files and folders of the project magpie put there, which
@@ -522,6 +539,10 @@ func (p *Project) ignored() []string {
 // (keepProjectTrees), for a worktree made with git to follow its project.
 func (l *Library) treesChanged() bool {
 	for _, p := range l.Projects {
+		// v0.1.4702's literal Pi entries, to take out of the files
+		if p.piStrays {
+			return true
+		}
 		// a folder made a repository since (git init): its entries go
 		// into the new info/exclude
 		if len(p.ignored()) > 0 {
@@ -532,7 +553,12 @@ func (l *Library) treesChanged() bool {
 				}
 			}
 		}
-		if len(p.Skills)+len(p.Servers)+len(p.ServersOff)+len(p.SkillsOff)+len(p.Subagents)+len(p.InstrAgents) == 0 && len(p.Trees) == 0 {
+		// kept to its own checkout: no worktree follows it, and the
+		// change that kept it so took them out
+		if p.MainOnly {
+			continue
+		}
+		if len(p.Skills)+len(p.Servers)+len(p.ServersOff)+len(p.SkillsOff)+len(p.Subagents)+len(p.InstrAgents)+len(p.Plugins)+len(p.Hooks)+len(p.ClaudePlugins)+len(p.Pi) == 0 && len(p.Trees) == 0 {
 			continue
 		}
 		dirs := p.treeDirs()

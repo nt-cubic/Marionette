@@ -21,6 +21,9 @@ let connectFolded = true;
 try { connectFolded = localStorage.getItem("magpie.gwConnectFolded") !== "0"; } catch {}
 const expandedCalls = new Set(); // recent-call ids whose wire bodies are open
 const callBodies = new Map(); // callRow → its bodies, read when it is opened (#1521)
+// Show request content as the bodies were read (llxth1 on X): switched
+// in Settings › Privacy, the bodies read before go
+let hidRead = !!prefs?.hideRequestText;
 const wireOpen = new Set(); // recent-call ids whose HTTP headers are open
 // recent calls drawn a page at a time, as many as the plugin's setting
 // says (callsPage)
@@ -182,9 +185,14 @@ function gatewayFixSays(o) {
     case "denied": return t("magpie {v} (pid {pid}, {path}) runs as another user or as administrator, so this magpie can't quit it. Quit it there.", p);
     case "stuck": return t("magpie {v} (pid {pid}) didn't quit. End it in your system's process list (Activity Monitor, Task Manager).", p);
     case "respawned": return t("Something started magpie on port {port} again at once ({path}, pid {pid}): a login item or a service keeps it running (a LaunchAgent, a systemd unit, a scheduled task). Remove that, then try again.", p);
+    // Shen Bao on Discord: Windows keeps the port for Hyper-V, WSL or
+    // Docker, and no program has it for netstat to show
+    case "reserved": return t("Windows reserves port {port} for Hyper-V, WSL or Docker. Move the gateway to another port in Settings, or as administrator run net stop winnat, then net start winnat. To check: netsh interface ipv4 show excludedportrange protocol=tcp", p);
     // pluoki on X: Tailscale's serve on the gateway's port number, found
     // only by trial and error; the program is named when it can be read
-    case "taken": return o.tailscale
+    case "taken": return o.reserved
+      ? gatewayFixSays({ ...o, reason: "reserved" })
+      : o.tailscale
       ? t("Tailscale's serve or funnel has port {port}. Point it at magpie from another port: tailscale serve --https={alt} http://127.0.0.1:{port} (or move the gateway to another port in Settings).", p)
       : p.name && !p.path
       ? t("Port {port} is in use by {name} (pid {pid}): quit it, or move the gateway to another port in Settings.", p)
@@ -793,6 +801,7 @@ const callRow = (c) => (c.id ? `#${c.id}` : `${c.time}|${c.agent}|${c.model}`);
 
 function renderActivity() {
   const g = providers.gateway;
+  if (prefs && !!prefs.hideRequestText !== hidRead) { hidRead = !hidRead; callBodies.clear(); }
   // what calls left the ring keep, they let go of
   const ids = new Set(g.calls.map(callRow));
   for (const id of callBodies.keys()) if (!ids.has(id)) callBodies.delete(id);
@@ -840,14 +849,15 @@ function renderActivity() {
     if (open) {
       if (!callBodies.has(id)) loadCallBodies(c, id);
       const body = callBodies.get(id);
-      const details = el("div", body.busy || body.error ? "" : "call-details");
+      const details = el("div", body.busy || body.error || body.hidden ? "" : "call-details");
       if (body.busy) details.append(el("div", "none", t("Fetching…")));
       else if (body.error) {
         details.append(el("div", "call-archive-err", body.error));
         const retry = el("button", "text", t("Try again"));
         retry.onclick = () => { loadCallBodies(c, id); renderActivity(); };
         details.append(retry);
-      } else details.append(
+      } else if (body.hidden) details.append(hiddenContentNote());
+      else details.append(
         callBodyPanel("Request Body", body.requestBody, body.requestTruncated, undefined, id + "|req"),
         callBodyPanel("Response Body", body.responseBody, body.responseTruncated, id),
       );
@@ -1269,6 +1279,17 @@ function sseBodyPanel(label, raw, truncated, id) {
   };
   draw();
   return panel;
+}
+
+// hiddenContentNote: a call's bodies with Show request content off
+// (llxth1 on X), which the gateway didn't keep; the way to the switch
+function hiddenContentNote() {
+  const p = el("div", "none call-hidden", t("Show request content is off in Settings › Privacy: magpie keeps none of what requests said"));
+  const go = el("button", "text", t("Settings › Privacy"));
+  go.type = "button";
+  go.onclick = (e) => { e.stopPropagation(); openSettingsAt(e, "privacy", "#hideRequestTextRow"); };
+  p.append(" ", go);
+  return p;
 }
 
 // id, given, is a response's, whose stream reads as its events; key names

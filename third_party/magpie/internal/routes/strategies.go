@@ -40,13 +40,22 @@ func tier(share float64) int {
 
 // seatTier is tier of the seat's share used, but 0 for one set to spend
 // its credits before another account (Seat.First): a window it uses up
-// doesn't send its requests elsewhere (jojonas_xyz on X). Running low on
-// its week alone (Seat.WeekLow) is 0 too: Smart and Use before expiry
-// spend what is lost at the reset, and a week at 90% renewing today was
-// kept for last behind one renewing tomorrow (ysicing_01858 on Discord).
-// All but used up is 2 whatever the window.
+// doesn't send its requests elsewhere (jojonas_xyz on X). One that goes on
+// past its windows on a plugin's trial credits (Seat.Trial: a Kiro
+// account's trial after its month) is 0 too: what is left of the window
+// isn't all it has, so a group keeps it with those that have room and
+// asks it before they are all used up. Credits a ChatGPT account bought
+// (Seat.Credits alone) keep it with the used up unless it is First.
+// Running low on its week alone (Seat.WeekLow) is 0 too: Smart and Use
+// before expiry spend what is lost at the reset, and a week at 90%
+// renewing today was kept for last behind one renewing tomorrow
+// (ysicing_01858 on Discord). All but used up is 2 whatever the window,
+// for one with nothing to go on with.
 func seatTier(s Seat) int {
 	if s.First {
+		return 0
+	}
+	if s.Trial && s.Known && s.Used >= UsedShare {
 		return 0
 	}
 	if t := tier(s.Used); t != 1 || !s.WeekLow {
@@ -277,7 +286,8 @@ func Drained(key string) {
 // nothing changed gives the same order, so a preview moves nothing.
 var Drain = Strategy{Exact: true, Order: func(pool string, seats []Seat) []int {
 	spent := func(s Seat) bool {
-		return s.Spent || !s.First && s.Known && s.Used >= provider.SpentShareOf(provider.Drain)
+		// one on its trial credits still answers: it isn't used up
+		return s.Spent || !s.First && !s.Trial && s.Known && s.Used >= provider.SpentShareOf(provider.Drain)
 	}
 	drains.Lock()
 	defer drains.Unlock()
@@ -301,6 +311,68 @@ var turns = struct {
 	sync.Mutex
 	m map[string]int // pool → requests routed in turn
 }{m: map[string]int{}}
+
+// PaceDrain picks a seat as Pace does — the one with the most left per
+// hour until it renews, whose quota a reset would waste soonest — and then
+// stays on it as Drain does until it is used up, when it picks again by
+// pace (guhailin3 on X: Use before expiry moved a Codex pool from account
+// to account as their paces crossed, and Until used up took them in the
+// listed order, not the one whose week ran out first). Used up is as in
+// Drain: a window of it used up (provider.SpentShareOf), resting out of
+// quota or credit (Seat.Spent), or refused so since the pool's last
+// request (Drained, which it shares with Drain). One resting after a
+// failure or a rate limit is left too, for the next by pace: it failed,
+// and the pool doesn't come back to it until it is picked again. An
+// account not known that tells what it has left as it answers goes first
+// once, as in Pace, without being kept, so its pace is known at the next
+// pick. The one it is on goes first, the others after it in Pace's order,
+// for failover. Asking again with nothing changed gives the same order, so
+// a preview moves nothing.
+var PaceDrain = Strategy{ByUse: true, Exact: true, Order: func(pool string, seats []Seat) []int {
+	spent := func(s Seat) bool {
+		return s.Spent || !s.First && !s.Trial && s.Known && s.Used >= provider.SpentShareOf(provider.PaceDrain)
+	}
+	paced := Pace.Order(pool, seats)
+	drains.Lock()
+	defer drains.Unlock()
+	on := drains.m[pool]
+	at := slices.IndexFunc(seats, func(s Seat) bool { return s.Key != "" && s.Key == on.key })
+	if at < 0 || on.past || spent(seats[at]) || seats[at].Resting {
+		// the first by pace that can be kept: known, then one learning
+		// when every one is, then one resting, then any not used up;
+		// with every one used up it stays where it is
+		pick := -1
+		for _, ok := range []func(Seat) bool{
+			func(s Seat) bool { return !s.Learns && !s.Resting },
+			func(s Seat) bool { return !s.Resting },
+			func(Seat) bool { return true },
+		} {
+			if pick = slices.IndexFunc(paced, func(i int) bool { return !spent(seats[i]) && ok(seats[i]) }); pick >= 0 {
+				break
+			}
+		}
+		if pick >= 0 {
+			at = paced[pick]
+		} else if at < 0 {
+			at = paced[0]
+		}
+	}
+	drains.m[pool] = drainAt{key: seats[at].Key}
+	out := make([]int, 0, len(seats))
+	// one learning goes first, once, while the pool stays on its pick
+	for _, i := range paced {
+		if i != at && seats[i].Learns && !spent(seats[i]) && !seats[i].Resting && !seats[at].Learns {
+			out = append(out, i)
+		}
+	}
+	out = append(out, at)
+	for _, i := range paced {
+		if i != at && !slices.Contains(out, i) {
+			out = append(out, i)
+		}
+	}
+	return out
+}}
 
 // Rotate starts each request one further along the pool.
 var Rotate = Strategy{Order: func(pool string, seats []Seat) []int {
@@ -351,7 +423,12 @@ var LeastUsed = Strategy{ByUse: true, Order: func(_ string, seats []Seat) []int 
 	// shareless, kept for their cost before a share nearly gone; then
 	// those running low, then spent
 	place := func(s Seat) int {
-		switch t := tier(s.Used); {
+		t := tier(s.Used)
+		if s.Trial && s.Known && t == 2 {
+			// on its trial credits: what is left of the window isn't all it has
+			t = 0
+		}
+		switch {
 		case s.Learns:
 			return 0
 		case t == 0 && shared(s):
@@ -618,6 +695,43 @@ var Cheapest = Strategy{ByPrice: true, Order: func(_ string, seats []Seat) []int
 	return idx
 }}
 
+// SmallFirst sends a request to the member whose model has the smallest
+// context window, so the big ones are kept for the requests only they
+// hold: the gateway leaves out, before asking, every member whose window
+// the request is longer than (roomy), so the first left is the smallest
+// that holds it. In Smart's order otherwise: a seat all but used up
+// still goes after those with room, one set to be used first still
+// first, and members of one window in Smart's order among themselves; a
+// window not known goes after every known one.
+var SmallFirst = Strategy{ByWindow: true, Order: func(pool string, seats []Seat) []int {
+	idx := Smart.Order(pool, seats)
+	rank := func(s Seat) (int, int) {
+		g := 1
+		switch {
+		case seatTier(s) == 2:
+			g = 2
+		case s.Lead:
+			g = 0
+		}
+		return g, s.Window
+	}
+	sort.SliceStable(idx, func(a, b int) bool {
+		ga, wa := rank(seats[idx[a]])
+		gb, wb := rank(seats[idx[b]])
+		if ga != gb {
+			return ga < gb
+		}
+		if wa == wb {
+			return false
+		}
+		if wa == 0 || wb == 0 { // not known: after those known
+			return wb == 0
+		}
+		return wa < wb
+	})
+	return idx
+}}
+
 // sameCost: two prices within a millionth of each other, or of a cent a
 // million tokens, are the same price.
 func sameCost(a, b float64) bool {
@@ -640,5 +754,7 @@ var Builtin = map[string]Strategy{
 	provider.Fastest:      Fastest,
 	provider.Cheapest:     Cheapest,
 	provider.Drain:        Drain,
+	provider.PaceDrain:    PaceDrain,
 	provider.FreeExpiring: FreeExpiring,
+	provider.SmallFirst:   SmallFirst,
 }

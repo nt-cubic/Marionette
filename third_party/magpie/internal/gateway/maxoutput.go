@@ -8,6 +8,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -344,8 +345,56 @@ func outputFillRefused(model string) string { return "filled-output:" + model }
 // max_tokens of at least 2048 in thinking mode (cloud.tencent.com/document/
 // product/1823/132248). A memory tool's max_tokens of 4096 was spent on
 // reasoning alone, every reply cut at its length with no answer (WaiooT on X).
+//
+// Google's Gemini does the same on Google's own routes: a Gemini 2.5 or
+// later thinks by default (gemini-4-hydrogen and the Pros at high), and
+// the reply limit counts its thoughts ("the maximum number of tokens a
+// response can generate, including thought tokens", aistudio.google.com/
+// docs/thinking). Nowledge Mem's max_tokens of 8192 to Gemini 4 Hydrogen
+// at AI Studio was spent on reasoning alone, every reply a 502 with no
+// answer (fwxkogaia on X). GitHub Copilot's Gemini models have the same
+// default and count thoughts in max_tokens on both its public and
+// enterprise endpoints.
 func thinksByDefault(p provider.Provider, model string) bool {
-	return strings.HasSuffix(p.VendorHost(), "tencentmaas.com") && strings.Contains(strings.ToLower(model), "deepseek")
+	if strings.HasSuffix(p.VendorHost(), "tencentmaas.com") && strings.Contains(strings.ToLower(model), "deepseek") {
+		return true
+	}
+	return googleGemini(p, model) && geminiThinksByDefault(model)
+}
+
+// googleGemini is whether p serves model as Google serves it: one of
+// Google's hosts (AI Studio's OpenAI-compatible and Gemini APIs, Vertex
+// AI's, Code Assist's), Vertex AI, a Google sign-in, or a Copilot account.
+// OpenRouter's Gemini isn't: it holds a request's whole max_tokens against
+// the balance ("can only afford"), so a raised limit would turn a small
+// balance away. Nor is a relay, a proxy on this computer or the LAN
+// included (which geminiCompat reads as AI Studio's for the request's
+// shape): it may hold or cap the limit too, and its void is asked again for
+// room (voidRoom).
+func googleGemini(p provider.Provider, model string) bool {
+	if !strings.Contains(strings.ToLower(model), "gemini") {
+		return false
+	}
+	if p.Account != nil && p.Account.Agent == "copilot" {
+		return true
+	}
+	h := strings.ToLower(p.VendorHost())
+	return h == "googleapis.com" || strings.HasSuffix(h, ".googleapis.com") ||
+		h == "githubcopilot.com" || strings.HasSuffix(h, ".githubcopilot.com") ||
+		p.IsVertex() || googleAccount(p) || googlePlugin(p)
+}
+
+// geminiThinksByDefault is whether a Gemini model thinks at length on a
+// request that asks nothing of its thinking: 2.5 and later, but not a
+// Flash-Lite (2.5's doesn't think unless asked, 3's thinks at minimal) or
+// an image model; and the -latest aliases, which name a current one.
+func geminiThinksByDefault(model string) bool {
+	m := strings.ToLower(strings.TrimPrefix(model, "models/"))
+	if strings.Contains(m, "lite") || strings.Contains(m, "image") || catalog.DrawsID(m) {
+		return false
+	}
+	return geminiGeneration(m) >= 3 || strings.Contains(m, "gemini-2.5") ||
+		strings.HasSuffix(m, "gemini-pro-latest") || strings.HasSuffix(m, "gemini-flash-latest")
 }
 
 // namesReasoning is whether body, in proto's words, says how the model is
@@ -353,7 +402,9 @@ func thinksByDefault(p provider.Provider, model string) bool {
 func namesReasoning(proto provider.Protocol, body []byte) bool {
 	switch proto {
 	case provider.Chat:
-		for _, k := range []string{"reasoning_effort", "thinking", "enable_thinking", "chat_template_kwargs", "reasoning"} {
+		// extra_body's google.thinking_config is Gemini's own, through
+		// its OpenAI-compatible API
+		for _, k := range []string{"reasoning_effort", "thinking", "enable_thinking", "chat_template_kwargs", "reasoning", "extra_body.google.thinking_config", "thinking_config"} {
 			if gjson.GetBytes(body, k).Exists() {
 				return true
 			}
@@ -361,6 +412,8 @@ func namesReasoning(proto provider.Protocol, body []byte) bool {
 		return false
 	case provider.Responses:
 		return gjson.GetBytes(body, "reasoning").Exists()
+	case provider.Anthropic:
+		return gjson.GetBytes(body, "thinking").Exists() || gjson.GetBytes(body, "output_config.effort").Exists()
 	}
 	return true
 }
@@ -384,7 +437,11 @@ func withThinkingRoom(p provider.Provider, model string, proto provider.Protocol
 		}
 	case provider.Responses:
 		field = "max_output_tokens"
+	case provider.Anthropic:
+		field = "max_tokens"
 	default:
+		// a Gemini client's maxOutputTokens is in Gemini's own words,
+		// which count the thoughts: its own choice
 		return body
 	}
 	n := int(gjson.GetBytes(body, field).Int())
@@ -401,3 +458,95 @@ func withThinkingRoom(p provider.Provider, model string, proto provider.Protocol
 // thinkingRoomBelow is the largest reply limit a request names that is
 // raised for thinking: a client that asked for more has made room.
 const thinkingRoomBelow = 16384
+
+// voidRoomUnknown is the reply limit a model whose own isn't known is
+// asked for once its API's default cut a reply that said nothing
+// (voidRoom): what the OpenAI-compatible APIs of today's reasoning
+// models take, four times the 8192 a relay's Gemini default cut at.
+const voidRoomUnknown = 32768
+
+// voidRoom is the reply limit to ask p's model for, a request naming
+// none, after its API's own default cut a reply having spent spent
+// tokens on nothing but reasoning (cutVoid): the model's own limit
+// (askedOutput) when it is more than was spent, else voidRoomUnknown
+// when the model's limit isn't known and that is more. 0 when there is
+// no more room to ask for: the model's own was what cut it.
+//
+// JNDliuliuM on X (v0.1.4613): Hermes's subagents, on a Gemini model at
+// a relay's Chat endpoint, named no max_tokens, as Hermes doesn't for a
+// custom provider; the relay cut every reply at 8192 tokens of reasoning,
+// and thirteen 502s later three subagents had failed their tasks.
+func voidRoom(p provider.Provider, model string, spent int) int {
+	own := askedOutput(p, model)
+	switch {
+	case own > spent:
+		return own
+	case own <= 0 && spent < voidRoomUnknown:
+		return voidRoomUnknown
+	}
+	return 0
+}
+
+// voidRoomKey is the key of p's model in voidRooms.
+func voidRoomKey(providerID, model string) string { return providerID + "\x00" + model }
+
+// noteVoid remembers, of a reply from p's model cut at its length having
+// said nothing on a request that named no reply limit, the limit to ask
+// that model for from now on when a request names none (voidRoom); the
+// API's default is the same every ask. It says whether there is one.
+func (s *Server) noteVoid(p provider.Provider, model string, spent int) bool {
+	n := voidRoom(p, model, spent)
+	if n <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.voidRooms == nil {
+		s.voidRooms = make(map[string]int)
+	}
+	k := voidRoomKey(p.ID, model)
+	if s.voidRooms[k] < 0 {
+		// its API turned the room asked for away (forgetVoidRoom)
+		return false
+	}
+	s.voidRooms[k] = n
+	return true
+}
+
+// voidRoomOf is the reply limit p's model is asked for when a request
+// names none (noteVoid), 0 when its API's default never cut it void.
+func (s *Server) voidRoomOf(providerID, model string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return max(s.voidRooms[voidRoomKey(providerID, model)], 0)
+}
+
+// forgetVoidRoom drops the limit noteVoid remembered for p's model, its
+// API having turned it away as too large: a request naming none is sent
+// none there again, and no void of the model's asks for more.
+func (s *Server) forgetVoidRoom(providerID, model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.voidRooms == nil {
+		s.voidRooms = make(map[string]int)
+	}
+	s.voidRooms[voidRoomKey(providerID, model)] = -1
+}
+
+// withVoidRoom is body, in proto's words, asking p's model for the room
+// noteVoid remembered when it names no reply limit of its own (the
+// window it shares with the prompt allowing), and whether it was. A
+// limit the client named goes as it is: its own choice.
+func (s *Server) withVoidRoom(p provider.Provider, model string, proto provider.Protocol, body []byte) ([]byte, bool) {
+	if namesOutput(proto, body) {
+		return body, false
+	}
+	n := roomedOutput(s.voidRoomOf(p.ID, model), contextOf(p, model), len(body)/4)
+	if n <= 0 {
+		return body, false
+	}
+	if b, ok := withReplyCap(proto, body, n); ok {
+		return b, true
+	}
+	return body, false
+}
