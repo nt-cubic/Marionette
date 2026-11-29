@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, CornerDownRight, Search } from "lucide-react";
 import { t as baseT, useLocale, useT } from "../lib/i18n";
+import type { TranscriptSearchHit } from "../lib/api";
 import type { Project, Session } from "../lib/types";
 
 export type PaletteAction = {
@@ -18,6 +19,7 @@ type PaletteRow =
   | { kind: "session"; key: string; session: Session; chat: boolean }
   | { kind: "project"; key: string; project: Project }
   | { kind: "action"; key: string; action: PaletteAction }
+  | { kind: "body"; key: string; hit: TranscriptSearchHit; label: string }
   | { kind: "more"; key: string; expand: boolean; count: number };
 
 type CommandPaletteProps = {
@@ -32,6 +34,10 @@ type CommandPaletteProps = {
   onOpenChat: (session: Session) => void;
   onSelectProject: (projectId: string) => void;
   onClose: () => void;
+  /** S10: debounced transcript body search (Rust sidecar index). */
+  bodySearch?: (query: string) => Promise<TranscriptSearchHit[]>;
+  onOpenBodyHit?: (hit: TranscriptSearchHit) => void;
+  sessionLabelById?: (id: string) => string;
 };
 
 const RECENT_SHOWN = 6;
@@ -96,10 +102,14 @@ export function CommandPalette({
   onOpenChat,
   onSelectProject,
   onClose,
+  bodySearch,
+  onOpenBodyHit,
+  sessionLabelById,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [showAllActions, setShowAllActions] = useState(false);
+  const [bodyHits, setBodyHits] = useState<TranscriptSearchHit[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const now = useMemo(() => Date.now(), []);
@@ -109,6 +119,31 @@ export function CommandPalette({
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  // S10: debounce the body search so typing stays snappy; a query under two
+  // chars never reaches the index. The latest call wins.
+  const bodySearchRef = useRef(bodySearch);
+  bodySearchRef.current = bodySearch;
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  useEffect(() => {
+    if (!bodySearchRef.current) return;
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setBodyHits([]);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      void bodySearchRef.current?.(trimmed).then((hits) => {
+        if (alive && queryRef.current.trim() === trimmed) setBodyHits(hits);
+      }).catch(() => undefined);
+    }, 220);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [query, bodySearch]);
 
   const projectName = useMemo(() => {
     const names = new Map(projects.map((p) => [p.id, p.name]));
@@ -183,14 +218,26 @@ export function CommandPalette({
         count: hiddenActionCount,
       });
     }
+    const bodyRows: PaletteRow[] =
+      q && bodySearch && bodyHits.length > 0
+        ? bodyHits.map((hit, i) => ({
+            kind: "body" as const,
+            key: `b:${hit.sessionId}:${hit.createdAt}:${i}`,
+            hit,
+            label: sessionLabelById?.(hit.sessionId) ?? hit.sessionId,
+          }))
+        : [];
     return [
       ...(quickGroup ? [quickGroup] : []),
       { title: q ? translate("palette.groupConversations") : translate("palette.groupRecent"), rows: sessionRows },
+      ...(bodyRows.length > 0
+        ? [{ title: translate("palette.groupBody"), rows: bodyRows }]
+        : []),
       { title: translate("palette.groupProjects"), rows: projectRows },
       ...actionGroups,
     ].filter((group) => group.rows.length > 0);
     // `locale` is a dep because translated group titles live in this memo.
-  }, [query, showAllActions, sessions, chatSessions, projects, actions, currentSessionId, projectName, translate, locale]);
+  }, [query, showAllActions, sessions, chatSessions, projects, actions, currentSessionId, projectName, translate, locale, bodyHits, bodySearch, sessionLabelById]);
 
   const flat = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const activeIndex = flat.length === 0 ? -1 : Math.min(active, flat.length - 1);
@@ -221,6 +268,8 @@ export function CommandPalette({
       else onOpenSession(row.session);
     } else if (row.kind === "project") {
       onSelectProject(row.project.id);
+    } else if (row.kind === "body") {
+      onOpenBodyHit?.(row.hit);
     } else {
       row.action.run();
     }
@@ -316,6 +365,14 @@ export function CommandPalette({
                         </span>
                         <span className="command-palette__title">{row.project.name}</span>
                         <span className="command-palette__meta">{row.project.rootPath}</span>
+                      </>
+                    ) : row.kind === "body" ? (
+                      <>
+                        <span className="command-palette__glyph" aria-hidden>
+                          <Search size={12} strokeWidth={1.5} />
+                        </span>
+                        <span className="command-palette__title">{row.label}</span>
+                        <span className="command-palette__meta">{row.hit.snippet}</span>
                       </>
                     ) : row.kind === "more" ? (
                       <>

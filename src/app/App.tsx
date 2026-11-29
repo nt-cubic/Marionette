@@ -51,7 +51,7 @@ import { useLatestCallback } from "../lib/useLatestCallback";
 import { getCachedAgentVersions } from "../lib/agentVersionCache";
 import { buildDiagnosticUiState, type DiagnosticUiState } from "../lib/diagnostics";
 import { lastCapturedUiError } from "../lib/diagnosticCapture";
-import { addProject, appendDebugLog, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, respondAcpPermission, respondAcpPlanApproval, respondAcpQuestion, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, requestCheapSessionTitle, type AppUpdateInfo, type OutsidePath, type PlanApprovalDecision, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
+import { addProject, appendDebugLog, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, respondAcpPermission, respondAcpPlanApproval, respondAcpQuestion, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type PlanApprovalDecision, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
 import {
   bindDetachedWindowReaper,
   DETACHED_HIDDEN_EVENT,
@@ -112,11 +112,12 @@ import { isDeepSeekPeak } from "../lib/tokenPrices";
 import { digestTurn } from "../lib/usageDigest";
 import { useSeenImages } from "../lib/useSeenImages";
 import { bridgeCatalogId, resolveImageSupport } from "../lib/imageSupport";
-import { findSeenEventIndex, type SeenImage } from "../lib/seenImages";
+import { findSeenEventIndex, type SeenImage, type SeenImageRef } from "../lib/seenImages";
 import { prettyModelTrigger } from "../lib/modelLabel";
 import { SeenImageViewer } from "../components/seen/SeenImageViewer";
 import { ImageAnnotator } from "../components/ImageAnnotator";
 import { UsageAnalysisDialog } from "../components/UsageAnalysisDialog";
+import { CheapTextSettingsDialog } from "../components/CheapTextSettingsDialog";
 import { UsagePage } from "../components/UsagePage";
 import { DiffPage } from "../components/DiffPage";
 import {
@@ -189,9 +190,14 @@ import {
 import { memoList, memoPrompt } from "../lib/memos";
 import { installPageDragSourceTracker } from "../lib/dragText";
 import {
+  autoSettleSessionIds,
+  autoWakeSnoozedSessionIds,
+  DEFAULT_SESSION_QUIET_MS,
   isDelegatedWorkerSession,
   splitShelfChatSessions,
   withoutGhostProjects,
+  type SessionPresentationSignals,
+  type SessionPresentationState,
 } from "../lib/sessionGroups";
 import { parseAvailableCommandsUpdate } from "../lib/slashCommands";
 import type { PlanEntry } from "../lib/acpPlan";
@@ -265,6 +271,25 @@ import {
 import { prettyEffortLabel, prettyModelLabel } from "../lib/modelLabel";
 import { classifyToolCall } from "../lib/turnActivity";
 import { selectTurnWorkspaceChanges, type TurnWorkspaceChange } from "../lib/turnDelivery";
+import {
+  clearUsageScheduleRequest,
+  readUsageScheduleRequests,
+  schedulePayloadSendArgs,
+  type ScheduleAfterResetPayload,
+} from "../lib/usageSchedule";
+import {
+  flushQuestionAttachmentFollowUps,
+  forgetQuestionAttachmentDrafts,
+  forgetQuestionAttachmentFollowUps,
+  sendQuestionAttachmentFollowUp,
+  type QuestionAttachmentFollowUp,
+} from "../lib/questionAttachments";
+import { parseLaunchHandoffPayload, type LaunchHandoff } from "../lib/launchHandoff";
+import { useWorkspaceAreaFocus } from "../lib/areaFocus";
+import type { PromptLink } from "../lib/promptLink";
+import { captureShortcutMatchesEvent } from "../lib/captureShortcut";
+import { WindowCaptureDialog } from "../components/WindowCaptureDialog";
+import type { WindowCaptureDraftPayload } from "../lib/windowCapture";
 import { getLastUsedDefaults } from "../lib/recentModels";
 import {
   isAccountPrefTransientlyMissing,
@@ -774,6 +799,7 @@ function AppMain() {
   const [diffTabPath, setDiffTabPath] = useState<string | null>(null);
   /** Detached window has no tab strip — analysis opens as a dialog. */
   const [usageDialogOpen, setUsageDialogOpen] = useState(false);
+  const [cheapTextSettingsOpen, setCheapTextSettingsOpen] = useState(false);
   /** In-app document tabs (markdown/text): entries exist while open. */
   const [docTabs, setDocTabs] = useState<{ path: string; title: string }[]>(
     () => startupSurface?.documents ?? [],
@@ -821,10 +847,18 @@ function AppMain() {
   activeBrowserTabIdRef.current = activeBrowserTabId;
   const browserHandoffsRef = useRef(browserHandoffs);
   browserHandoffsRef.current = browserHandoffs;
+  /** P1-9: a prompt link handed over at launch, applied once sessions land. */
+  const pendingPromptLinkRef = useRef<LaunchHandoff | null>(null);
+  const applyPromptLinkRef = useRef<(link: PromptLink) => Promise<void>>(async () => {});
   /** The Computer Use share panel (Ctrl K entry). */
   const [computerShareOpen, setComputerShareOpen] = useState(false);
+  /** P1-10: the user's capture-window-into-draft dialog. */
+  const [windowCaptureOpen, setWindowCaptureOpen] = useState(false);
   /** Sessions that finished a turn while this window was looking at another dialog. */
   const [doneUnreadIds, setDoneUnreadIds] = useState<Set<string>>(() => new Set());
+  /** Ref mirror for the presentation projection (60s tick reads, never re-subscribes). */
+  const doneUnreadIdsRef = useRef(doneUnreadIds);
+  doneUnreadIdsRef.current = doneUnreadIds;
   /** Agent proxy config (single exit address), loaded on mount. */
   const [proxyConfig, setProxyConfigState] = useState<ProxyConfig | null>(null);
   /** Main window only: a detached tab drag is hovering the tab strip. */
@@ -988,6 +1022,8 @@ function AppMain() {
         composerSnap?: ComposerChipSnapshot;
         /** true = Telegram 入站（无 Composer 快照）：flush 时继续走会话自身偏好，不读主窗口 Composer 态。 */
         remote?: boolean;
+        /** S1: queued WITHOUT barging into the live turn — flush at its natural end. */
+        waitForTurn?: boolean;
       }>
     >
   >(new Map());
@@ -2266,12 +2302,17 @@ function AppMain() {
 
   useEffect(() => {
     void (async () => {
-      const launchPath =
+      const rawLaunch =
         !IS_DETACHED_WINDOW && isTauriRuntime()
           ? await takeLaunchOpenPath()
           : null;
+      // P1-9: the handoff may be a bare path, a prompt-link URL, or the
+      // versioned JSON — parseLaunchHandoffPayload accepts all three.
+      const launchHandoff = parseLaunchHandoffPayload(rawLaunch);
+      const launchPath = launchHandoff.kind === "open-path" ? launchHandoff.path : null;
       const defaultFolder = launchPath ?? (await getDefaultFolder());
       if (defaultFolder) setDefaultFolderPath(defaultFolder);
+      if (launchHandoff.kind === "prompt-link") pendingPromptLinkRef.current = launchHandoff;
 
       const [nextProjects, nextAgents, nextProxy] = await Promise.all([
         listProjects(),
@@ -2483,8 +2524,11 @@ function AppMain() {
     if (!isTauriRuntime() || IS_DETACHED_WINDOW) return;
     let unlisten: (() => void) | undefined;
     void listen<string>(OPEN_PATH_EVENT, (event) => {
-      const path = typeof event.payload === "string" ? event.payload.trim() : "";
-      if (path) void openProjectAtPath(path);
+      const raw = typeof event.payload === "string" ? event.payload.trim() : "";
+      if (!raw) return;
+      const handoff = parseLaunchHandoffPayload(raw);
+      if (handoff.kind === "open-path") void openProjectAtPath(handoff.path);
+      else if (handoff.kind === "prompt-link") void applyPromptLinkRef.current(handoff.link);
     }).then((fn) => {
       unlisten = fn;
     });
@@ -3145,6 +3189,17 @@ function AppMain() {
       // `rpc/response` (set_config / model / mode / effort) must not unlock
       // the composer or clear the Working bar while the agent is still busy.
       if (isTurnCompleteMethod(payload.method)) {
+        // P1-2: the boundary frees the ACP concurrency slot — deliver any
+        // queued question-attachment follow-up now. Failures stay queued.
+        void flushQuestionAttachmentFollowUps(payload.sessionId).catch((error) => {
+          pushDebug({
+            sessionId: payload.sessionId,
+            level: "warn",
+            source: "question",
+            summary: "attachment follow-up flush failed; stays queued",
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        });
         const stopReason = turnStopReason(payload.data);
         const wasRunning =
           sessionsRef.current.find((s) => s.id === payload.sessionId)?.status === "running";
@@ -4174,6 +4229,105 @@ function AppMain() {
       projectAdding,
     };
   });
+
+  // P1-9: F6 / Shift+F6 cycles focus across the visible workspace areas. The
+  // helper skips hidden areas, never traps focus, and stands down while a
+  // modal ([aria-modal="true"]) is open. Tab is never intercepted.
+  useWorkspaceAreaFocus();
+
+  // P1-10: the capture chord (default Ctrl+Alt+Shift+S, re-recordable inside
+  // the dialog). Stands down while the Computer Use overlay owns that key.
+  const windowCaptureOpenRef = useRef(windowCaptureOpen);
+  windowCaptureOpenRef.current = windowCaptureOpen;
+  const computerShareOpenRef = useRef(computerShareOpen);
+  computerShareOpenRef.current = computerShareOpen;
+  useEffect(() => {
+    if (!isTauriRuntime() || IS_DETACHED_WINDOW) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (windowCaptureOpenRef.current || computerShareOpenRef.current) return;
+      if (!captureShortcutMatchesEvent(event)) return;
+      event.preventDefault();
+      setWindowCaptureOpen(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // P1-11 signals: the presentation projection reads these, never the process
+  // state. All sources are refs so the builder identity is stable.
+  const sessionPresentationSignals = useCallback(
+    (sessionId: string): SessionPresentationSignals | undefined => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!session) return undefined;
+      const { permissionPrompt, askPrompt, planApproval } = escPromptRef.current;
+      const events = shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS;
+      const delegateBusy = [...delegateMetaRef.current.values()].some(
+        (meta) => !meta.finished && meta.parentId === sessionId,
+      );
+      return {
+        status: session.status,
+        delegated: delegateBusy || isDelegatedWorkerSession(session),
+        unreadAttention: doneUnreadIdsRef.current.has(sessionId),
+        approvalPending:
+          permissionPrompt?.sessionId === sessionId || planApproval?.sessionId === sessionId,
+        questionPending: askPrompt?.sessionId === sessionId,
+        activeBackgroundWork:
+          sessionHasLiveSubagents(events, sessionId, {
+            processAlive: sessionProcessAlive(session.status),
+          }) || runningTerminalSessionIdsRef.current.has(sessionId),
+        scheduledSend: (scheduledSendsRef.current.get(sessionId) ?? []).length > 0,
+        lastActivityMs: lastActiveMs(session),
+      };
+    },
+    [],
+  );
+
+  // P1-11: presentation lifecycle stays presentation-only — parking, process
+  // status and background work are never touched by these transitions.
+  const applySessionPresentationRow = useCallback((updated: Session) => {
+    setAvailableSessions((current) => current.map((s) => (s.id === updated.id ? updated : s)));
+  }, []);
+
+  const handleSetSessionPresentation = useCallback(
+    async (
+      sessionId: string,
+      nextState: SessionPresentationState,
+      snoozedUntil?: string | null,
+    ) => {
+      if (!isTauriRuntime()) {
+        // Browser preview: adopt locally so the shelf still works.
+        const nowIso = new Date().toISOString();
+        setAvailableSessions((current) =>
+          current.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  presentation:
+                    nextState === "working"
+                      ? null
+                      : { state: nextState, updatedAt: nowIso, snoozedUntil: snoozedUntil ?? null },
+                }
+              : s,
+          ),
+        );
+        return;
+      }
+      try {
+        const updated = await setSessionPresentation(sessionId, nextState, snoozedUntil ?? null);
+        if (updated) applySessionPresentationRow(updated);
+      } catch (error) {
+        pushDebug({
+          sessionId,
+          level: "warn",
+          source: "session",
+          summary: `set presentation ${nextState} failed`,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [applySessionPresentationRow, pushDebug],
+  );
+
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const timer = setInterval(() => {
@@ -4251,9 +4405,38 @@ function AppMain() {
           if (!alive.has(id)) lastTrimByIdRef.current.delete(id);
         }
       }
+      // P1-11: presentation lifecycle — wake expired/unneeded snoozes first,
+      // then auto-settle sessions quiet past the window with zero blockers
+      // (unread attention / approval / question / background work / scheduled
+      // send all block; the pure functions decide). Presentation-only: the
+      // agent process above is unaffected either way.
+      const signalsById = new Map<string, SessionPresentationSignals>();
+      for (const session of sessionsRef.current) {
+        const signals = sessionPresentationSignals(session.id);
+        if (signals) signalsById.set(session.id, signals);
+      }
+      for (const id of autoWakeSnoozedSessionIds(sessionsRef.current, signalsById, now)) {
+        void handleSetSessionPresentation(id, "working");
+      }
+      for (const id of autoSettleSessionIds(
+        sessionsRef.current,
+        signalsById,
+        { quietMs: DEFAULT_SESSION_QUIET_MS },
+        now,
+      )) {
+        void handleSetSessionPresentation(id, "settled");
+      }
+      // Plan 5B: keep the machine awake while agent work is in flight (or a
+      // queued / scheduled send is waiting to fire). Battery and the 4h cap
+      // are enforced on the Rust side — fail closed toward NOT holding.
+      const anyKeepAwakeLive =
+        sessionsRef.current.some((s) => s.status === "running" || s.status === "starting") ||
+        [...pendingSendsRef.current.values()].some((items) => items.length > 0) ||
+        [...scheduledSendsRef.current.values()].some((items) => items.length > 0);
+      void keepAwakeSet(anyKeepAwakeLive);
     }, 60_000);
     return () => clearInterval(timer);
-  }, [handleSuspendSession]);
+  }, [handleSuspendSession, sessionPresentationSignals, handleSetSessionPresentation]);
 
   /**
    * Fork: copy the dialog up to one reply into a new session and open it.
@@ -6962,8 +7145,114 @@ function AppMain() {
   // 批注抽屉的「发给对话」：Rust 已落盘的截图转附件药丸 + prompt 预填当前
   // 会话（没有真实会话时先建一个，memo「开新对话」同路）。预填不自动发送，
   // 用户在输入框里过目后再发。
-  const sendBrowserPicksToChat = useCallback(
-    async (prompt: string, imagePaths: string[]): Promise<boolean> => {
+  /**
+   * P1-9: route a prompt link into a draft. The link may name a session, a
+   * project (path or id), an agent and a model. Nothing auto-sends and
+   * permissions are not representable in the link type (promptLink.ts
+   * contract); prefill replaces the target draft, like every other producer.
+   */
+  const applyPromptLink = useCallback(
+    async (link: PromptLink) => {
+      try {
+        let sessionId = "";
+        if (link.session) {
+          const found = sessionsRef.current.find((s) => s.id === link.session);
+          if (found) {
+            sessionId = found.id;
+            openSessionRef.current(found);
+          }
+        }
+        if (!sessionId && link.project) {
+          const wanted = link.project.toLowerCase();
+          const project =
+            projectsRef.current.find((p) => p.id === link.project) ??
+            projectsRef.current.find((p) => p.rootPath.toLowerCase() === wanted);
+          if (project) {
+            setCurrentProjectId(project.id);
+            const first = sessionsRef.current.find(
+              (s) => s.projectId === project.id && !isDelegatedWorkerSession(s),
+            );
+            if (first) {
+              sessionId = first.id;
+              openSessionRef.current(first);
+            } else {
+              const created = await createSessionForProject(project.id);
+              if (created) sessionId = created.id;
+            }
+          }
+        }
+        if (!sessionId) {
+          const created = await handleCreateChatSession(link.agent ?? undefined);
+          if (!created) return;
+          sessionId = created.id;
+        }
+        if (link.model) {
+          // Best-effort model hint; the send-side fail-closed guards still own
+          // the truth (an unavailable model refuses to send with a reason).
+          void updateSessionPrefs(sessionId, { preferredModel: link.model }).catch((error) => {
+            pushDebug({
+              sessionId,
+              level: "warn",
+              source: "launch",
+              summary: "prompt link model hint rejected",
+              detail: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
+        const token = Math.max(Date.now(), imageInjectionTokenRef.current + 1);
+        imageInjectionTokenRef.current = token;
+        setComposerPrefill({ sessionId, text: link.prompt, token });
+        setComposerAutoFocus(true);
+        if (dockActive) setDockPage((page) => (page === "browser" ? null : page));
+      } catch (error) {
+        pushDebug({
+          level: "warn",
+          source: "launch",
+          summary: "prompt link apply failed",
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dockActive, handleCreateChatSession, pushDebug],
+  );
+
+  applyPromptLinkRef.current = applyPromptLink;
+
+  // S10: open the hit's conversation, then nudge the transcript to the event.
+  // The locate handler flashes the card; a hit older than the loaded tail
+  // simply opens the session (the locate path reports its absence honestly).
+  const handleOpenBodyHit = useCallback((hit: TranscriptSearchHit) => {
+    const target = sessionsRef.current.find((s) => s.id === hit.sessionId);
+    if (target) openSessionRef.current(target);
+    const ref: SeenImageRef =
+      hit.kind === "user_message"
+        ? { type: "user_message", messageId: hit.messageId, createdAt: hit.createdAt }
+        : hit.kind === "tool_call"
+          ? { type: "tool_call", createdAt: hit.createdAt }
+          : ({ type: hit.kind, messageId: hit.messageId, createdAt: hit.createdAt } as SeenImageRef);
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent("marionette-locate-seen", { detail: { sessionId: hit.sessionId, ref } }),
+      );
+    }, 450);
+  }, []);
+
+
+  // Cold-start prompt links wait for the launch load to land (one paint after
+  // the session list changed), then prefill. Second-instance links skip this
+  // and route directly through the OPEN_PATH_EVENT listener.
+  useEffect(() => {
+    const pending = pendingPromptLinkRef.current;
+    if (!pending || pending.kind !== "prompt-link") return;
+    const timer = window.setTimeout(() => {
+      pendingPromptLinkRef.current = null;
+      void applyPromptLinkRef.current(pending.link);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [availableSessions]);
+
+  const sendBrowserPicksToChat = useCallback(    async (prompt: string, imagePaths: string[]): Promise<boolean> => {
       let sessionId = currentSession?.id ?? "";
       try {
         if (!sessionId) {
@@ -6999,8 +7288,39 @@ function AppMain() {
     [currentSession?.id, dockActive, handleCreateChatSession, pushDebug],
   );
 
-  const setSessionStatusById = useCallback((sessionId: string, status: Session["status"]) => {
-    setAvailableSessions((current) =>
+  // P1-10: the capture dialog hands back file-path attachments plus a bounded
+  // accessibility summary. "Current" injects into the focused draft; "new"
+  // creates a Chat first — never auto-sent, same pipeline as composer drops.
+  const handleWindowCaptureDraft = useCallback(
+    async (payload: WindowCaptureDraftPayload) => {
+      setWindowCaptureOpen(false);
+      try {
+        let sessionId = payload.target === "new" ? "" : currentSession?.id ?? "";
+        if (!sessionId) {
+          const created = await handleCreateChatSession();
+          if (!created) return;
+          sessionId = created.id;
+        }
+        const token = Math.max(Date.now(), imageInjectionTokenRef.current + 1);
+        imageInjectionTokenRef.current = token;
+        if (payload.attachments.length > 0) {
+          setComposerImageInjection({ sessionId, token, attachments: payload.attachments });
+        }
+        setComposerPrefill({ sessionId, text: payload.text, token });
+        setComposerAutoFocus(true);
+      } catch (error) {
+        pushDebug({
+          level: "error",
+          source: "capture",
+          summary: "insert window capture into draft failed",
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [currentSession?.id, handleCreateChatSession, pushDebug],
+  );
+
+  const setSessionStatusById = useCallback((sessionId: string, status: Session["status"]) => {    setAvailableSessions((current) =>
       current.map((session) => {
         if (session.id !== sessionId) return session;
         if (status === "exited" || status === "error") {
@@ -7464,6 +7784,9 @@ function AppMain() {
     if (deletedSession && (deletedSession.status === "starting" || deletedSession.status === "running" || deletedSession.status === "waiting")) {
       void stopAcpSession(sessionId).catch(() => undefined);
     }
+    // P1-2: a deleted session's attachment drafts and queued follow-ups are dead.
+    forgetQuestionAttachmentDrafts(sessionId);
+    forgetQuestionAttachmentFollowUps(sessionId);
     void deleteSessionApi(deletedSession.projectId, sessionId).catch((error) => {
       pushDebug({
         sessionId,
@@ -7739,7 +8062,10 @@ function AppMain() {
   }, [permissionPrompt, pushDebug]);
 
   const handleAskSubmit = useCallback(
-    async (answers: { question: string; selected: string[] }[]) => {
+    async (
+      answers: { question: string; selected: string[] }[],
+      followUp?: QuestionAttachmentFollowUp,
+    ) => {
       if (!askPrompt) return;
       setAskBusy(true);
       const requestId = askPrompt.requestId;
@@ -7762,6 +8088,21 @@ function AppMain() {
           source: "question",
           summary: `answered ${answers.length} question(s)`,
         });
+        // P1-2: attachments ride beside the answer, never inside the answer
+        // schema. The ACP slot is still held by the answered turn, so this
+        // normally lands in the queue; the turn/complete boundary delivers it.
+        const delivery = await sendQuestionAttachmentFollowUp(sessionId, followUp);
+        if (delivery !== "skipped") {
+          pushDebug({
+            sessionId,
+            level: "info",
+            source: "question",
+            summary:
+              delivery === "sent"
+                ? "attachment follow-up sent"
+                : "attachment follow-up queued for the turn boundary",
+          });
+        }
       } catch (error) {
         pushDebug({
           sessionId,
@@ -8554,6 +8895,7 @@ function AppMain() {
           composed: item.composed,
           imageAttachments: (item.imageAttachments ?? []) as ImageAttachment[],
           composerSnap: item.composerSnap,
+          waitForTurn: item.waitForTurn === true,
         })),
       );
       restored += 1;
@@ -9248,6 +9590,7 @@ function AppMain() {
     imageAttachments: ImageAttachment[] = [],
     opts?: ComposerChipSnapshot,
     sessionId?: string,
+    sendIntent?: "interrupt" | "wait",
   ) => {
     opts = { ...opts, filePaths: [...new Set(droppedPaths)] };
     let sid = sessionId ?? currentSessionId;
@@ -9321,7 +9664,9 @@ function AppMain() {
       delete next[sid];
       return next;
     });
-    await performSend(sid, composed, imageAttachments, opts);
+    await performSend(sid, composed, imageAttachments, opts, {
+      waitForTurn: sendIntent === "wait",
+    });
   };
 
   const handleScheduleSend = async (
@@ -9376,6 +9721,50 @@ function AppMain() {
       summary: `scheduled send at ${new Date(atMs).toLocaleString()}`,
     });
   };
+
+  // P1-8: the usage page's "schedule after reset" hands its payload here; the
+  // existing scheduled-send queue stays the only scheduler. Target is the
+  // focused session; a brand-new Chat is created only when the user had none —
+  // the schedule strip in that conversation is the visible, cancellable home.
+  const handleScheduleAfterReset = (payload: ScheduleAfterResetPayload) => {
+    const args = schedulePayloadSendArgs(payload);
+    const focused = currentSessionIdRef.current;
+    const sid =
+      focused && !focused.startsWith("session-empty-") && sessionsRef.current.some((s) => s.id === focused)
+        ? focused
+        : undefined;
+    pushDebug({
+      sessionId: sid,
+      level: "info",
+      source: "usage",
+      summary: `reset-aware send scheduled at ${new Date(args.atMs).toLocaleString()} (${payload.limit.provider}/${payload.limit.windowName})`,
+    });
+    void handleScheduleSend(args.atMs, args.text, [], [], undefined, sid);
+    clearUsageScheduleRequest(payload);
+  };
+
+  // Drain requests stashed by a build that had no host handler yet. A request
+  // whose send time already passed while the app was closed is dropped, never
+  // fired — auto-sending money-spending prompts without fresh consent is a
+  // rejected pattern (plan 14.7).
+  const drainedUsageScheduleRef = useRef(false);
+  useEffect(() => {
+    if (drainedUsageScheduleRef.current) return;
+    drainedUsageScheduleRef.current = true;
+    for (const payload of readUsageScheduleRequests()) {
+      clearUsageScheduleRequest(payload);
+      if (payload.atMs <= Date.now() + 5_000) {
+        pushDebug({
+          level: "info",
+          source: "usage",
+          summary: `dropped expired reset-aware schedule (${payload.limit.provider}/${payload.limit.windowName})`,
+        });
+        continue;
+      }
+      handleScheduleAfterReset(payload);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /** One-click: ask the active agent to commit local changes and push. */
   const handleCommitAndPush = () => {
@@ -9478,6 +9867,8 @@ function AppMain() {
        *  而 activeModelId 还是上一个 tab 的值，会把所有会话的模型串成一个
        *  并经 persistComposerPrefs 固化。模型只从会话自身偏好解析。 */
       remote?: boolean;
+      /** S1「等回合结束」：排队但不打断当前回合，等它自然收尾后由 drain 送出。 */
+      waitForTurn?: boolean;
     },
   ) => {
     try {
@@ -9580,7 +9971,13 @@ function AppMain() {
       // The card is created when the flush happens, right after cancel.
       if (shouldQueue) {
         const queue = pendingSendsRef.current.get(sid) ?? [];
-        queue.push({ composed, imageAttachments, composerSnap, remote: options?.remote });
+        queue.push({
+          composed,
+          imageAttachments,
+          composerSnap,
+          remote: options?.remote,
+          waitForTurn: options?.waitForTurn === true,
+        });
         pendingSendsRef.current.set(sid, queue);
         // Shelf order is recency-only: bump lastActiveAt only when the user sends.
         const activeAt = new Date().toISOString();
@@ -9596,10 +9993,14 @@ function AppMain() {
           source: "composer",
           summary:
             liveStatus === "running"
-              ? `mid-turn follow-up (interrupt then send): ${composed.length > 80 ? `${composed.slice(0, 80)}…` : composed}`
+              ? options?.waitForTurn
+                ? `queued (wait for the live turn to end): ${composed.length > 80 ? `${composed.slice(0, 80)}…` : composed}`
+                : `mid-turn follow-up (interrupt then send): ${composed.length > 80 ? `${composed.slice(0, 80)}…` : composed}`
               : `queued (agent busy): ${composed.length > 80 ? `${composed.slice(0, 80)}…` : composed}`,
         });
-        if (liveStatus === "running") {
+        // S1: the barging default stays; the explicit wait variant lets the
+        // live turn finish on its own and flushes at that boundary instead.
+        if (liveStatus === "running" && !options?.waitForTurn) {
           void cancelLiveTurn(sid, { announce: false });
         }
         return;
@@ -10348,6 +10749,9 @@ function AppMain() {
       if (session.status === "starting" || session.status === "running" || session.status === "waiting") {
         void stopAcpSession(session.id).catch(() => undefined);
       }
+      // P1-2: same teardown as single-session delete.
+      forgetQuestionAttachmentDrafts(session.id);
+      forgetQuestionAttachmentFollowUps(session.id);
       void deleteSessionApi(projectId, session.id).catch(() => undefined);
       void browserCloseTabsForSession(session.id).catch(() => 0);
     }
@@ -10608,6 +11012,10 @@ function AppMain() {
     onExportSession: useLatestCallback((session: Session) => {
       void handleExportTranscript(session);
     }),
+    // P1-11: presentation lifecycle (settled/snoozed/archived) — the shelf
+    // renders the menu items only when both callbacks exist.
+    sessionPresentationSignals: useLatestCallback(sessionPresentationSignals),
+    onSetSessionPresentation: useLatestCallback(handleSetSessionPresentation),
   };
 
   const tabStable = {
@@ -11256,6 +11664,8 @@ function AppMain() {
             onNewChat={shelfStable.onNewChat}
             onOpenPalette={shelfStable.onOpenPalette}
             onExportSession={shelfStable.onExportSession}
+            sessionPresentationSignals={shelfStable.sessionPresentationSignals}
+            onSetSessionPresentation={shelfStable.onSetSessionPresentation}
             memoCount={memoCount}
             onOpenMemo={dockActive ? undefined : activateMemoSurface}
             onOpenCouncil={dockActive || IS_DETACHED_WINDOW ? undefined : () => {
@@ -11290,8 +11700,28 @@ function AppMain() {
         <ToastStack />
         {paletteOpen && (
           <CommandPalette
-            sessions={projectOnlySessions}
-            chatSessions={[...chatSessions, ...memoSessions]}
+            sessions={projectOnlySessions.filter(
+              (session) => session.presentation?.state !== "archived",
+            )}
+            chatSessions={[...chatSessions, ...memoSessions].filter(
+              (session) => session.presentation?.state !== "archived",
+            )}
+            bodySearch={(query) =>
+              transcriptSearch(
+                query,
+                [...projectOnlySessions, ...chatSessions, ...memoSessions].map((s) => ({
+                  id: s.id,
+                  label: s.label,
+                })),
+              )
+            }
+            onOpenBodyHit={handleOpenBodyHit}
+            sessionLabelById={(id) =>
+              projectOnlySessions.find((s) => s.id === id)?.label ??
+              chatSessions.find((s) => s.id === id)?.label ??
+              memoSessions.find((s) => s.id === id)?.label ??
+              id
+            }
             projects={shelfProjects}
             currentSessionId={displaySession.id}
             doneUnreadIds={doneUnreadIds}
@@ -11321,6 +11751,13 @@ function AppMain() {
                 primary: true,
                 group: "settings",
                 run: () => openModelSettings(),
+              },
+              {
+                id: "cheap-text-settings",
+                label: t("palette.cheapTextSettings"),
+                hint: t("palette.cheapTextSettingsHint"),
+                group: "settings",
+                run: () => setCheapTextSettingsOpen(true),
               },
               ...staffController.roster.map((member) => ({
                 id: "staff-" + member.staffId,
@@ -11905,6 +12342,7 @@ function AppMain() {
                   const target = sessionsRef.current.find((item) => item.id === id);
                   if (target) openSessionRef.current(target);
                 }}
+                onScheduleAfterReset={handleScheduleAfterReset}
               />
             </div>
           ) : workspaceSplit ? (
@@ -12186,6 +12624,7 @@ function AppMain() {
                   if (target) openSessionRef.current(target);
                   setDockPage(null);
                 }}
+                onScheduleAfterReset={handleScheduleAfterReset}
               />
             </div>
           )}
@@ -12272,7 +12711,20 @@ function AppMain() {
         />
       )}
       {usageDialogOpen && (
-        <UsageAnalysisDialog onClose={() => setUsageDialogOpen(false)} />
+        <UsageAnalysisDialog
+          onClose={() => setUsageDialogOpen(false)}
+          onScheduleAfterReset={handleScheduleAfterReset}
+        />
+      )}
+      {cheapTextSettingsOpen && (
+        <CheapTextSettingsDialog onClose={() => setCheapTextSettingsOpen(false)} />
+      )}
+      {windowCaptureOpen && !IS_DETACHED_WINDOW && (
+        <WindowCaptureDialog
+          open
+          onClose={() => setWindowCaptureOpen(false)}
+          onDraftReady={handleWindowCaptureDraft}
+        />
       )}
       {computerShareOpen && !IS_DETACHED_WINDOW && (
         <ComputerShareDialog onClose={() => setComputerShareOpen(false)} />

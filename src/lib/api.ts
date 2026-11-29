@@ -529,6 +529,57 @@ export async function updateSessionStatus(
 }
 
 /**
+ * Persist the presentation-lifecycle override (`settled`/`snoozed`/`archived`,
+ * or `working` to clear). Presentation state never touches the agent process.
+ */
+export async function setSessionPresentation(
+  sessionId: string,
+  state: string,
+  snoozedUntil?: string | null,
+): Promise<import("./types").Session | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<import("./types").Session>("set_session_presentation", {
+    sessionId,
+    state,
+    snoozedUntil: snoozedUntil ?? null,
+  });
+}
+
+/** Plan 5B: hold ES_SYSTEM_REQUIRED while agent work is in flight. */
+export async function keepAwakeSet(active: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("keep_awake_set", { active });
+}
+
+/** One transcript body hit (S10 cross-session search). */
+export type TranscriptSearchHit = {
+  sessionId: string;
+  kind: string;
+  createdAt: string;
+  messageId?: string;
+  index: number;
+  snippet: string;
+};
+
+/**
+ * Cross-session transcript body search. `sessions` is the caller's visible
+ * shelf (recency order); the Rust sidecar index rebuilds stale entries under a
+ * per-call budget, so a hit list may lag by one query for very stale sessions.
+ */
+export async function transcriptSearch(
+  query: string,
+  sessions: { id: string; label: string }[],
+  limit?: number,
+): Promise<TranscriptSearchHit[]> {
+  if (!isTauriRuntime() || !query.trim()) return [];
+  return invoke<TranscriptSearchHit[]>("transcript_search", {
+    query,
+    sessions,
+    limit: limit ?? 12,
+  });
+}
+
+/**
  * Canonical transcript writers (P0-2). Both are called only from
  * `useSessionRails.persistSessionNow` (live debounce and tee replay share
  * that one routine). `write` replaces the file; `append` extends the exact

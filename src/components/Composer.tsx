@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, ChevronRight, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -232,6 +232,11 @@ type ComposerProps = {
       effort?: number | null;
       effortLabel?: string | null;
     },
+    /** Session override used by App-internal senders; Composer passes none. */
+    sessionId?: string,
+    /** S1: absent/"interrupt" = barge in (current default); "wait" = queue
+     *  without cancelling the live turn — flush at its natural end. */
+    sendIntent?: "interrupt" | "wait",
   ) => void;
   /** Right-click send → 定时发送. Same payload as onSend, plus fire time. */
   onScheduleSend?: (
@@ -1989,7 +1994,7 @@ export function Composer({
     readySessionReferences.length > 0;
 
   const submitText = useCallback(
-    (text: string, scheduleAtMs?: number) => {
+    (text: string, scheduleAtMs?: number, sendIntent?: "interrupt" | "wait") => {
       // Busy turns barge in via App (cancel the live prompt, then send).
       // Empty draft while busy still uses the Stop button / Esc x2 for interrupt.
       if (!sessionId) return;
@@ -2076,7 +2081,7 @@ export function Composer({
       if (scheduleAtMs != null && onScheduleSend) {
         onScheduleSend(scheduleAtMs, outgoingText, droppedInText, images, snap);
       } else {
-        onSend(outgoingText, droppedInText, images, snap);
+        onSend(outgoingText, droppedInText, images, snap, undefined, sendIntent);
       }
       droppedPathsRef.current.clear();
       setDraft("");
@@ -4633,6 +4638,20 @@ export function Composer({
                   <SendHorizontal size={12} />
                 )}
               </button>
+              {isBusy && hasComposerContent && (
+                <button
+                  className="send-button send-button--wait"
+                  type="button"
+                  title={t("composer.waitTurnTitle")}
+                  aria-label={t("composer.waitTurnTitle")}
+                  onClick={() => {
+                    setMenu(null);
+                    submitText(draft, undefined, "wait");
+                  }}
+                >
+                  <Clock size={12} />
+                </button>
+              )}
               {menu === "send" && (
                 <div
                   className="composer-menu composer-menu--send"

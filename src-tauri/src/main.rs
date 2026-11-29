@@ -31,6 +31,7 @@ mod drag_text;
 mod dsh_bridge;
 mod elicitation;
 mod engine;
+mod keep_awake;
 mod web_chat_bridge;
 // 引擎 Rust 化（T6，feature `engine-rust`）：进程内网关模块——engine.rs 在
 // feature 开启时起 httpd 线程 + 直调 cli 动词。默认构建不编译（magpie 子进程
@@ -63,6 +64,7 @@ mod subagent_observe;
 mod telegram_remote;
 mod terminal_runtime;
 mod tools_mcp;
+mod transcript_search;
 mod usage_backfill;
 mod usage_store;
 mod webview2_gate;
@@ -716,6 +718,9 @@ fn main() {
             commands::update_session_label,
             commands::set_session_pinned,
             commands::update_session_status,
+            commands::set_session_presentation,
+            commands::transcript_search,
+            commands::keep_awake_set,
             commands::set_detached_session_owner,
             commands::delete_session,
             commands::write_transcript,
@@ -888,6 +893,8 @@ fn main() {
             computer::computer_install_driver,
             computer::computer_uninstall_driver,
             computer::computer_list_shareable,
+            computer::computer_capture_window,
+            computer::computer_snapshot_window,
             computer::computer_share,
             computer::computer_revoke_all,
             dock_support::set_background_mode,

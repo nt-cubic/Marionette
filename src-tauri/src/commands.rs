@@ -1163,7 +1163,51 @@ pub fn delete_session(
         .storage
         .lock()
         .map_err(|_| "Storage lock poisoned".to_string())?;
-    storage.delete_session(&project_id, &session_id)
+    let result = storage.delete_session(&project_id, &session_id);
+    // The transcript is gone; its search sidecar must not outlive it (a stale
+    // sidecar would serve hits for a deleted conversation until rebuilt).
+    if let Ok(global_dir) = crate::app_paths::global_dir() {
+        crate::transcript_search::forget_idx(&global_dir, &session_id);
+    }
+    result
+}
+
+/// Plan 5B: the 60s frontend tick reports whether agent work is in flight;
+/// the hold decision (battery, 4h cap, release grace) lives in keep_awake.rs.
+#[tauri::command(async)]
+pub fn keep_awake_set(active: bool) {
+    crate::keep_awake::set_keep_awake(active);
+}
+
+/// Cross-session transcript body search (plan 4A / S10). The frontend supplies
+/// the candidate sessions in shelf order; the storage lock is held only to
+/// resolve transcript paths — the scan itself reads files lock-free.
+#[tauri::command(async)]
+pub fn transcript_search(
+    query: String,
+    sessions: Vec<crate::transcript_search::SearchSessionInput>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::transcript_search::TranscriptSearchHit>, String> {
+    let _trace = crate::debug_log::CmdTrace::new("transcript_search");
+    let global_dir = crate::app_paths::global_dir()?;
+    let path_map: HashMap<String, PathBuf> = {
+        let storage = state
+            .storage
+            .lock()
+            .map_err(|_| "Storage lock poisoned".to_string())?;
+        sessions
+            .iter()
+            .filter_map(|s| storage.transcript_path_for(&s.id).ok().map(|p| (s.id.clone(), p)))
+            .collect()
+    };
+    crate::transcript_search::search_transcripts(
+        &global_dir,
+        &sessions,
+        &|id| path_map.get(id).cloned(),
+        &query,
+        limit.unwrap_or(12),
+    )
 }
 
 #[tauri::command(async)]
@@ -1219,6 +1263,24 @@ pub fn update_session_status(
         .lock()
         .map_err(|_| "Storage lock poisoned".to_string())?;
     storage.update_session_status(&session_id, &status)
+}
+
+/// Persist the presentation-lifecycle override (`settled` / `snoozed` /
+/// `archived` / `working`). Presentation state never touches the process —
+/// parking/starting stays exactly where it was (P1-11 red line).
+#[tauri::command(async)]
+pub fn set_session_presentation(
+    session_id: String,
+    state: String,
+    snoozed_until: Option<String>,
+    state_ctx: State<'_, AppState>,
+) -> Result<crate::models::Session, String> {
+    let _trace = crate::debug_log::CmdTrace::new("set_session_presentation");
+    let storage = state_ctx
+        .storage
+        .lock()
+        .map_err(|_| "Storage lock poisoned".to_string())?;
+    storage.set_session_presentation(&session_id, &state, snoozed_until.as_deref())
 }
 
 #[tauri::command(async)]

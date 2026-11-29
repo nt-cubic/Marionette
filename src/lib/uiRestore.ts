@@ -160,6 +160,8 @@ const CLOSED_TABS_KEY = "marionette-closed-tabs";
 export type QueuedSendSnap = {
   composed: string;
   imageAttachments: unknown[];
+  /** S1: queued without barging into the live turn. */
+  waitForTurn?: boolean;
   composerSnap?: {
     modeId?: string | null;
     modeLabel?: string | null;

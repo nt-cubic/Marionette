@@ -21,7 +21,9 @@ export type SeenVia = "you" | "browser" | "computer" | "read";
 /** Enough to find the card again (SessionView resolves it against the live events). */
 export type SeenImageRef =
   | { type: "user_message"; messageId?: string; createdAt: string }
-  | { type: "tool_call"; toolCallId?: string; createdAt: string };
+  | { type: "tool_call"; toolCallId?: string; createdAt: string }
+  // S10: body-search hits locate text cards with the same identity shape.
+  | { type: "assistant_message" | "thought" | "notice"; messageId?: string; createdAt: string };
 
 export type SeenImage = {
   /** Normalised path / URL: the same picture read twice is one entry. */
@@ -191,7 +193,20 @@ export function findSeenEventIndex(events: readonly SessionEvent[], ref: SeenIma
       if (event.type !== "user_message") continue;
       if (ref.messageId ? event.messageId === ref.messageId : event.createdAt === ref.createdAt) return i;
     } else if (event.type === "tool_call") {
-      if (ref.toolCallId ? event.toolCallId === ref.toolCallId : event.createdAt === ref.createdAt) return i;
+      const refToolCallId = "toolCallId" in ref ? ref.toolCallId : undefined;
+      if (refToolCallId ? event.toolCallId === refToolCallId : event.createdAt === ref.createdAt) return i;
+    } else if (
+      ref.type === "assistant_message" ||
+      ref.type === "thought" ||
+      ref.type === "notice"
+    ) {
+      // S10: body-search hits locate by kind + timestamp (messageId when the
+      // row carried one). Backward scan keeps the latest occurrence.
+      if (event.type !== ref.type) continue;
+      const eventMessageId = "messageId" in event ? event.messageId : undefined;
+      if (ref.messageId ? eventMessageId === ref.messageId : event.createdAt === ref.createdAt) {
+        return i;
+      }
     }
   }
   return -1;

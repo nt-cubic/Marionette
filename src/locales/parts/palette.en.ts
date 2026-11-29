@@ -49,4 +49,7 @@ export const en = {
   "palette.showMore": "Show all commands",
   "palette.hideMore": "Hide secondary commands",
   "palette.moreHint": "{count} more settings and tools",
+  "palette.cheapTextSettings": "Text generation settings",
+  "palette.cheapTextSettingsHint": "Cheap model for titles, branch names and commit messages",
+  "palette.groupBody": "Body hits",
 } satisfies Record<keyof typeof zh, string>;

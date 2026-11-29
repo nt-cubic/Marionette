@@ -47,4 +47,7 @@ export const zh = {
   "palette.showMore": "\u663e\u793a\u5168\u90e8\u547d\u4ee4",
   "palette.hideMore": "\u6536\u8d77\u4f4e\u9891\u547d\u4ee4",
   "palette.moreHint": "\u8fd8\u6709 {count} \u9879\u8bbe\u7f6e\u4e0e\u5de5\u5177",
+  "palette.cheapTextSettings": "\u6587\u672c\u751f\u6210\u8bbe\u7f6e",
+  "palette.cheapTextSettingsHint": "\u8bed\u4e49\u6807\u9898\u3001\u5206\u652f\u540d\u3001\u63d0\u4ea4\u4fe1\u606f\u7684\u4f4e\u6210\u672c\u6a21\u578b",
+  "palette.groupBody": "\u6b63\u6587\u547d\u4e2d",
 } as const;

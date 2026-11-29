@@ -67,6 +67,7 @@ export const en = {
   "composer.addCustomAgent": "+ Add Custom Agent",
   "composer.agentDeletedNote": "Deleted {label}",
   "composer.interruptAndSendTitle": "Interrupt the current turn and send",
+  "composer.waitTurnTitle": "Don't interrupt — send after the current turn ends",
   "composer.sendHint": "Send · Right-click: shortcut / scheduled send",
   "composer.sendOptions": "Send options",
   "composer.sendShortcut": "Send shortcut",

@@ -66,6 +66,7 @@ export const zh = {
   "composer.addCustomAgent": "+ 添加自定义 agent",
   "composer.agentDeletedNote": "已删除 {label}",
   "composer.interruptAndSendTitle": "打断当前回合并发送",
+  "composer.waitTurnTitle": "不打断，等当前回合结束后再发送",
   "composer.sendHint": "Send · 右键：快捷键 / 定时发送",
   "composer.sendOptions": "发送选项",
   "composer.sendShortcut": "发送快捷键",

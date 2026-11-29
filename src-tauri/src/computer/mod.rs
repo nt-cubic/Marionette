@@ -684,6 +684,69 @@ pub fn computer_uninstall_driver(app: AppHandle) -> Result<Value, String> {
     Ok(json!({"ok": true}))
 }
 
+/// P1-10: the USER's capture-into-draft path. Deliberately no `ensure_read`
+/// share gate — this is the user screenshotting a window they can already see,
+/// not an agent action; agent-side Computer Use authorization is untouched.
+/// Anything the shareable listing would not offer (Marionette itself, system
+/// windows) is refused here too, not just filtered in the frontend.
+#[tauri::command(async)]
+pub fn computer_capture_window(
+    app: AppHandle,
+    pid: u64,
+    window_id: u64,
+    max_width: Option<u64>,
+) -> Result<Value, String> {
+    let listing = helper_request(
+        &app,
+        protocol::OP_LIST_WINDOWS,
+        json!({}),
+        Duration::from_secs(30),
+    )?;
+    let row = find_window_row(&listing, &json!({ "pid": pid, "windowId": window_id }))
+        .ok_or("computer_no_such_target")?;
+    if !row.get("grantable").and_then(Value::as_bool).unwrap_or(false) {
+        return Err("computer_capture_refused_target".into());
+    }
+    let mut call_params = json!({ "pid": pid, "windowId": window_id });
+    if let Some(max_width) = max_width {
+        call_params["maxWidth"] = json!(max_width);
+    }
+    helper_request(
+        &app,
+        protocol::OP_CAPTURE,
+        call_params,
+        Duration::from_secs(90),
+    )
+}
+
+/// P1-10: accessibility-tree summary for the user's capture-into-draft flow.
+/// Same contract as `computer_capture_window`: no share gate, non-shareable
+/// targets refused.
+#[tauri::command(async)]
+pub fn computer_snapshot_window(
+    app: AppHandle,
+    pid: u64,
+    window_id: u64,
+) -> Result<Value, String> {
+    let listing = helper_request(
+        &app,
+        protocol::OP_LIST_WINDOWS,
+        json!({}),
+        Duration::from_secs(30),
+    )?;
+    let row = find_window_row(&listing, &json!({ "pid": pid, "windowId": window_id }))
+        .ok_or("computer_no_such_target")?;
+    if !row.get("grantable").and_then(Value::as_bool).unwrap_or(false) {
+        return Err("computer_capture_refused_target".into());
+    }
+    helper_request(
+        &app,
+        protocol::OP_SNAPSHOT,
+        json!({ "pid": pid, "windowId": window_id }),
+        Duration::from_secs(90),
+    )
+}
+
 #[tauri::command(async)]
 pub fn computer_list_shareable(app: AppHandle) -> Result<Value, String> {
     // A helper/driver hiccup (cold start, slow handshake) must NOT read as
