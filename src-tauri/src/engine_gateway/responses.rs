@@ -241,6 +241,22 @@ struct DirectTarget<'a> {
     headers: &'a [(String, String)],
 }
 
+/// 直通出站头：来源头 + OpenCode 身份头（仅 opencode.ai 系 URL 补）。
+///
+/// 与 `chat::prepare_outbound` 里的 `apply_outbound` 对称。OpenCode Go/Zen
+/// 网关 2026-09 起对缺 `x-opencode-session` 的请求答 400
+/// "Request is missing x-opencode-session and cannot be routed efficiently"。
+/// 这条 **responses 直通** 路径曾漏补（2026-11-29 修）：chat 直通与
+/// responses/messages 翻译路径都补了，唯独这里没有 —— opencode-go 的
+/// responses 端点非空时 Codex 走直通，就被上游拒答。
+fn direct_headers(target: &DirectTarget, body: &[u8]) -> Vec<(String, String)> {
+    let url = format!("{}/responses", target.base.trim_end_matches('/'));
+    let mut headers: Vec<(String, String)> = target.headers.to_vec();
+    let oc = super::opencode_client::gateway_ctx(&[], body);
+    super::opencode_client::apply_outbound(&mut headers, &url, &oc);
+    headers
+}
+
 fn send_direct(target: &DirectTarget, body: &[u8]) -> Result<ureq::Response, String> {
     let url = format!("{}/responses", target.base.trim_end_matches('/'));
     let agent = super::outbound_agent();
@@ -251,8 +267,8 @@ fn send_direct(target: &DirectTarget, body: &[u8]) -> Result<ureq::Response, Str
     if !target.key.is_empty() {
         request = request.set("Authorization", &format!("Bearer {}", target.key));
     }
-    for (k, v) in target.headers {
-        request = request.set(k, v);
+    for (k, v) in direct_headers(target, body) {
+        request = request.set(&k, &v);
     }
     match request.send_bytes(body) {
         Ok(r) => {
@@ -1887,6 +1903,43 @@ mod tests {
         assert_eq!(status, 200);
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["id"], "resp_vendor");
+    }
+
+    #[test]
+    fn passthrough_to_opencode_ai_carries_session_headers() {
+        // 2026-11-29：opencode-go 的 responses 端点非空 → Codex 走直通，
+        // 而直通曾漏补 OpenCode 身份头（上游 400 MissingSessionID）。
+        // 这里钉住 direct_headers 的契约：opencode.ai 系补头，其它源不动。
+        let headers = |base: &'static str| {
+            let target = DirectTarget {
+                provider_id: "opencode-go",
+                base,
+                key: "k",
+                headers: &[],
+            };
+            direct_headers(&target, b"{}")
+        };
+        let opencode = headers("https://opencode.ai/inference/go/openai/v1");
+        assert!(
+            opencode
+                .iter()
+                .any(|(k, v)| k == "x-opencode-session" && !v.is_empty()),
+            "opencode.ai 直通必须带 x-opencode-session: {opencode:?}"
+        );
+        assert!(
+            opencode.iter().any(|(k, _)| k == "x-opencode-session-id"),
+            "opencode.ai 直通必须带 x-opencode-session-id: {opencode:?}"
+        );
+        assert!(
+            opencode.iter().any(|(k, _)| k == "x-opencode-client"),
+            "opencode.ai 直通必须是 OpenCode 客户端形状: {opencode:?}"
+        );
+
+        let other = headers("https://api.deepseek.com/v1");
+        assert!(
+            !other.iter().any(|(k, _)| k.starts_with("x-opencode-")),
+            "非 opencode 源不该被补 OpenCode 头: {other:?}"
+        );
     }
 
     #[test]
