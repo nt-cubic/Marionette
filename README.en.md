@@ -57,7 +57,7 @@ Every coding agent is strongest on its own turf: Claude in Claude Code, Grok in 
 
 * **Built-in agents**: OpenCode, Claude Code, Codex, Grok Build, ZCode, DeepSeek Harness, Pi, Antigravity — whatever is installed shows up in the list, and any other ACP-speaking agent joins through the custom-agent entry.
 * **Four panes**: different agents on the same job, answers side by side; sessions are tabs, Ctrl 1–9 to switch.
-* **On demand**: nothing runs until you type; close the window and they keep running — only a real quit is a quit.
+* **On demand**: agents start when needed; whether closing the window stays resident is configurable from Ctrl K.
 * **Web agents too**: log into the ChatGPT or DeepSeek web app once and each becomes a plain chat agent.
 
 <p align="center">
@@ -70,6 +70,7 @@ Every coding agent is strongest on its own turf: Claude in Claude Code, Grok in 
 
 * **Always around**: a staff member has a name, a memory and a list of projects it may touch — not a throwaway session.
 * **Delegate and report**: say what you want in one line; it opens tasks, sends workers to change code, and reports back with conclusions — its own conversation holds decisions, not tool logs.
+* **Delegation stays observable**: each worker keeps its full goal, current tool, step count, output and elapsed time, and restores that trace after reopen.
 * **Read-only and approvals**: staff itself is read-only; writes wait for your approval, and one button halts the whole roster.
 * **Your phone stays in the loop**: finished turns, pending approvals and errors reach Telegram; reply there and it lands in that session.
 
@@ -77,7 +78,8 @@ Every coding agent is strongest on its own turf: Claude in Claude Code, Grok in 
 
 * **Keys and subscriptions shared**: keys for OpenCode Go, DeepSeek, GLM, Kimi, OpenRouter and xAI, plus Grok and ChatGPT subscriptions, appear in every session's model menu.
 * **Install once, works everywhere**: MCP, Skills, plugins and long-term memory are scanned and managed in one place; your preferences follow you across agents.
-* **Our own Rust engine**: runs in-process with no separate engine process; 6.2 MB executable, with quotas, balances and usage booked in one ledger.
+* **Helper model**: titles, branch names and commit summaries can use a separate small model without spending the main chat context.
+* **Our own Rust engine**: runs in-process with no separate engine process; 6.3 MB executable, with quotas, balances and usage booked in one ledger.
 
 ### 4. Switch the agent, keep the brain
 
@@ -102,6 +104,11 @@ Every coding agent is strongest on its own turf: Claude in Claude Code, Grok in 
 * **Collapse to the edge**: drag it to a screen edge and it becomes a slim strip; touch it to slide out, it tucks itself away when you're done.
 * **Agents keep running**: who's running, which step, which files just changed — one glance; send work from the strip itself.
 * **Drop it in**: files, images, links and text land on the handle — the upper half goes to the Memo Box, the lower half to the composer.
+
+### 8. Everyday actions
+
+* **Ctrl K**: jump to chats, projects, usage and settings; frequent commands stay visible and the rest remain searchable.
+* **Daily flow**: find inside browser and diff pages; use bounded session references in the composer; turn large pastes into attachments; save project setup, dev, test and cleanup commands for one-click runs after the first confirmation.
 
 ---
 

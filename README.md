@@ -57,7 +57,7 @@ irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 
 
 * **内置多家 Agent**：OpenCode、Claude Code、Codex、Grok Build、ZCode、DeepSeek Harness、Pi、Antigravity——装好就在列表里；其它支持 ACP 协议的 Agent 用「自定义 Agent」随时加进来。
 * **四格分屏**：不同 Agent 并排干同一件事，答案放在一起比；会话就是标签页，Ctrl 1–9 切换。
-* **按需启动**：你不输入，它不运行；关掉窗口它还在跑，真正退出才叫退出。
+* **按需启动**：Agent 按需拉起；窗口关闭后是否后台常驻可在 Ctrl K 配置。
 * **网页版也在里面**：ChatGPT 与 DeepSeek 网页版登录一次，就是两个纯聊天 Agent。
 
 <p align="center">
@@ -70,14 +70,16 @@ irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 
 
 * **长期在场**：员工有自己的名字、记忆和项目授权，不是用完即弃的会话。
 * **派活与汇报**：交代一句话，它自己开任务、派 worker 去改代码，跑完回来给结论——它的对话里只有决定，不刷工具日志。
+* **派活可追踪**：worker 的完整目标、当前工具、步骤、输出和耗时都会保留，重开后可恢复。
 * **只读与审批**：员工本身只读，写操作要你点头；一个按钮急停全部员工。
 * **手机也在线**：会话跑完、等你批准、出错，通知直接推到 Telegram；回一句话就是往那个会话发消息。
 
 ### 3. 一个来源，喂给任何 Agent
 
 * **Key 与订阅打通**：OpenCode Go、DeepSeek、GLM、Kimi、OpenRouter、xAI 的钥匙，Grok 与 ChatGPT 的订阅，都能出现在任意一个会话的模型菜单里。
+* **辅助小模型**：标题、分支名和提交摘要可交给独立小模型，不占用主对话上下文。
 * **装一次，全都生效**：MCP、Skills、插件、长期记忆扫描一次统一管理，换 Agent 时偏好跟着走。
-* **自研 Rust 引擎**：进程内运行，无独立引擎进程；exe 6.2 MB，额度、余额与用量记在同一本账上。
+* **自研 Rust 引擎**：进程内运行，无独立引擎进程；exe 6.3 MB，额度、余额与用量记在同一本账上。
 
 ### 4. 换人，不换脑子
 
@@ -102,6 +104,11 @@ irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 
 * **贴边收起**：拖到屏幕边缘就收成一条窄带，鼠标触碰滑出，用完自己退回去。
 * **边上继续跑**：谁在跑、跑到哪一步、刚改了哪几个文件，扫一眼就有；想派活就在窄带里发。
 * **拖进去就收下**：文件、图片、链接、文字拖到把手上，上半条进收纳盒，下半条进输入框。
+
+### 8. 日常操作，不用记命令
+
+* **Ctrl K 快捷入口**：跳对话、项目、用量与设置；常用命令置顶，其余可搜索。
+* **日常操作**：浏览器与差异页可查找；输入框支持会话引用，大段粘贴自动折叠为附件；项目命令可保存并一键运行，首次执行先确认。
 
 ---
 
