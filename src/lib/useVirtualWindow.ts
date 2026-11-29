@@ -1,8 +1,75 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { sizeMapForKey } from "./virtualSizeCache";
+import { flushVirtualSizes, persistSizeMap, sizeMapForKey } from "./virtualSizeCache";
 
 const DEFAULT_ESTIMATE = 128;
 const DEFAULT_OVERSCAN = 8;
+
+/**
+ * Distance from the ESTIMATED end inside which the whole tail mounts at once.
+ *
+ * Why: unmeasured rows count at the estimate (48px here) while real cards run
+ * 200-600px. Scrolling down a cold transcript, every newly mounted tail row
+ * measures larger and pushes scrollHeight away — the bottom recedes faster
+ * than the user can reach the ≤8px re-stick band, and they chase it forever
+ * (a 200-row cold session is ~70,000px of chase; every app restart is cold
+ * because the size cache used to be memory-only). Mounting the tail inside
+ * this slack measures everything in one convergence frame, after which the
+ * bottom is still and the normal stick pin takes over. Warm sessions with
+ * accurate sizes only ever extend the last few rows.
+ */
+export const TAIL_PREMOUNT_PX = 3000;
+
+export type VirtualWindowInput = {
+  itemCount: number;
+  scrollTop: number;
+  viewportH: number;
+  overscan: number;
+  /** Prefix sums, length itemCount + 1; offsets[itemCount] === totalSize. */
+  offsets: readonly number[];
+  totalSize: number;
+};
+
+/** Pure window computation so the tail-premount rule stays testable. */
+export function computeVirtualWindow(input: VirtualWindowInput): { start: number; end: number } {
+  const { itemCount, scrollTop, viewportH, overscan, offsets, totalSize } = input;
+  if (itemCount === 0) return { start: 0, end: 0 };
+  const viewStart = scrollTop;
+  const viewEnd = scrollTop + viewportH;
+
+  // Binary search first index whose bottom > viewStart
+  let lo = 0;
+  let hi = itemCount - 1;
+  let first = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid + 1]! > viewStart) {
+      first = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  lo = first;
+  hi = itemCount - 1;
+  let last = itemCount - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid]! < viewEnd) {
+      last = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  const start = Math.max(0, first - overscan);
+  let end = Math.min(itemCount, last + 1 + overscan);
+  if (viewEnd >= totalSize - TAIL_PREMOUNT_PX) {
+    end = itemCount;
+  }
+  return { start, end };
+}
 
 /**
  * When a row above the viewport grows (estimate → real height), keep the
@@ -97,42 +164,18 @@ export function useVirtualWindow(
     if (rebuildFrom < itemCount) setRebuildFrom(itemCount);
   }, [itemCount, rebuildFrom]);
 
-  const { start, end } = useMemo(() => {
-    if (itemCount === 0) return { start: 0, end: 0 };
-    const viewStart = scrollTop;
-    const viewEnd = scrollTop + viewportH;
-
-    // Binary search first index whose bottom > viewStart
-    let lo = 0;
-    let hi = itemCount - 1;
-    let first = 0;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (offsets[mid + 1]! > viewStart) {
-        first = mid;
-        hi = mid - 1;
-      } else {
-        lo = mid + 1;
-      }
-    }
-
-    lo = first;
-    hi = itemCount - 1;
-    let last = itemCount - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (offsets[mid]! < viewEnd) {
-        last = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-
-    const start = Math.max(0, first - overscan);
-    const end = Math.min(itemCount, last + 1 + overscan);
-    return { start, end };
-  }, [itemCount, offsets, overscan, scrollTop, viewportH]);
+  const { start, end } = useMemo(
+    () =>
+      computeVirtualWindow({
+        itemCount,
+        scrollTop,
+        viewportH,
+        overscan,
+        offsets,
+        totalSize,
+      }),
+    [itemCount, offsets, overscan, scrollTop, viewportH, totalSize],
+  );
 
   // Batch height writes into one rebuild per frame — unbatched measure
   // during streaming used to thrash layout / flicker the WebView.
@@ -166,8 +209,12 @@ export function useVirtualWindow(
       const from = measureMinChangedRef.current;
       measureMinChangedRef.current = Number.MAX_SAFE_INTEGER;
       setRebuildFrom((current) => Math.min(current, from));
+      // Heights are the expensive thing to lose: persist them (debounced)
+      // so an app restart does not turn every long transcript back into a
+      // cold chase for the bottom.
+      persistSizeMap(resetKey, sizeMapRef.current);
     });
-  }, [estimate, scrollRef]);
+  }, [estimate, resetKey, scrollRef]);
 
   // Cancel a pending measure frame on unmount — a fired callback on a
   // detached list would call setState on an unmounted hook.
@@ -177,6 +224,7 @@ export function useVirtualWindow(
         cancelAnimationFrame(measureRafRef.current);
         measureRafRef.current = 0;
       }
+      flushVirtualSizes();
     };
   }, []);
 
