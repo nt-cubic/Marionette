@@ -2237,7 +2237,7 @@ export function ProjectShelf({
           <div className="chat-section__header" title={t("shelf.memoChatsTitle")}>
             <span className="chat-section__title">
               <Archive size={13} aria-hidden />
-              {t("shelf.memoBox")}
+              {t("shelf.memoChats")}
             </span>
           </div>
           <div
