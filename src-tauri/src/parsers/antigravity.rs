@@ -41,7 +41,9 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
 use super::path_norm::cwd_matches_project;
-use super::util::{assistant_event, clip_chars, thought_event, tool_event, user_event};
+use super::util::{
+    assistant_event, clean_user_text, thought_event, title_from_user_text, tool_event, user_event,
+};
 use super::{AgentParser, ExternalConversation};
 
 pub struct AntigravityParser {
@@ -336,9 +338,7 @@ impl AgentParser for AntigravityParser {
             let title = steps
                 .iter()
                 .find_map(|s| match &s.kind {
-                    StepKind::User(text) if !text.trim().is_empty() => {
-                        Some(clip_chars(text.trim(), 80))
-                    }
+                    StepKind::User(text) => title_from_user_text(text, 80),
                     _ => None,
                 })
                 .unwrap_or_else(|| format!("Session {}", &native_id[..native_id.len().min(8)]));
@@ -371,8 +371,10 @@ impl AgentParser for AntigravityParser {
             let ts = ms_ts(step.created_ms);
             match step.kind {
                 StepKind::User(text) => {
-                    if !text.trim().is_empty() {
+                    if super::dedup::is_resume_injection_text(&text) {
                         out.push(user_event(session_id, &text, &ts));
+                    } else if let Some(clean) = clean_user_text(&text) {
+                        out.push(user_event(session_id, &clean, &ts));
                     }
                 }
                 StepKind::Planner {

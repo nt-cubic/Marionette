@@ -370,7 +370,7 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
 }
 
 export function titleFromUserText(text: string): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
+  const oneLine = stripInjectedPromptText(text).replace(/\s+/g, " ").trim();
   if (!oneLine) return "New session";
   if (oneLine.length <= 48) return oneLine;
   return `${oneLine.slice(0, 46)}…`;
@@ -388,12 +388,59 @@ export function titleFromUserText(text: string): string {
 const INJECTED_PREAMBLES: RegExp[] = [
   /^\[\s*Marionette\s*[—–-]/,
   /^<marionette-memory>/,
+  /^# AGENTS\.md instructions for /,
+  /^<environment_context>/,
+  /^<recommended_plugins>/,
+  /^<user_info>/,
+  /^<rules>/,
+  /^<system-reminder>/,
+  /^<user_query>/,
 ];
 
 /** True when `text` is, or begins with, a prompt Marionette injected itself. */
 export function isInjectedPromptText(text: string): boolean {
   const trimmed = text.trim();
   return INJECTED_PREAMBLES.some((pattern) => pattern.test(trimmed));
+}
+
+const INJECTED_BLOCKS: ReadonlyArray<readonly [string, string]> = [
+  ["# AGENTS.md instructions for ", "</INSTRUCTIONS>"],
+  ["<environment_context>", "</environment_context>"],
+  ["<marionette-memory>", "</marionette-memory>"],
+  ["<recommended_plugins>", "</recommended_plugins>"],
+  ["<user_info>", "</user_info>"],
+  ["<rules>", "</rules>"],
+  ["<system-reminder>", "</system-reminder>"],
+];
+
+/** Return only the user-authored tail after any known injected blocks. */
+export function stripInjectedPromptText(text: string): string {
+  let value = text.replace(/^\uFEFF/, "").trim();
+  for (;;) {
+    value = value
+      .trim()
+      .replace(/<\/(?:user_query|user_info|rules|system-reminder)>\s*$/, "")
+      .trim();
+    if (!value) return "";
+
+    if (value.startsWith("<user_query>")) {
+      value = value.slice("<user_query>".length).trim();
+      continue;
+    }
+
+    if (/^\[\s*Marionette\s*[\u2014\u2013-]/.test(value)) {
+      const end = value.indexOf("[End of skills list]");
+      if (end < 0) return "";
+      value = value.slice(end + "[End of skills list]".length).trim();
+      continue;
+    }
+
+    const block = INJECTED_BLOCKS.find(([open]) => value.startsWith(open));
+    if (!block) return value;
+    const end = value.indexOf(block[1]);
+    if (end < 0) return "";
+    value = value.slice(end + block[1].length).trim();
+  }
 }
 
 export function shouldAutoRenameLabel(label: string): boolean {

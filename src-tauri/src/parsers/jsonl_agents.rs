@@ -3,8 +3,8 @@
 use super::path_norm::cwd_matches_project;
 use super::pi::load_pi_jsonl;
 use super::util::{
-    clip_chars, env_dir, extract_text, home_join, json_str, pointer_str, read_json_file,
-    read_subdirs, walk_files,
+    clean_user_text, env_dir, extract_text, home_join, json_str, pointer_str, read_json_file,
+    read_subdirs, title_from_user_text, title_text, walk_files,
 };
 use super::{AgentParser, ExternalConversation};
 use serde_json::Value;
@@ -55,13 +55,13 @@ fn scan_jsonl_cwd_title(path: &Path) -> (String, String, Option<String>, Option<
         }
         if title.is_none() {
             if let Some(t) = json_str(&v, "title").or_else(|| json_str(&v, "generated_title")) {
-                title = Some(t.to_string());
+                title = title_text(t);
             } else if v.get("type").and_then(|x| x.as_str()) == Some("message")
                 && v.pointer("/message/role").and_then(|x| x.as_str()) == Some("user")
             {
                 let text = extract_text(v.pointer("/message/content"));
-                if !text.trim().is_empty() {
-                    title = Some(clip_chars(&text.replace('\n', " "), 80));
+                if let Some(clean) = title_from_user_text(&text, 80) {
+                    title = Some(clean);
                 }
             } else if v.get("type").and_then(|x| x.as_str()) == Some("user") {
                 let text = extract_text(
@@ -69,26 +69,13 @@ fn scan_jsonl_cwd_title(path: &Path) -> (String, String, Option<String>, Option<
                         .and_then(|m| m.get("content"))
                         .or(v.get("content")),
                 );
-                if !text.trim().is_empty() {
-                    title = Some(clip_chars(&text.replace('\n', " "), 80));
+                if let Some(clean) = title_from_user_text(&text, 80) {
+                    title = Some(clean);
                 }
             }
         }
     }
     (id, cwd, started.or(last.clone()), title)
-}
-
-pub(crate) fn list_tree_for(
-    source: &str,
-    agent_id: &str,
-    roots: &[PathBuf],
-    project_root: &str,
-) -> Vec<ExternalConversation> {
-    list_jsonl_tree(source, agent_id, roots, project_root)
-}
-
-pub(crate) fn load_tree_locator(locator: &str, agent_id: &str) -> Result<Vec<Value>, String> {
-    load_locator(locator, agent_id)
 }
 
 /// Discovery (P1-6): summary.json trees + raw jsonl files, no project filter.
@@ -222,8 +209,8 @@ fn list_jsonl_tree(
                         let title = json_str(&v, "generated_title")
                             .or_else(|| json_str(&v, "title"))
                             .or_else(|| json_str(&v, "session_summary"))
-                            .unwrap_or("session")
-                            .to_string();
+                            .and_then(title_text)
+                            .unwrap_or_else(|| format!("{source} {native_id}"));
                         out.push(ExternalConversation {
                             id: format!("{source}:{native_id}"),
                             source: source.into(),
@@ -249,7 +236,9 @@ fn list_jsonl_tree(
             if cwd.is_empty() || !cwd_matches_project(&cwd, project_root) {
                 continue;
             }
-            let title = title.unwrap_or_else(|| format!("{source} {native_id}"));
+            let title = title
+                .and_then(|text| clean_user_text(&text))
+                .unwrap_or_else(|| format!("{source} {native_id}"));
             out.push(ExternalConversation {
                 id: format!("{source}:{native_id}"),
                 source: source.into(),

@@ -75,8 +75,10 @@ fn load_index_titles(codex: &Path) -> HashMap<String, String> {
             .or_else(|| v.get("title"))
             .and_then(|x| x.as_str())
             .unwrap_or("");
-        if !id.is_empty() && !name.is_empty() {
-            map.insert(id.to_string(), name.to_string());
+        if !id.is_empty() {
+            if let Some(clean) = clean_user_block(name) {
+                map.insert(id.to_string(), clean);
+            }
         }
     }
     map
@@ -94,28 +96,102 @@ fn first_user_text(path: &Path) -> Option<String> {
         };
         let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         if ty == "response_item" {
-            let payload = v.get("payload")?;
+            let Some(payload) = v.get("payload") else {
+                continue;
+            };
             if payload.get("type").and_then(|x| x.as_str()) == Some("message")
                 && payload.get("role").and_then(|x| x.as_str()) == Some("user")
             {
-                let t = extract_text(payload.get("content"));
-                if !t.trim().is_empty() {
+                if let Some(t) = extract_user_text(payload.get("content")) {
                     return Some(clip_chars(&t.replace('\n', " "), 80));
                 }
             }
         }
         if ty == "event_msg" {
-            let payload = v.get("payload")?;
+            let Some(payload) = v.get("payload") else {
+                continue;
+            };
             if payload.get("type").and_then(|x| x.as_str()) == Some("user_message") {
                 if let Some(m) = payload.get("message").and_then(|x| x.as_str()) {
-                    if !m.trim().is_empty() {
-                        return Some(clip_chars(&m.replace('\n', " "), 80));
+                    if let Some(t) = clean_user_block(m) {
+                        return Some(clip_chars(&t.replace('\n', " "), 80));
                     }
                 }
             }
         }
     }
     None
+}
+
+/// Codex Desktop prepends machine context to user turns. Those blocks are not
+/// conversation text: every project gets the same AGENTS.md banner and
+/// environment block, so using them as a title makes unrelated sessions look
+/// identical to the import deduper.
+fn clean_user_block(raw: &str) -> Option<String> {
+    let text = raw.trim().trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return None;
+    }
+
+    if text.starts_with("# AGENTS.md instructions for ") {
+        return closed_block_suffix(text, "</INSTRUCTIONS>");
+    }
+    if text.starts_with("<environment_context>") {
+        return closed_block_suffix(text, "</environment_context>");
+    }
+    if text.starts_with("<marionette-memory>") {
+        return closed_block_suffix(text, "</marionette-memory>");
+    }
+    if text.starts_with("<recommended_plugins>") {
+        return closed_block_suffix(text, "</recommended_plugins>");
+    }
+    if text.starts_with("[Marionette \u{2014}") || text.starts_with("[Marionette \u{2013}") {
+        return closed_block_suffix(text, "[End of skills list]");
+    }
+    if text.starts_with("[Marionette -") {
+        return closed_block_suffix(text, "[End of skills list]");
+    }
+    Some(text.to_string())
+}
+
+fn closed_block_suffix(text: &str, closing_marker: &str) -> Option<String> {
+    text.split_once(closing_marker)
+        .map(|(_, suffix)| suffix.trim().to_string())
+        .filter(|suffix| !suffix.is_empty())
+}
+
+/// Extract actual user-authored text from one Codex content block array. The
+/// app may place AGENTS, environment, memory, and skills in separate blocks of
+/// the same message, so filtering the whole concatenation is too coarse.
+fn extract_user_text(content: Option<&Value>) -> Option<String> {
+    let content = content?;
+    let mut parts = Vec::new();
+
+    if let Some(text) = content.as_str() {
+        if let Some(clean) = clean_user_block(text) {
+            parts.push(clean);
+        }
+    } else if let Some(items) = content.as_array() {
+        for item in items {
+            let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
+            if !matches!(ty, "text" | "input_text" | "output_text" | "") {
+                continue;
+            }
+            if let Some(text) = item.get("text").and_then(Value::as_str) {
+                if let Some(clean) = clean_user_block(text) {
+                    parts.push(clean);
+                }
+            }
+        }
+    } else if let Some(text) = content.get("text").and_then(Value::as_str) {
+        if let Some(clean) = clean_user_block(text) {
+            parts.push(clean);
+        }
+    }
+
+    let joined = parts.join("\n");
+    let joined = joined.trim();
+    (!joined.is_empty()).then(|| joined.to_string())
 }
 
 /// Discovery (P1-6): every rollout file's `session_meta.cwd`, no filter.
@@ -250,7 +326,21 @@ impl AgentParser for CodexParser {
                     let ptype = payload.get("type").and_then(|x| x.as_str()).unwrap_or("");
                     if ptype == "message" {
                         let role = payload.get("role").and_then(|x| x.as_str()).unwrap_or("");
-                        let text = extract_text(payload.get("content"));
+                        let raw_text = extract_text(payload.get("content"));
+                        let text = if role == "user" {
+                            if raw_text.contains("[Marionette \u{2014} prior conversation") {
+                                // Keep the marker so dedup can reject a refreshed
+                                // clone of a dialog that Marionette itself resumed.
+                                raw_text
+                            } else {
+                                match extract_user_text(payload.get("content")) {
+                                    Some(text) => text,
+                                    None => continue,
+                                }
+                            }
+                        } else {
+                            raw_text
+                        };
                         if text.trim().is_empty() {
                             continue;
                         }
@@ -328,5 +418,48 @@ impl AgentParser for CodexParser {
             }
         }
         Ok(events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn user_text_skips_codex_desktop_context_blocks() {
+        let content = json!([
+            { "type": "input_text", "text": "# AGENTS.md instructions for D:\\Project\n<INSTRUCTIONS>rules</INSTRUCTIONS>" },
+            { "type": "input_text", "text": "<environment_context>cwd</environment_context>" },
+            { "type": "input_text", "text": "<marionette-memory>remember</marionette-memory>" },
+            { "type": "input_text", "text": "[Marionette \u{2014} skills available in this project]\n- skill\n[End of skills list]" },
+            { "type": "input_text", "text": "Fix the project refresh button" }
+        ]);
+
+        assert_eq!(
+            extract_user_text(Some(&content)).as_deref(),
+            Some("Fix the project refresh button")
+        );
+    }
+
+    #[test]
+    fn user_text_keeps_a_tail_appended_to_a_context_block() {
+        let content = json!([{
+            "type": "input_text",
+            "text": "# AGENTS.md instructions for D:\\Project\n<INSTRUCTIONS>rules</INSTRUCTIONS>\nActual request"
+        }]);
+
+        assert_eq!(
+            extract_user_text(Some(&content)).as_deref(),
+            Some("Actual request")
+        );
+    }
+
+    #[test]
+    fn ordinary_messages_are_not_mistaken_for_context() {
+        assert_eq!(
+            clean_user_block("Please explain <marionette-memory> handling").as_deref(),
+            Some("Please explain <marionette-memory> handling")
+        );
     }
 }

@@ -2,8 +2,8 @@
 
 use super::path_norm::cwd_matches_project;
 use super::util::{
-    assistant_event, env_dir, extract_text, home_join, json_str, read_json_file, read_subdirs,
-    thought_event, tool_event, user_event,
+    assistant_event, clean_user_text, env_dir, extract_text, home_join, json_str, read_json_file,
+    read_subdirs, thought_event, title_text, tool_event, user_event,
 };
 use super::{AgentParser, ExternalConversation};
 use serde_json::Value;
@@ -97,8 +97,8 @@ impl AgentParser for ClineParser {
             let native_id = json_str(&v, "session_id").unwrap_or(&id).to_string();
             let title = json_str(&v, "title")
                 .or_else(|| json_str(&v, "task"))
-                .unwrap_or("Cline session")
-                .to_string();
+                .and_then(title_text)
+                .unwrap_or_else(|| format!("Cline {native_id}"));
             out.push(ExternalConversation {
                 id: format!("cline:{native_id}"),
                 source: "cline".into(),
@@ -144,8 +144,10 @@ impl AgentParser for ClineParser {
             let text = extract_text(msg.get("content").or(msg.get("text")));
             match role {
                 "user" | "human" => {
-                    if !text.trim().is_empty() {
+                    if super::dedup::is_resume_injection_text(&text) {
                         events.push(user_event(id, &text, &created));
+                    } else if let Some(clean) = clean_user_text(&text) {
+                        events.push(user_event(id, &clean, &created));
                     }
                 }
                 "assistant" | "ai" => {

@@ -244,6 +244,7 @@ import {
   parseTranscriptEvents,
   persistableEventsForSession,
   shouldAutoRenameLabel,
+  stripInjectedPromptText,
   titleFromUserText,
 } from "../lib/transcript";
 import {
@@ -1937,8 +1938,9 @@ function AppMain() {
     // An agent titles the session from its first prompt. After a reconnect that
     // prompt is Marionette's own history/skills preamble — refuse it, or every
     // resumed dialog ends up called "[Marionette — prior conversation…".
-    if (isInjectedPromptText(rawTitle)) return;
-    const title = titleFromUserText(rawTitle);
+    const cleanedTitle = stripInjectedPromptText(rawTitle);
+    if (!cleanedTitle) return;
+    const title = titleFromUserText(cleanedTitle);
     if (!title || manuallyRenamedSessionIdsRef.current.has(sessionId)) return;
     const known = sessionsRef.current.find((session) => session.id === sessionId);
     if (!known || known.labelSource === "manual") return;
@@ -4552,10 +4554,11 @@ function AppMain() {
       for (const session of candidates) {
         if (!isInjectedPromptText(session.label)) continue;
         const raw = await loadTranscript(session.id).catch(() => []);
-        const first = parseTranscriptEvents(raw).find(
-          (event) => event.type === "user_message" && !isInjectedPromptText(event.text),
-        );
-        if (!first || first.type !== "user_message") continue;
+        const first = parseTranscriptEvents(raw)
+          .filter((event) => event.type === "user_message")
+          .map((event) => ({ event, text: stripInjectedPromptText(event.text) }))
+          .find(({ text }) => text.length > 0);
+        if (!first) continue;
         const label = titleFromUserText(first.text);
         if (!label || isInjectedPromptText(label)) continue;
         setAvailableSessions((current) =>
@@ -10277,7 +10280,7 @@ function AppMain() {
         (event) =>
           event.sessionId === sid &&
           event.type === "user_message" &&
-          !isInjectedPromptText(event.text),
+          stripInjectedPromptText(event.text).length > 0,
       );
       if (firstRealUser) {
         void requestCheapSessionTitle(sid, composed).catch(() => undefined);

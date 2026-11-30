@@ -2,7 +2,8 @@
 
 use super::path_norm::{cwd_matches_project, encode_dashed_windows_path};
 use super::util::{
-    assistant_event, env_dir, extract_text, home_join, thought_event, tool_event, user_event,
+    assistant_event, clean_user_text, env_dir, extract_text, home_join, thought_event, title_text,
+    tool_event, user_event,
 };
 use super::{AgentParser, ExternalConversation};
 use serde_json::Value;
@@ -92,8 +93,10 @@ fn scan_list_meta(path: &Path) -> ListMeta {
                 .or_else(|| v.get("title"))
                 .and_then(|x| x.as_str())
             {
-                if !t.trim().is_empty() && (meta.title.is_none() || ty == "custom-title") {
-                    meta.title = Some(t.to_string());
+                if let Some(clean) = title_text(t) {
+                    if meta.title.is_none() || ty == "custom-title" {
+                        meta.title = Some(clean);
+                    }
                 }
             }
         }
@@ -104,13 +107,12 @@ fn scan_list_meta(path: &Path) -> ListMeta {
                 }
             }
         }
-        if ty == "user" && meta.title.is_none() {
+        if ty == "user" && meta.title.is_none() && !claude_user_is_synthetic(&v) {
             let text = extract_claude_message_text(v.get("message"));
-            if !text.trim().is_empty()
-                && !text.starts_with("<command-")
-                && !text.starts_with("Caveat:")
-            {
-                meta.title = Some(super::util::clip_chars(&text.replace('\n', " "), 80));
+            if let Some(clean) = clean_user_text(&text) {
+                if !clean.starts_with("<command-") && !clean.starts_with("Caveat:") {
+                    meta.title = Some(super::util::clip_chars(&clean.replace('\n', " "), 80));
+                }
             }
         }
     }
@@ -195,7 +197,18 @@ impl AgentParser for ClaudeParser {
             let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
             match ty {
                 "user" => {
-                    let text = extract_claude_message_text(v.get("message"));
+                    if claude_user_is_synthetic(&v) {
+                        continue;
+                    }
+                    let raw = extract_claude_message_text(v.get("message"));
+                    let text = if super::dedup::is_resume_injection_text(&raw) {
+                        raw
+                    } else {
+                        match clean_user_text(&raw) {
+                            Some(text) => text,
+                            None => continue,
+                        }
+                    };
                     if text.trim().is_empty()
                         || text.starts_with("<command-")
                         || text.starts_with("Caveat:")
@@ -250,6 +263,20 @@ impl AgentParser for ClaudeParser {
 
 fn extract_claude_message_text(message: Option<&Value>) -> String {
     extract_text(message.and_then(|m| m.get("content")).or(message))
+}
+
+fn claude_user_is_synthetic(v: &Value) -> bool {
+    v.get("isMeta").and_then(Value::as_bool).unwrap_or(false)
+        || v.get("isSidechain")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || json_str_present(v, "synthetic_reason")
+}
+
+fn json_str_present(v: &Value, key: &str) -> bool {
+    v.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
 }
 
 /// Discovery (P1-6): every session file in every project bucket, no filter.

@@ -4,6 +4,7 @@
 //! store is a side effect of `session/new`, so those folders show up in the
 //! scan even though the shelf already lists them.
 
+use super::util::{clean_user_text, is_generic_title};
 use super::ExternalConversation;
 use crate::models::Session;
 use serde_json::Value;
@@ -89,7 +90,9 @@ fn peek_transcript(path: &Path) -> TranscriptPeek {
             continue;
         }
         if peek.first_user.is_empty() {
-            peek.first_user = fingerprint(text);
+            if let Some(clean) = clean_user_text(text) {
+                peek.first_user = fingerprint(&clean);
+            }
         }
         if peek.resume_injection && !peek.first_user.is_empty() {
             break;
@@ -132,9 +135,11 @@ pub fn first_user_from_events(events: &[Value]) -> String {
         if text.contains(HISTORY_MARK) {
             continue;
         }
-        let key = fingerprint(text);
-        if !key.is_empty() {
-            return key;
+        if let Some(clean) = clean_user_text(text) {
+            let key = fingerprint(&clean);
+            if !key.is_empty() {
+                return key;
+            }
         }
     }
     String::new()
@@ -150,17 +155,35 @@ pub fn find_match<'a>(
     if let Some(row) = rows.iter().find(|row| row.id == import_id) {
         return Some((row, MatchKind::SameId));
     }
-    if rows.iter().any(|row| native_hits(row, &conv.native_id)) {
-        let row = rows.iter().find(|row| native_hits(row, &conv.native_id))?;
-        return Some((row, MatchKind::NativeId));
-    }
-    if let Some(row) = rows
-        .iter()
-        .find(|row| row.agent_id == conv.agent_id && titles_match(&row.label, &conv.title))
-    {
-        return Some((row, MatchKind::Title));
-    }
     let first = cli_first_user.unwrap_or("").trim();
+    if let Some(row) = rows.iter().find(|row| native_hits(row, &conv.native_id)) {
+        // Older refresh passes could attach an unrelated native id to an import
+        // row after a weak title/first-user match. A stopped import only owns
+        // that extra id when its visible identity still confirms the match.
+        let stale_import_mapping = is_import_row(row)
+            && !row.live
+            && !titles_match(&row.label, &conv.title)
+            && !first_users_match(&row.first_user, first);
+        if !stale_import_mapping {
+            return Some((row, MatchKind::NativeId));
+        }
+    }
+    // Title matching is a fallback after the parser has peeked at actual user
+    // text. Trying it before loading made injected AGENTS banners merge every
+    // Codex session into the first import row.
+    if cli_first_user.is_some() {
+        if let Some(row) = rows
+            .iter()
+            .find(|row| row.agent_id == conv.agent_id && titles_match(&row.label, &conv.title))
+        {
+            let first_disagrees = first.chars().count() >= FIRST_USER_MIN
+                && row.first_user.chars().count() >= FIRST_USER_MIN
+                && row.first_user != first;
+            if !first_disagrees {
+                return Some((row, MatchKind::Title));
+            }
+        }
+    }
     if first.chars().count() >= FIRST_USER_MIN {
         if let Some(row) = rows.iter().find(|row| {
             row.agent_id == conv.agent_id
@@ -173,6 +196,10 @@ pub fn find_match<'a>(
     None
 }
 
+pub fn is_resume_injection_text(text: &str) -> bool {
+    text.contains(HISTORY_MARK)
+}
+
 /// Import copies that duplicate a dialog opened in Marionette.
 /// Each pair is `(import id to drop, local dialog to keep)`.
 pub fn import_ids_to_drop(rows: &[ExistingRow]) -> Vec<(String, String)> {
@@ -182,15 +209,18 @@ pub fn import_ids_to_drop(rows: &[ExistingRow]) -> Vec<(String, String)> {
             continue;
         }
         let twin = rows.iter().find(|other| {
-            other.id != row.id
-                && other.agent_id == row.agent_id
-                && !is_import_row(other)
-                && (titles_match(&other.label, &row.label)
-                    || first_users_match(&other.first_user, &row.first_user)
-                    || row
-                        .native_ids
-                        .iter()
-                        .any(|native| native_hits(other, native)))
+            if other.id == row.id || other.agent_id != row.agent_id || is_import_row(other) {
+                return false;
+            }
+            let first_disagrees = other.first_user.chars().count() >= FIRST_USER_MIN
+                && row.first_user.chars().count() >= FIRST_USER_MIN
+                && other.first_user != row.first_user;
+            (titles_match(&other.label, &row.label) && !first_disagrees)
+                || first_users_match(&other.first_user, &row.first_user)
+                || row
+                    .native_ids
+                    .iter()
+                    .any(|native| native_hits(other, native))
         });
         if let Some(twin) = twin {
             drop_ids.push((row.id.clone(), twin.id.clone()));
@@ -241,33 +271,19 @@ fn sanitize_native(raw: &str) -> String {
 }
 
 fn title_key(raw: &str) -> Option<String> {
+    let cleaned = clean_user_text(raw)?;
+    let raw = cleaned.as_str();
     let trimmed = raw
         .trim()
         .trim_end_matches('…')
         .trim_end_matches("...")
         .trim();
     let key = fingerprint(trimmed);
-    if key.is_empty() || is_generic(&key) {
+    if key.is_empty() || is_generic_title(&key) {
         None
     } else {
         Some(key)
     }
-}
-
-fn is_generic(key: &str) -> bool {
-    matches!(
-        key,
-        "new session"
-            | "imported session"
-            | "grok session"
-            | "claude session"
-            | "claude code session"
-            | "untitled"
-            | "untitled session"
-            | "delegate"
-            | "新对话"
-            | "新会话"
-    )
 }
 
 fn fingerprint(raw: &str) -> String {
@@ -379,7 +395,7 @@ mod tests {
             "grok-build",
         );
         assert_eq!(
-            find_match(&rows, &c, &import_id, None).map(|(_, k)| k),
+            find_match(&rows, &c, &import_id, Some("")).map(|(_, k)| k),
             Some(MatchKind::Title)
         );
 
@@ -397,7 +413,13 @@ mod tests {
             "grok-build",
         );
         assert_eq!(
-            find_match(std::slice::from_ref(&truncated), &long, &import_id, None).map(|(_, k)| k),
+            find_match(
+                std::slice::from_ref(&truncated),
+                &long,
+                &import_id,
+                Some("")
+            )
+            .map(|(_, k)| k),
             Some(MatchKind::Title)
         );
 
@@ -411,6 +433,57 @@ mod tests {
         )];
         let unnamed = conv("New session", "zzz", "grok-build");
         assert!(find_match(&generic, &unnamed, &import_id, None).is_none());
+    }
+
+    #[test]
+    fn stopped_import_does_not_trust_a_stale_native_mapping() {
+        let native = "01a22a4e-new-conversation";
+        let import_id = imported_session_id("codex", native);
+        let rows = vec![row(
+            "ext-codex-old",
+            "codex",
+            "Compare reference projects",
+            "import",
+            &[native],
+            "# AGENTS.md instructions for D:\\Project",
+        )];
+        let c = conv("Research employee mode", native, "codex");
+
+        assert!(find_match(&rows, &c, &import_id, None).is_none());
+        assert!(find_match(
+            &rows,
+            &c,
+            &import_id,
+            Some("Pull latest, then research employee mode")
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn title_fallback_waits_for_actual_user_text() {
+        let native = "new-native-id";
+        let import_id = imported_session_id("grok", native);
+        let rows = vec![row(
+            "session-1",
+            "grok-build",
+            "Fix the refresh button",
+            "user",
+            &[],
+            "Please repair the refresh button",
+        )];
+        let c = conv("Fix the refresh button", native, "grok-build");
+
+        assert!(find_match(&rows, &c, &import_id, None).is_none());
+        assert_eq!(
+            find_match(
+                &rows,
+                &c,
+                &import_id,
+                Some("Please repair the refresh button")
+            )
+            .map(|(_, kind)| kind),
+            Some(MatchKind::Title)
+        );
     }
 
     #[test]

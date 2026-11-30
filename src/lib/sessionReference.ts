@@ -7,7 +7,7 @@
  */
 import { ansiToPlainText } from "./ansi";
 import { cleanAssistantText } from "./markdownText";
-import { isInjectedPromptText } from "./transcript";
+import { stripInjectedPromptText } from "./transcript";
 import type { Session, SessionEvent, SessionStatus } from "./types";
 
 export const SESSION_REFERENCE_VERSION = 1;
@@ -444,7 +444,7 @@ function buildUserDraft(
   maxBytes: number,
   tally: RedactionTally,
 ): DraftMessage | null {
-  const body = sanitizeText(event.text, "user", tally);
+  const body = sanitizeText(stripInjectedPromptText(event.text), "user", tally);
   const names = (event.attachments ?? [])
     .map((attachment) => sanitizeInline(attachment.name || attachment.path || "", 80, tally))
     .filter((name) => name.length > 0);
@@ -611,7 +611,7 @@ export function buildSessionReference(
     firstScanned += 1;
     if (event.sessionId !== sessionId) continue;
     if (event.type !== "user_message") continue;
-    if (isInjectedPromptText(event.text)) {
+    if (!stripInjectedPromptText(event.text)) {
       preamblesSkipped += 1;
       continue;
     }

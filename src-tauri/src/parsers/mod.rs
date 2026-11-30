@@ -197,4 +197,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    #[ignore = "reads this machine's external agent stores"]
+    fn live_parser_oracle() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let rows = list_all(&root);
+        println!("external rows: {}", rows.len());
+        for row in rows {
+            println!("{} | {} | {}", row.agent_id, row.native_id, row.title);
+            if let Ok(events) = load_one(&row.source, &row.locator) {
+                let first = events.iter().find_map(|event| {
+                    (event.get("type").and_then(Value::as_str) == Some("user_message"))
+                        .then(|| event.get("text").and_then(Value::as_str))
+                        .flatten()
+                });
+                if let Some(first) = first {
+                    println!(
+                        "  first-user: {}",
+                        first
+                            .replace('\n', " ")
+                            .chars()
+                            .take(120)
+                            .collect::<String>()
+                    );
+                }
+            }
+        }
+    }
 }

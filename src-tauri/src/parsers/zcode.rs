@@ -8,7 +8,10 @@
 //! system_reminder / todo_reminder / timeline_event 是合成事件，跳过。
 
 use super::path_norm::cwd_matches_project;
-use super::util::{assistant_event, env_dir, home_join, thought_event, tool_event, user_event};
+use super::util::{
+    assistant_event, clean_user_text, env_dir, home_join, thought_event, title_from_user_text,
+    title_text, tool_event, user_event,
+};
 use super::{AgentParser, ExternalConversation};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -76,7 +79,11 @@ fn part_event(
                 return None;
             }
             Some(if message_role == "user" {
-                user_event(session_id, text, &ts)
+                if super::dedup::is_resume_injection_text(text) {
+                    user_event(session_id, text, &ts)
+                } else {
+                    user_event(session_id, &clean_user_text(text)?, &ts)
+                }
             } else {
                 assistant_event(session_id, text, &ts, "zcode")
             })
@@ -189,7 +196,8 @@ fn list_from_conn(conn: &Connection, project_root: &str) -> Vec<ExternalConversa
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
-            .map(str::to_string)
+            .and_then(title_text)
+            .or_else(|| first_user_title(conn, &row.id))
             .unwrap_or_else(|| format!("ZCode {}", row.id));
         out.push(ExternalConversation {
             id: format!("zcode:{}", row.id),
@@ -204,6 +212,53 @@ fn list_from_conn(conn: &Connection, project_root: &str) -> Vec<ExternalConversa
         });
     }
     out
+}
+
+fn first_user_title(conn: &Connection, session_id: &str) -> Option<String> {
+    let mut stmt = conn
+        .prepare("SELECT id, data FROM message WHERE session_id = ?1 ORDER BY sequence")
+        .ok()?;
+    let messages: Vec<(String, String)> = stmt
+        .query_map([session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()?
+        .flatten()
+        .collect();
+    drop(stmt);
+    for (message_id, data) in messages {
+        let Ok(data) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        let Some(("user", _)) = message_kind(&data) else {
+            continue;
+        };
+        let mut text = String::new();
+        let Ok(mut parts) =
+            conn.prepare("SELECT data FROM part WHERE message_id = ?1 ORDER BY sequence")
+        else {
+            continue;
+        };
+        let rows = parts.query_map([message_id], |row| row.get::<_, String>(0));
+        let Ok(rows) = rows else { continue };
+        for raw in rows.flatten() {
+            let Ok(part) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if part.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(t);
+                }
+            }
+        }
+        if let Some(title) = title_from_user_text(&text, 80) {
+            return Some(title);
+        }
+    }
+    None
 }
 
 /// 事件导出（纯函数，测试喂内存库）。
@@ -504,7 +559,12 @@ mod tests {
     #[ignore = "needs a real ~/.zcode/cli/db/db.sqlite"]
     fn live_smoke_real_store() {
         let parser = ZcodeParser;
-        let rows = parser.list("D:\\Projects\\Marionette").expect("list");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let rows = parser.list(&root).expect("list");
         assert!(!rows.is_empty(), "this machine has zcode sessions");
         println!("zcode sessions for project: {}", rows.len());
         for row in rows.iter().take(5) {

@@ -2,7 +2,8 @@
 
 use super::path_norm::{cwd_matches_project, normalize_path};
 use super::util::{
-    assistant_event, env_dir, first_existing_file, home_join, thought_event, tool_event, user_event,
+    assistant_event, clean_user_text, env_dir, first_existing_file, home_join, thought_event,
+    title_from_user_text, title_text, tool_event, user_event,
 };
 use super::{AgentParser, ExternalConversation};
 use rusqlite::{Connection, OpenFlags};
@@ -58,6 +59,7 @@ pub(crate) fn discover_hits() -> Vec<super::discovery::DiscoveryHit> {
         "SELECT directory, COUNT(*), MAX(time_updated)
          FROM session
          WHERE directory IS NOT NULL AND TRIM(directory) <> ''
+           AND (parent_id IS NULL OR parent_id = '')
          GROUP BY directory
          ORDER BY MAX(time_updated) DESC
          LIMIT 500",
@@ -108,8 +110,9 @@ impl AgentParser for OpenCodeParser {
             .prepare(
                 "SELECT id, title, directory, time_created, time_updated
                  FROM session
-                 WHERE directory = ?1 OR directory = ?2
-                    OR directory LIKE ?3 OR directory LIKE ?4
+                 WHERE (directory = ?1 OR directory = ?2
+                    OR directory LIKE ?3 OR directory LIKE ?4)
+                   AND (parent_id IS NULL OR parent_id = '')
                  ORDER BY time_updated DESC
                  LIMIT 500",
             )
@@ -136,7 +139,9 @@ impl AgentParser for OpenCodeParser {
                 continue;
             }
             let title = title
-                .filter(|t| !t.trim().is_empty())
+                .as_deref()
+                .and_then(title_text)
+                .or_else(|| first_user_title(&conn, &id))
                 .unwrap_or_else(|| format!("OpenCode {id}"));
             out.push(ExternalConversation {
                 id: format!("opencode:{id}"),
@@ -280,11 +285,73 @@ impl AgentParser for OpenCodeParser {
                 continue;
             }
             if role == "user" {
-                events.push(user_event(session_id, &text_buf, &created));
+                if super::dedup::is_resume_injection_text(&text_buf) {
+                    events.push(user_event(session_id, &text_buf, &created));
+                } else if let Some(clean) = clean_user_text(&text_buf) {
+                    events.push(user_event(session_id, &clean, &created));
+                }
             } else if role == "assistant" || role == "agent" {
                 events.push(assistant_event(session_id, &text_buf, &created, "opencode"));
             }
         }
         Ok(events)
     }
+}
+
+fn first_user_title(conn: &Connection, session_id: &str) -> Option<String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM message
+             WHERE session_id = ?1
+             ORDER BY time_created ASC, id ASC",
+        )
+        .ok()?;
+    let ids: Vec<String> = stmt
+        .query_map([session_id], |row| row.get::<_, String>(0))
+        .ok()?
+        .flatten()
+        .collect();
+    drop(stmt);
+    for id in ids {
+        let Ok(data) = conn.query_row("SELECT data FROM message WHERE id = ?1", [&id], |row| {
+            row.get::<_, String>(0)
+        }) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        if meta.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let mut text = String::new();
+        let Ok(mut parts) = conn.prepare(
+            "SELECT data FROM part
+             WHERE session_id = ?1 AND message_id = ?2
+             ORDER BY time_created ASC, id ASC",
+        ) else {
+            continue;
+        };
+        let rows = parts.query_map(rusqlite::params![session_id, id], |row| {
+            row.get::<_, String>(0)
+        });
+        let Ok(rows) = rows else { continue };
+        for raw in rows.flatten() {
+            let Ok(part) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if part.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(t);
+                }
+            }
+        }
+        if let Some(title) = title_from_user_text(&text, 80) {
+            return Some(title);
+        }
+    }
+    None
 }

@@ -44,7 +44,7 @@ use super::facts::{json_i64, json_str, json_u64, SessionCollector, SessionFacts}
 use super::SourceOutcome;
 use serde_json::Value;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 pub(crate) const AGENT: &str = "deepseek";
@@ -66,28 +66,7 @@ pub(crate) fn discover_root() -> Option<PathBuf> {
 /// locally, so holding the compressed bytes (and decoded text) in memory is
 /// fine; the JSONL itself is then processed line by line.
 pub(crate) fn decode_all_frames(compressed: &[u8]) -> Option<Vec<u8>> {
-    const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
-    let mut out = Vec::new();
-    let mut rest = compressed;
-    loop {
-        while matches!(rest.first(), Some(b'\n') | Some(b'\r') | Some(b' ')) {
-            rest = &rest[1..];
-        }
-        if rest.len() < 4 || rest[..4] != MAGIC {
-            break;
-        }
-        let mut cursor = std::io::Cursor::new(rest);
-        let consumed = {
-            let mut decoder = ruzstd::StreamingDecoder::new(&mut cursor).ok()?;
-            decoder.read_to_end(&mut out).ok()?;
-            cursor.position() as usize
-        };
-        if consumed == 0 {
-            break; // defensive: no progress
-        }
-        rest = &rest[consumed.min(rest.len())..];
-    }
-    Some(out)
+    crate::parsers::util::decode_zstd_frames(compressed)
 }
 
 /// Decode the zstd archive (possibly several concatenated frames) and fold it.

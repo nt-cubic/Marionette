@@ -2,8 +2,8 @@
 
 use super::path_norm::cwd_matches_project;
 use super::util::{
-    assistant_event, env_dir, extract_text, json_str, read_json_file, read_subdirs, thought_event,
-    user_event, walk_files,
+    assistant_event, clean_user_text, env_dir, extract_text, json_str, read_json_file,
+    read_subdirs, thought_event, title_from_user_text, title_text, user_event, walk_files,
 };
 use super::{AgentParser, ExternalConversation};
 use serde_json::Value;
@@ -123,6 +123,30 @@ impl AgentParser for GeminiParser {
                     if path.file_name().and_then(|n| n.to_str()) == Some(".project_root") {
                         continue;
                     }
+                    if ext == "jsonl" {
+                        let Some(meta) = super::pi::scan_pi_meta(&path) else {
+                            continue;
+                        };
+                        if !meta.cwd.is_empty() && !cwd_matches_project(&meta.cwd, project_root) {
+                            continue;
+                        }
+                        out.push(ExternalConversation {
+                            id: format!("gemini:{}", meta.id),
+                            source: "gemini".into(),
+                            agent_id: "gemini".into(),
+                            title: meta.title,
+                            cwd: if meta.cwd.is_empty() {
+                                cwd.clone()
+                            } else {
+                                meta.cwd
+                            },
+                            started_at: meta.started_at,
+                            last_active_at: meta.last_active_at,
+                            native_id: meta.id,
+                            locator: path.to_string_lossy().into_owned(),
+                        });
+                        continue;
+                    }
                     let Some(v) = read_json_file(&path) else {
                         continue;
                     };
@@ -139,8 +163,9 @@ impl AgentParser for GeminiParser {
                         native_id
                     };
                     let title = json_str(&v, "title")
-                        .unwrap_or("Gemini session")
-                        .to_string();
+                        .and_then(title_text)
+                        .or_else(|| gemini_first_user_title(&v))
+                        .unwrap_or_else(|| format!("Gemini {native_id}"));
                     out.push(ExternalConversation {
                         id: format!("gemini:{native_id}"),
                         source: "gemini".into(),
@@ -182,7 +207,11 @@ impl AgentParser for GeminiParser {
                 .unwrap_or_else(|| format!("gemini-{i:06}"));
             let text = extract_text(msg.get("content").or(msg.get("text")));
             if role == "user" && !text.trim().is_empty() {
-                events.push(user_event(session_id, &text, &created));
+                if super::dedup::is_resume_injection_text(&text) {
+                    events.push(user_event(session_id, &text, &created));
+                } else if let Some(clean) = clean_user_text(&text) {
+                    events.push(user_event(session_id, &clean, &created));
+                }
             } else if (role == "assistant" || role == "model") && !text.trim().is_empty() {
                 if let Some(th) = json_str(msg, "thought") {
                     events.push(thought_event(session_id, th, &format!("{created}-t")));
@@ -192,4 +221,15 @@ impl AgentParser for GeminiParser {
         }
         Ok(events)
     }
+}
+
+fn gemini_first_user_title(v: &Value) -> Option<String> {
+    let messages = v.get("messages").or_else(|| v.get("history"))?.as_array()?;
+    messages.iter().find_map(|msg| {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            return None;
+        }
+        let text = extract_text(msg.get("content").or(msg.get("text")));
+        title_from_user_text(&text, 80)
+    })
 }

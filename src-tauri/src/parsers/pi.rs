@@ -3,8 +3,8 @@
 
 use super::path_norm::{cwd_matches_project, encode_pi_cwd_bucket};
 use super::util::{
-    assistant_event, clip_chars, env_dir, extract_text, home_join, json_str, read_json_file,
-    thought_event, tool_event, user_event,
+    assistant_event, clean_user_text, env_dir, extract_text, home_join, json_str, read_json_file,
+    thought_event, title_from_user_text, tool_event, user_event,
 };
 use super::{AgentParser, ExternalConversation};
 use serde_json::Value;
@@ -60,15 +60,15 @@ fn candidate_dirs(root: &Path, project_root: &str) -> Vec<PathBuf> {
     out
 }
 
-struct PiMeta {
-    id: String,
-    cwd: String,
-    started_at: Option<String>,
-    last_active_at: Option<String>,
-    title: String,
+pub(crate) struct PiMeta {
+    pub(crate) id: String,
+    pub(crate) cwd: String,
+    pub(crate) started_at: Option<String>,
+    pub(crate) last_active_at: Option<String>,
+    pub(crate) title: String,
 }
 
-fn scan_pi_meta(path: &Path) -> Option<PiMeta> {
+pub(crate) fn scan_pi_meta(path: &Path) -> Option<PiMeta> {
     let file = fs::File::open(path).ok()?;
     let mut cwd = String::new();
     let mut id = path
@@ -110,8 +110,8 @@ fn scan_pi_meta(path: &Path) -> Option<PiMeta> {
         if title.is_none() && ty == "message" {
             if v.pointer("/message/role").and_then(|x| x.as_str()) == Some("user") {
                 let text = extract_text(v.pointer("/message/content"));
-                if !text.trim().is_empty() {
-                    title = Some(clip_chars(&text.replace('\n', " "), 80));
+                if let Some(clean) = title_from_user_text(&text, 80) {
+                    title = Some(clean);
                 }
             }
         }
@@ -297,7 +297,14 @@ pub fn load_pi_jsonl(path: &Path, agent_id: &str) -> Result<Vec<Value>, String> 
             });
         match role {
             "user" => {
-                let text = extract_text(msg.get("content"));
+                let raw = extract_text(msg.get("content"));
+                if super::dedup::is_resume_injection_text(&raw) {
+                    events.push(user_event(&session_id, &raw, &created));
+                    continue;
+                }
+                let Some(text) = clean_user_text(&raw) else {
+                    continue;
+                };
                 if !text.trim().is_empty() {
                     events.push(user_event(&session_id, &text, &created));
                 }

@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import {
   isInjectedPromptText,
   parseTranscriptEvents,
+  stripInjectedPromptText,
   titleFromUserText,
 } from "../src/lib/transcript.ts";
 
@@ -42,6 +43,15 @@ const MEMORY_PREAMBLE =
   "<marionette-memory>\n" +
   "以下是用户的长期偏好与事实（Marionette 跨 agent 共享记忆，均经用户确认）。\n";
 
+const AGENTS_PREAMBLE =
+  "# AGENTS.md instructions for D:\\Myself\\Marionette\n" +
+  "<INSTRUCTIONS>\n# Marionette\n</INSTRUCTIONS>";
+
+const ENVIRONMENT_PREAMBLE =
+  "<environment_context>\n" +
+  "<cwd>D:\\Myself\\Marionette</cwd>\n" +
+  "</environment_context>";
+
 console.log("injected preambles are refused as titles");
 check("both headers are recognised", () => {
   assert.equal(isInjectedPromptText(HISTORY_PREAMBLE), true);
@@ -57,6 +67,19 @@ check("the memory card and its truncated title are recognised", () => {
     isInjectedPromptText("<marionette-memory> 以下是用户的长期偏好与事实（Marionette 跨…"),
     true,
   );
+});
+check("Codex Desktop context cards are recognised", () => {
+  assert.equal(isInjectedPromptText(AGENTS_PREAMBLE), true);
+  assert.equal(isInjectedPromptText(ENVIRONMENT_PREAMBLE), true);
+  assert.equal(
+    isInjectedPromptText("<recommended_plugins>\n- plugin\n</recommended_plugins>"),
+    true,
+  );
+});
+check("Grok context wrappers are recognised", () => {
+  assert.equal(isInjectedPromptText("<user_info>machine</user_info>"), true);
+  assert.equal(isInjectedPromptText("<rules>rules</rules>"), true);
+  assert.equal(isInjectedPromptText("<system-reminder>notice</system-reminder>"), true);
 });
 check("ordinary brackets and prose are not mistaken for it", () => {
   assert.equal(isInjectedPromptText("[urgent] fix the usage bar"), false);
@@ -78,6 +101,20 @@ check("a long message is cut to 46 characters plus an ellipsis", () => {
 });
 check("whitespace collapses onto one line", () => {
   assert.equal(titleFromUserText("第一行\n\n第二行"), "第一行 第二行");
+});
+check("the real prompt after an injected block is kept", () => {
+  assert.equal(
+    stripInjectedPromptText(
+      "<marionette-memory>remember</marionette-memory>\nFix the refresh button",
+    ),
+    "Fix the refresh button",
+  );
+  assert.equal(
+    stripInjectedPromptText(
+      "<user_query>\n<marionette-memory>remember</marionette-memory>Actual request\n</user_query>",
+    ),
+    "Actual request",
+  );
 });
 check("empty text still falls back to the placeholder", () => {
   assert.equal(titleFromUserText("   \n  "), "New session");

@@ -2,7 +2,9 @@
 //! Interactive `chats/<md5>/` protobuf stores are skipped (no protobuf decoder).
 
 use super::path_norm::cwd_matches_project;
-use super::util::{env_dir, home_join, json_str, read_json_file, read_subdirs, user_event};
+use super::util::{
+    env_dir, home_join, json_str, read_json_file, read_subdirs, title_text, user_event,
+};
 use super::{AgentParser, ExternalConversation};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -73,8 +75,8 @@ impl AgentParser for CursorParser {
                 .unwrap_or("cursor")
                 .to_string();
             let title = json_str(&v, "title")
-                .unwrap_or("Cursor session")
-                .to_string();
+                .and_then(title_text)
+                .unwrap_or_else(|| format!("Cursor {native_id}"));
             out.push(ExternalConversation {
                 id: format!("cursor:{native_id}"),
                 source: "cursor".into(),

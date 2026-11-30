@@ -2,8 +2,9 @@
 
 use super::path_norm::cwd_matches_project;
 use super::util::{
-    assistant_event, clip_chars, env_dir, extract_text, home_join, json_str, pointer_str,
-    read_json_file, read_subdirs, thought_event, tool_event, user_event,
+    assistant_event, clean_user_text, clip_chars, env_dir, extract_text, home_join, json_str,
+    pointer_str, read_json_file, read_subdirs, thought_event, title_from_user_text, title_text,
+    tool_event, user_event,
 };
 use super::{AgentParser, ExternalConversation};
 use serde_json::Value;
@@ -21,11 +22,28 @@ fn grok_sessions_root() -> Option<PathBuf> {
     )
 }
 
-fn summary_title(v: &Value) -> String {
+fn summary_title(v: &Value) -> Option<String> {
     json_str(v, "generated_title")
         .or_else(|| json_str(v, "session_summary"))
-        .unwrap_or("Grok session")
-        .to_string()
+        .and_then(title_text)
+}
+
+fn is_grok_control_message(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("/always-approve")
+        || text.starts_with("/approval")
+        || text.starts_with("/permission")
+}
+
+fn first_user_title(dir: &Path) -> Option<String> {
+    let events = load_from(dir, "grok-build").ok()?;
+    events.iter().find_map(|event| {
+        if event.get("type").and_then(Value::as_str) != Some("user_message") {
+            return None;
+        }
+        let text = event.get("text").and_then(Value::as_str)?;
+        title_from_user_text(text, 80)
+    })
 }
 
 fn summary_cwd(v: &Value) -> String {
@@ -127,11 +145,14 @@ pub fn list_from(
             let native_id = pointer_str(&summary, "/info/id")
                 .unwrap_or(dir_name)
                 .to_string();
+            let title = summary_title(&summary)
+                .or_else(|| first_user_title(&session_dir))
+                .unwrap_or_else(|| format!("Grok {native_id}"));
             out.push(ExternalConversation {
                 id: format!("grok:{native_id}"),
                 source: "grok".into(),
                 agent_id: agent_id.into(),
-                title: summary_title(&summary),
+                title,
                 cwd,
                 started_at: json_str(&summary, "created_at").map(str::to_string),
                 last_active_at: json_str(&summary, "last_active_at")
@@ -176,7 +197,22 @@ fn load_updates_jsonl(path: &Path, session_id: &str, agent_id: &str) -> Result<V
         }
         *idx += 1;
         let created = format!("grok-{kind}-{idx:06}");
-        let text = std::mem::take(buf);
+        let raw = std::mem::take(buf);
+        let text = if kind == "u" {
+            if is_grok_control_message(&raw) {
+                return;
+            }
+            if super::dedup::is_resume_injection_text(&raw) {
+                raw
+            } else {
+                match clean_user_text(&raw) {
+                    Some(text) => text,
+                    None => return,
+                }
+            }
+        } else {
+            raw
+        };
         events.push(match kind {
             "u" => user_event(session_id, &text, &created),
             "t" => thought_event(session_id, &text, &created),
@@ -277,7 +313,21 @@ fn load_chat_history(path: &Path, session_id: &str, agent_id: &str) -> Result<Ve
         let created = format!("grok-{idx:06}");
         match ty {
             "user" => {
-                let text = extract_text(v.get("content"));
+                if json_str(&v, "synthetic_reason").is_some() {
+                    continue;
+                }
+                let raw = extract_text(v.get("content"));
+                if is_grok_control_message(&raw) {
+                    continue;
+                }
+                let text = if super::dedup::is_resume_injection_text(&raw) {
+                    raw
+                } else {
+                    match clean_user_text(&raw) {
+                        Some(text) => text,
+                        None => continue,
+                    }
+                };
                 if !text.trim().is_empty() {
                     events.push(user_event(session_id, &text, &created));
                 }
