@@ -463,6 +463,8 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 某个模型」，她自己调 `marionette_delegate_task`；六期路线图（可信→过夜→可验收→可反悔→
 安静）与设计红线见 [`plan-agent-delegation.md`](./plans/plan-agent-delegation.md)。
 
+- **子代理路由（2026-11-30）**：Ctrl K →「子代理路由」。可设置 Agent、共享来源与模型白名单，并排列缺省目标的优先级。MCP 候选列出授权与计费额度状态，普通派活和员工派活在宿主侧执行相同的目标规则。没有可靠余额来源时标为未知。 [行为与设计](./research/research-t3code-delegation-routing.md)
+
 - **Worker prompt visibility (2026-11-28):** the exact `goal` sent to an AI-delegated worker is persisted and rendered as the first non-editable You card in that worker session; the parent AI-delegation card keeps the short task title while its expanded stream carries the same sent text.
 - **体验形态**：父对话里亮「AI 派活」卡片（复用 @ 委托卡渲染，带芯片标识，内嵌子会话
   实时流）；子任务是顶层普通会话（`origin="agent-worker"`，侧栏带「AI 派活」角标，

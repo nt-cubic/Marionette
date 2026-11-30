@@ -734,6 +734,7 @@ fn task_display_parts(task: &Task) -> (Option<String>, Option<String>) {
         .bridge
         .as_ref()
         .map(|bridge| bridge.model_id.as_str())
+        .or(task.reported_model.as_deref())
         .or(task.model.as_deref())
         .unwrap_or("")
         .trim();
@@ -797,6 +798,7 @@ pub(crate) fn task_card(task: &Task) -> Value {
             .bridge
             .as_ref()
             .map(|bridge| bridge.model_id.clone())
+            .or_else(|| task.reported_model.clone())
             .or_else(|| task.model.clone()),
         "status": task.status,
         "waitingReason": task.waiting_reason,
@@ -813,6 +815,8 @@ pub(crate) fn task_card(task: &Task) -> Value {
         "structuredOutput": task.structured_output,
         "checkpointBase": task.checkpoint_base_commit,
         "preferredEffort": task.preferred_effort,
+        "routingReason": task.routing_reason,
+        "billingSourceId": crate::delegation_routing::billing_source(task),
     });
     if let Some(map) = card.as_object_mut() {
         insert_task_display(map, task);
@@ -911,53 +915,40 @@ pub fn chief_projects_list(_chief_session_id: &str) -> Value {
     }))
 }
 
-pub fn chief_agents_list(_chief_session_id: &str, project_id: Option<&str>) -> Value {
-    let config = staff_commands::profile_for_session(_chief_session_id)
-        .map(|profile| staff_commands::config_for_staff(&profile))
-        .unwrap_or_else(store::load_config);
-    let agents: Vec<Value> = crate::custom_agents::all_agents_merged()
-        .into_iter()
-        .map(|agent| {
-            let allowed = match project_id.and_then(|pid| config.policy_for(pid)) {
-                Some(policy) if !policy.allowed_agents.is_empty() => {
-                    policy.allowed_agents.contains(&agent.id)
-                }
-                _ => true,
-            };
-            json!({
-                "agentId": agent.id,
-                "label": agent.label,
-                "enabled": agent.enabled,
-                "allowedForProject": allowed,
-            })
+pub(crate) fn staff_project_agents(
+    chief_session_id: &str,
+    project_id: Option<&str>,
+) -> Option<Vec<String>> {
+    let profile = staff_commands::profile_for_session(chief_session_id)?;
+    let config = staff_commands::config_for_staff(&profile);
+    let mut projects = config
+        .allowed_projects
+        .iter()
+        .filter(|policy| {
+            policy.enabled
+                && policy.remote_mode != RemoteMode::Blocked
+                && project_id.is_none_or(|id| id == policy.project_id)
         })
-        .collect();
-    envelope_ok(json!({
-        "agents": agents,
-        "note": "allowedForProject=false 的 Agent 不能被该项目任务选用。",
-    }))
+        .peekable();
+    projects.peek()?;
+    let mut agents = Vec::new();
+    for project in projects {
+        if project.allowed_agents.is_empty() {
+            return Some(Vec::new());
+        }
+        agents.extend(project.allowed_agents.iter().cloned());
+    }
+    Some(agents)
 }
 
-pub fn chief_models_list(agent_id: &str) -> Value {
-    // 跨用引擎目录是模型窗口的真相源（AGENTS「逐模型宣告」节）；
-    // agent 原生模型跟 Agent 自己的默认，这里如实说明而不是编造清单。
-    let engine_models: Vec<Value> = crate::engine::catalog_direct_entries()
-        .into_iter()
-        .take(50)
-        .map(|row| {
-            json!({
-                "model": row.id,
-                "contextWindow": row.context_window,
-                "maxOutput": row.max_output,
-                "images": row.images,
-            })
-        })
-        .collect();
-    envelope_ok(json!({
-        "agentId": agent_id,
-        "engineModels": engine_models,
-        "note": "engineModels 是跨用引擎可路由的模型；Agent 原生模型清单跟 Agent 自身默认，task_start 不传 model 即用默认。",
-    }))
+pub fn chief_agents_list(chief_session_id: &str, project_id: Option<&str>) -> Value {
+    let Some(agents) = staff_project_agents(chief_session_id, project_id) else {
+        return envelope_ok(json!({ "agents": [] }));
+    };
+    match crate::delegation_routing::Routing::load() {
+        Ok(routing) => envelope_ok(json!({ "agents": routing.agent_rows(&agents) })),
+        Err(error) => envelope_reject(error.code, &error.note),
+    }
 }
 
 pub fn chief_tasks_list(
@@ -1048,14 +1039,38 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         );
     }
     let config = staff_commands::config_for_staff(&profile);
-    let agents = known_enabled_agents();
+    let Some(project_policy) = config.policy_for(project_id) else {
+        return envelope_reject(
+            "project_not_allowed",
+            "This project is not authorized for this employee.",
+        );
+    };
+    if !project_policy.enabled || project_policy.remote_mode == RemoteMode::Blocked {
+        return envelope_reject(
+            "project_blocked",
+            "This project is disabled for this employee.",
+        );
+    }
+    let target = match crate::delegation_routing::Routing::load().and_then(|routing| {
+        routing.select(
+            &project_policy.allowed_agents,
+            requested_agent,
+            requested_model,
+            project_policy.default_agent_id.as_deref(),
+            project_policy.default_model.as_deref(),
+            None,
+        )
+    }) {
+        Ok(target) => target,
+        Err(error) => return envelope_reject(error.code, &error.note),
+    };
     let (project_id, agent_id, model, remote_mode, policy_minutes, self_modification) =
         match policy::validate_task_start(
             &config,
             project_id,
-            requested_agent,
-            requested_model,
-            &agents,
+            Some(&target.agent_id),
+            target.model.as_deref(),
+            std::slice::from_ref(&target.agent_id),
         ) {
             Decision::Grant {
                 project_id,
@@ -1094,8 +1109,8 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         goal,
         project_id: project_id.clone(),
         worker_session_id: None,
-        agent_id: agent_id.clone(),
-        model: model.clone(),
+        agent_id,
+        model,
         status: TaskStatus::Proposed,
         waiting_reason: None,
         turn_count: 0,
@@ -1115,7 +1130,9 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         checkpoint_base_commit: None,
         checkpoint_repo_root: None,
         preferred_effort: None,
-        bridge: None,
+        bridge: target.bridge,
+        routing_reason: Some(target.reason.to_string()),
+        reported_model: None,
     };
     enum ReserveOutcome {
         Existing(Task),
@@ -1279,6 +1296,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
 /// 应用任务设置时的致命错误（调用方拒绝启动 / 停掉任务）。
 #[derive(Debug)]
 pub(crate) enum SettingsError {
+    Route(crate::delegation_routing::RouteError),
     /// 只读天花板强制不了。
     ReadOnly(String),
     /// 调用方**点名**的模型这个 agent 不接受——不偷偷换成默认模型：用户
@@ -1296,6 +1314,7 @@ impl SettingsError {
     /// 给父会话 / 面板看的完整判词。
     pub(crate) fn verdict(&self, agent_id: &str) -> String {
         match self {
+            SettingsError::Route(error) => error.note.clone(),
             SettingsError::ReadOnly(error) => {
                 format!("Agent 无法强制只读权限，已拒绝启动任务：{error}")
             }
@@ -1425,6 +1444,7 @@ fn apply_task_settings(
     worker_session_id: &str,
     remote_mode: RemoteMode,
 ) -> Result<SettingsNotes, SettingsError> {
+    crate::delegation_routing::check_task(task).map_err(SettingsError::Route)?;
     let mut notes = SettingsNotes::default();
     if remote_mode == RemoteMode::ReadOnly {
         runner::enforce_read_only(app, worker_session_id).map_err(SettingsError::ReadOnly)?;
@@ -1469,6 +1489,13 @@ fn apply_task_settings(
             }
         }
     }
+    let current = app
+        .state::<crate::AppState>()
+        .acp
+        .get_capabilities(worker_session_id)
+        .and_then(|caps| caps.current_model);
+    crate::delegation_routing::verify_native_model(task, current.as_deref())
+        .map_err(SettingsError::Route)?;
     if let Some(effort) = task.preferred_effort.as_deref() {
         if let Err(_) = runner::apply_effort(app, worker_session_id, effort) {
             notes.warnings.push(format!(
@@ -1534,6 +1561,26 @@ fn effective_remote_mode(app: &AppHandle, task: &Task) -> Option<RemoteMode> {
     ))
 }
 
+fn reject_blocked_route(app: &AppHandle, task: &Task) -> bool {
+    let Err(error) = crate::delegation_routing::check_task(task) else {
+        return false;
+    };
+    let status = if task.status == TaskStatus::Proposed {
+        TaskStatus::Cancelled
+    } else {
+        TaskStatus::Failed
+    };
+    let _ = finalize_task(
+        app,
+        &task.chief_session_id,
+        &task.task_id,
+        status,
+        Some(error.code),
+        Some(&error.note),
+    );
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_and_watch_worker(
     app: &AppHandle,
@@ -1579,6 +1626,9 @@ pub(crate) fn spawn_and_watch_worker(
             Some(reason),
             Some(note),
         );
+        return;
+    }
+    if reject_blocked_route(app, &preview) {
         return;
     }
     // 1) Proposed → Starting
@@ -1771,6 +1821,7 @@ pub(crate) fn spawn_and_watch_worker(
             // 只读强制不了 / 点名的模型不被接受——两种都不启动，判词写清
             // 原因（模型那种会带回 agent 的真实清单，派活的 AI 照着重派）。
             let stop_reason = match &error {
+                SettingsError::Route(error) => error.code,
                 SettingsError::ReadOnly(_) => "read_only_not_enforceable",
                 SettingsError::Model { .. } => "model_unavailable",
             };
@@ -1841,6 +1892,11 @@ pub(crate) fn spawn_and_watch_worker(
     }
 
     // 5) Starting → Running；worker ACP ready 才算 task.started（事件表口径）
+    let reported_model = app
+        .state::<crate::AppState>()
+        .acp
+        .get_capabilities(&worker.id)
+        .and_then(|caps| caps.current_model);
     let task = match store::with_tasks(|tasks| {
         let Some(task) = tasks.iter_mut().find(|t| t.task_id == task_id) else {
             return Err("task vanished".to_string());
@@ -1853,6 +1909,7 @@ pub(crate) fn spawn_and_watch_worker(
             ));
         }
         task.status = TaskStatus::Running;
+        task.reported_model = reported_model;
         task.turn_count = task.turn_count.saturating_add(1);
         task.updated_at = now_ms();
         task.last_event_at = now_ms();
@@ -2187,6 +2244,9 @@ fn reissue_goal_for_retry(app: &AppHandle, task_id: &str, worker_session_id: &st
             return false;
         };
         remote_mode = current_mode;
+        if reject_blocked_route(app, &task) {
+            return false;
+        }
         if let Err(error) = runner::ensure_session(app, worker_session_id, &task.agent_id, &cwd) {
             let _ = finalize_task(
                 app,
@@ -2210,6 +2270,7 @@ fn reissue_goal_for_retry(app: &AppHandle, task_id: &str, worker_session_id: &st
                     "read_only_not_enforceable",
                     format!("重试时无法强制只读权限，任务停止：{reason}"),
                 ),
+                SettingsError::Route(route) => (route.code, route.note.clone()),
                 SettingsError::Model { .. } => ("model_unavailable", error.verdict(&task.agent_id)),
             };
             let _ = finalize_task(
@@ -2569,6 +2630,9 @@ pub fn chief_task_send(app: &AppHandle, chief_session_id: &str, args: &Value) ->
     if !project_policy.enabled || project_policy.remote_mode == RemoteMode::Blocked {
         return envelope_reject("project_blocked", "项目授权已禁用，不能继续该任务。");
     }
+    if let Err(error) = crate::delegation_routing::check_task(&task) {
+        return envelope_reject(error.code, &error.note);
+    }
     if task.turn_count >= profile.policy.max_turns_per_task {
         return envelope_reject(
             "turn_budget_exhausted",
@@ -2847,6 +2911,9 @@ pub fn chief_task_resume(app: &AppHandle, chief_session_id: &str, args: &Value) 
     if !project_policy.enabled || project_policy.remote_mode == RemoteMode::Blocked {
         return envelope_reject("project_blocked", "项目授权已禁用，不能 resume。");
     }
+    if let Err(error) = crate::delegation_routing::check_task(&task) {
+        return envelope_reject(error.code, &error.note);
+    }
     let remote_mode = project_policy.remote_mode;
     let max_minutes = project_policy
         .max_task_minutes
@@ -2938,6 +3005,9 @@ fn resume_and_watch(
     if task.status != TaskStatus::Starting {
         return;
     }
+    if reject_blocked_route(app, &task) {
+        return;
+    }
     let Some(cwd) = with_storage(app, |storage| {
         storage
             .find_session(worker_session_id)
@@ -2956,6 +3026,17 @@ fn resume_and_watch(
         });
         return;
     };
+    if let Err(error) = prepare_worker_bridge(app, &task, worker_session_id) {
+        let _ = finalize_task(
+            app,
+            chief_session_id,
+            task_id,
+            TaskStatus::Failed,
+            Some("bridge_unavailable"),
+            Some(&error),
+        );
+        return;
+    }
     if let Err(error) = runner::ensure_session(app, worker_session_id, &task.agent_id, &cwd) {
         let _ = finalize_task(
             app,
@@ -2967,19 +3048,17 @@ fn resume_and_watch(
         );
         return;
     }
-    if remote_mode == RemoteMode::ReadOnly {
-        if let Err(error) = runner::enforce_read_only(app, worker_session_id) {
-            runner::stop_session(app, worker_session_id);
-            let _ = finalize_task(
-                app,
-                chief_session_id,
-                task_id,
-                TaskStatus::Failed,
-                Some("read_only_not_enforceable"),
-                Some(&format!("Agent 无法强制只读权限，已拒绝恢复：{error}")),
-            );
-            return;
-        }
+    if let Err(error) = apply_task_settings(app, &task, worker_session_id, remote_mode) {
+        runner::stop_session(app, worker_session_id);
+        let _ = finalize_task(
+            app,
+            chief_session_id,
+            task_id,
+            TaskStatus::Failed,
+            Some("worker_settings_rejected"),
+            Some(&error.verdict(&task.agent_id)),
+        );
+        return;
     }
     if !store::find_task(task_id).is_some_and(|task| task.status == TaskStatus::Starting) {
         runner::stop_session(app, worker_session_id);

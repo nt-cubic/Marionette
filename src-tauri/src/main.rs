@@ -23,6 +23,7 @@ mod custom_agents;
 mod data_dir_gate;
 mod debug_log;
 mod delegation;
+mod delegation_routing;
 mod desktop_notify;
 mod diagnostics;
 mod dock_support;
@@ -881,6 +882,8 @@ fn main() {
             browser::set_browser_tools_enabled,
             delegation::delegation_enabled,
             delegation::set_delegation_enabled,
+            delegation_routing::delegation_routing_settings,
+            delegation_routing::save_delegation_routing_settings,
             delegation::delegation_max_concurrent,
             delegation::set_delegation_max_concurrent,
             delegation::delegation_rollback_task,

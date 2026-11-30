@@ -141,6 +141,7 @@ import { BrowserPage, BrowserPermissionDialog } from "../components/BrowserPage"
 import { ComputerShareDialog } from "../components/ComputerShareDialog";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { StaffHireDialog } from "../components/StaffHireDialog";
+import { DelegationRoutingDialog } from "../components/DelegationRoutingDialog";
 import {
   staffDraftFromProfile,
   staffForSession,
@@ -747,6 +748,7 @@ function AppMain() {
   leftWidthRef.current = leftWidth;
   rightWidthRef.current = rightWidth;
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [delegationRoutingOpen, setDelegationRoutingOpen] = useState(false);
   const [projectPath, setProjectPath] = useState("");
   const [projectError, setProjectError] = useState("");
   const [projectAdding, setProjectAdding] = useState(false);
@@ -12070,6 +12072,12 @@ function AppMain() {
                 run: shelfStable.onToggleAutoHideClose,
               },
               {
+                id: "delegation-routing",
+                label: t("palette.delegationRouting"),
+                group: "settings",
+                run: () => setDelegationRoutingOpen(true),
+              },
+              {
                 id: "toggle-delegation",
                 label: delegationKitOn
                   ? t("palette.delegationOn")
@@ -12858,6 +12866,9 @@ function AppMain() {
             <UnifiedDiffView className="diff-dialog__body" text={diffPreview.text} />
           </div>
         </div>
+      )}
+      {delegationRoutingOpen && (
+        <DelegationRoutingDialog onClose={() => setDelegationRoutingOpen(false)} />
       )}
       {staffController.editor ? (
         <StaffHireDialog

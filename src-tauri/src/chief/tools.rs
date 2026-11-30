@@ -74,15 +74,15 @@ pub fn chief_tool_schemas() -> Value {
         ),
         tool(
             AGENTS_LIST,
-            "List installed/enabled ACP agents. With projectId, marks which agents that project allows. Unavailable agents are listed with enabled=false.",
+            "Discover allowed ACP targets in priority order. Pass projectId for project scope. Includes eligibility, default model and cached quota status.",
             &[],
             json!({ "projectId": { "type": "string" } }),
         ),
         tool(
             MODELS_LIST,
-            "List models the cross-use engine can route for a given agent (context window / max output included). Agents' native models follow their own defaults — omit `model` on task_start to use the default.",
+            "List native and shared models with delegation eligibility, billing source and quota status. Omit `model` on task_start to use the default.",
             &["agentId"],
-            json!({ "agentId": { "type": "string" } }),
+            json!({ "agentId": { "type": "string" }, "projectId": { "type": "string" } }),
         ),
         tool(
             TASKS_LIST,
@@ -102,7 +102,7 @@ pub fn chief_tool_schemas() -> Value {
                 "title": { "type": "string", "maxLength": 120 },
                 "goal": { "type": "string", "maxLength": 20000, "description": "The full natural-language goal for the worker. Be complete — the worker sees THIS text, not the chat." },
                 "projectId": { "type": "string", "description": "From marionette_projects_list." },
-                "agentId": { "type": "string", "description": "Optional; defaults to the project's configured default agent." },
+                "agentId": { "type": "string", "description": "Optional; project default or Host priority when omitted." },
                 "model": { "type": "string", "description": "Optional; defaults to the project's configured default model." },
                 "maxRuntimeMinutes": { "type": "integer", "minimum": 1, "maximum": 480 },
             }),
@@ -242,7 +242,13 @@ pub fn dispatch(
                     json!({ "ok": false, "error": "bad_request", "note": "agentId 必填。" }),
                 );
             }
-            Ok(broker::chief_models_list(agent_id))
+            let project_id = args.get("projectId").and_then(Value::as_str);
+            let allowed = broker::staff_project_agents(session_id, project_id)
+                .is_some_and(|agents| agents.is_empty() || agents.iter().any(|id| id == agent_id));
+            if !allowed {
+                return Ok(json!({ "ok": false, "error": "agent_not_allowed" }));
+            }
+            Ok(crate::delegation::models_list(app, agent_id))
         }
         TASKS_LIST => Ok(broker::chief_tasks_list(
             session_id,

@@ -2463,6 +2463,12 @@ fn quota_cache() -> &'static Mutex<Option<(Instant, Vec<EngineQuotaEntry>)>> {
     QUOTA_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+pub(crate) fn cached_delegation_quota() -> Option<(u64, Vec<EngineQuotaEntry>)> {
+    let guard = quota_cache().lock().ok()?;
+    let (sampled, rows) = guard.as_ref()?;
+    Some((sampled.elapsed().as_secs(), rows.clone()))
+}
+
 fn fetch_quota_http(port: u16, force: bool) -> Result<String, String> {
     #[cfg(test)]
     if test_cli_capture_hook().is_some() {

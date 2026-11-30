@@ -3199,7 +3199,8 @@ function CleanPlaceholder({
                     {promptLabel.slice(0, 72)}
                     {event.prompt.length > 72 ? "…" : ""}
                   </span>
-                  <span className="subtask-card__meta">
+                  <span className="subtask-card__meta"
+                    title={task?.routingReason ? t(`delegationRouting.reason.${task.routingReason}`) : undefined}>
                     {target} ·{" "}
                     {agentInitiated
                       ? t("session.subtaskAgentRunning")
@@ -3406,7 +3407,8 @@ function CleanPlaceholder({
                       : `${target} \u00b7 ${(promptLabel || agentLabel).slice(0, 48)}`}
                     {(promptLabel || agentLabel).length > (agentInitiated ? 72 : 48) ? "\u2026" : ""}
                   </span>
-                  <span className="subtask-card__meta">
+                  <span className="subtask-card__meta"
+                    title={task?.routingReason ? t(`delegationRouting.reason.${task.routingReason}`) : undefined}>
                     {agentInitiated ? [target, outcomeLabel].filter(Boolean).join(" \u00b7 ") : outcomeLabel}
                   </span>
                   <span className="subtask-card__actions">

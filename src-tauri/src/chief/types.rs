@@ -214,6 +214,10 @@ pub struct Task {
     /// agent 自己的原生模型。
     #[serde(default)]
     pub bridge: Option<crate::model_bridge::BridgeSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_model: Option<String>,
 }
 
 impl Default for Task {
@@ -250,6 +254,8 @@ impl Default for Task {
             checkpoint_repo_root: None,
             preferred_effort: None,
             bridge: None,
+            routing_reason: None,
+            reported_model: None,
         }
     }
 }

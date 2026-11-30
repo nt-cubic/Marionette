@@ -2153,6 +2153,8 @@ export interface ChiefTask {
   displayModel?: string | null;
   /** Billing/authentication source resolved from the engine provider record. */
   displayProvider?: string | null;
+  routingReason?: "explicit" | "projectDefault" | "priority" | "default" | null;
+  billingSourceId?: string | null;
   /** Model portion of displayModel, without the provider routing segment. */
   displayModelName?: string | null;
   /** Explicit delegated reasoning tier; absent means the agent default. */

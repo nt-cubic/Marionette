@@ -44,6 +44,7 @@
 |---|---|
 | [`research/t3code-feature-audit.md`](./research/t3code-feature-audit.md) | **Cross-project audit (2026-11-27, second pass)** - latest official-source review, T3-only UX inventory, Marionette gap analysis, corrections to stale claims, adopt/adapt/defer/reject decisions, source map, and roadmap |
 | [`research/research-t3code-subagents.md`](./research/research-t3code-subagents.md) | **Research (2026-11-30)**: T3 native/delegated subagent context, bounded result delivery, concurrency, prompt cache, and quota impact; source evidence plus cross-harness agent analysis |
+| [`research/research-t3code-delegation-routing.md`](./research/research-t3code-delegation-routing.md) | **调研与设计草案（2026-11-30）**。T3 Code 能力发现与执行校验、DeepSeek 派 Claude 的路径、可派范围、额度和优先级 |
 | [`research/research-dsh-cross-use.md`](./research/research-dsh-cross-use.md) | **调研（2026-10-20）**：DSH 跨用模型怎么接（已落地 `dsh_bridge.rs`，现行行为见 `CURRENT.md`） |
 | [`research/research-acp-cross-use-matrix.md`](./research/research-acp-cross-use-matrix.md) | **调研（2026-10-20）**：其余 ACP agent 的跨用桥可接性矩阵（只调研不改代码） |
 | [`research/research-agent-memory-locations.md`](./research/research-agent-memory-locations.md) | **调研（2026-10-23）**：各家 coding agent 的记忆存储位置全网调查——`memory.rs` 跨 agent 记忆导入的依据 |
@@ -76,6 +77,7 @@
 | [`plans/plan-council-convergence-guardrails.md`](./plans/plan-council-convergence-guardrails.md) | **实施方案（草案）**：P0 接线 Rebuttal / 综合三段式+强制溯源 / 收益衰减提前终止（Jaccard 纯字符串）→ P1 确定性符号核验 / isolation guard / 置信度加权 → P2 构造反命题 / ABSTAIN；含明确不做与分批验收口径 |
 | [`plans/plan-plugin-layer.md`](./plans/plan-plugin-layer.md) | **设计稿（2026-11-05 落地）**：共通插件层——安装一次全 agent 生效。业界对标（codeg 扇出写回 1 万行教训/Zed 直传缺口/mcpd·MCPHub 同型验证/ACP v2 条款）、url 型代理架构（stdio 子进程托管 + http 中继凭据不出主进程）、红线与落地偏差记录 |
 | [`plans/plan-employee-mode.md`](./plans/plan-employee-mode.md) | **实现对账 + 设计稿（2026-11-17 工作树）**：员工模式已施工 E1 主体，E2/E3 部分、E4 待办；逐项记录员工注册表、侧栏 roster、状态投影、任务/worker、记忆/承诺/通知/Telegram 的真实行为，含注册表级全局暂停、Proposed 任务预留竞态修复、只读硬门禁、Computer Use 项目策略、持久通知预算、自动 task journal/proposal accept-reject、稳定 staffId 路由和单 chat Telegram 限制 |
+| [`plans/plan-explorer-menu-install.md`](./plans/plan-explorer-menu-install.md) | **修复草案（2026-11-30）**。便携版启动写入 Explorer 右键菜单的根因、安装器接管与旧注册项迁移验收 |
 | [`plans/plan-engine-contract.md`](./plans/plan-engine-contract.md) | **引擎合同（2026-11-17 M1 落地）**：Marionette ↔ magpie 种子的合同清单——合同面、红线与验证套件 `scripts/verify-engine-contract.mts`；`scripts/upstream-watch.mts` 按它盯上游 magpie |
 | [`plans/plan-engine-product-scope.md`](./plans/plan-engine-product-scope.md) | **引擎产品边界（2026-11-19 已落地）**：从 Marionette 用户旅程定义必须做、按需做和明确不做的能力；区分“核心路径可用”与“完整 Magpie 兼容”，并记录 Rust 默认切换的数据安全、Agent 矩阵与发布门槛处理结果 |
 | [`plans/plan-engine-rust.md`](./plans/plan-engine-rust.md) | **Rust 引擎演进账本**：T0–T15、真 key 对账、方言批次、收尾与转正记录；现行行为以 `CURRENT.md` 和产品边界稿为准 |
