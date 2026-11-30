@@ -1368,6 +1368,104 @@
 @media (max-width: 760px) { .model-library-dialog__body { grid-template-columns: 190px minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { .model-library-dialog__switch, .model-library-dialog__switch i, .model-library-dialog__win i span { transition: none; } }
 
+.project-dialog.delegation-routing-dialog {
+  border-top: 2px solid var(--accent);
+}
+
+.delegation-routing-dialog__body {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.delegation-routing-dialog__list section + section {
+  border-top: 1px solid var(--hairline);
+}
+
+.delegation-routing-dialog__quota {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-top: 1px solid var(--hairline);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.delegation-routing-dialog__detail {
+  display: block;
+  overflow: auto;
+}
+
+.delegation-routing-dialog__detail-head {
+  max-height: none;
+  overflow: visible;
+}
+
+.delegation-routing-dialog__priority,
+.delegation-routing-dialog__section-head,
+.delegation-routing-dialog__field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  min-width: 0;
+}
+
+.delegation-routing-dialog__priority {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.delegation-routing-dialog__priority .model-library-dialog__order {
+  opacity: 1;
+}
+
+.delegation-routing-dialog__section {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.delegation-routing-dialog__section-head strong {
+  font-weight: 600;
+}
+
+.delegation-routing-dialog__field {
+  padding: 3px 0;
+}
+
+.delegation-routing-dialog__field input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  color: var(--text);
+  font: inherit;
+}
+
+@media (max-width: 560px) {
+  .project-dialog.delegation-routing-dialog {
+    width: calc(100vw - 16px);
+    height: calc(100vh - 24px);
+  }
+  .delegation-routing-dialog__body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 42%) minmax(0, 1fr);
+  }
+  .delegation-routing-dialog .model-library-dialog__sources {
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .delegation-routing-dialog__field {
+    flex-wrap: wrap;
+  }
+}
+
 /* ---- Session info popover, v2 final (2026-11-06) --------------------------------
    Quiet header, a 4px context meter, six big-number stats with the noun under each,
    then a compact four-row breakdown. Mirrors docs/design/ui-v2/LightC.html. */

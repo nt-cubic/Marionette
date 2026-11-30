@@ -352,7 +352,7 @@ fn resolve_engine_model_id(
 /// this module and expose only the metadata needed to translate a stable
 /// provider alias such as `opencode-go/deepseek-v4.1-flash` to the dynamic
 /// `source-*` id currently advertised by the engine.
-fn catalog_provider_records() -> Vec<serde_json::Value> {
+pub(crate) fn catalog_provider_records() -> Vec<serde_json::Value> {
     let Ok(dir) = crate::engine::engine_dir() else {
         return Vec::new();
     };

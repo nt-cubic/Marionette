@@ -11755,6 +11755,14 @@ function AppMain() {
                 run: () => openModelSettings(),
               },
               {
+                id: "delegation-routing",
+                label: t("palette.delegationRouting"),
+                hint: t("palette.delegationRoutingHint"),
+                primary: true,
+                group: "settings",
+                run: () => setDelegationRoutingOpen(true),
+              },
+              {
                 id: "cheap-text-settings",
                 label: t("palette.cheapTextSettings"),
                 hint: t("palette.cheapTextSettingsHint"),
@@ -12070,12 +12078,6 @@ function AppMain() {
                   : t("palette.closeBehaviorExit"),
                 group: "system",
                 run: shelfStable.onToggleAutoHideClose,
-              },
-              {
-                id: "delegation-routing",
-                label: t("palette.delegationRouting"),
-                group: "settings",
-                run: () => setDelegationRoutingOpen(true),
               },
               {
                 id: "toggle-delegation",

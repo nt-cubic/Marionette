@@ -7,6 +7,7 @@ use crate::model_bridge::{self, BridgeSelection, CatalogModelRow};
 use crate::models::AgentConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
@@ -25,6 +26,7 @@ pub(crate) struct AgentRule {
 pub(crate) struct RoutingSettings {
     agents: Vec<AgentRule>,
     disabled_sources: Vec<String>,
+    disabled_source_models: BTreeMap<String, Vec<String>>,
     allow_unknown_quota: bool,
 }
 
@@ -33,6 +35,7 @@ impl Default for RoutingSettings {
         Self {
             agents: Vec::new(),
             disabled_sources: Vec::new(),
+            disabled_source_models: BTreeMap::new(),
             allow_unknown_quota: true,
         }
     }
@@ -79,23 +82,7 @@ pub(crate) fn delegation_routing_settings(app: AppHandle) -> Result<Value, Strin
             })
         })
         .collect();
-    let mut sources: Vec<_> = catalog
-        .iter()
-        .filter_map(|model| source_id(&model.id))
-        .collect();
-    sources.extend(routing.settings.disabled_sources.iter().map(String::as_str));
-    sources.sort_unstable();
-    sources.dedup();
-    let sources: Vec<_> = sources
-        .into_iter()
-        .map(|id| {
-            let quota = routing.quota_for(id);
-            json!({
-                "id": id,
-                "label": quota.map(|(_, entry)| entry.name.as_str()).filter(|label| !label.is_empty()).unwrap_or(id),
-            })
-        })
-        .collect();
+    let sources = routing.source_rows(catalog.iter().filter_map(|model| source_id(&model.id)));
     Ok(json!({ "settings": routing.settings, "agents": agents, "sources": sources }))
 }
 
@@ -170,6 +157,71 @@ pub(crate) struct Routing {
     settings: RoutingSettings,
     agents: Vec<AgentConfig>,
     quota: Option<(u64, Vec<EngineQuotaEntry>)>,
+    sources: BTreeMap<String, SourceDetails>,
+}
+
+struct SourceDetails {
+    account: Option<String>,
+    label: Option<String>,
+    host: Option<String>,
+}
+
+fn source_details(records: &[Value]) -> BTreeMap<String, SourceDetails> {
+    #[cfg(engine_rust_active)]
+    let accounts = {
+        let providers: Vec<_> = records
+            .iter()
+            .filter_map(|record| serde_json::from_value(record.clone()).ok())
+            .collect();
+        let aliases = crate::engine::provider_account_aliases_for(&providers, &[]);
+        providers
+            .into_iter()
+            .map(|provider| {
+                let key = format!("engine:{}", provider.id);
+                let representative = aliases
+                    .get(&key)
+                    .and_then(|id| id.strip_prefix("engine:"))
+                    .unwrap_or(&provider.id)
+                    .to_string();
+                (provider.id, representative)
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    #[cfg(not(engine_rust_active))]
+    let accounts: BTreeMap<String, String> = BTreeMap::new();
+
+    records
+        .iter()
+        .filter_map(|record| {
+            let id = record.get("id")?.as_str()?;
+            let label = ["preset", "catalog", "id"]
+                .into_iter()
+                .find_map(|key| {
+                    let value = record.get(key)?.as_str()?;
+                    model_bridge::find_preset(value).map(|preset| preset.label)
+                })
+                .or_else(|| {
+                    let name = record.get("name")?.as_str()?.trim();
+                    (!name.is_empty() && !name.starts_with("source-")).then_some(name)
+                });
+            let host = ["chat", "responses", "anthropic", "gemini"]
+                .into_iter()
+                .find_map(|key| {
+                    // A provider endpoint can include user info, a path or a query.
+                    // Only the host is useful for disambiguating names in the UI.
+                    let url = tauri::Url::parse(record.get(key)?.as_str()?).ok()?;
+                    url.host_str().map(str::to_string)
+                });
+            Some((
+                id.to_string(),
+                SourceDetails {
+                    account: accounts.get(id).cloned(),
+                    label: label.map(str::to_string),
+                    host,
+                },
+            ))
+        })
+        .collect()
 }
 
 impl Routing {
@@ -184,6 +236,7 @@ impl Routing {
             settings,
             agents: crate::custom_agents::all_agents_merged(),
             quota: crate::engine::cached_delegation_quota(),
+            sources: source_details(&model_bridge::catalog_provider_records()),
         })
     }
 
@@ -194,11 +247,88 @@ impl Routing {
             .find(|rule| rule.agent_id == agent)
     }
 
+    fn source_account<'a>(&'a self, source: &'a str) -> &'a str {
+        if let Some(account) = self
+            .sources
+            .get(source)
+            .and_then(|meta| meta.account.as_deref())
+        {
+            return account;
+        }
+        let Some((_, entries)) = &self.quota else {
+            return source;
+        };
+        // Quota aliases are the fallback when the engine has no current record.
+        // A current account mapping wins over an older quota sample.
+        let mut matches = entries
+            .iter()
+            .filter(|entry| entry.aliases.iter().any(|alias| alias == source));
+        let Some(entry) = matches.next() else {
+            return source;
+        };
+        if matches.next().is_some() {
+            return source;
+        }
+        self.sources
+            .get(&entry.provider)
+            .and_then(|meta| meta.account.as_deref())
+            .unwrap_or(&entry.provider)
+    }
+
+    fn source_label(&self, source: &str) -> Option<&str> {
+        self.sources
+            .get(source)
+            .and_then(|meta| meta.label.as_deref())
+            .or_else(|| model_bridge::find_preset(source).map(|preset| preset.label))
+            .or_else(|| {
+                self.quota_for(source)
+                    .map(|(_, entry)| entry.name.trim())
+                    .filter(|label| !label.is_empty() && !label.starts_with("source-"))
+            })
+    }
+
+    fn source_rows<'a>(&'a self, catalog_ids: impl Iterator<Item = &'a str>) -> Vec<Value> {
+        let mut groups: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for id in catalog_ids
+            .chain(self.settings.disabled_sources.iter().map(String::as_str))
+            .chain(
+                self.settings
+                    .disabled_source_models
+                    .keys()
+                    .map(String::as_str),
+            )
+        {
+            let representative = self.source_account(id);
+            groups
+                .entry(representative)
+                .or_default()
+                .extend([representative, id]);
+        }
+        groups
+            .into_iter()
+            .map(|(id, ids)| {
+                let label = self
+                    .source_label(id)
+                    .or_else(|| ids.iter().find_map(|alias| self.source_label(alias)));
+                let host = self
+                    .sources
+                    .get(id)
+                    .and_then(|meta| meta.host.as_deref())
+                    .or_else(|| {
+                        ids.iter()
+                            .find_map(|alias| self.sources.get(*alias)?.host.as_deref())
+                    });
+                json!({ "id": id, "ids": ids, "label": label, "host": host })
+            })
+            .collect()
+    }
+
     fn quota_for(&self, source: &str) -> Option<(u64, &EngineQuotaEntry)> {
         let (age, entries) = self.quota.as_ref()?;
-        let mut matches = entries.iter().filter(|entry| {
-            entry.provider == source || entry.aliases.iter().any(|alias| alias == source)
-        });
+        let account = self.source_account(source);
+        let mut matches = entries
+            .iter()
+            .filter(|entry| self.source_account(&entry.provider) == account);
         let entry = matches.next()?;
         matches.next().is_none().then_some((*age, entry))
     }
@@ -275,17 +405,34 @@ impl Routing {
         let source = target.shared_source();
         if let Some(source) = source {
             let disabled = &self.settings.disabled_sources;
-            if disabled.iter().any(|id| id == source)
-                || self.quota_for(source).is_some_and(|(_, entry)| {
-                    disabled
-                        .iter()
-                        .any(|id| *id == entry.provider || entry.aliases.contains(id))
-                })
-            {
+            let account = self.source_account(source);
+            if disabled.iter().any(|id| self.source_account(id) == account) {
+                let label = self.source_label(account).unwrap_or("The shared source");
                 return Err(RouteError::new(
                     "source_not_allowed",
-                    format!("{source} is disabled for delegation."),
+                    format!("{label} is disabled for delegation."),
                 ));
+            }
+            if let Some((_, model)) = target
+                .bridge
+                .as_ref()
+                .and_then(|bridge| bridge.model_id.split_once('/'))
+            {
+                let disabled = self
+                    .settings
+                    .disabled_source_models
+                    .iter()
+                    .any(|(id, models)| {
+                        self.source_account(id) == account
+                            && models.iter().any(|entry| entry == model)
+                    });
+                if disabled {
+                    let label = self.source_label(account).unwrap_or("The shared source");
+                    return Err(RouteError::new(
+                        "model_not_allowed",
+                        format!("{model} is disabled for delegation on {label}."),
+                    ));
+                }
             }
         }
         let quota_status = self.quota_status(source);
@@ -579,6 +726,7 @@ mod tests {
             },
             agents,
             quota: None,
+            sources: BTreeMap::new(),
         }
     }
 
@@ -699,5 +847,72 @@ mod tests {
         routing.quota = Some((0, vec![quota(), quota()]));
         assert_eq!(routing.quota_status(Some("source-a")), "unknown");
         assert!(routing.check(&target, false).is_ok());
+    }
+
+    #[test]
+    fn disabled_shared_model_is_scoped_to_its_account_including_aliases() {
+        let mut routing = policy();
+        routing.sources.insert(
+            "source-copy".into(),
+            SourceDetails {
+                account: Some("source-a".into()),
+                label: None,
+                host: None,
+            },
+        );
+        routing
+            .settings
+            .disabled_source_models
+            .insert("source-copy".into(), vec!["model-x".into()]);
+        let rows = routing.source_rows(["source-a"].into_iter());
+        assert_eq!(rows[0]["ids"], json!(["source-a", "source-copy"]));
+        assert_eq!(
+            routing.check(&shared_target(), false).unwrap_err().code,
+            "model_not_allowed"
+        );
+        assert_eq!(
+            routing.check(&shared_target(), true).unwrap_err().code,
+            "model_not_allowed"
+        );
+        for model in ["source-a/model-y", "other-account/model-x"] {
+            let mut target = shared_target();
+            target.bridge.as_mut().unwrap().model_id = model.into();
+            assert!(routing.check(&target, false).is_ok());
+        }
+    }
+
+    #[cfg(engine_rust_active)]
+    #[test]
+    fn lists_accounts_by_identity_with_readable_labels_before_quota_loads() {
+        let mut routing = policy();
+        routing.sources = source_details(&[
+            json!({ "id": "source-a", "name": "source-a", "chat": "https://user:secret@example.com/v1", "key": "one" }),
+            json!({ "id": "source-a-copy", "name": "Team API", "responses": "https://user:secret@example.com/other", "key": "one" }),
+            json!({ "id": "source-b", "name": "Team API", "chat": "https://example.com/v1", "key": "two" }),
+        ]);
+        routing
+            .settings
+            .disabled_sources
+            .push("source-a-copy".into());
+        let sources = routing.source_rows(["source-a", "source-b"].into_iter());
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0]["ids"], json!(["source-a", "source-a-copy"]));
+        assert_eq!(sources[0]["label"], "Team API");
+        assert_eq!(sources[1]["label"], "Team API");
+        assert_eq!(sources[0]["host"], "example.com");
+        assert!(!json!(sources).to_string().contains("secret"));
+        assert_eq!(
+            routing.check(&shared_target(), false).unwrap_err().code,
+            "source_not_allowed"
+        );
+
+        let other = Target {
+            bridge: Some(BridgeSelection {
+                entry_id: crate::engine::ENGINE_ENTRY_ID.to_string(),
+                model_id: "source-b/model-x".into(),
+            }),
+            ..shared_target()
+        };
+        assert!(routing.check(&other, false).is_ok());
     }
 }
