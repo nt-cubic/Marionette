@@ -4119,6 +4119,14 @@ fn startup_lazy_run(dir: &Path, bindings: usize) {
             );
         }
     }
+
+    // Stored Grok tables outlive a running agent process. After an engine
+    // restart or bearer-token migration, repair every table that already points
+    // at loopback before a user sends through a still-selected old model.
+    #[cfg(not(test))]
+    if matches!(status(), EngineStatus::Running { .. }) {
+        crate::model_bridge::refresh_grok_engine_tables();
+    }
 }
 
 // ─── 对外查询 / 生命周期 ────────────────────────────────────────────────────

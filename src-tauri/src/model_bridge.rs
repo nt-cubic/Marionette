@@ -2630,6 +2630,15 @@ fn grok_engine_owned_block(
     base_url: &str,
     row: Option<&CatalogModelRow>,
 ) -> String {
+    grok_engine_owned_block_with_token(model_id, base_url, row, &crate::engine::gateway_token())
+}
+
+fn grok_engine_owned_block_with_token(
+    model_id: &str,
+    base_url: &str,
+    row: Option<&CatalogModelRow>,
+    token: &str,
+) -> String {
     let menu: String = GROK_BRIDGE_EFFORT_MENU
         .iter()
         .map(|(id, desc, default)| {
@@ -2676,7 +2685,7 @@ fn grok_engine_owned_block(
         model = toml_escape(model_id),
         name = toml_escape(&crate::ts!("翻译引擎", "Translation engine")),
         base = toml_escape(base_url),
-        key = toml_escape(&crate::engine::gateway_token()),
+        key = toml_escape(token),
         caps = caps,
         menu = menu,
     )
@@ -2846,6 +2855,105 @@ pub fn ensure_grok_engine_table_at(
     }
     let desired = grok_engine_owned_block(model_id, base_url, row);
     ensure_grok_block_at(config_path, &grok_table_name(model_id), &desired)
+}
+
+/// Refresh only the owned Grok tables that already point at the local engine.
+///
+/// `ensure_grok_engine_table_at` repairs the model being launched, but a model
+/// can stay selected inside an already-running Grok process. After a port move
+/// or the bearer-token security migration, such a table remains stale until the
+/// user chooses it again. Rewriting all local-engine tables at startup closes
+/// that gap without adding tables the user never selected.
+pub fn refresh_grok_engine_tables_at(
+    config_path: &Path,
+    base_url: &str,
+    models: &[CatalogModelRow],
+    token: &str,
+) -> Result<usize, String> {
+    let original = match fs::read_to_string(config_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => {
+            return Err(crate::ts!(
+                "Failed to read grok config.toml: {error}",
+                "Failed to read grok config.toml: {error}"
+            ))
+        }
+    };
+    if original.trim().is_empty() {
+        return Ok(0);
+    }
+    toml::from_str::<toml::Value>(&original).map_err(|e| {
+        crate::ts!(
+            "grok config.toml parse failed ({e}) - refusing a partial migration",
+            "grok config.toml parse failed ({e}) - refusing a partial migration"
+        )
+    })?;
+
+    let wanted: Vec<String> = split_blocks(&original)
+        .into_iter()
+        .filter_map(|block| {
+            let name = block.header.as_deref().and_then(model_table_name)?;
+            if !name.starts_with(GROK_MODEL_PREFIX) {
+                return None;
+            }
+            let current_base = toml_field_in_block(&block, "base_url")?;
+            is_local_engine_v1(current_base).then(|| name.to_string())
+        })
+        .collect();
+
+    let mut changed = 0usize;
+    for table_name in wanted {
+        let model_id = table_name
+            .strip_prefix(GROK_MODEL_PREFIX)
+            .unwrap_or(table_name.as_str());
+        let row = models.iter().find(|row| row.id == model_id);
+        let desired = grok_engine_owned_block_with_token(model_id, base_url, row, token);
+        changed += usize::from(ensure_grok_block_at(config_path, &table_name, &desired)?);
+    }
+    Ok(changed)
+}
+
+fn is_local_engine_v1(base_url: &str) -> bool {
+    let Some(port) = base_url
+        .trim()
+        .trim_end_matches('/')
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.strip_suffix("/v1"))
+    else {
+        return false;
+    };
+    !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Production wrapper for the engine startup and Grok menu paths. Fail-open:
+/// a malformed or unavailable config must not prevent the engine from running.
+pub fn refresh_grok_engine_tables() {
+    let Some(path) = grok_config_path() else {
+        return;
+    };
+    let Some(base_url) = crate::engine::engine_v1_url() else {
+        return;
+    };
+    let models = crate::engine::catalog_direct_entries();
+    match refresh_grok_engine_tables_at(&path, &base_url, &models, &crate::engine::gateway_token())
+    {
+        Ok(0) => {}
+        Ok(changed) => crate::debug_log::append(
+            "bridge",
+            "info",
+            "",
+            "refreshed local-engine Grok model tables",
+            Some(&format!("changed={changed} base={base_url}")),
+        ),
+        Err(error) => crate::debug_log::append(
+            "bridge",
+            "warn",
+            "",
+            "failed to refresh local-engine Grok model tables",
+            Some(&error),
+        ),
+    }
 }
 
 /// remove 的本体：删掉**所有** `marionette/` 前缀的 owned 表 + 所有 owned
@@ -5111,6 +5219,89 @@ official_marketplace_auto_installed = true\n";
     /// 档位写入，echo 探针实测），旧版无菜单表 ensure 时原位升级；preset
     /// 直连表（key-plan 引用端点）**不写**菜单——grok 对无菜单模型默认不发
     /// 该参数，别替任意第三方端点打开它。
+    #[test]
+    fn refresh_migrates_stale_local_engine_tokens_without_touching_other_tables() {
+        let dir = temp_dir("engrefresh");
+        let config = dir.join("config.toml");
+        fs::write(
+            &config,
+            r#"
+[model."marionette/engine/a"]
+model = "engine/a"
+base_url = "http://127.0.0.1:3425/v1"
+api_key = "magpie"
+
+[model."marionette/engine/b"]
+model = "engine/b"
+base_url = "http://127.0.0.1:39999/v1"
+api_key = "old-token"
+
+[model."marionette/preset/remote"]
+model = "preset/remote"
+base_url = "https://provider.example/v1"
+api_key = "$PRESET_KEY"
+
+[model."user/local"]
+model = "user/local"
+base_url = "http://127.0.0.1:3425/v1"
+api_key = "user-key"
+"#,
+        )
+        .unwrap();
+
+        let rows = vec![
+            CatalogModelRow {
+                id: "engine/a".into(),
+                context_window: 1_000_000,
+                max_output: 128_000,
+                images: true,
+            },
+            CatalogModelRow {
+                id: "engine/b".into(),
+                context_window: 0,
+                max_output: 0,
+                images: false,
+            },
+        ];
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let base = "http://127.0.0.1:40001/v1";
+        assert_eq!(
+            refresh_grok_engine_tables_at(&config, base, &rows, token).unwrap(),
+            2,
+            "both stale loopback tables must migrate"
+        );
+
+        let value: toml::Value = toml::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        for model in ["engine/a", "engine/b"] {
+            let key = format!("marionette/{model}");
+            let table = &value["model"][key.as_str()];
+            assert_eq!(table["base_url"].as_str(), Some(base));
+            assert_eq!(table["api_key"].as_str(), Some(token));
+        }
+        assert_eq!(
+            value["model"]["marionette/preset/remote"]["base_url"].as_str(),
+            Some("https://provider.example/v1"),
+            "non-loopback owned tables stay untouched"
+        );
+        assert_eq!(
+            value["model"]["marionette/preset/remote"]["api_key"].as_str(),
+            Some("$PRESET_KEY")
+        );
+        assert_eq!(
+            value["model"]["user/local"]["api_key"].as_str(),
+            Some("user-key"),
+            "non-owned tables stay untouched even when they use loopback"
+        );
+        assert!(value["model"].get("marionette/engine/missing").is_none());
+        assert_eq!(
+            refresh_grok_engine_tables_at(&config, base, &rows, token).unwrap(),
+            0,
+            "second pass is idempotent"
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn grok_engine_table_uses_engine_base_and_literal_token() {
         let dir = temp_dir("engtable");

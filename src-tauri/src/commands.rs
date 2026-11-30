@@ -3548,6 +3548,12 @@ pub fn bridge_list_models(agent_id: String) -> crate::model_bridge::BridgeModels
     {
         crate::engine::ensure_bridge_ready_if_installed(std::time::Duration::from_secs(5));
     }
+    if crate::model_bridge::classify_agent(&agent_id) == crate::model_bridge::BridgeAgent::GrokBuild
+    {
+        // Repair stale loopback Grok tables before the menu can return or
+        // select a model for a session whose agent process is still alive.
+        crate::model_bridge::refresh_grok_engine_tables();
+    }
     // 被动路径（非强制）：不排队等同步锁、不强制 live 重抓——菜单打开不该
     // 被后台注册链/网络 refresh 挡住（0.5.4 启动卡顿共犯）。
     let _ = crate::engine::sync_discovered_sources(false);
