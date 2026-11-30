@@ -248,7 +248,11 @@ pub fn dispatch(
             if !allowed {
                 return Ok(json!({ "ok": false, "error": "agent_not_allowed" }));
             }
-            Ok(crate::delegation::models_list(app, agent_id))
+            Ok(crate::delegation::models_list(
+                app,
+                agent_id,
+                args.get("search").and_then(Value::as_str),
+            ))
         }
         TASKS_LIST => Ok(broker::chief_tasks_list(
             session_id,

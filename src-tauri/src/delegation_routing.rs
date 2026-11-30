@@ -19,6 +19,9 @@ pub(crate) struct AgentRule {
     disabled: bool,
     allowed_models: Option<Vec<String>>,
     preferred_model: Option<String>,
+    /// Optional host-enforced defaults for tasks routed to this agent.
+    max_model_calls_per_task: u32,
+    max_cost_per_task_usd: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -28,6 +31,8 @@ pub(crate) struct RoutingSettings {
     disabled_sources: Vec<String>,
     disabled_source_models: BTreeMap<String, Vec<String>>,
     allow_unknown_quota: bool,
+    /// Zero means unlimited. This is a scheduling policy, not a cost cap.
+    max_concurrent_delegations: usize,
 }
 
 impl Default for RoutingSettings {
@@ -37,8 +42,21 @@ impl Default for RoutingSettings {
             disabled_sources: Vec::new(),
             disabled_source_models: BTreeMap::new(),
             allow_unknown_quota: true,
+            max_concurrent_delegations: 0,
         }
     }
+}
+
+pub(crate) fn max_concurrent_delegations() -> usize {
+    load_settings()
+        .map(|settings| settings.max_concurrent_delegations.min(10_000))
+        .unwrap_or(0)
+}
+
+pub(crate) fn set_max_concurrent_delegations(value: usize) -> Result<(), String> {
+    let mut settings = load_settings()?;
+    settings.max_concurrent_delegations = value.min(10_000);
+    save_delegation_routing_settings(settings)
 }
 
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
@@ -238,6 +256,21 @@ impl Routing {
             quota: crate::engine::cached_delegation_quota(),
             sources: source_details(&model_bridge::catalog_provider_records()),
         })
+    }
+
+    pub(crate) fn task_budget(&self, agent_id: &str) -> (u32, f64) {
+        self.rule(agent_id)
+            .map(|rule| {
+                (
+                    rule.max_model_calls_per_task.min(100_000),
+                    if rule.max_cost_per_task_usd.is_finite() {
+                        rule.max_cost_per_task_usd.max(0.0).min(1_000_000.0)
+                    } else {
+                        0.0
+                    },
+                )
+            })
+            .unwrap_or((0, 0.0))
     }
 
     fn rule(&self, agent: &str) -> Option<&AgentRule> {
@@ -668,6 +701,12 @@ pub(crate) fn billing_source(task: &Task) -> Option<&str> {
     task.bridge
         .as_ref()
         .and_then(|bridge| source_id(&bridge.model_id))
+        .or_else(|| {
+            task.target_provider_instance_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|source| !source.is_empty())
+        })
 }
 
 pub(crate) fn verify_native_model(task: &Task, current: Option<&str>) -> Result<(), RouteError> {
@@ -728,6 +767,44 @@ mod tests {
             quota: None,
             sources: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn routing_budget_defaults_survive_old_settings_and_clamp_to_host_limits() {
+        let settings: RoutingSettings = serde_json::from_value(json!({
+            "agents": [{ "agentId": "opencode" }]
+        }))
+        .expect("old routing settings");
+        assert_eq!(settings.max_concurrent_delegations, 0);
+        assert_eq!(settings.agents[0].max_model_calls_per_task, 0);
+        assert_eq!(settings.agents[0].max_cost_per_task_usd, 0.0);
+
+        let mut routing = policy();
+        routing.settings.agents[0].max_model_calls_per_task = u32::MAX;
+        routing.settings.agents[0].max_cost_per_task_usd = f64::INFINITY;
+        assert_eq!(routing.task_budget("codex"), (100_000, 0.0));
+        routing.settings.agents[0].max_model_calls_per_task = 12;
+        routing.settings.agents[0].max_cost_per_task_usd = 1.25;
+        assert_eq!(routing.task_budget("codex"), (12, 1.25));
+        assert_eq!(routing.task_budget("missing"), (0, 0.0));
+    }
+
+    #[test]
+    fn billing_uses_the_engine_source_then_the_explicit_native_source() {
+        let shared = Task {
+            bridge: Some(BridgeSelection {
+                entry_id: crate::engine::ENGINE_ENTRY_ID.to_string(),
+                model_id: "source-a/model-x".into(),
+            }),
+            target_provider_instance_id: Some("source-b".into()),
+            ..Task::default()
+        };
+        assert_eq!(billing_source(&shared), Some("source-a"));
+        let native = Task {
+            target_provider_instance_id: Some("openrouter".into()),
+            ..Task::default()
+        };
+        assert_eq!(billing_source(&native), Some("openrouter"));
     }
 
     fn shared_target() -> Target {

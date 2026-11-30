@@ -1,6 +1,6 @@
 # T3 对齐的子代理编排 v2
 
-> 状态：设计稿（2026-11-30）。
+> Status: core P0-P2 implemented, with P3 partially implemented (2026-11-30).
 > 前置事实：[T3 Code 子代理与委派机制调研](../research/research-t3code-subagents.md)。
 > 目标：让 Marionette 支持“一个强协调者 + 多个便宜执行者”的可控并行，优先把额度花在真正干活的 provider 上。
 
@@ -403,18 +403,28 @@ OpenCode Go 的使用量本来就应接近实际工作量；变化是它不再�
 - UI 仍可读取完整 transcript；模型默认只能拿到有界摘要。
 - `agent-worker` 不能看到派活工具；`coordinator` 能力必须显式开启。
 
+### Implementation status and deviations (2026-11-30)
+
+- P0 is implemented: model-facing task cards omit goal, output schema and full structured output; completions coalesce in batches of up to 10 with a 16KB inline budget; transcript defaults to 10 events, paginates, and includes the task card in the 12KB total.
+- P1 is implemented: nested `target.agentId/model/providerInstanceId/options`, legacy aliases, `async|wait` (45-second wait cap; timeout does not cancel), roles, worktree selection, and native-first guidance are wired.
+- P2 is implemented for cwd and branch: `isolation=worktree` creates `marionette/<taskId>` from the parent checkout and starts the child there. The existing task card and git rollback path remain the review/undo surface; automatic merge is intentionally absent.
+- P3 is partial: the default active-child cap is 0 (unlimited) and is counted per parent. Per-agent model-call and reported-USD budgets are enforced, and routing UI exposes concurrency and budgets. Hourly budgets, a usage rollup, and a provider-level batch status card are not implemented.
+- Same-provider foreground work should use the harness-native subagent. This is prompt guidance because Marionette cannot force an external harness to select a native tool. Cross-provider/harness work, explicit settings, worktree tasks and background work use Host delegation.
+- `providerInstanceId` drives presentation and billing attribution. Execution still depends on the target harness catalog and the shared model bridge. `target.options` currently consumes `effort`; other short options are retained in the task ledger and must be treated as unsupported, never as already applied.
+- P4 is not implemented: workers still cannot recursively delegate by default.
+
 ## 11. 验收与试点
 
 ### 自动化验收
 
-- [ ] `delegate_task` 返回值不包含完整 goal。
-- [ ] 运行中 `task_status` 响应小于 4KB。
-- [ ] transcript 默认返回总字符不超过 12KB。
-- [ ] 10 个任务同时完成时，父线程最多收到 2 次 completion wake（允许测试时钟下固定条件）。
-- [ ] 同一 `clientRequestId` 重试只创建一个 task。
-- [ ] worktree 任务的 child cwd 不等于父 cwd，结束后可按父提交回滚。
-- [ ] child 不能提升 runtime/interaction 权限。
-- [ ] 未知 provider/model/options 报出真实可选清单，不静默回落。
+- [x] `delegate_task` 返回值不包含完整 goal。
+- [x] 运行中 `task_status` 响应小于 4KB。
+- [x] transcript 默认返回总字符不超过 12KB。 (the 12KB limit includes the task card and supports `afterCursor`)
+- [x] 10 个任务同时完成时，父线程最多收到 2 次 completion wake（允许测试时钟下固定条件）。
+- [x] 同一 `clientRequestId` 重试只创建一个 task。
+- [x] worktree 任务的 child cwd 不等于父 cwd，结束后可按父提交回滚。 (unit test covers distinct cwd and `marionette/<taskId>` branch)
+- [x] child 不能提升 runtime/interaction 权限。
+- [x] 未知 provider/model/options 报出真实可选清单，不静默回落。 (models return the real catalog; unsupported options are retained and surfaced as unsupported)
 
 ### 真机试点
 

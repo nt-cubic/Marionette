@@ -10,6 +10,8 @@ type AgentRule = {
   disabled: boolean;
   allowedModels: string[] | null;
   preferredModel: string | null;
+  maxModelCallsPerTask: number;
+  maxCostPerTaskUsd: number;
 };
 
 type RoutingSettings = {
@@ -17,6 +19,7 @@ type RoutingSettings = {
   disabledSources: string[];
   disabledSourceModels: Record<string, string[]>;
   allowUnknownQuota: boolean;
+  maxConcurrentDelegations: number;
 };
 
 type RoutingSnapshot = {
@@ -95,6 +98,7 @@ export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
         if (!agents.some((rule) => rule.agentId === row.agentId)) {
           agents.push({
             agentId: row.agentId, disabled: false, allowedModels: null, preferredModel: null,
+            maxModelCallsPerTask: 0, maxCostPerTaskUsd: 0,
           });
         }
       }
@@ -312,6 +316,22 @@ export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
               <RoutingSwitch checked={settings.allowUnknownQuota} label={t("delegationRouting.unknownQuota")}
                 onChange={(checked) => setSettings({ ...settings, allowUnknownQuota: checked })} />
             </div>
+            <label className="delegation-routing-dialog__field">
+              <span>{t("delegationRouting.maxConcurrent")}</span>
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                value={settings.maxConcurrentDelegations}
+                onChange={(event) => setSettings({
+                  ...settings,
+                  maxConcurrentDelegations: Math.max(0, Number(event.target.value) || 0),
+                })}
+              />
+              <small className="model-library-dialog__faint">
+                {t("delegationRouting.maxConcurrentHint")}
+              </small>
+            </label>
           </div>
           <div className="model-library-dialog__detail delegation-routing-dialog__detail">
             {current && <>
@@ -390,6 +410,36 @@ export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
                   </div>
                 );
               })}
+              <div className="delegation-routing-dialog__section">
+                <div className="delegation-routing-dialog__section-head">
+                  <strong>{t("delegationRouting.budget")}</strong>
+                  <span className="model-library-dialog__faint">{t("delegationRouting.budgetHint")}</span>
+                </div>
+                <label className="delegation-routing-dialog__field">
+                  <span>{t("delegationRouting.maxModelCalls")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100000}
+                    value={current.maxModelCallsPerTask}
+                    onChange={(event) => editAgent(current.agentId, {
+                      maxModelCallsPerTask: Math.max(0, Number(event.target.value) || 0),
+                    })}
+                  />
+                </label>
+                <label className="delegation-routing-dialog__field">
+                  <span>{t("delegationRouting.maxCost")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={current.maxCostPerTaskUsd}
+                    onChange={(event) => editAgent(current.agentId, {
+                      maxCostPerTaskUsd: Math.max(0, Number(event.target.value) || 0),
+                    })}
+                  />
+                </label>
+              </div>
             </>}
             {currentSource && <>
               <div className="model-library-dialog__detail-head delegation-routing-dialog__detail-head">

@@ -3169,8 +3169,23 @@ function CleanPlaceholder({
               event.effortLabel ?? task?.displayEffort ?? task?.preferredEffort,
               t("session.subtaskDefaultEffort"),
             );
+            const workspaceLabel =
+              task?.workspaceMode === "worktree"
+                ? `worktree: ${task.workspaceBranch || task.workspacePath || "isolated"}`
+                : "";
+            const unsupportedLabel = task?.unsupportedOptions?.length
+              ? t("session.subtaskUnsupportedOptions", {
+                  options: task.unsupportedOptions.join(", "),
+                })
+              : "";
             const target = agentInitiated
-              ? [event.agentLabel || event.agentId, displayModel].filter(Boolean).join(" · ")
+              ? [
+                  event.agentLabel || event.agentId,
+                  displayModel,
+                  workspaceLabel,
+                  unsupportedLabel,
+                ]
+                  .filter(Boolean).join(" · ")
               : event.modelId
                 ? `@${event.agentId}/${event.modelId}`
                 : `@${event.agentId}`;
@@ -3341,8 +3356,23 @@ function CleanPlaceholder({
                 ? startEv.agentLabel || startEv.agentId
                 : event.agentId;
             const agentInitiated = event.initiatedBy === "agent";
+            const workspaceLabel =
+              task?.workspaceMode === "worktree"
+                ? `worktree: ${task.workspaceBranch || task.workspacePath || "isolated"}`
+                : "";
+            const unsupportedLabel = task?.unsupportedOptions?.length
+              ? t("session.subtaskUnsupportedOptions", {
+                  options: task.unsupportedOptions.join(", "),
+                })
+              : "";
             const target = agentInitiated
-              ? [agentLabel, displayModel].filter(Boolean).join(" · ")
+              ? [
+                  agentLabel,
+                  displayModel,
+                  workspaceLabel,
+                  unsupportedLabel,
+                ]
+                  .filter(Boolean).join(" · ")
               : modelId
                 ? `@${event.agentId}/${modelId}`
                 : `@${event.agentId}`;

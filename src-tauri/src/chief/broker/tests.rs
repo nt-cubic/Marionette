@@ -588,6 +588,156 @@ fn host_event_text_is_structured_and_tagged() {
     assert!(text.contains("untrustedContent: false"));
 }
 
+#[test]
+fn completion_batch_stays_within_inline_budget() {
+    let events: Vec<TaskEvent> = (1..=6)
+        .map(|index| TaskEvent {
+            event_id: format!("evt_{index}"),
+            seq: index,
+            task_id: format!("task_{index}"),
+            kind: "task.completed".into(),
+            status: Some(TaskStatus::Completed),
+            summary: Some("x".repeat(5_000)),
+            delivered_at: None,
+            ts: now_ms(),
+        })
+        .collect();
+    let text = batch_host_event_text_with(&events, |_| None);
+    assert!(text.len() <= HOST_EVENT_BATCH_BYTES);
+    for index in 1..=6 {
+        assert!(text.contains(&format!("taskId: task_{index}")));
+    }
+    assert!(text.contains("use marionette_delegate_status"));
+}
+
+#[test]
+fn task_budget_does_not_cancel_the_call_that_reaches_the_cap() {
+    let mut task = Task {
+        max_model_calls: 3,
+        max_cost_usd: 1.25,
+        ..Default::default()
+    };
+    assert!(task_budget_exhaustion(&task, 3, 1.0).is_none());
+    assert_eq!(
+        task_budget_exhaustion(&task, 4, 1.0).unwrap().0,
+        "model_call_budget_exhausted"
+    );
+    assert_eq!(
+        task_budget_exhaustion(&task, 2, 1.25).unwrap().0,
+        "cost_budget_exhausted"
+    );
+    task.max_model_calls = 0;
+    task.max_cost_usd = 0.0;
+    assert!(task_budget_exhaustion(&task, u32::MAX, f64::MAX).is_none());
+}
+
+#[test]
+fn model_observation_and_provider_attribution_are_bounded() {
+    let task = Task {
+        task_id: "task_compact".into(),
+        title: "Review".into(),
+        goal: "x".repeat(20_000),
+        agent_id: "opencode".into(),
+        model: Some("deepseek-v4.1-flash".into()),
+        target_provider_instance_id: Some("openrouter".into()),
+        target_options: Some(serde_json::json!({ "effort": "low", "temperature": 0.2 })),
+        status: TaskStatus::Completed,
+        last_summary: Some("s".repeat(10_000)),
+        structured_output: Some(serde_json::json!({ "body": "o".repeat(10_000) })),
+        ..Default::default()
+    };
+    let card = task_observation_card(&task);
+    assert!(card.to_string().len() < 4_000);
+    assert!(card.get("goal").is_none());
+    assert!(card["summary"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("truncated"));
+    assert!(card["structuredOutputPreview"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("truncated"));
+    assert_eq!(
+        card["unsupportedOptions"],
+        serde_json::json!(["temperature"])
+    );
+    assert_eq!(task_display_parts(&task).0.as_deref(), Some("OpenRouter"));
+    assert_eq!(
+        crate::delegation_routing::billing_source(&task),
+        Some("openrouter")
+    );
+}
+
+#[test]
+fn worktree_child_gets_a_distinct_checkout_and_branch() {
+    let guard = lock_sandbox();
+    let root = sandbox_root("worktree");
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&["init"]);
+    git(&["config", "user.name", "Marionette Test"]);
+    git(&["config", "user.email", "marionette@example.invalid"]);
+    std::fs::write(repo.join("README.md"), "base\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-m", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    let store_root = root.join("chief");
+    store::set_root_override_for_tests(Some(store_root.clone()));
+    let task = Task {
+        task_id: "task_worktree_test".into(),
+        project_id: "project_test".into(),
+        workspace_mode: "worktree".into(),
+        checkpoint_repo_root: Some(repo.to_string_lossy().to_string()),
+        checkpoint_base_commit: Some(base),
+        ..Default::default()
+    };
+    store::with_tasks(|tasks| {
+        tasks.push(task.clone());
+        Ok(())
+    })
+    .unwrap();
+    let worktree = prepare_worker_worktree_at(&task, &root)
+        .expect("worktree")
+        .expect("path");
+    assert!(std::path::Path::new(&worktree).is_dir());
+    assert_ne!(worktree, repo.to_string_lossy());
+    let stored = store::find_task(&task.task_id).unwrap();
+    assert_eq!(stored.workspace_path.as_deref(), Some(worktree.as_str()));
+    assert_eq!(
+        stored.workspace_branch.as_deref(),
+        Some("marionette/task_worktree_test")
+    );
+    let branch = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(branch.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&branch.stdout).trim(),
+        "marionette/task_worktree_test"
+    );
+    store::set_root_override_for_tests(None);
+    drop(guard);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// active 计数：三种进行态计入，终态不计；项目过滤正确。
 #[test]
 fn active_task_counting_matches_concurrency_rules() {

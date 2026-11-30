@@ -415,8 +415,26 @@ impl StorageService {
         origin: Option<&str>,
         lineage: Option<SessionLineage>,
     ) -> Result<Session, String> {
+        self.create_session_with_lineage_at(project_id, agent_id, label, origin, lineage, None)
+    }
+
+    /// Create a project session whose shell/working directory differs from the
+    /// project root, such as a git worktree. Transcript and project metadata
+    /// still belong to the project row.
+    pub fn create_session_with_lineage_at(
+        &self,
+        project_id: &str,
+        agent_id: String,
+        label: String,
+        origin: Option<&str>,
+        lineage: Option<SessionLineage>,
+        cwd_override: Option<&str>,
+    ) -> Result<Session, String> {
         if project_id == crate::app_paths::CHAT_PROJECT_ID {
-            let cwd = crate::app_paths::current_dir()?;
+            let cwd = match cwd_override {
+                Some(cwd) => cwd.to_string(),
+                None => crate::app_paths::current_dir()?,
+            };
             // Chat 虚拟项目回落时同样保留 origin（agent-worker 落 Chat 库时
             // 靠它分组/角标；原先硬编码 None 会把来源标记吃掉）。
             return self.create_chat_session_with_lineage(agent_id, label, &cwd, origin, lineage);
@@ -424,6 +442,17 @@ impl StorageService {
         let project = self.project_by_id(project_id)?;
         let project_path = Path::new(&project.root_path);
         self.ensure_project_dirs(project_path)?;
+        let cwd = match cwd_override {
+            Some(cwd) => {
+                let canonical = fs::canonicalize(Path::new(cwd))
+                    .map_err(|error| format!("Session cwd is not accessible: {error}"))?;
+                if !canonical.is_dir() {
+                    return Err("Session cwd must be a directory".to_string());
+                }
+                crate::app_paths::plain_path(&canonical.to_string_lossy())
+            }
+            None => project.root_path.clone(),
+        };
         let id = format!("session-{}", now_string());
         let now = now_string();
         let raw_log_path = session_log_path(project_path, &id);
@@ -437,7 +466,7 @@ impl StorageService {
                 label
             },
             label_source: Some("default".to_string()),
-            cwd: project.root_path.clone(),
+            cwd,
             status: "exited".to_string(),
             process_id: None,
             pty_id: None,

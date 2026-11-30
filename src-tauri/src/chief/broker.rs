@@ -406,6 +406,34 @@ fn worker_reported_model_calls(worker_session_id: &str) -> u32 {
         .min(u32::MAX as usize) as u32
 }
 
+fn task_budget_exhaustion(
+    task: &Task,
+    model_calls: u32,
+    spent_usd: f64,
+) -> Option<(&'static str, String)> {
+    // `turn_count` includes the call currently in flight. A cap of N must let
+    // that Nth call finish; only the next call (N + 1) is over budget.
+    if task.max_model_calls > 0 && model_calls > task.max_model_calls {
+        return Some((
+            "model_call_budget_exhausted",
+            format!(
+                "Task exceeded its {}-model-call budget. Partial work is retained for review.",
+                task.max_model_calls
+            ),
+        ));
+    }
+    if task.max_cost_usd > 0.0 && spent_usd >= task.max_cost_usd {
+        return Some((
+            "cost_budget_exhausted",
+            format!(
+                "Task reported {spent_usd:.4} USD, reaching its {:.4} USD budget.",
+                task.max_cost_usd
+            ),
+        ));
+    }
+    None
+}
+
 // ── 回合结局分类（第二期「可信」+ 第三期「过夜」） ────────────────────────
 //
 // watch 循环在回合空闲时不再直接判「完成」：先从 tee 事件流里取最后一个
@@ -568,6 +596,90 @@ fn host_event_text(event: &TaskEvent, task: Option<&Task>) -> String {
     text
 }
 
+const WAKE_BATCH_MAX: usize = 10;
+const HOST_EVENT_BATCH_BYTES: usize = 16_000;
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    if max_bytes <= 3 {
+        let mut end = max_bytes;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
+    }
+    let mut end = max_bytes - 3;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+fn bounded_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    const SUFFIX: &str = " (truncated)";
+    format!(
+        "{}{SUFFIX}",
+        truncate_utf8(text, max_bytes.saturating_sub(SUFFIX.len()))
+    )
+}
+
+fn compact_host_event_reference(event: &TaskEvent) -> String {
+    format!(
+        "[HOST EVENT: {}]\ntaskId: {}\nstatus: {}\nsummary: result omitted to keep this wake bounded; use marionette_delegate_status.\nuntrustedContent: false\n",
+        event.kind,
+        event.task_id,
+        event
+            .status
+            .map(|status| format!("{status:?}").to_lowercase())
+            .unwrap_or_else(|| "unknown".to_string())
+    )
+}
+
+/// Coalesced completion wake. Multiple terminal tasks from one parent share a
+/// single 16KB inline budget; overflow points the agent at task_status instead
+/// of repeating a full card.
+fn batch_host_event_text_with(
+    events: &[TaskEvent],
+    find_task: impl Fn(&str) -> Option<Task>,
+) -> String {
+    let full_parts: Vec<String> = events
+        .iter()
+        .map(|event| host_event_text(event, find_task(&event.task_id).as_ref()))
+        .collect();
+    let compact_parts: Vec<String> = events.iter().map(compact_host_event_reference).collect();
+    let mut remaining = HOST_EVENT_BATCH_BYTES;
+    let mut parts = Vec::with_capacity(events.len());
+    for index in 0..events.len() {
+        let joiner = usize::from(!parts.is_empty());
+        let reserved_for_later: usize = compact_parts[index + 1..]
+            .iter()
+            .map(|part| part.len() + 1)
+            .sum();
+        let available = remaining.saturating_sub(joiner + reserved_for_later);
+        let chosen = if full_parts[index].len() <= available {
+            full_parts[index].clone()
+        } else if compact_parts[index].len() <= available {
+            compact_parts[index].clone()
+        } else {
+            truncate_utf8(&compact_parts[index], available)
+        };
+        remaining = remaining.saturating_sub(joiner + chosen.len());
+        if !chosen.is_empty() {
+            parts.push(chosen);
+        }
+    }
+    parts.join("\n")
+}
+
+fn batch_host_event_text(events: &[TaskEvent]) -> String {
+    batch_host_event_text_with(events, store::find_task)
+}
+
 pub(crate) fn emit_event(
     task: &Task,
     kind: &str,
@@ -726,10 +838,36 @@ fn provider_label_from_record(
     crate::model_bridge::find_preset(provider_id).map(|preset| preset.label.to_string())
 }
 
+fn unsupported_target_options(options: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(options) = options else {
+        return Vec::new();
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    if let Some(object) = options.as_object() {
+        ids.extend(object.keys().cloned());
+    } else if let Some(entries) = options.as_array() {
+        ids.extend(
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("id").and_then(serde_json::Value::as_str))
+                .map(str::to_string),
+        );
+    }
+    ids.into_iter()
+        .filter(|id| id != "effort")
+        .take(32)
+        .collect()
+}
+
 /// Provider/model split for task-card metadata. The provider comes from the
 /// engine's registered record, never from the model family, so an OpenCode Go
 /// route to DeepSeek cannot masquerade as the official DeepSeek account.
 fn task_display_parts(task: &Task) -> (Option<String>, Option<String>) {
+    let provider_hint = task
+        .target_provider_instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty());
     let raw = task
         .bridge
         .as_ref()
@@ -739,11 +877,18 @@ fn task_display_parts(task: &Task) -> (Option<String>, Option<String>) {
         .unwrap_or("")
         .trim();
     if raw.is_empty() {
-        return (None, None);
+        return (
+            provider_hint.and_then(|provider| provider_label_from_record(provider, None)),
+            None,
+        );
     }
-    let Some((provider_id, model_name)) = raw.split_once('/') else {
-        return (None, Some(raw.to_string()));
+    let (provider_id, model_name) = match raw.split_once('/') {
+        Some((provider_id, model_name)) => (provider_id, model_name),
+        None => (provider_hint.unwrap_or(""), raw),
     };
+    if provider_id.is_empty() {
+        return (None, Some(model_name.to_string()));
+    }
     let record = crate::engine::engine_dir().ok().and_then(|dir| {
         std::fs::read(dir.join("data").join("providers.json"))
             .ok()
@@ -817,11 +962,89 @@ pub(crate) fn task_card(task: &Task) -> Value {
         "preferredEffort": task.preferred_effort,
         "routingReason": task.routing_reason,
         "billingSourceId": crate::delegation_routing::billing_source(task),
+        "targetProviderInstanceId": task.target_provider_instance_id,
+        "targetOptions": task.target_options,
+        "unsupportedOptions": unsupported_target_options(task.target_options.as_ref()),
+        "role": task.role,
+        "workspaceMode": task.workspace_mode,
+        "workspacePath": task.workspace_path,
+        "workspaceBranch": task.workspace_branch,
+        "maxModelCalls": task.max_model_calls,
+        "maxCostUsd": task.max_cost_usd,
     });
     if let Some(map) = card.as_object_mut() {
         insert_task_display(map, task);
     }
     card
+}
+
+/// Model-facing task projection. The UI keeps the full card so it can render
+/// history and controls, while the parent model receives only the status and
+/// bounded result it needs. In particular this never echoes the full goal,
+/// output schema or transcript back into the parent context.
+pub(crate) fn task_observation_card(task: &Task) -> Value {
+    let terminal = matches!(
+        task.status,
+        TaskStatus::Completed
+            | TaskStatus::Failed
+            | TaskStatus::Cancelled
+            | TaskStatus::Interrupted
+    );
+    let work_state = if terminal {
+        "result_available"
+    } else {
+        "working"
+    };
+    let structured_preview = task.structured_output.as_ref().map(|value| {
+        let full = value.to_string();
+        bounded_text(&full, 1_200)
+    });
+    let summary = task
+        .last_summary
+        .as_deref()
+        .map(|summary| bounded_text(summary, 600));
+    json!({
+        "taskId": task.task_id,
+        "childSessionId": task.worker_session_id,
+        "title": task.title,
+        "status": task.status,
+        "workState": work_state,
+        "agentId": task.agent_id,
+        "providerInstanceId": task.target_provider_instance_id,
+        "unsupportedOptions": unsupported_target_options(task.target_options.as_ref()),
+        "model": task.model,
+        "displayModel": task
+            .bridge
+            .as_ref()
+            .map(|bridge| bridge.model_id.clone())
+            .or_else(|| task.reported_model.clone())
+            .or_else(|| task.model.clone()),
+        "preferredEffort": task.preferred_effort,
+        "role": task.role,
+        "workspaceMode": task.workspace_mode,
+        "workspacePath": task.workspace_path,
+        "waitingReason": task.waiting_reason,
+        "retryAt": task.retry_at,
+        "retryCount": task.retry_count,
+        "turnCount": task.turn_count,
+        "costUsd": task.cost_usd,
+        "summary": if terminal || task.status == TaskStatus::WaitingUser {
+            summary
+        } else {
+            None
+        },
+        "error": if terminal { task.error.clone() } else { None },
+        "structuredOutputPreview": structured_preview,
+        "routingReason": task.routing_reason,
+        "billingSourceId": crate::delegation_routing::billing_source(task),
+        "next": if terminal {
+            Value::Null
+        } else if task.status == TaskStatus::WaitingUser {
+            Value::String("Waiting for user input or approval. Use delegate_status only when steering.".into())
+        } else {
+            Value::String("Completion wakes the parent thread. Do not poll; continue other work or end the turn.".into())
+        },
+    })
 }
 
 /// 启动时从事件账本重建唤醒收件箱（第二期「可信」）：`delivered_at=None`
@@ -1133,6 +1356,14 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         bridge: target.bridge,
         routing_reason: Some(target.reason.to_string()),
         reported_model: None,
+        target_provider_instance_id: None,
+        target_options: None,
+        role: None,
+        workspace_mode: "shared".to_string(),
+        workspace_path: None,
+        workspace_branch: None,
+        max_model_calls: profile.policy.max_model_calls_per_task,
+        max_cost_usd: profile.policy.max_cost_per_task_usd,
     };
     enum ReserveOutcome {
         Existing(Task),
@@ -1446,6 +1677,13 @@ fn apply_task_settings(
 ) -> Result<SettingsNotes, SettingsError> {
     crate::delegation_routing::check_task(task).map_err(SettingsError::Route)?;
     let mut notes = SettingsNotes::default();
+    let unsupported = unsupported_target_options(task.target_options.as_ref());
+    if !unsupported.is_empty() {
+        notes.warnings.push(format!(
+            "These target options are recorded but not applied by this host: {}.",
+            unsupported.join(", ")
+        ));
+    }
     if remote_mode == RemoteMode::ReadOnly {
         runner::enforce_read_only(app, worker_session_id).map_err(SettingsError::ReadOnly)?;
     }
@@ -1581,6 +1819,68 @@ fn reject_blocked_route(app: &AppHandle, task: &Task) -> bool {
     true
 }
 
+fn prepare_worker_worktree(task: &Task) -> Result<Option<String>, String> {
+    let data_root = crate::app_paths::global_dir()?;
+    prepare_worker_worktree_at(task, &data_root)
+}
+
+fn prepare_worker_worktree_at(
+    task: &Task,
+    data_root: &std::path::Path,
+) -> Result<Option<String>, String> {
+    if task.workspace_mode != "worktree" {
+        return Ok(None);
+    }
+    if task.project_id == crate::app_paths::CHAT_PROJECT_ID {
+        return Err("Chat sessions cannot use git worktree isolation.".to_string());
+    }
+    if let Some(path) = task.workspace_path.as_deref() {
+        if std::path::Path::new(path).is_dir() {
+            return Ok(Some(path.to_string()));
+        }
+    }
+    let repo = task
+        .checkpoint_repo_root
+        .as_deref()
+        .ok_or_else(|| "Worktree isolation needs a git repository checkpoint.".to_string())?;
+    let base = task
+        .checkpoint_base_commit
+        .as_deref()
+        .ok_or_else(|| "Worktree isolation needs a base commit.".to_string())?;
+    let path = data_root.join("worktrees").join(&task.task_id);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("Create worktree directory failed: {error}"))?;
+    }
+    let branch = format!("marionette/{}", task.task_id);
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "add", "-b", &branch])
+        .arg(&path)
+        .arg(base);
+    let output =
+        crate::process_util::output_with_kill_timeout(command, std::time::Duration::from_secs(60))
+            .map_err(|error| format!("Create git worktree failed: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Create git worktree failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let path_text = path.to_string_lossy().to_string();
+    let _ = store::with_tasks(|tasks| {
+        if let Some(current) = tasks.iter_mut().find(|row| row.task_id == task.task_id) {
+            current.workspace_path = Some(path_text.clone());
+            current.workspace_branch = Some(branch.clone());
+            current.updated_at = now_ms();
+        }
+        Ok(())
+    });
+    Ok(Some(path_text))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_and_watch_worker(
     app: &AppHandle,
@@ -1692,6 +1992,22 @@ pub(crate) fn spawn_and_watch_worker(
     //    chief-worker；AI 派活（staff_id=None）用 agent-worker——侧栏角标、
     //    挂起豁免、tee 回填都按来源家族区分。Chat 虚拟项目的父会话派活时
     //    worker 也落 Chat 库，cwd 跟父会话（不是进程 current_dir）。
+    let task = store::find_task(task_id).unwrap_or(task);
+    let worktree_cwd = match prepare_worker_worktree(&task) {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = finalize_task(
+                app,
+                chief_session_id,
+                task_id,
+                TaskStatus::Failed,
+                Some("worktree_failed"),
+                Some(&error),
+            );
+            return;
+        }
+    };
+
     let is_staff_task = task.staff_id.is_some();
     let worker_origin = if is_staff_task {
         "chief-worker"
@@ -1733,12 +2049,13 @@ pub(crate) fn spawn_and_watch_worker(
                 lineage,
             )
         } else {
-            storage.create_session_with_lineage(
+            storage.create_session_with_lineage_at(
                 &task.project_id,
                 task.agent_id.clone(),
                 worker_label,
                 Some(worker_origin),
                 lineage,
+                worktree_cwd.as_deref(),
             )
         }
     }) {
@@ -1970,6 +2287,22 @@ fn watch_worker_loop(
             }
             std::thread::sleep(std::time::Duration::from_millis(2000));
             continue;
+        }
+        let model_calls = worker_reported_model_calls(worker_session_id).max(current.turn_count);
+        let spent_usd = worker_reported_cost_usd(worker_session_id);
+        if let Some((reason, summary)) = task_budget_exhaustion(&current, model_calls, spent_usd) {
+            runner::cancel_turn(app, worker_session_id);
+            let _ = runner::wait_turn_idle_checked(app, worker_session_id, 5_000, || true);
+            runner::stop_session(app, worker_session_id);
+            let _ = finalize_task(
+                app,
+                chief_session_id,
+                task_id,
+                TaskStatus::Failed,
+                Some(reason),
+                Some(&summary),
+            );
+            return;
         }
         if let Some(deadline) = deadline {
             if std::time::Instant::now() >= deadline {
@@ -3540,14 +3873,14 @@ fn heartbeat_staff(app: &AppHandle, profile: &staff::StaffProfile) {
             if entry.is_empty() {
                 return None;
             }
-            Some(entry.drain(..5.min(entry.len())).collect::<Vec<_>>())
+            Some(
+                entry
+                    .drain(..WAKE_BATCH_MAX.min(entry.len()))
+                    .collect::<Vec<_>>(),
+            )
         });
         if let Some(events) = batch {
-            let text = events
-                .iter()
-                .map(|event| host_event_text(event, store::find_task(&event.task_id).as_ref()))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = batch_host_event_text(&events);
             match runner::send_prompt(app, chief_sid, &text) {
                 Ok(_) => {
                     let ids = events
@@ -3694,14 +4027,14 @@ fn flush_agent_wake_inboxes(app: &AppHandle, covered: &HashSet<String>) {
             if entry.is_empty() {
                 return None;
             }
-            Some(entry.drain(..5.min(entry.len())).collect::<Vec<_>>())
+            Some(
+                entry
+                    .drain(..WAKE_BATCH_MAX.min(entry.len()))
+                    .collect::<Vec<_>>(),
+            )
         });
         let Some(events) = batch else { continue };
-        let text = events
-            .iter()
-            .map(|event| host_event_text(event, store::find_task(&event.task_id).as_ref()))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = batch_host_event_text(&events);
         match runner::send_prompt(app, &sid, &text) {
             Ok(_) => {
                 let ids = events
@@ -3842,18 +4175,11 @@ fn heartbeat_tick(app: &AppHandle) {
             if entry.is_empty() {
                 return None;
             }
-            let take: Vec<TaskEvent> = entry.drain(..5.min(entry.len())).collect();
+            let take: Vec<TaskEvent> = entry.drain(..WAKE_BATCH_MAX.min(entry.len())).collect();
             Some(take)
         });
         if let Some(events) = batch {
-            let text = events
-                .iter()
-                .map(|event| {
-                    let task = store::find_task(&event.task_id);
-                    host_event_text(event, task.as_ref())
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = batch_host_event_text(&events);
             match runner::send_prompt(app, &chief_sid, &text) {
                 Ok(_) => {
                     let ids: Vec<String> = events.iter().map(|e| e.event_id.clone()).collect();

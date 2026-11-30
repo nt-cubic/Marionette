@@ -4,6 +4,7 @@
  */
 export const zh = {
   "session.subtaskDefaultEffort": "\u9ed8\u8ba4",
+  "session.subtaskUnsupportedOptions": "\u672a\u751f\u6548\u9009\u9879\uff1a{options}",
   "session.subtaskOpen": "\u6253\u5f00\u5b50\u4ee3\u7406",
   "session.delegateGoal": "\u6d3e\u6d3b\u5185\u5bb9",
   "agents.title": "\u5b50\u4ee3\u7406",
@@ -45,6 +46,12 @@ export const zh = {
   "delegationRouting.moveUp": "上移 {agent}",
   "delegationRouting.moveDown": "下移 {agent}",
   "delegationRouting.unknownQuota": "自动派活允许额度未知或过期的目标",
+  "delegationRouting.maxConcurrent": "每个父会话的并发子任务上限",
+  "delegationRouting.maxConcurrentHint": "0 表示不限；这里只管调度，预算按目标来源另算。",
+  "delegationRouting.budget": "任务预算",
+  "delegationRouting.budgetHint": "0 表示继承或不限",
+  "delegationRouting.maxModelCalls": "每任务模型调用数",
+  "delegationRouting.maxCost": "每任务已报告 USD",
   "delegationRouting.models": "模型规则",
   "delegationRouting.defaultModel": "默认模型 ID（可留空）",
   "delegationRouting.restrict": "仅允许列表中的模型",

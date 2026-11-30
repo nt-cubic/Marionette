@@ -218,6 +218,22 @@ pub struct Task {
     pub routing_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_model: Option<String>,
+    /// Optional provider-instance identity supplied by the caller. The ACP
+    /// worker identity remains `agent_id`; this field is kept for billing,
+    /// presentation and future provider-instance routing.
+    pub target_provider_instance_id: Option<String>,
+    /// Provider option payload supplied by the caller. Today the host consumes
+    /// `effort`; unknown options stay recorded rather than being silently lost.
+    pub target_options: Option<serde_json::Value>,
+    /// Prompt framing hint such as `research` or `review`. Never grants access.
+    pub role: Option<String>,
+    /// `shared` or `worktree`.
+    pub workspace_mode: String,
+    pub workspace_path: Option<String>,
+    pub workspace_branch: Option<String>,
+    /// Optional host-enforced budget. Zero means unlimited.
+    pub max_model_calls: u32,
+    pub max_cost_usd: f64,
 }
 
 impl Default for Task {
@@ -256,6 +272,14 @@ impl Default for Task {
             bridge: None,
             routing_reason: None,
             reported_model: None,
+            target_provider_instance_id: None,
+            target_options: None,
+            role: None,
+            workspace_mode: "shared".to_string(),
+            workspace_path: None,
+            workspace_branch: None,
+            max_model_calls: 0,
+            max_cost_usd: 0.0,
         }
     }
 }

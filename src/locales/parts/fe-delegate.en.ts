@@ -4,6 +4,7 @@
  */
 export const en = {
   "session.subtaskDefaultEffort": "Default",
+  "session.subtaskUnsupportedOptions": "unsupported: {options}",
   "session.subtaskOpen": "Open subagent",
   "session.delegateGoal": "Delegation prompt",
   "agents.title": "Subagents",
@@ -45,6 +46,12 @@ export const en = {
   "delegationRouting.moveUp": "Move {agent} up",
   "delegationRouting.moveDown": "Move {agent} down",
   "delegationRouting.unknownQuota": "Allow automatic routing with unknown or stale quota",
+  "delegationRouting.maxConcurrent": "Maximum active child tasks per parent",
+  "delegationRouting.maxConcurrentHint": "0 means unlimited. This controls scheduling only; per-provider budgets remain separate.",
+  "delegationRouting.budget": "Task budgets",
+  "delegationRouting.budgetHint": "0 means inherited or unlimited",
+  "delegationRouting.maxModelCalls": "Model calls per task",
+  "delegationRouting.maxCost": "Reported USD per task",
   "delegationRouting.models": "Model rules",
   "delegationRouting.defaultModel": "Default model ID (optional)",
   "delegationRouting.restrict": "Allow only listed models",

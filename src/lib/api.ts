@@ -2178,6 +2178,15 @@ export interface ChiefTask {
   hasOutputSchema?: boolean;
   structuredOutput?: unknown | null;
   checkpointBase?: string | null;
+  targetProviderInstanceId?: string | null;
+  targetOptions?: unknown | null;
+  unsupportedOptions?: string[];
+  role?: "general" | "implementation" | "research" | "review" | "design" | "test" | null;
+  workspaceMode?: "shared" | "worktree" | string | null;
+  workspacePath?: string | null;
+  workspaceBranch?: string | null;
+  maxModelCalls?: number;
+  maxCostUsd?: number;
 }
 
 export type StaffAutonomy = "manual" | "assisted" | "autonomous";
@@ -2293,6 +2302,7 @@ export async function delegationCancelTask(taskId: string): Promise<{ ok: boolea
 }
 
 export type DelegateTranscriptEvent = {
+  cursor?: number;
   kind?: string | null;
   method?: string | null;
   tool?: string | null;
@@ -2304,15 +2314,19 @@ export type DelegateTranscript = {
   events: DelegateTranscriptEvent[];
   returned?: number;
   total?: number;
+  nextCursor?: number;
+  unchanged?: boolean;
+  hasMore?: boolean;
   note?: string;
 };
 
 /** Live tail of a delegated worker (same data the main model can read). */
 export async function delegationTaskTranscript(
   taskId: string,
-  limit = 60,
+  limit = 10,
+  afterCursor?: number,
 ): Promise<DelegateTranscript> {
-  return invoke("delegation_task_transcript", { taskId, limit });
+  return invoke("delegation_task_transcript", { taskId, limit, afterCursor });
 }
 
 /** Interrupt the worker's current turn but keep the task alive. */

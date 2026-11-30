@@ -464,6 +464,9 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 安静）与设计红线见 [`plan-agent-delegation.md`](./plans/plan-agent-delegation.md)。
 
 - **子代理路由（2026-11-30）**：Ctrl K →「子代理路由」。可设置 Agent、共享来源与模型白名单，并排列缺省目标的优先级。MCP 候选列出授权与计费额度状态，普通派活和员工派活在宿主侧执行相同的目标规则。没有可靠余额来源时标为未知。 [行为与设计](./research/research-t3code-delegation-routing.md)
+- **Cross-harness target (2026-11-30):** `delegate_task` accepts nested target agent/model/providerInstanceId/options while keeping the old top-level aliases. `mode=wait` is capped at 45 seconds and a timeout leaves the child running. `role`, `isolation=shared|worktree` and explicit task budgets are recorded and surfaced in the child card.
+- **Quota and context (2026-11-30):** parent-visible task cards omit the full goal/schema/output; status text, structured output and transcript are bounded. Completion events merge in batches of up to 10 under 16KB, and transcript reads default to 10 events, page with `afterCursor`, and stay under 12KB including the task card. The active-child cap defaults to 0 (unlimited) and is counted per parent.
+- **Worktree children (2026-11-30):** `isolation=worktree` creates `marionette/<taskId>` from the parent checkout, starts the `agent-worker` there, and exposes the path/branch on the task card. Review/rollback remain manual; Marionette does not auto-merge or publish.
 
 - **Worker prompt visibility (2026-11-28):** the exact `goal` sent to an AI-delegated worker is persisted and rendered as the first non-editable You card in that worker session; the parent AI-delegation card keeps the short task title while its expanded stream carries the same sent text.
 - **体验形态**：父对话里亮「AI 派活」卡片（复用 @ 委托卡渲染，带芯片标识，内嵌子会话
@@ -471,8 +474,7 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
   可点开/接管/追问）；父 AI 派完即睡（守则明写禁轮询），子任务完成时系统以
   `[HOST EVENT]` 消息唤醒父会话收结果（忙时排队、空闲即投；父进程不在就留着，
   重新打开的下一拍补投——不自动花钱唤起没打开的会话）。
-- **天花板**：任务永远落在父会话自己的项目里（不开放跨项目）；每会话并发 2；
-  子员工拿不到派活工具（禁递归）。
+- **Limits (2026-11-30):** a task always stays in the parent project. The default active-child count is unlimited (0); an optional per-parent cap and per-agent model-call/reported-USD budgets live in subagent routing. Workers still cannot recursively delegate by default.
 - **权限跟着主对话走（2026-11-23 修）**：派出去的 worker 用**和主对话同一档**的
   权限——主对话开了免审批（Grok 的 Always approve / Codex 的完全访问 / Claude 的
   Bypass），worker 也免审批，不再每个操作弹一张卡；主对话是「自动接受编辑」就
