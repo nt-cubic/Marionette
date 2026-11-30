@@ -2187,6 +2187,14 @@ export interface ChiefTask {
   workspaceBranch?: string | null;
   maxModelCalls?: number;
   maxCostUsd?: number;
+  /** 以下四个键只在 `chief_tasks_list_all` 的整行上（`task_with_presentation`）；
+   * `task_card` 载荷没有它们。旧账缺键，全按可选消费。 */
+  checkpointBaseCommit?: string | null;
+  checkpointRepoRoot?: string | null;
+  /** 完成时的产物摘要（展示字符串，如「触及文件：a, b」）。 */
+  artifacts?: string[];
+  /** 完成时工具声明触及的文件路径（结构化，供「打开交付物」；agent 报什么就是什么）。 */
+  touchedFiles?: string[];
 }
 
 export type StaffAutonomy = "manual" | "assisted" | "autonomous";
@@ -2366,6 +2374,79 @@ export async function chiefTasksListAll(): Promise<ChiefTask[]> {
   if (!isTauriRuntime()) return [];
   const value = await invoke<{ tasks?: ChiefTask[] }>("chief_tasks_list_all");
   return Array.isArray(value?.tasks) ? value.tasks : [];
+}
+
+/** 账本里的一条任务事件（`events.jsonl` 行；camelCase，与 Rust `TaskEvent` 对齐）。 */
+export interface ChiefTaskEvent {
+  /** 回执的唯一键。`seq` 在锁外计算、启动修剪后会重复，不能当去重键。 */
+  eventId: string;
+  seq: number;
+  taskId: string;
+  kind: string;
+  status?: ChiefTask["status"] | null;
+  summary?: string | null;
+  /** 员工被这条回执唤醒的时间；null = 还没唤醒。不是「用户看过」。 */
+  deliveredAt?: number | null;
+  ts: number;
+}
+
+/** 员工任务动作的回执信封（与员工 agent 的 MCP 工具同形）：`ok=false` 时带 error / note。 */
+export type StaffTaskEnvelope = { ok: boolean; error?: string; note?: string };
+
+/**
+ * 员工任务的界面事件（Rust → 前端）。只当「账本变了」的脏信号：员工任务卡是账本的
+ * 渲染期投影，收到后重读账本即可，载荷刻意不带任务体。
+ */
+export const STAFF_TASK_EVENT = "marionette-staff-task-event";
+
+export type StaffTaskEventPayload = {
+  taskId: string;
+  staffId: string;
+  kind: string;
+  status?: ChiefTask["status"] | null;
+  at?: number;
+};
+
+function staffEnvelopeOf(value: unknown): StaffTaskEnvelope {
+  if (!value || typeof value !== "object") return { ok: false };
+  const record = value as Record<string, unknown>;
+  return {
+    ok: record.ok === true,
+    error: typeof record.error === "string" ? record.error : undefined,
+    note: typeof record.note === "string" ? record.note : undefined,
+  };
+}
+
+/** 某个任务的账本事件（时间线用，只读；不推进员工的「读取即送达」游标）。 */
+export async function chiefTaskEvents(taskId: string): Promise<ChiefTaskEvent[]> {
+  if (!isTauriRuntime()) return [];
+  const value = await invoke<{ events?: ChiefTaskEvent[] }>("chief_task_events", { taskId });
+  return Array.isArray(value?.events) ? value.events : [];
+}
+
+/** 界面停止一个员工任务（终态；幂等）。 */
+export async function chiefTaskCancel(taskId: string): Promise<StaffTaskEnvelope> {
+  if (!isTauriRuntime()) return { ok: false };
+  return staffEnvelopeOf(await invoke("chief_task_cancel", { taskId }));
+}
+
+/** 界面继续一个已中断的员工任务。恢复会重新下发原始目标。 */
+export async function chiefTaskResume(
+  taskId: string,
+  note: string | null = null,
+): Promise<StaffTaskEnvelope> {
+  if (!isTauriRuntime()) return { ok: false };
+  return staffEnvelopeOf(await invoke("chief_task_resume", { taskId, note }));
+}
+
+/** 界面向员工任务的 worker 追加指令（worker 在回合中会回 `worker_busy`）。 */
+export async function chiefTaskSend(
+  taskId: string,
+  message: string,
+  interrupt = false,
+): Promise<StaffTaskEnvelope> {
+  if (!isTauriRuntime()) return { ok: false };
+  return staffEnvelopeOf(await invoke("chief_task_send", { taskId, message, interrupt }));
 }
 
 export async function chiefStaffList(): Promise<StaffRegistrySnapshot> {

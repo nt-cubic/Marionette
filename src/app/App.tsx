@@ -51,7 +51,7 @@ import { useLatestCallback } from "../lib/useLatestCallback";
 import { getCachedAgentVersions } from "../lib/agentVersionCache";
 import { buildDiagnosticUiState, type DiagnosticUiState } from "../lib/diagnostics";
 import { lastCapturedUiError } from "../lib/diagnosticCapture";
-import { addProject, appendDebugLog, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, respondAcpPermission, respondAcpPlanApproval, respondAcpQuestion, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type PlanApprovalDecision, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
+import { addProject, appendDebugLog, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, respondAcpPermission, respondAcpPlanApproval, respondAcpQuestion, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type PlanApprovalDecision, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
 import {
   bindDetachedWindowReaper,
   DETACHED_HIDDEN_EVENT,
@@ -135,7 +135,7 @@ import { DockDropRouter } from "../components/DockDropRouter";
 import { MemoBox } from "../components/MemoBox";
 import { CouncilPage } from "../components/CouncilPage";
 import { discardDocDraft, DocPage } from "../components/DocPage";
-import { setDocTabOpener } from "../lib/openFile";
+import { isDocPath, openInDocTabIfEligible, setDocTabOpener } from "../lib/openFile";
 import { setBrowserLinkOpener } from "../lib/openBrowserLink";
 import { BrowserPage, BrowserPermissionDialog } from "../components/BrowserPage";
 import { ComputerShareDialog } from "../components/ComputerShareDialog";
@@ -147,7 +147,12 @@ import {
   staffForSession,
 } from "../lib/staffUi";
 import { isStaffChatSession, staffChatIdentity } from "../lib/staffChat";
+import { staffDeliverablePath } from "../lib/staffWorkbench";
+import type { StaffChatWork } from "../components/staff/StaffTaskCard";
 import { useStaffController } from "./useStaffController";
+
+/** 员工聊天还没有任何账本行时的空列表（保持引用稳定，单元 memo 才不白算）。 */
+const NO_STAFF_TASKS: ChiefTask[] = [];
 
 /** E2E bisect flag: the dev hook opened a tab without activating the page. */
 let browserAutoOpenSuppressActivate = false;
@@ -656,7 +661,20 @@ function AppMain() {
   const staffSessionReadyRef = useRef<(sessionId: string) => void>(() => undefined);
   const staffController = useStaffController({
     onSessionReady: (sessionId) => staffSessionReadyRef.current(sessionId),
+    activeSessionId: currentSessionId,
   });
+  /** 员工 worker 的会话 id：它们弹审批卡时不再把主窗切走（名册的「等你」负责提醒）。 */
+  const staffWorkerSessionIds = useMemo(
+    () =>
+      new Set(
+        staffController.tasks
+          .filter((task) => task.staffId && task.workerSessionId)
+          .map((task) => task.workerSessionId as string),
+      ),
+    [staffController.tasks],
+  );
+  const staffWorkerSessionIdsRef = useRef(staffWorkerSessionIds);
+  staffWorkerSessionIdsRef.current = staffWorkerSessionIds;
   useEffect(() => {
     if (!staffController.error) return;
     showToast({ text: staffController.error, tone: "error", duration: 8000 });
@@ -1443,6 +1461,9 @@ function AppMain() {
   const stealFocusForPrompt = (sessionId: string) => {
     if (!sessionId || IS_DETACHED_WINDOW) return;
     if (detachedOwnedIdsRef.current.has(sessionId)) return;
+    // 员工 worker 的审批卡只提醒、不抢焦点：用户停在原来的对话里，
+    // 对话框照常出现并标明发起者，去确认的入口在名册「等你」与任务卡上。
+    if (staffWorkerSessionIdsRef.current.has(sessionId)) return;
     const sess = sessionsRef.current.find((s) => s.id === sessionId);
     if (!sess) return;
     openSessionRef.current(sess);
@@ -6082,6 +6103,102 @@ function AppMain() {
     () => staffForSession(staffController.profiles, displaySession.id),
     [staffController.profiles, displaySession.id],
   );
+
+  /** 每位员工名下的任务（账本行）。引用只在账本变了才换——员工聊天的单元 memo 靠它。 */
+  const staffTasksByStaffId = useMemo(() => {
+    const staffIdOfSession = new Map(
+      staffController.profiles
+        .filter((profile) => profile.sessionId)
+        .map((profile) => [profile.sessionId as string, profile.staffId] as const),
+    );
+    const byStaff = new Map<string, ChiefTask[]>();
+    for (const task of staffController.tasks) {
+      const staffId = task.staffId ?? staffIdOfSession.get(task.chiefSessionId);
+      if (!staffId) continue;
+      const list = byStaff.get(staffId);
+      if (list) list.push(task);
+      else byStaff.set(staffId, [task]);
+    }
+    return byStaff;
+  }, [staffController.tasks, staffController.profiles]);
+  const staffProjectName = (projectId: string): string | null =>
+    availableProjects.find((project) => project.id === projectId)?.name ?? null;
+
+  /** 打开任务的 worker 会话（「查看任务」与「去确认」共用；审批卡本身在 worker 会话里）。 */
+  const openStaffTaskWorker = (task: ChiefTask) => {
+    void (async () => {
+      let worker = task.workerSessionId
+        ? availableSessions.find((session) => session.id === task.workerSessionId)
+        : null;
+      if (!worker && task.workerSessionId) {
+        const loaded = (await listSessions(task.projectId)).map(asIdleOnLoad);
+        const additions = loaded.filter(
+          (session) =>
+            session.id === task.workerSessionId &&
+            !availableSessions.some((current) => current.id === session.id),
+        );
+        if (additions.length > 0) {
+          setAvailableSessions((current) => {
+            const known = new Set(current.map((session) => session.id));
+            return [
+              ...additions.filter((session) => !known.has(session.id)),
+              ...current,
+            ];
+          });
+        }
+        worker = loaded.find((session) => session.id === task.workerSessionId) ?? null;
+      }
+      if (worker) openSessionRef.current(worker);
+    })().catch(() => undefined);
+  };
+
+  /** 停止是取消（终态）；继续是恢复已中断的任务（会重新下发原始目标）。拒绝是回执不是异常。 */
+  const stopStaffTask = async (task: ChiefTask) => {
+    const result = await chiefTaskCancel(task.taskId);
+    if (!result.ok) {
+      showToast({ text: result.note ?? result.error ?? "", tone: "error" });
+      return;
+    }
+    await staffController.refresh();
+  };
+  const resumeStaffTask = async (task: ChiefTask) => {
+    const result = await chiefTaskResume(task.taskId);
+    if (!result.ok) {
+      showToast({ text: result.note ?? result.error ?? "", tone: "error" });
+      return;
+    }
+    await staffController.refresh();
+  };
+  const sendStaffTask = async (task: ChiefTask, message: string) => {
+    const result = await chiefTaskSend(task.taskId, message);
+    if (!result.ok) {
+      showToast({ text: result.note ?? result.error ?? "", tone: "error" });
+    }
+  };
+  /** 打开交付物：worker 声明触及的第一个文件，按 worker 的工作目录解析。 */
+  const openStaffDeliverable = async (task: ChiefTask) => {
+    const path = staffDeliverablePath(task);
+    if (!path) return;
+    const cwd = availableSessions.find((session) => session.id === task.workerSessionId)?.cwd ?? null;
+    try {
+      if (isDocPath(path)) {
+        const resolution = await resolveLinkTarget(path, cwd).catch(() => null);
+        if (resolution?.kind === "file" && !resolution.risky && openInDocTabIfEligible(resolution.target)) {
+          return;
+        }
+      }
+      const result = await openExternal(path, cwd);
+      if (result.reason === "risky") {
+        showToast({ text: t("staff.deliverableRisky"), tone: "error" });
+        return;
+      }
+      if (!result.opened) {
+        showToast({ text: result.message ?? t("staff.deliverableOpenFailed"), tone: "error" });
+      }
+    } catch (cause) {
+      showToast({ text: cause instanceof Error ? cause.message : String(cause), tone: "error" });
+    }
+  };
 
   const currentAgent = useMemo(
     () => availableAgents.find((agent) => agent.id === displaySession.agentId) ?? availableAgents[0] ?? agents[0]!,
@@ -11096,6 +11213,27 @@ function AppMain() {
         ? { name: sessionStaff.name, title: sessionStaff.title }
         : staffChatIdentity(session.label, agent.label)
       : null;
+    // 员工聊天的宿主能力：账本行（工作卡按 taskId 查活状态）、动作回调、首屏说明。
+    const staffChatWork: StaffChatWork | null =
+      staffChat && sessionStaff
+        ? {
+            tasks: staffTasksByStaffId.get(sessionStaff.staffId) ?? NO_STAFF_TASKS,
+            projectName: staffProjectName,
+            onOpen: openStaffTaskWorker,
+            onReview: openStaffTaskWorker,
+            onStop: stopStaffTask,
+            onResume: resumeStaffTask,
+            onOpenDeliverable: openStaffDeliverable,
+            onExample: (text) => {
+              setComposerPrefill({ sessionId: session.id, text, token: Date.now() });
+              setComposerAutoFocus(true);
+            },
+            projects: sessionStaff.allowedProjects
+              .filter((policy) => policy.enabled)
+              .map((policy) => ({ projectId: policy.projectId, mode: policy.remoteMode })),
+            onEditProfile: () => staffController.openEdit(sessionStaff),
+          }
+        : null;
     return (
       <>
         <div className="conversation-surface">
@@ -11145,6 +11283,7 @@ function AppMain() {
           delegateTasks={delegateTasksById}
           session={session}
           staffIdentity={staffIdentity}
+          staffWork={staffChatWork}
           olderCount={olderHeadsRef.current[session.id]?.firstLine ?? 0}
           olderLoading={olderHeadsRef.current[session.id]?.loading ?? false}
           onLoadOlder={() => void loadOlderTranscriptRef.current(session.id)}
@@ -12548,32 +12687,13 @@ function AppMain() {
               setSessionCapabilities(null);
             }
           }}
-          onOpenStaffTask={(task) => {
-            void (async () => {
-              let worker = task.workerSessionId
-              ? availableSessions.find((session) => session.id === task.workerSessionId)
-              : null;
-              if (!worker && task.workerSessionId) {
-                const loaded = (await listSessions(task.projectId)).map(asIdleOnLoad);
-                const additions = loaded.filter(
-                  (session) =>
-                    session.id === task.workerSessionId &&
-                    !availableSessions.some((current) => current.id === session.id),
-                );
-                if (additions.length > 0) {
-                  setAvailableSessions((current) => {
-                    const known = new Set(current.map((session) => session.id));
-                    return [
-                      ...additions.filter((session) => !known.has(session.id)),
-                      ...current,
-                    ];
-                  });
-                }
-                worker = loaded.find((session) => session.id === task.workerSessionId) ?? null;
-              }
-              if (worker) openSession(worker);
-            })().catch(() => undefined);
-          }}
+          onOpenStaffTask={openStaffTaskWorker}
+          staffProjectName={staffProjectName}
+          onReviewStaffTask={openStaffTaskWorker}
+          onStopStaffTask={stopStaffTask}
+          onResumeStaffTask={resumeStaffTask}
+          onOpenStaffDeliverable={openStaffDeliverable}
+          onSendStaffTask={sendStaffTask}
           resizeDragging={resizingSide === "right"}
           onResizeStart={() => setResizingSide("right")}
           backgroundTasks={nonAgentBackgroundTasks}

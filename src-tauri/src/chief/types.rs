@@ -145,7 +145,10 @@ impl TaskStatus {
         use TaskStatus::*;
         match (self, next) {
             (Proposed, Starting | Cancelled) => true,
-            (Starting, Running | Failed | Cancelled | Interrupted) => true,
+            // Starting → WaitingUser：目标已下发、还没切到 running 的窗口里
+            // worker 就可能要权限（2026-11-30 修；此前这条审批会被丢掉，
+            // 任务显示在跑、实际卡在审批）。
+            (Starting, Running | WaitingUser | Failed | Cancelled | Interrupted) => true,
             (Running, WaitingUser | Completed | Failed | Cancelled | Interrupted) => true,
             (WaitingUser, Running | Completed | Failed | Cancelled | Interrupted) => true,
             (Interrupted, Starting | Cancelled) => true,
@@ -193,6 +196,9 @@ pub struct Task {
     pub telegram_message_id: Option<i64>,
     /// 完成时的产物摘要（changed files / 测试结果行）。
     pub artifacts: Vec<String>,
+    /// 完成时工具声明触及的文件路径（结构化，供界面「打开交付物」深链）。
+    /// 与 `artifacts` 里的展示字符串并存；agent 报什么就是什么，不校验存在。
+    pub touched_files: Vec<String>,
     /// （第三期）额度/限流受限时的自动重试时间点；Some = 等待重试中。
     pub retry_at: Option<u64>,
     /// （第三期）已自动重试次数（封顶后 Failed(retry_exhausted)）。
@@ -262,6 +268,7 @@ impl Default for Task {
             error: None,
             telegram_message_id: None,
             artifacts: Vec::new(),
+            touched_files: Vec::new(),
             retry_at: None,
             retry_count: 0,
             output_schema: None,
@@ -342,6 +349,9 @@ mod tests {
         assert!(Interrupted.can_transition(Starting));
         assert!(Interrupted.can_transition(Cancelled));
         assert!(!Interrupted.can_transition(Completed));
+        // 目标下发后 worker 立刻要权限：Starting 也要能进等待态
+        assert!(Starting.can_transition(WaitingUser));
+        assert!(WaitingUser.can_transition(Running));
         // 幂等转移（重复事件）
         assert!(Running.can_transition(Running));
         assert!(Completed.can_transition(Completed));

@@ -1,6 +1,7 @@
 import { Pause, Play, Plus, UserRound } from "lucide-react";
 import { useT } from "../lib/i18n";
 import type { StaffDisplayState } from "../lib/staffStatus";
+import { staffRowClock } from "../lib/staffUi";
 
 export type StaffRosterState = StaffDisplayState;
 
@@ -15,6 +16,12 @@ export interface StaffRosterItem {
   dueCommitmentCount?: number;
   waitingReason?: string | null;
   paused?: boolean;
+  /** 「等你 · N」：需要人处理的任务数（审批 / 提问 / 失败 / 中断 / 卡死）。 */
+  pendingCount?: number;
+  /** 还没被看到的交付数。 */
+  unreadDeliveredCount?: number;
+  /** 最近一次活动（毫秒）；账本没有就不显示时间。 */
+  lastEventAt?: number | null;
 }
 
 type StaffRosterProps = {
@@ -40,7 +47,8 @@ const STATE_LABEL: Record<StaffRosterState, string> = {
  *
  * This is a projection: state comes from tasks/commitments and never becomes
  * its own persisted truth. Long-lived staff rows stay even when worker cards
- * are gone.
+ * are gone, and ordinary progress never reorders a row. The tail answers
+ * "who needs me": 等你 first, then unread deliveries, then the last activity.
  */
 export function StaffRoster({
   staff,
@@ -94,15 +102,25 @@ export function StaffRoster({
       ) : (
         staff.map((member) => {
           const active = Boolean(member.sessionId && member.sessionId === activeSessionId);
-          const stateLabel = t(STATE_LABEL[member.displayState] as never);
           const taskCount = Math.max(0, member.taskCount ?? 0);
           const dueCommitmentCount = Math.max(0, member.dueCommitmentCount ?? 0);
-          const title = member.primaryTaskTitle || member.name + " · " + member.title;
+          const pendingCount = Math.max(0, member.pendingCount ?? 0);
+          const unreadDelivered = Math.max(0, member.unreadDeliveredCount ?? 0);
+          const clock = pendingCount > 0 || unreadDelivered > 0 ? "" : staffRowClock(member.lastEventAt);
+          const pendingLabel = t("staff.pendingShort", { n: pendingCount });
+          // 行位永远按注册表顺序；右侧尾部才回答「谁需要我」。
+          const title = pendingCount
+            ? pendingLabel
+            : unreadDelivered
+              ? t("staff.unreadDeliveriesShort", { n: unreadDelivered })
+              : member.primaryTaskTitle || member.name + " · " + member.title;
           const className =
             "staff-row is-" +
             member.displayState +
             (active ? " is-active" : "") +
             (member.paused ? " is-paused" : "");
+          // 尾部已经写了「等你 · N」时，左侧的状态字不再重复一个「等你」。
+          const showState = !(member.displayState === "waiting_user" && pendingCount > 0);
           return (
             <button
               key={member.staffId}
@@ -120,20 +138,33 @@ export function StaffRoster({
                   <em>{member.title}</em>
                 </span>
                 <span className="staff-row__meta">
-                  <span className="staff-row__state">{stateLabel}</span>
+                  {showState ? (
+                    <span className="staff-row__state">{t(STATE_LABEL[member.displayState] as never)}</span>
+                  ) : null}
                   {member.primaryTaskTitle ? (
                     <span className="staff-row__task">{member.primaryTaskTitle}</span>
                   ) : null}
-                  {taskCount > 1 ? <span className="staff-row__count">{taskCount}</span> : null}
-                  {dueCommitmentCount > 0 ? (
-                    <span
-                      className="staff-row__due"
-                      title={t("staff.commitmentsDueShort", { n: dueCommitmentCount })}
-                    >
-                      {dueCommitmentCount}
-                    </span>
-                  ) : null}
                 </span>
+              </span>
+              <span className="staff-row__tail">
+                {dueCommitmentCount > 0 ? (
+                  <span
+                    className="staff-row__due"
+                    title={t("staff.commitmentsDueShort", { n: dueCommitmentCount })}
+                  >
+                    {dueCommitmentCount}
+                  </span>
+                ) : null}
+                {taskCount > 1 ? <span className="staff-row__count">{taskCount}</span> : null}
+                {pendingCount > 0 ? (
+                  <span className="staff-row__pending">{pendingLabel}</span>
+                ) : unreadDelivered > 0 ? (
+                  <span className="staff-row__unread">{unreadDelivered}</span>
+                ) : clock ? (
+                  <span className="staff-row__time" title={t("staff.lastActivityAt", { time: clock })}>
+                    {clock}
+                  </span>
+                ) : null}
               </span>
             </button>
           );

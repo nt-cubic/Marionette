@@ -1724,6 +1724,35 @@ Telegram 远程首席助理的底层仍保留：裸文本固定进一个 Chief �
 回归：`cargo test --bin marionette chief`（59 项）+ `npx tsx scripts/verify-chief-tee.mts`
 + `npm run build`（tsc）。真机清单见台账。
 
+## 员工工作台 / 工作卡（2026-11-30，体验 P0）
+
+员工聊天里的任务卡、名册「等你」、右栏工作区。设计、事实表与定案见
+`docs/plans/plan-staff-experience.md`「施工对账与定案」，现行行为在
+`docs/CURRENT.md`「员工模式」。改这块先记五条：
+
+- **任务卡是账本的渲染期投影，不写转录**：`src/lib/staffWorkbench.ts` 的
+  `mergeStaffTaskUnits` 按任务创建时间把卡并入员工聊天的单元列表（与交付卡同一机制），
+  卡体按 `taskId` 从账本行查。**不要**像 AI 派活那样往 rail 写 `subtask_*` 事件——
+  转录事件不可变，做不到「同一张卡跟着状态变」；也不要给卡另存一份状态。
+- **员工任务事件只当脏信号**：`marionette-staff-task-event`（`delegation.rs`
+  `emit_staff_ui_event`，创建 / 开工 / 等你 / 解除 / 收尾五处）载荷只有 id 与种类；
+  前端 150ms 合并后重读 `chief_tasks_list_all`。`marionette-delegate-event`
+  仍只发 `staff_id=None` 的任务（前端会据此写转录卡），别把员工任务塞进去。
+- **界面命令与 MCP 同源**：`chief_task_cancel / resume / send`（`chief/commands.rs`）
+  由任务行 `staffId` 反查员工会话，再调 broker 里与 MCP 工具同一批函数，策略闸门
+  （暂停 / 后台 / 项目 / 预算 / 路由）一个不少。**不要**为了让界面能停任务去放开
+  `delegation_*` 的员工任务拒绝——那两套语义不同（AI 派活的 interrupt 默认打断）。
+- **去重键是 `eventId`，不是 `seq`**：`seq` 在锁外按「现有行数 + 1」计算、启动修剪后
+  会重复。任务行没有 eventId，界面用 `taskId + updatedAt + status` 当「变了没有」的键。
+- **审批的边界如实**：权限 120s / 提问 300s / 计划 600s 自动拒绝（`acp.rs` `TIMEOUT_*`），
+  墙钟到期不看任务是否在等人；员工 worker 弹卡不抢主窗焦点（`stealFocusForPrompt` 的
+  `staffWorkerSessionIdsRef` 守卫），普通会话的 AI 派活不受影响。改这几处先看方案
+  「定案 3 / 5 / 6」。
+
+回归：`npx tsx scripts/verify-staff-workbench.mts`（35 项）+ `verify-staff-status`
++ `verify-staff-chat` + `verify-chief-tee` + `cargo test --bin marionette chief`。
+真机四形态（普通 / 贴边 / 分屏 / detached）走查未做。
+
 ## AI 自主派活 / agent-to-agent delegation（2026-11-22，第一期「拆门」）
 
 任何普通 ACP 会话里的 agent 都能把活派给另一个 agent（指定 agent+model）。六期

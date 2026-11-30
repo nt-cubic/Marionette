@@ -327,17 +327,21 @@ export function clusterActivityRuns(
 }
 
 /** Minimal unit shape needed to find the trailing run (no event payload). */
-export type ActivityTailUnit = { kind: "row" | "activity" | "delivery"; key: string };
+export type ActivityTailUnit = {
+  kind: "row" | "activity" | "delivery" | "staff_task";
+  key: string;
+};
 
 /**
  * Key of the activity run at the very end of the rail, skipping delivery cards
- * anchored after it. Its time chart stays visible between steps while the
- * turn is running; the detail fold underneath stays closed by default.
+ * and employee task cards anchored after it. Its time chart stays visible
+ * between steps while the turn is running; the detail fold underneath stays
+ * closed by default.
  */
 export function tailActivityFoldKey(units: readonly ActivityTailUnit[]): string | null {
   for (let i = units.length - 1; i >= 0; i -= 1) {
     const unit = units[i];
-    if (!unit || unit.kind === "delivery") continue;
+    if (!unit || unit.kind === "delivery" || unit.kind === "staff_task") continue;
     return unit.kind === "activity" ? unit.key : null;
   }
   return null;

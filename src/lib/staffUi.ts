@@ -10,6 +10,7 @@ import type {
 } from "../components/StaffHireDialog";
 import type { StaffRosterItem, StaffRosterState } from "../components/StaffRoster";
 import { projectStaffStatus } from "./staffStatus";
+import { selectStaffWorkbench } from "./staffWorkbench";
 
 export function staffForSession(
   staff: readonly StaffProfile[],
@@ -19,11 +20,28 @@ export function staffForSession(
   return staff.find((member) => member.sessionId === sessionId) ?? null;
 }
 
+/** 名册右侧的时间：今天显示时分，更早的显示月日；账本没有事实就不显示。 */
+export function staffRowClock(lastEventAt: number | null | undefined, now = Date.now()): string {
+  if (typeof lastEventAt !== "number" || !Number.isFinite(lastEventAt) || lastEventAt <= 0) {
+    return "";
+  }
+  const date = new Date(lastEventAt);
+  const clock: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
+  return date.toDateString() === new Date(now).toDateString()
+    ? date.toLocaleTimeString(undefined, clock)
+    : date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" });
+}
+
+/**
+ * 名册行是投影：状态与主任务来自 `projectStaffStatus`，「等你」与未读交付来自
+ * `selectStaffWorkbench`（同一份账本行，同一个事实源）。
+ */
 export function buildStaffRoster(
   staff: readonly StaffProfile[],
   tasks: readonly ChiefTask[],
   globalPaused: boolean,
   commitmentsByStaff: ReadonlyMap<string, readonly StaffCommitment[]> = new Map(),
+  readAtByStaff: ReadonlyMap<string, number> = new Map(),
 ): StaffRosterItem[] {
   return staff.map((member) => {
     const memberTasks = member.sessionId
@@ -34,6 +52,11 @@ export function buildStaffRoster(
       : tasks.filter((task) => task.staffId === member.staffId);
     const projected = projectStaffStatus(memberTasks, {
       commitments: commitmentsByStaff.get(member.staffId) ?? [],
+    });
+    const workbench = selectStaffWorkbench(memberTasks, {
+      staffId: member.staffId,
+      sessionId: member.sessionId,
+      readAt: readAtByStaff.get(member.staffId) ?? 0,
     });
     const primaryTask = projected.primaryTaskId
       ? memberTasks.find((task) => task.taskId === projected.primaryTaskId)
@@ -49,6 +72,9 @@ export function buildStaffRoster(
       dueCommitmentCount: projected.dueCommitmentCount,
       waitingReason: projected.waitingReason,
       paused: globalPaused || member.pausedUntilUserResumes,
+      pendingCount: workbench.pendingCount,
+      unreadDeliveredCount: workbench.unreadDelivered,
+      lastEventAt: projected.lastEventAt,
     };
   });
 }

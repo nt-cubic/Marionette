@@ -1346,6 +1346,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         error: None,
         telegram_message_id: None,
         artifacts: Vec::new(),
+        touched_files: Vec::new(),
         retry_at: None,
         retry_count: 0,
         output_schema: None,
@@ -1448,6 +1449,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         });
         return envelope_reject("internal", &format!("任务事件落盘失败：{error}"));
     }
+    crate::delegation::emit_staff_ui_event(app, &task, "task.created");
     // Close the pause-with-new-task race: stop_all may have scanned the ledger
     // just before this Proposed row became visible.
     let policy_block = match staff_commands::profile_for_staff_id(&profile.staff_id) {
@@ -2208,7 +2210,10 @@ pub(crate) fn spawn_and_watch_worker(
         }
     }
 
-    // 5) Starting → Running；worker ACP ready 才算 task.started（事件表口径）
+    // 5) Starting → Running；worker ACP ready 才算 task.started（事件表口径）。
+    // 审批可能在 4) 下发目标与这里之间就到了（observe_chief_event 已把任务
+    // 标成 WaitingUser）：那是合法的等待态，不要冲掉，也不补 task.started，
+    // 直接交给 watch_worker_loop。
     let reported_model = app
         .state::<crate::AppState>()
         .acp
@@ -2219,13 +2224,16 @@ pub(crate) fn spawn_and_watch_worker(
             return Err("task vanished".to_string());
         };
         task.worker_session_id = Some(worker.id.clone());
-        if !task.status.can_transition(TaskStatus::Running) {
+        let already_waiting = task.status == TaskStatus::WaitingUser;
+        if !already_waiting && !task.status.can_transition(TaskStatus::Running) {
             return Err(format!(
                 "task status {} cannot run",
                 format!("{:?}", task.status).to_lowercase()
             ));
         }
-        task.status = TaskStatus::Running;
+        if !already_waiting {
+            task.status = TaskStatus::Running;
+        }
         task.reported_model = reported_model;
         task.turn_count = task.turn_count.saturating_add(1);
         task.updated_at = now_ms();
@@ -2235,6 +2243,10 @@ pub(crate) fn spawn_and_watch_worker(
         Ok(task) => task,
         Err(_) => return,
     };
+    if task.status != TaskStatus::Running {
+        watch_worker_loop(app, chief_session_id, task_id, &worker.id, max_minutes);
+        return;
+    }
     let running_event = emit_event(
         &task,
         "task.started",
@@ -2747,6 +2759,7 @@ fn finish_completed(
     let _ = store::with_tasks(|tasks| {
         if let Some(task) = tasks.iter_mut().find(|t| t.task_id == task_id) {
             task.artifacts = artifacts.clone();
+            task.touched_files = files.clone();
         }
         Ok(())
     });
@@ -2808,6 +2821,7 @@ pub(crate) fn finalize_task(
     record_task_journal(&task, status);
     notify(&task, kind, task.last_summary.as_deref());
     crate::delegation::emit_delegate_ui_event(app, &task, kind);
+    crate::delegation::emit_staff_ui_event(app, &task, kind);
     let wake_session_id = task
         .staff_id
         .as_deref()
@@ -3430,6 +3444,11 @@ fn resume_and_watch(
     }
     let transitioned = store::with_tasks(|tasks| {
         if let Some(t) = tasks.iter_mut().find(|t| t.task_id == task_id) {
+            // 审批可能在恢复目标下发与这里之间就到了（任务已是 WaitingUser）：
+            // 保留等待态照常进入观察，不要取消回合。
+            if t.status == TaskStatus::WaitingUser {
+                return Ok(true);
+            }
             if t.status != TaskStatus::Starting {
                 return Ok(false);
             }
@@ -3468,6 +3487,17 @@ pub fn is_chief_worker(session_id: &str) -> bool {
     store::load_tasks()
         .iter()
         .any(|task| task.worker_session_id.as_deref() == Some(session_id))
+}
+
+/// 等待解除时写进账本的一句话。用户答过与超时自动拒绝必须分得开：离开
+/// 一下午回来的人要能从时间线看出「那次确认没等到我」（权限卡 120 秒、
+/// 提问 300 秒、计划 600 秒无人应答就自动拒绝）。
+pub(crate) fn wait_cleared_summary(method: &str) -> Option<String> {
+    if method.ends_with("/timeout") {
+        Some("等待超时，已自动拒绝。".to_string())
+    } else {
+        Some("已答复，继续执行。".to_string())
+    }
 }
 
 /// Worker 权限/提问/计划卡的等待与解除 → 任务状态机（02-architecture.md
@@ -3541,6 +3571,7 @@ pub fn observe_chief_event(app: &AppHandle, session_id: &str, method: Option<&st
         );
         let _ = store::append_events(&[event]);
         notify(&task, "task.waiting_user", task.last_summary.as_deref());
+        crate::delegation::emit_staff_ui_event(app, &task, "task.waiting_user");
         // worker 会话行状态同步（UI 侧栏显示「等你」）。
         if let Some(worker_sid) = task.worker_session_id.as_deref() {
             app.state::<crate::AppState>()
@@ -3567,8 +3598,9 @@ pub fn observe_chief_event(app: &AppHandle, session_id: &str, method: Option<&st
         let Some(task) = updated.ok().flatten() else {
             return;
         };
-        let event = emit_event(&task, "task.progress", Running, None);
+        let event = emit_event(&task, "task.progress", Running, wait_cleared_summary(method));
         let _ = store::append_events(&[event]);
+        crate::delegation::emit_staff_ui_event(app, &task, "task.progress");
         if let Some(worker_sid) = task.worker_session_id.as_deref() {
             app.state::<crate::AppState>()
                 .storage

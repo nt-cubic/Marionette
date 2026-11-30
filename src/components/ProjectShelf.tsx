@@ -1112,6 +1112,8 @@ export function ProjectShelf({
     agents.find((a) => a.id === agentId)?.label ?? agentId;
 
   const [statusFilter, setStatusFilter] = useState<ShelfStatusFilter | null>(null);
+  /** 「待我处理」是独立于会话状态过滤的一维：只收窄员工行，不碰项目过滤。 */
+  const [staffAttentionOnly, setStaffAttentionOnly] = useState(false);
   const statusCounts = useMemo(() => {
     const counts: Record<ShelfStatusFilter, number> = { running: 0, waiting: 0, done: 0, error: 0 };
     for (const session of presentationSessions) {
@@ -1524,15 +1526,24 @@ export function ProjectShelf({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memoSessions, query, searching, activeStatusFilter, unreadDone, sessionPresentationSignals, presentationPolicy, presentationNow]);
   const staffQuery = query.trim().toLowerCase();
+  const staffPendingTotal = useMemo(
+    () => (staffRoster ?? []).reduce((sum, member) => sum + Math.max(0, member.pendingCount ?? 0), 0),
+    [staffRoster],
+  );
   const visibleStaff = useMemo(() => {
-    const staff = staffRoster ?? [];
+    let staff = staffRoster ?? [];
+    if (staffAttentionOnly) staff = staff.filter((member) => (member.pendingCount ?? 0) > 0);
     if (!staffQuery) return staff;
     return staff.filter((member) =>
       [member.name, member.title, member.primaryTaskTitle ?? ""].some((value) =>
         value.toLowerCase().includes(staffQuery),
       ),
     );
-  }, [staffRoster, staffQuery]);
+  }, [staffRoster, staffQuery, staffAttentionOnly]);
+  // 等待中的事项清零后过滤自动解除（与状态过滤自清同口径），不留一个空名单。
+  useEffect(() => {
+    if (staffAttentionOnly && staffPendingTotal === 0) setStaffAttentionOnly(false);
+  }, [staffAttentionOnly, staffPendingTotal]);
   const hasStaffPath = Boolean(onStaffSelect || onHireStaff || onToggleStaffPause);
   // StaffRoster owns its empty state. Only expose it while hiring is possible,
   // and never turn "no search hit" into the misleading "hire your first".
@@ -1761,6 +1772,20 @@ export function ProjectShelf({
       </div>
 
       <div className="project-tree__body">
+      {staffPendingTotal > 0 && (
+        <div className="shelf-status shelf-status--staff" role="toolbar" aria-label={t("staff.needsYou")}>
+          <button
+            type="button"
+            className={`shelf-status__chip is-waiting${staffAttentionOnly ? " is-active" : ""}`}
+            aria-pressed={staffAttentionOnly}
+            title={staffAttentionOnly ? t("shelf.showAll") : t("staff.needsYou")}
+            onClick={() => setStaffAttentionOnly((current) => !current)}
+          >
+            {t("staff.needsYou")}
+            <span className="shelf-status__count">{staffPendingTotal}</span>
+          </button>
+        </div>
+      )}
       {showStaffRoster && (
         <StaffRoster
           staff={visibleStaff}

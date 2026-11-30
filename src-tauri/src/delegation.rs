@@ -1223,6 +1223,7 @@ pub fn delegate_task(app: &AppHandle, session_id: &str, args: &Value) -> Value {
         error: None,
         telegram_message_id: None,
         artifacts: Vec::new(),
+        touched_files: Vec::new(),
         retry_at: None,
         retry_count: 0,
         output_schema,
@@ -1901,6 +1902,25 @@ pub fn emit_delegate_ui_event(app: &AppHandle, task: &Task, kind: &str) {
         "task": crate::chief::broker::task_card(task),
     });
     let _ = app.emit("marionette-delegate-event", payload);
+}
+
+/// 员工任务的界面事件（Rust → 前端）。与 `marionette-delegate-event` 分开：
+/// 那条只给 AI 派活卡用（前端据此往转录里写卡）；员工任务卡是账本的渲染期
+/// 投影，这条只当「账本变了」的脏信号——前端收到后重读账本，载荷刻意不带
+/// 任务体。只对 `staff_id` 非空的任务发。
+pub fn emit_staff_ui_event(app: &AppHandle, task: &Task, kind: &str) {
+    let Some(staff_id) = task.staff_id.as_deref() else {
+        return;
+    };
+    use tauri::Emitter;
+    let payload = json!({
+        "taskId": task.task_id,
+        "staffId": staff_id,
+        "kind": kind,
+        "status": task.status,
+        "at": crate::chief::types::now_ms(),
+    });
+    let _ = app.emit("marionette-staff-task-event", payload);
 }
 
 #[cfg(test)]

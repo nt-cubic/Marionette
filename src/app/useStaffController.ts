@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   chiefStaffDelete,
   chiefStaffEnsureSession,
@@ -7,12 +8,16 @@ import {
   chiefStaffSetPaused,
   chiefCommitmentsList,
   chiefTasksListAll,
+  isTauriRuntime,
+  STAFF_TASK_EVENT,
   type ChiefTask,
   type StaffCommitment,
   type StaffProfile,
+  type StaffTaskEventPayload,
 } from "../lib/api";
 import type { StaffHireDraft } from "../components/StaffHireDialog";
 import type { StaffRosterItem } from "../components/StaffRoster";
+import { markStaffRead, staffReadAt } from "../lib/staffReadState";
 import {
   buildStaffRoster,
   staffProfileFromDraft,
@@ -22,8 +27,11 @@ type StaffEditorState = { profile: StaffProfile | null } | null;
 
 export function useStaffController({
   onSessionReady,
+  activeSessionId = null,
 }: {
   onSessionReady?: (sessionId: string) => void;
+  /** 当前打开的会话；它是某位员工的聊天且窗口可见时，这位员工的交付算已读。 */
+  activeSessionId?: string | null;
 }) {
   const [profiles, setProfiles] = useState<StaffProfile[]>([]);
   const [tasks, setTasks] = useState<ChiefTask[]>([]);
@@ -34,6 +42,8 @@ export function useStaffController({
   const [editor, setEditor] = useState<StaffEditorState>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 已读时刻的版本号：标已读后 +1，让下面的 memo 重读 localStorage。 */
+  const [readTick, setReadTick] = useState(0);
   const refreshSeq = useRef(0);
   /** 上一次落到 state 的内容指纹：轮询结果没变就不换引用（否则 App 每 5s 整树重渲染）。 */
   const lastSnapshotRef = useRef("");
@@ -93,9 +103,48 @@ export function useStaffController({
     };
   }, [refresh]);
 
+  // 员工任务的界面事件只当脏信号：150ms 内的连发合并成一次重读账本
+  // （轮询照旧兜底）。卡是账本的渲染期投影，这里不往任何会话的转录里写东西。
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    let timer = 0;
+    void listen<StaffTaskEventPayload>(STAFF_TASK_EVENT, () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(), 150);
+    }).then((stop) => {
+      unlisten = stop;
+    });
+    return () => {
+      unlisten?.();
+      window.clearTimeout(timer);
+    };
+  }, [refresh]);
+
+  const readAtByStaff = useMemo(
+    () => new Map(profiles.map((profile) => [profile.staffId, staffReadAt(profile.staffId)])),
+    // readTick 不在函数体里出现，只为在标已读后重读。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [profiles, readTick],
+  );
+
+  // 员工聊天开着、窗口可见、账本有变化 → 这位员工的交付算看过。
+  const activeStaffId = useMemo(
+    () =>
+      profiles.find((profile) => profile.sessionId && profile.sessionId === activeSessionId)?.staffId ??
+      null,
+    [profiles, activeSessionId],
+  );
+  useEffect(() => {
+    if (!activeStaffId) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    markStaffRead(activeStaffId, Date.now());
+    setReadTick((tick) => tick + 1);
+  }, [activeStaffId, tasks]);
+
   const roster = useMemo(
-    () => buildStaffRoster(profiles, tasks, paused, commitmentsByStaff),
-    [profiles, tasks, paused, commitmentsByStaff],
+    () => buildStaffRoster(profiles, tasks, paused, commitmentsByStaff, readAtByStaff),
+    [profiles, tasks, paused, commitmentsByStaff, readAtByStaff],
   );
 
   const openHire = useCallback(() => {

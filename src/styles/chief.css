@@ -1080,6 +1080,347 @@
   color: var(--text);
 }
 
+/* ── Roster tail: "who needs me" ──────────────────────────────────────────
+   Row order never changes; only the tail answers. Waiting in yellow text,
+   then unread deliveries, then the last activity clock. No dots, no fills. */
+
+.staff-row__tail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.staff-row__pending {
+  color: var(--yellow);
+  font-weight: 600;
+}
+
+.staff-row__unread {
+  min-width: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.shelf-status--staff {
+  margin-top: 2px;
+}
+
+/* ── Right rail workbench ─────────────────────────────────────────────────
+   Three projected lists (needs you / in progress / recent deliveries) and
+   the selected task's detail. Rows are flat; the 3px bar is the worker
+   agent's ink; status is text only. */
+
+.staff-work {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.staff-work__count {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.staff-work__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.staff-work__item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.staff-work__row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: stretch;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
+}
+
+.staff-work__row:hover {
+  background: var(--panel-soft);
+}
+
+.staff-work__row.is-selected {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel-soft));
+}
+
+.staff-work__bar {
+  flex: none;
+  width: 3px;
+  border-radius: 2px 0 0 2px;
+  background: var(--agent-ink, var(--border-strong));
+}
+
+.staff-work__body {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px 5px 7px;
+}
+
+.staff-work__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.staff-work__meta {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.staff-work__state {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+
+.staff-work__state.is-waiting {
+  color: var(--yellow);
+}
+
+.staff-work__state.is-failed {
+  color: var(--red);
+}
+
+.staff-work__state.is-delivered {
+  color: var(--green);
+}
+
+.staff-work__note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+
+.staff-work__quick {
+  align-self: flex-start;
+  height: 20px;
+  margin-left: 10px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.staff-work__quick:hover {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  color: var(--accent);
+}
+
+.staff-work__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.staff-work__detail-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.staff-work__detail-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.staff-work__detail-close {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.staff-work__facts {
+  display: grid;
+  gap: 3px 8px;
+  margin: 0;
+  font-size: 11.5px;
+  grid-template-columns: auto 1fr;
+}
+
+.staff-work__facts dt {
+  color: var(--text-faint);
+}
+
+.staff-work__facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.staff-work__facts dd.is-error {
+  color: var(--red);
+}
+
+.staff-work__reason-note {
+  display: block;
+  color: var(--text-muted);
+}
+
+.staff-work__hint {
+  display: block;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.staff-work__detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.staff-work__detail-actions .pill-action {
+  opacity: 1;
+}
+
+.staff-work__detail-actions .pill-action.is-primary {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.staff-work__path {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.staff-work__send {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.staff-work__send-label {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.staff-work__send-row {
+  display: flex;
+  gap: 4px;
+}
+
+.staff-work__send-row input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-raised);
+  color: var(--text);
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.staff-work__timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 1px solid var(--hairline);
+  list-style: none;
+}
+
+.staff-work__timeline li {
+  display: grid;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  grid-template-columns: auto auto 1fr;
+}
+
+.staff-work__timeline time {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.staff-work__timeline em {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-style: normal;
+}
+
+.staff-section__profile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.staff-section__profile-danger {
+  justify-content: flex-start;
+}
+
+.staff-work__row:focus-visible,
+.staff-work__quick:focus-visible,
+.staff-work__detail-close:focus-visible,
+.staff-work__detail-actions .pill-action:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
 @media (max-width: 640px) {
   .staff-dialog__grid,
   .staff-dialog__projects {

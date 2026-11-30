@@ -410,12 +410,13 @@ agent 可以看/操作**其它 Windows 应用**的窗口（浏览器之外的原
   `dsh plugin` 面板已随统一入口移除（已装进 profile 的 DSH 插件对 dsh 自家
   照常生效，跨用桥与 spawn 链不动）。
 
-## 员工模式 / Chief（2026-11-17，E1 主体 + E2/E3 部分）
+## 员工模式 / Chief（2026-11-17，E1 主体 + E2/E3 部分；2026-11-30 体验 P0）
 
 Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式：侧栏顶部是员工，右栏是
-员工档案/任务/记忆/承诺；worker 仍是普通项目会话。设计、实际偏差和待办见
-[`plan-employee-mode.md`](./plans/plan-employee-mode.md)，前置 Telegram chief 研究见
-[`research-telegram-chief/`](./research/telegram-chief/README.md)。
+员工工作区（待你处理 / 进行中 / 最近交付）加折叠的档案/记忆/承诺；worker 仍是普通项目会话。
+设计、实际偏差和待办见 [`plan-employee-mode.md`](./plans/plan-employee-mode.md)，体验升级的
+事实表、定案与施工顺序见 [`plan-staff-experience.md`](./plans/plan-staff-experience.md)，
+前置 Telegram chief 研究见 [`research-telegram-chief/`](./research/telegram-chief/README.md)。
 
 - **入口与雇佣**：首次使用自动创建一个固定示例助手 `Mari`，绑定第一个已启用 Agent 和
   Agent 默认模型，不需要先做配置；点击前不发送 bootstrap、不启动模型回合。seed 只执行一次，
@@ -429,7 +430,27 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 - **会话关系**：员工是普通 Chat 会话（`origin="chief"`），worker 是普通项目会话
   （`origin="chief-worker"`，不写 parent）；关系只进 task/event 账本和 tee。员工会话强制使用
   Agent 自报的只读/plan 权限；需要改项目时只能派 worker，不支持只读档的 Agent 拒绝启动员工会话。
-- **员工聊天**：`origin="chief"`的会话仅显示用户消息、员工消息、决策卡以及警告/错误系统通知。 thought、tool call、活动时间线、model、token和持续时间元数据保留在原始transcript和worker会话中。 员工Composer保留附件、文本和发送。技术控制保留在员工档案或右栏中。
+- **员工聊天**：`origin="chief"`的会话显示用户消息、员工消息、决策卡、工作卡以及警告/错误系统
+  通知。thought、tool call、活动时间线、model、token 和持续时间元数据保留在原始 transcript 和
+  worker 会话中。员工 Composer 保留附件、文本和发送。技术控制保留在员工档案或右栏中。
+- **工作卡（2026-11-30）**：员工派出的每个任务在聊天流里有一张卡，从「已接单」跟着账本走到
+  「等你确认 / 已开工 / 已交付 / 失败 / 已中断 / 已取消」。卡是**账本的渲染期投影，不写进转录**：
+  位置与内容是「聊天事件 + 该员工账本行」的纯函数（`src/lib/staffWorkbench.ts`），按任务创建时间
+  并入单元列表（与交付卡同一机制），每个任务一个固定 key，重放只出一张、重启无需复建。卡上
+  「去确认 / 继续 / 停止 / 打开交付物 / 查看任务」直达同一条任务。用户发出第一句之前，首屏留着
+  示例「请帮我看这个项目最近改了什么」（填进输入框、不自动发送）和这位员工的项目权限说明。
+- **名册行**：顺序按注册表、不随进度变；右侧尾部回答「谁需要我」——需要人处理时显示
+  「等你 · N」（审批 / 提问 / 失败 / 中断 / 卡死，不受 5 分钟终态保留期约束），否则是未读交付数
+  或最近活动时间。名册上方的「待我处理 N」只收窄员工行，与普通会话的状态过滤互不影响。
+- **右栏工作区**：待你处理 / 进行中 / 最近交付三组都是账本投影（`selectStaffWorkbench`，
+  「需要人」走 `projectAttention`）。选中一条展开时间线（`chief_task_events` 读账本）、工作位置、
+  等待或失败原因，以及停止 / 继续 / 打开 worker / 打开交付物 / 给 worker 追加指令。档案、记忆、
+  承诺收在下面的折叠区，展开时才读。
+- **界面命令与事件**：`chief_task_cancel / resume / send` 与员工 agent 的 MCP 工具走同一个 broker
+  函数、同一套策略闸门，归属由任务行的 `staffId` 反查（`chief/commands.rs`）；AI 派活的任务仍走
+  `delegation_*`。员工任务的状态变化经 `marionette-staff-task-event` 通知前端，它只当「账本变了」
+  的脏信号（150ms 合并后重读账本），载荷不带任务体。`marionette-delegate-event` 仍只发给
+  `staff_id=None` 的任务。
 - **控制面**：16 个 `marionette_*` 工具只在员工会话的 `tools/list` 出现，dispatch 双保险；没有
   hire / approve 工具。`task_start` 的 requestId、并发预留和 Proposed 插入在同一任务账本锁内；
   Proposed 也计入并发和急停/辞退。`task_send` 成功后才提交 commandId，resume 只接受
@@ -437,6 +458,14 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 - **任务与权限**：逐项目可配置只读 / 审批写 / 预授权写、Computer Use、自我修改，并被全局策略
   二次裁剪。read_only 通过 permission/mode 硬落地；worker session id 在 ACP 启动前写进 task，
   策略映射失败就不启动；Computer Use schema 与 dispatch 都按项目 `allowComputerUse` 拒绝。
+  **审批写与预授权写在后端目前没有区别**：worker 都起在 agent 默认档，写文件是否弹卡取决于
+  agent；首屏的权限说明如实照此写（2026-11-30 核实，区分两者属于放权，需单独定案）。
+- **审批的边界（2026-11-30 核实）**：权限卡 120 秒、提问 300 秒、计划 600 秒无人应答自动拒绝
+  （`acp.rs` `TIMEOUT_*`），等待解除会在账本里写明「等待超时，已自动拒绝」还是「已答复」；墙钟
+  到期不看任务是否在等人（默认 120 分钟，`Failed("timeout")`）。目标已下发、任务还没切到
+  `running` 的窗口里到达的审批现在会被记成 `waiting_user`（`starting → waiting_user` 已入状态表，
+  spawn 与 resume 两条路径都不再冲掉等待态）。权限 / 提问 / 计划卡仍是单槽；**员工 worker 弹卡
+  不再把主窗切到 worker 会话**（对话框照常出现并标明发起者），普通会话的 AI 派活不受影响。
 - **急停**：`/stop`、Telegram「急停」、右栏暂停全部走注册表级 `pausedUntilUserResumes`；新员工
   自动继承。急停取消 Proposed/Starting/Running/WaitingUser、关闭 worker 浏览器 tabs、撤销
   Computer Use 共享窗口；恢复必须用户显式 `/resume` 或 UI 操作。
@@ -452,7 +481,9 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
   单已配对 chat，多员工同时绑定多个私聊是待办。
 - **唤醒**：completed / failed / interrupted / waiting 进员工收件箱，2s 心跳在空闲时合并 flush；
   worker 的普通流式 chunk 以 5s 节流刷新 task lastEventAt，避免长时间思考被误标 stale；重启后
-  非终态 task 标 `interrupted`，可 `task_resume`。
+  非终态 task 标 `interrupted`，可 `task_resume`（恢复会重新下发原始目标，界面在按钮旁写明）。
+  任务完成时账本行带结构化的 `touchedFiles`（工具声明触及的路径，不校验存在），「打开交付物」
+  取第一个；旧账只有展示字符串 `artifacts`，不去解析。
 - **红线**：能力来自 Host 注册表和现有权限卡，模型不能靠参数扩权；发布/push/凭据/系统设置远程
   不可达；自我修改仍要求 worktree/diff/tests，不做自动发布。精确 provider 调用计数、成本请求前
   预占、多 chat transport、健康审计页和 E4 长期 soak 尚未完成。

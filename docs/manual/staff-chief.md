@@ -9,12 +9,14 @@ MCP 工具让 Host 创建 worker 会话执行任务；staff 是「档案绑普�
 | 想改什么 | 去哪 | 备注 |
 |---|---|---|
 | chief 驱动（任务推进） | `chief/runner.rs` | **直接调 `AcpService` pub 方法**，绝不借前端 performSend |
-| 控制工具（恰好 10 个 `marionette_*`） | `chief/tools.rs` + `tools_mcp.rs` 分流 | 门禁事实源 = `broker::is_chief_session` |
+| 控制工具（16 个 `marionette_*`） | `chief/tools.rs` + `tools_mcp.rs` 分流 | 门禁事实源 = `broker::is_chief_session` |
 | 心跳/收件箱 | `chief/broker.rs`（`ensure_heartbeat` 2s tick） | 唤醒合并 flush/FIFO/超时取消/失联标 interrupted |
 | 任务账本（关系真相） | `chief/store.rs` | tasks.json / events.jsonl / config.json；`STORE_LOCK` 非重入 |
 | tee（前端回填） | `chief/tee.rs` + `src/lib/chiefTee.ts` | observe 挂 emit_now；游标回放 |
 | 员工注册表 | `chief/staff.rs` | `~/.marionette/chief/staff.json`；策略 `StaffPolicy` 扁平存档 JSON |
 | 员工命令/状态投影 | `chief/staff_commands.rs` / `staff_status.rs` | 投影只读 Task 快照，**不把 UI 状态反向写成业务事实** |
+| 员工任务的界面命令/事件 | `chief/commands.rs`（`chief_task_events / cancel / resume / send`）+ `delegation.rs`（`emit_staff_ui_event`） | 与 MCP 工具走同一个 broker 函数；归属由任务行 `staffId` 反查；`marionette-staff-task-event` 只是脏信号 |
+| 员工工作台投影（前端） | `src/lib/staffWorkbench.ts` + `components/staff/` | 任务卡是账本的渲染期投影，不写转录；时间线读 `chief_task_events` |
 | 承诺/记忆/策略 | `chief/{commitments,memory,policy,probe}.rs` | |
 | 设计稿/台账 | `docs/research/telegram-chief/`（README + 06-m0-progress.md） | 员工模式设计：`docs/plans/plan-employee-mode.md` |
 
@@ -49,8 +51,9 @@ MCP 工具让 Host 创建 worker 会话执行任务；staff 是「档案绑普�
 ## 验证
 
 ```bash
-cargo test --bin marionette chief      # 32 项
+cargo test --bin marionette chief      # 73 项
 npx tsx scripts/verify-chief-tee.mts
+npx tsx scripts/verify-staff-workbench.mts
 npm run build
 ```
 真机清单：`docs/research/telegram-chief/06-m0-progress.md`。

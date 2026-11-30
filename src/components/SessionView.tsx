@@ -52,6 +52,8 @@ import {
   type StaffChatEvent,
   type StaffChatIdentity,
 } from "../lib/staffChat";
+import { mergeStaffTaskUnits, type StaffTaskUnit } from "../lib/staffWorkbench";
+import { StaffChatStarter, StaffTaskCard, type StaffChatWork } from "./staff/StaffTaskCard";
 import { diffTargetPath, isImagePath, isWorkspaceDiffPath, splitToolBody } from "../lib/toolBody";
 import {
   activityRunStartedMs,
@@ -150,6 +152,8 @@ type SessionViewProps = {
   session: Session;
   /** People-first identity for origin="chief" employee conversations. */
   staffIdentity?: StaffChatIdentity | null;
+  /** Employee chat: ledger rows for the work cards, their actions and the starter. */
+  staffWork?: StaffChatWork | null;
   /** Sticky auth / outdated-CLI warning for the active agent. */
   authBanner?: string | null;
   bannerKind?: "auth" | "upgrade";
@@ -1158,6 +1162,7 @@ export function SessionView({
   events,
   session,
   staffIdentity = null,
+  staffWork = null,
   authBanner = null,
   bannerKind = "auth",
   onSignIn,
@@ -1245,6 +1250,7 @@ export function SessionView({
             session={session}
             events={events}
             staffIdentity={staffIdentity}
+            staffWork={staffWork}
             authBanner={authBanner}
             bannerKind={bannerKind}
             onSignIn={onSignIn}
@@ -1609,6 +1615,8 @@ function toolExpandKey(event: ToolCallEvent, index: number): string {
 }
 
 type TranscriptUnit = ActivityClusterUnit;
+/** 员工聊天的平铺行（未聚类的 row 单元）：工作卡按事件下标并进这一列。 */
+type StaffChatRowUnit = Extract<TranscriptUnit, { kind: "row" }>;
 type TranscriptActivity = Extract<ActivityClusterUnit, { kind: "activity" }>;
 
 /** Latest in-flight thought/tool in a clustered run, if the session is still live. */
@@ -1930,6 +1938,33 @@ function ToolCallBody({
   );
 }
 
+const EMPTY_STAFF_TASKS: readonly ChiefTask[] = [];
+
+/** 员工聊天里的工作卡行：与员工消息同一列对齐（头像位留空），卡在右边。 */
+function StaffChatTaskRow({
+  task,
+  work,
+}: {
+  task: ChiefTask | undefined;
+  work: StaffChatWork | null;
+}) {
+  if (!task || !work) return null;
+  return (
+    <div className="staff-chat__row is-staff staff-chat__row--task">
+      <span className="staff-chat__avatar-spacer" aria-hidden />
+      <StaffTaskCard
+        task={task}
+        projectName={work.projectName}
+        onOpen={work.onOpen}
+        onReview={work.onReview}
+        onStop={work.onStop}
+        onResume={work.onResume}
+        onOpenDeliverable={work.onOpenDeliverable}
+      />
+    </div>
+  );
+}
+
 function sameStaffChatRun(left: StaffChatEvent, right: StaffChatEvent): boolean {
   if (!isStaffDialogueEvent(left) || !isStaffDialogueEvent(right)) return false;
   if (left.type !== right.type) return false;
@@ -2102,6 +2137,7 @@ function CleanPlaceholder({
   session,
   events,
   staffIdentity = null,
+  staffWork = null,
   authBanner = null,
   bannerKind = "auth",
   onSignIn,
@@ -2140,6 +2176,7 @@ function CleanPlaceholder({
   session: Session;
   events: SessionEvent[];
   staffIdentity?: StaffChatIdentity | null;
+  staffWork?: StaffChatWork | null;
   authBanner?: string | null;
   bannerKind?: "auth" | "upgrade";
   onSignIn?: () => void | Promise<void>;
@@ -2271,7 +2308,7 @@ function CleanPlaceholder({
    * global "show every card" toggle. End-of-turn delivery cards interleave
    * after clustering, anchored before the next turn's opening card.
    */
-  const renderUnits = useMemo(() => {
+  const renderUnits = useMemo<(TranscriptUnit | TurnDeliveryUnit | StaffTaskUnit)[]>(() => {
     const flat: { key: string; event: SessionEvent; index: number }[] = [];
     for (const item of presentationItems) {
       if (item.kind === "reply_group") {
@@ -2293,8 +2330,16 @@ function CleanPlaceholder({
       }
     }
     // Employee chat is a people-facing message stream. Technical traces stay
-    // in the raw transcript and the worker session, never in this rail.
-    if (staffChat) return flat as TranscriptUnit[];
+    // in the raw transcript and the worker session, never in this rail. The
+    // one exception is the work card: a ledger projection merged in by task
+    // creation time (same mechanism as delivery cards), never a transcript event.
+    if (staffChat) {
+      return mergeStaffTaskUnits(
+        flat as StaffChatRowUnit[],
+        staffConversationEvents,
+        staffWork?.tasks ?? EMPTY_STAFF_TASKS,
+      );
+    }
     const clustered: TranscriptUnit[] = clusterActivityRuns(flat);
     const deliveries = buildTurnDeliveries(displayEvents, session.id, session.cwd, viewRunning);
     if (deliveries.length === 0) return clustered;
@@ -2320,7 +2365,19 @@ function CleanPlaceholder({
     staffChat,
     viewRunning,
     visibleEvents,
+    staffWork?.tasks,
   ]);
+  /** 员工任务的活状态：工作卡按 taskId 查这里（卡片本身只是渲染期投影）。 */
+  const staffTasksById = useMemo(
+    () => new Map((staffWork?.tasks ?? []).map((task) => [task.taskId, task] as const)),
+    [staffWork?.tasks],
+  );
+  /** 用户还没发过第一句：首屏示例留着（员工的开场白来了也还在，收成一行）。 */
+  const staffNeedsStarter = Boolean(
+    staffChat &&
+      staffWork &&
+      !staffConversationEvents.some((event) => event.type === "user_message"),
+  );
   /**
    * Virtual window for long rails only. Short chats stay fully mounted (simpler
    * selection / stick-to-bottom). Threshold matches heavy tool-heavy sessions
@@ -3108,6 +3165,7 @@ function CleanPlaceholder({
                   ? t("staff.chatEmptyHint", { name: staffName })
                   : t("v2transcript.emptyHint")}
             </p>
+            {staffChat && staffWork && <StaffChatStarter work={staffWork} />}
             {authBanner && bannerKind === "upgrade" && onUpdate ? (
               <button
                 className="session-auth-banner__button"
@@ -3127,6 +3185,11 @@ function CleanPlaceholder({
                 {signInBusy ? "Opening login…" : `Sign in with ${agent.label}`}
               </button>
             ) : null}
+          </div>
+        )}
+        {staffNeedsStarter && staffWork && (
+          <div className="event-list__virt-item">
+            <StaffChatStarter work={staffWork} compact />
           </div>
         )}
         {(() => {
@@ -4336,8 +4399,12 @@ function CleanPlaceholder({
               rowClass = rowClass ? `${rowClass} is-locate-hit` : "is-locate-hit";
             }
             const node =
-              unit.kind === "delivery" ? (
-                <TurnDeliveryCard
+              unit.kind === "staff_task" ? (
+                staffChat ? (
+                  <StaffChatTaskRow key={unit.key} task={staffTasksById.get(unit.taskId)} work={staffWork} />
+                ) : null
+              ) : unit.kind === "delivery" ? (
+              <TurnDeliveryCard
                   key={unit.key}
                   delivery={unit.delivery}
                   projectId={projectId}

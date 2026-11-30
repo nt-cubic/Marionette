@@ -130,6 +130,13 @@ type ContextPanelProps = {
   onEditStaff?: (profile: StaffProfile) => void;
   onRemoveStaff?: (profile: StaffProfile) => Promise<void>;
   onOpenStaffTask?: (task: ChiefTask) => void;
+  /** 员工工作区的动作与展示辅助（都由 App 提供，右栏不直接调命令）。 */
+  staffProjectName?: (projectId: string) => string | null;
+  onReviewStaffTask?: (task: ChiefTask) => void;
+  onStopStaffTask?: (task: ChiefTask) => void | Promise<void>;
+  onResumeStaffTask?: (task: ChiefTask) => void | Promise<void>;
+  onOpenStaffDeliverable?: (task: ChiefTask) => void;
+  onSendStaffTask?: (task: ChiefTask, message: string) => void | Promise<void>;
 };
 
 /**
@@ -269,6 +276,12 @@ export const ContextPanel = memo(function ContextPanel({
   onEditStaff,
   onRemoveStaff,
   onOpenStaffTask,
+  staffProjectName,
+  onReviewStaffTask,
+  onStopStaffTask,
+  onResumeStaffTask,
+  onOpenStaffDeliverable,
+  onSendStaffTask,
 }: ContextPanelProps) {
   const t = useT();
   /** Docked: the update control joins the strip's footer bar below the composer. */
@@ -434,6 +447,12 @@ export const ContextPanel = memo(function ContextPanel({
                 await onRemoveStaff?.(profile);
               }}
               onOpenTask={onOpenStaffTask}
+              projectName={staffProjectName}
+              onReviewTask={onReviewStaffTask}
+              onStopTask={onStopStaffTask}
+              onResumeTask={onResumeStaffTask}
+              onOpenDeliverable={onOpenStaffDeliverable}
+              onSendTask={onSendStaffTask}
             />
           </section>
         ) : null}

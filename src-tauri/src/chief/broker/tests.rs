@@ -510,6 +510,23 @@ fn send_command_id_dedup() {
     drop(guard);
 }
 
+/// 等待解除写进账本的摘要：超时自动拒绝与用户答复必须分得开。
+#[test]
+fn wait_cleared_summary_separates_timeout_from_answer() {
+    for timed_out in ["permission/timeout", "question/timeout", "plan/timeout"] {
+        assert_eq!(
+            wait_cleared_summary(timed_out).as_deref(),
+            Some("等待超时，已自动拒绝。")
+        );
+    }
+    for answered in ["permission/resolved", "question/resolved", "plan/resolved"] {
+        assert_eq!(
+            wait_cleared_summary(answered).as_deref(),
+            Some("已答复，继续执行。")
+        );
+    }
+}
+
 /// worker 事件折叠：正文尾部、工具计数、文件去重。
 #[test]
 fn summarize_worker_events_folds_the_stream() {

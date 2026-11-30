@@ -54,6 +54,62 @@ pub fn chief_stop_all(app: AppHandle) -> Result<usize, String> {
     super::broker::chief_stop_all(&app)
 }
 
+/// 某个任务的账本事件（本地 UI 时间线用，只读）。不推进「读取即送达」游标：
+/// 那是员工工具 `task_status` 的语义，用户在界面上看时间线不等于员工读过了。
+#[tauri::command(async)]
+pub fn chief_task_events(task_id: String) -> Result<Value, String> {
+    let events = store::load_events_for_task(&task_id);
+    Ok(json!({ "taskId": task_id, "events": events }))
+}
+
+/// 员工任务的归属会话：由任务行的 `staff_id` 反查，不信任前端传来的会话 id。
+fn staff_owner_session(task_id: &str) -> Result<String, String> {
+    let task = store::find_task(task_id).ok_or_else(|| "任务不存在。".to_string())?;
+    let staff_id = task
+        .staff_id
+        .ok_or_else(|| "这不是员工的任务。".to_string())?;
+    let profile = super::staff_commands::profile_for_staff_id(&staff_id)
+        .ok_or_else(|| format!("任务所属的员工已不存在：{staff_id}"))?;
+    Ok(profile.session_id)
+}
+
+/// 界面停止一个员工任务：与员工 agent 的 `marionette_task_cancel` 走同一个
+/// broker 函数，策略闸门一个不少。AI 派活的任务走 `delegation_cancel_task`。
+#[tauri::command(async)]
+pub fn chief_task_cancel(
+    app: AppHandle,
+    task_id: String,
+    reason: Option<String>,
+) -> Result<Value, String> {
+    let owner = staff_owner_session(&task_id)?;
+    let reason = reason.unwrap_or_else(|| "用户在界面上停止了任务。".to_string());
+    let args = json!({ "taskId": task_id, "reason": reason });
+    Ok(super::broker::chief_task_cancel(&app, &owner, &args))
+}
+
+/// 界面继续一个已中断的员工任务（`interrupted → starting`）。恢复会重新下发
+/// 原始目标——界面在按钮旁写明这一点。
+#[tauri::command(async)]
+pub fn chief_task_resume(app: AppHandle, task_id: String, note: Option<String>) -> Result<Value, String> {
+    let owner = staff_owner_session(&task_id)?;
+    let args = json!({ "taskId": task_id, "note": note.unwrap_or_default() });
+    Ok(super::broker::chief_task_resume(&app, &owner, &args))
+}
+
+/// 界面向一个员工任务的 worker 追加指令。`interrupt` = 先打断当前回合。
+#[tauri::command(async)]
+pub fn chief_task_send(
+    app: AppHandle,
+    task_id: String,
+    message: String,
+    interrupt: Option<bool>,
+) -> Result<Value, String> {
+    let owner = staff_owner_session(&task_id)?;
+    let urgency = if interrupt.unwrap_or(false) { "interrupt" } else { "normal" };
+    let args = json!({ "taskId": task_id, "message": message, "urgency": urgency });
+    Ok(super::broker::chief_task_send(&app, &owner, &args))
+}
+
 /// tee 回放（前端把离线期间的事件喂进会话流）。
 #[tauri::command(async)]
 pub fn chief_tee_replay(session_id: String) -> Result<Value, String> {

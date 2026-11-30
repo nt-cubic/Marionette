@@ -23,6 +23,8 @@
 | `verify-agent-reentry.mts` | `npx tsx scripts/verify-agent-reentry.mts` | 再次进入对话（post-turn 续跑）：waiting+优雅期才武装、迟到回声/运行中/无回合边界不武装；安静收尾只封本会话尾卡（Reply→durationMs、Thought→endedAt），已封卡与他窗事件不动；zcode 真实形状回放不被粘进前一张卡 |
 | `verify-staff-status.mts` | `npx tsx scripts/verify-staff-status.mts` | 员工模式纯逻辑：waiting_user > failed/interrupted > running > thinking > idle、终态保留与 stale、任务/承诺计数、channel-neutral 通知优先级与勿扰/冷却/小时额度、项目权限 round-trip、员工行 due commitment 徽标 |
 | `verify-staff-chat.mts` | `npx tsx scripts/verify-staff-chat.mts` | 员工聊天投影逻辑：chief 会话仅保留用户、员工、决策以及警告/错误事件。 thought、tool call、activity、model 和 token 元数据保持隐藏。 输入状态和身份解析具有回归覆盖率。 |
+| `verify-staff-workbench.mts` | `npx tsx scripts/verify-staff-workbench.mts` | 员工工作台投影：阶段映射（只有真实终态才是交付/失败）、三组选择器（审批>提问>卡死>中断>失败、等待最久在前、失败不受 5 分钟保留期约束）、按员工归属、交付路径只认结构化 `touchedFiles`、动作集、任务卡按创建时间并入聊天流且重放只出一张、回执键、已读时刻单调、名册「等你/未读/时间」、fe-chief 中英键与占位符对齐 |
+| `verify-chief-tee.mts` | `npx tsx scripts/verify-chief-tee.mts` | chief tee：游标过滤、maxSeq、`isChiefOrigin`、用户回声合并（增量/累计/缩水守卫）、flush 时机、未覆盖事件与转录最大时间 |
 | `verify-exit-meaning.mts` | `npx tsx scripts/verify-exit-meaning.mts` | 命令退出码人话（移植 codeg exit-meaning）：grep/rg exit 1 无匹配、test 不成立、diff 有差异、which/ls 未找到、git grep/diff/rev-parse 分命令答案、127/126/124 命名失败、128+n 信号名；保守面（管道取尾段、`&& echo` 回退、cd setup、set -e/子壳/替换/后台/heredoc 放弃、shell 抱怨行不冒充答案）；i18n 详情文案 |
 | `verify-pasted-files.mts` | `npx tsx scripts/verify-pasted-files.mts` | 粘贴文件按真实路径附加（移植 codeg pasted-file-paths）：webview File（名字+大小）与 OS 剪贴板 CF_HDROP 条目配对、目录按名配对、同名不同文件夹一对一不串、配不上的保持顺序进 rest、中文文件名 |
 | `verify-inline-dollar.mts` | `npx tsx scripts/verify-inline-dollar.mts` | 守卫式单美元行内公式（移植 codeg inline-dollar-math）：紧贴同行 TeX 形态（`$x^2$`/`$E=mc^2$`/`$f(x)$`/字母符号）改写为 `$$` 行内；货币对/shell 展开/代码与原始 HTML/display 围栏/裸金额/跨行/未闭流式片段保持字面；幂等；scan 把围栏外候选当数学提示 |
