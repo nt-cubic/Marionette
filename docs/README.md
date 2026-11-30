@@ -86,6 +86,7 @@
 | [`plans/plan-antigravity.md`](./plans/plan-antigravity.md) | **M0–M3 全部落地（2026-11-19）**：接入 Google Antigravity（`agy_acp_server`）——M0 真机核查；M1 最小可用（settings 同步/scratch 隔离/探测防执行/授权 URL 通知卡）；M2 自动安装+升级链（sha256/required_siblings/系统 tar 解压）；M3 usage 回填+历史导入（prost 子集，真库 oracle 验证）+存量 %TEMP% 回收。唯一未做：无头贴回登录（Windows 桌面不需要）。事实与实测在 [`research/research-antigravity.md`](./research/research-antigravity.md) |
 | [`plans/split-workspace.md`](./plans/split-workspace.md) | 早期分屏设计稿（已落地，现行行为以 `CURRENT.md`「多窗口」为准） |
 | [`plans/telegram-bridge.md`](./plans/telegram-bridge.md) | Telegram 远程桥——MVP 已实现（通知/回复/远程批准/配对）；设计、调研与实现差异记录 |
+| [`plans/plan-delegation-cost-guard.md`](./plans/plan-delegation-cost-guard.md) | **事故报告 + 护栏方案（2026-11-30）**：一次 delegate 在 Claude Code 内部跑 107 步 / 23.7M 上下文（全天 39.2M 的 60%）；根因是默认无步数预算、既有"模型调用"预算数的是回合、观察面在回合末。建议把策略收进 Rust 单一执行点（默认 60 步提醒 / 90 步带交接停）、补桌面通知与卡片步数；规则不再抄进记忆或各家 agent 配置。派活总设计见 [`plan-agent-delegation.md`](./plans/plan-agent-delegation.md) |
 
 ## 专题目录
 
