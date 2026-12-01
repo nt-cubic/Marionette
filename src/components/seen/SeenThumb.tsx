@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import { SeenImageImg } from "../SeenImageImg";
 import { formatClock, type SeenImage } from "../../lib/seenImages";
 import { useT } from "../../lib/i18n";
+import { encodeSeenImageDrag, SEEN_IMAGE_DRAG_TYPE } from "../../lib/seenImageDrag";
 
 /**
  * One seen-image thumbnail. The 2px bar on its left edge is the source: theme green for
@@ -37,9 +38,17 @@ export function SeenThumb({
   const cls = ["seen-th", active ? "is-active" : "", dim ? "is-dim" : "", `is-${image.via === "you" ? "you" : "tool"}`]
     .filter(Boolean)
     .join(" ");
+  const displayTitle = onClick
+    ? `${title ?? image.name}\n${t("seenImages.dragHint")}`
+    : title ?? image.name;
   const body = (
     <>
-      <SeenImageImg src={image.src} className="seen-th__img" />
+      <SeenImageImg
+        src={image.src}
+        cacheKey={`${image.key}:${image.at}`}
+        thumbnail={{ width: 192, height: 144 }}
+        className="seen-th__img"
+      />
       <i className="seen-th__tick" aria-hidden="true" />
       {showTime && <em className="seen-th__time">{formatClock(image.at)}</em>}
     </>
@@ -49,15 +58,21 @@ export function SeenThumb({
       type="button"
       className={cls}
       style={style}
-      title={title ?? image.name}
+      title={displayTitle}
       aria-label={ariaLabel ?? t("seenImages.open", { name: image.name })}
       aria-current={active || undefined}
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData(SEEN_IMAGE_DRAG_TYPE, encodeSeenImageDrag(image));
+        event.dataTransfer.setData("text/plain", image.src);
+      }}
       onClick={onClick}
     >
       {body}
     </button>
   ) : (
-    <span className={cls} style={style} title={title ?? image.name}>
+    <span className={cls} style={style} title={displayTitle}>
       {body}
     </span>
   );

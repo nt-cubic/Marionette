@@ -745,6 +745,7 @@ fn main() {
             commands::send_acp_prompt,
             commands::set_stream_interests,
             commands::read_image_data_url,
+            commands::seen_image_thumbnail,
             commands::save_pasted_image,
             commands::save_pasted_text,
             commands::clipboard_files,

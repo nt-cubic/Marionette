@@ -13,10 +13,12 @@
   border-radius: var(--radius);
   background: var(--panel-soft);
   cursor: default;
+  content-visibility: auto;
+  contain-intrinsic-size: 84px 64px;
 }
 
 button.seen-th {
-  cursor: pointer;
+  cursor: grab;
 }
 
 button.seen-th:hover {
@@ -43,6 +45,10 @@ button.seen-th:focus-visible {
 
 .seen-th__img.is-broken {
   background: repeating-linear-gradient(45deg, var(--panel-soft), var(--panel-soft) 4px, var(--panel-muted) 4px, var(--panel-muted) 8px);
+}
+
+.seen-th__img.is-loading {
+  background: var(--panel-soft);
 }
 
 .seen-th__tick {

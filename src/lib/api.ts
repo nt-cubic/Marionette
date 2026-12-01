@@ -748,6 +748,15 @@ export async function readImageDataUrl(
   return invoke("read_image_data_url", { path });
 }
 
+/** Cached low-resolution raster for the right-rail image index and filmstrip. */
+export async function seenImageThumbnail(
+  path: string,
+  width: number,
+  height: number,
+): Promise<string | null> {
+  return invoke<string | null>("seen_image_thumbnail", { path, width, height });
+}
+
 /**
  * Persist clipboard/paste image bytes under `~/.marionette/clipboard/`.
  * `base64Data` may be raw base64 or a full `data:image/...;base64,...` URL.

@@ -158,6 +158,12 @@
   background: var(--sv-hover);
 }
 
+.seen-viewer__img.is-loading {
+  width: 320px;
+  height: 200px;
+  background: var(--sv-hover);
+}
+
 .seen-viewer__cap {
   display: flex;
   align-items: baseline;
@@ -204,6 +210,10 @@
   overflow-x: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--sv-line) transparent;
+}
+
+.seen-viewer__strip .seen-th {
+  contain-intrinsic-size: 72px 54px;
 }
 
 .seen-viewer__strip::-webkit-scrollbar {

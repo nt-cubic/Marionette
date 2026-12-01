@@ -86,6 +86,12 @@ import { modeTone } from "../lib/modeTone";
 import { DOCK_DROP_PATHS_EVENT, DOCK_DROP_TEXT_EVENT } from "../lib/dockDrop";
 import { isPageDragSource, onDragText } from "../lib/dragText";
 import {
+  decodeSeenImageDrag,
+  hasSeenImageDrag,
+  materializeSeenImageSource,
+  SEEN_IMAGE_DRAG_TYPE,
+} from "../lib/seenImageDrag";
+import {
   clearSessionReferenceCache,
   hasSessionReferenceDrag,
   loadSessionReferenceChip,
@@ -2604,10 +2610,16 @@ export function Composer({
   // boundary and only exist as HTML5 events (must match lib/memos.ts).
   const isMemoDrag = (dt: DataTransfer) =>
     Array.from(dt.types).includes("application/x-marionette-memo");
+  const isSeenImageDrag = (dt: DataTransfer) => hasSeenImageDrag(dt);
   const isSessionRefDrag = (dt: DataTransfer) => hasSessionReferenceDrag(dt);
 
   const onComposerDragEnter = (event: ReactDragEvent) => {
-    if (isTauriRuntime() && !isMemoDrag(event.dataTransfer) && !isSessionRefDrag(event.dataTransfer)) return;
+    if (
+      isTauriRuntime() &&
+      !isMemoDrag(event.dataTransfer) &&
+      !isSeenImageDrag(event.dataTransfer) &&
+      !isSessionRefDrag(event.dataTransfer)
+    ) return;
     if (
       ![...event.dataTransfer.types].some(
         (t) =>
@@ -2615,6 +2627,7 @@ export function Composer({
           t === "text/uri-list" ||
           t === "text/plain" ||
           t === "application/x-marionette-memo" ||
+          t === SEEN_IMAGE_DRAG_TYPE ||
           t === SESSION_REFERENCE_DRAG_TYPE,
       )
     ) {
@@ -2626,7 +2639,12 @@ export function Composer({
   };
 
   const onComposerDragOver = (event: ReactDragEvent) => {
-    if (isTauriRuntime() && !isMemoDrag(event.dataTransfer) && !isSessionRefDrag(event.dataTransfer)) return;
+    if (
+      isTauriRuntime() &&
+      !isMemoDrag(event.dataTransfer) &&
+      !isSeenImageDrag(event.dataTransfer) &&
+      !isSessionRefDrag(event.dataTransfer)
+    ) return;
     if (
       ![...event.dataTransfer.types].some(
         (t) =>
@@ -2634,6 +2652,7 @@ export function Composer({
           t === "text/uri-list" ||
           t === "text/plain" ||
           t === "application/x-marionette-memo" ||
+          t === SEEN_IMAGE_DRAG_TYPE ||
           t === SESSION_REFERENCE_DRAG_TYPE,
       )
     ) {
@@ -2644,14 +2663,24 @@ export function Composer({
   };
 
   const onComposerDragLeave = (event: ReactDragEvent) => {
-    if (isTauriRuntime() && !isMemoDrag(event.dataTransfer) && !isSessionRefDrag(event.dataTransfer)) return;
+    if (
+      isTauriRuntime() &&
+      !isMemoDrag(event.dataTransfer) &&
+      !isSeenImageDrag(event.dataTransfer) &&
+      !isSessionRefDrag(event.dataTransfer)
+    ) return;
     event.preventDefault();
     dropDepth.current = Math.max(0, dropDepth.current - 1);
     if (dropDepth.current === 0) setDropActive(false);
   };
 
   const onComposerDrop = (event: ReactDragEvent) => {
-    if (isTauriRuntime() && !isMemoDrag(event.dataTransfer) && !isSessionRefDrag(event.dataTransfer)) return;
+    if (
+      isTauriRuntime() &&
+      !isMemoDrag(event.dataTransfer) &&
+      !isSeenImageDrag(event.dataTransfer) &&
+      !isSessionRefDrag(event.dataTransfer)
+    ) return;
     event.preventDefault();
     dropDepth.current = 0;
     setDropActive(false);
@@ -2661,6 +2690,26 @@ export function Composer({
       const target = readSessionReferenceDrag(event.dataTransfer);
       if (target) addSessionReference(target);
       else flash(t("composer.sessionReferenceErrorNotFound"));
+      return;
+    }
+    // Seen-image rail drag: materialize data/blob/remote bytes through the same
+    // pasted-image owner first, so Composer only ever accepts a real local path.
+    if (isSeenImageDrag(event.dataTransfer)) {
+      const dropped = decodeSeenImageDrag(event.dataTransfer.getData(SEEN_IMAGE_DRAG_TYPE));
+      if (!dropped) {
+        flash(t("composer.dropImageFailed"));
+        return;
+      }
+      void materializeSeenImageSource(dropped.src)
+        .then((path) => {
+          if (path) insertDroppedPaths([path]);
+          else if (/^https?:/i.test(dropped.src)) insertDroppedText(dropped.src);
+          else flash(t("composer.dropImageFailed"));
+        })
+        .catch((error) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          flash(msg.length > 140 ? `${msg.slice(0, 140)}\u2026` : msg);
+        });
       return;
     }
     // In-page memo drag: route by kind BEFORE any path heuristics — a text

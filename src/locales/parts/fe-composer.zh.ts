@@ -1,6 +1,7 @@
 /** Composer input area (model/agent/send menus), error strip, image annotator
  *  and lightbox, plus annotation text sent with prompts. */
 export const zh = {
+  "composer.dropImageFailed": "\u5bfc\u5165\u56fe\u7247\u5931\u8d25",
   "composer.sessionReferenceChip": "\u4f1a\u8bdd\u5f15\u7528 \u00b7 {label}",
   "composer.sessionReferenceLoading": "\u8bfb\u53d6\u4e2d\u2026",
   "composer.sessionReferenceCounts": "{turns} \u8f6e \u00b7 {tools} \u4e2a\u5de5\u5177 \u00b7 {size}",

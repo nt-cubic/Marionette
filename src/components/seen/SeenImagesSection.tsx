@@ -1,5 +1,5 @@
 import { EyeOff } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { agentInkStyle } from "../../lib/agentInk";
 import { useT } from "../../lib/i18n";
 import type { ImageSupport } from "../../lib/imageSupport";
@@ -16,7 +16,7 @@ import {
 import { fmtTokens } from "../usage/primitives";
 import { SeenThumb } from "./SeenThumb";
 
-const PAGE = 60;
+const PAGE = 36;
 
 /** Trim the age groups to at most `cap` thumbnails; a label never appears with zero items. */
 function capGroups(groups: readonly SeenGroup[], cap: number): { groups: SeenGroup[]; shown: number } {
@@ -66,13 +66,21 @@ export function SeenImagesSection(props: {
   const [filter, setFilter] = useState<SeenFilter>("all");
   const [cap, setCap] = useState<number>(PAGE);
   const off = support === "no";
-  const counts = countSeenBySource(images);
+  const counts = useMemo(() => countSeenBySource(images), [images]);
 
   const tip = (image: SeenImage): string =>
     `${t("seenImages.tip", { via: t(`seenImages.via.${image.via}`), time: formatSeenTime(image.at) })}\n${image.name}`;
 
-  const filtered = filterSeen(images, filter);
-  const { groups, shown } = capGroups(groupSeenByAge(filtered), cap);
+  const filtered = useMemo(() => filterSeen(images, filter), [images, filter]);
+  const { groups, shown } = useMemo(
+    () => capGroups(groupSeenByAge(filtered), cap),
+    [filtered, cap],
+  );
+  const sourceIndex = useMemo(() => {
+    const index = new Map<string, number>();
+    images.forEach((image, position) => index.set(image.key, position));
+    return index;
+  }, [images]);
   const filters: { key: SeenFilter; total: number }[] = [
     { key: "all", total: counts.all },
     { key: "you", total: counts.you },
@@ -122,7 +130,7 @@ export function SeenImagesSection(props: {
                   showTime
                   dim={off}
                   title={tip(image)}
-                  onClick={() => onOpen(images.indexOf(image))}
+                  onClick={() => onOpen(sourceIndex.get(image.key) ?? 0)}
                 />
               ))}
             </div>

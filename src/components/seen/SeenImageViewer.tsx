@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { ChevronLeft, ChevronRight, Copy, Crosshair, Folder, PenLine, X } from "lucide-react";
 import { useT } from "../../lib/i18n";
 import { formatSeenTime, type SeenImage } from "../../lib/seenImages";
 import { usePanZoom } from "../../lib/usePanZoom";
-import { revealInFileManager } from "../../lib/api";
+import { isTauriRuntime, revealInFileManager } from "../../lib/api";
 import { agentInkStyle } from "../../lib/agentInk";
 import { SeenImageImg } from "../SeenImageImg";
 import { SeenThumb } from "./SeenThumb";
@@ -12,7 +13,7 @@ import { SeenThumb } from "./SeenThumb";
 const REMOTE = /^(?:https?|data|blob):/i;
 const INLINE = /^(?:data|blob):/i;
 /** Filmstrip budget: with huge sets only mount a moving window of this many thumbs. */
-const STRIP_WINDOW = 200;
+const STRIP_WINDOW = 120;
 
 /**
  * Full-screen pager over every image the conversation has seen: dark veil, zoom/pan
@@ -36,6 +37,7 @@ export function SeenImageViewer(props: {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const preloadRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
   const total = images.length;
   // Clamp at render time: `index` in state can go stale when `images` shrinks.
@@ -83,6 +85,47 @@ export function SeenImageViewer(props: {
   useEffect(() => {
     stripRef.current?.querySelector("[aria-current]")?.scrollIntoView({ inline: "nearest", block: "nearest" });
   }, [current, winStart, winEnd]);
+
+  // Keep the current image and its nearest neighbours decoded. The rail is
+  // typically opened in chronological order, so arrow paging then reuses a
+  // bitmap instead of paying a fresh full-resolution decode on every step.
+  useEffect(() => {
+    const keep = new Set<string>();
+    const first = Math.max(0, current - 1);
+    const last = Math.min(total - 1, current + 1);
+    for (let i = first; i <= last; i++) {
+      const item = images[i];
+      if (!item) continue;
+      const versionKey = `${item.key}:${item.at}`;
+      keep.add(versionKey);
+      if (preloadRef.current.has(versionKey)) continue;
+      const source = REMOTE.test(item.src)
+        ? item.src
+        : isTauriRuntime()
+          ? convertFileSrc(item.src)
+          : null;
+      if (!source) continue;
+      const preloaded = new Image();
+      preloaded.decoding = "async";
+      preloaded.fetchPriority = i === current ? "high" : "low";
+      preloaded.src = source;
+      preloadRef.current.set(versionKey, preloaded);
+      void preloaded.decode().catch(() => undefined);
+    }
+    for (const [key, element] of preloadRef.current) {
+      if (keep.has(key)) continue;
+      element.src = "";
+      preloadRef.current.delete(key);
+    }
+  }, [images, current, total]);
+
+  useEffect(
+    () => () => {
+      for (const element of preloadRef.current.values()) element.src = "";
+      preloadRef.current.clear();
+    },
+    [],
+  );
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
@@ -156,7 +199,13 @@ export function SeenImageViewer(props: {
             onClick={stop}
             {...stageProps}
           >
-            <SeenImageImg src={image.src} eager alt={image.name} className="seen-viewer__img" />
+            <SeenImageImg
+              key={`${image.key}:${image.at}`}
+              src={image.src}
+              eager
+              alt={image.name}
+              className="seen-viewer__img"
+            />
           </div>
           <p className="seen-viewer__cap">
             <span className="seen-viewer__cap-name">{image.name}</span>

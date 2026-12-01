@@ -2,6 +2,7 @@ import type { zh } from "./fe-composer.zh";
 
 /** English mirror of the fe-composer fragment. */
 export const en = {
+  "composer.dropImageFailed": "Could not attach the dropped image",
   "composer.pasteTextReference": "[Pasted text attachment - {size}] {path}",
   "composer.pasteTextFailed": "Could not stage the pasted text; the draft was kept: {reason}",
   "composer.pasteTextNeedsDesktop": "Folding a large paste needs the desktop app; this one was pasted as plain text",

@@ -2527,6 +2527,107 @@ pub fn read_image_data_url(path: String) -> Result<serde_json::Value, String> {
     }))
 }
 
+/// Small, content-addressed preview for the seen-images rail and filmstrip.
+///
+/// The asset protocol still serves the full original when the viewer opens it,
+/// but a 60-image rail must not ask WebView2 to decode 60 full-resolution
+/// screenshots just to paint 84x64 tiles. JPEG / PNG / WebP files get a cached
+/// PNG thumbnail; browser-native formats we cannot decode here fall back to the
+/// original asset and are kept lazy by `SeenImageImg`.
+#[tauri::command(async)]
+pub fn seen_image_thumbnail(
+    path: String,
+    width: u32,
+    height: u32,
+) -> Result<Option<String>, String> {
+    use image::ImageFormat;
+    use sha2::{Digest, Sha256};
+    use std::io::Cursor;
+
+    let resolved = resolve_image_path(&path)?;
+    let p = resolved.as_path();
+    let ext = p
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Ok(None);
+    }
+    let meta = fs::metadata(p).map_err(|e| format!("stat failed: {e}"))?;
+    const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+    if meta.len() > MAX_INPUT_BYTES {
+        return Ok(None);
+    }
+
+    let max_w = width.clamp(32, 1024);
+    let max_h = height.clamp(32, 1024);
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let path_key = resolved
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let mut hasher = Sha256::new();
+    hasher.update(path_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(meta.len().to_le_bytes());
+    hasher.update(b"\0");
+    hasher.update(modified.to_le_bytes());
+    hasher.update(b"\0");
+    hasher.update(max_w.to_le_bytes());
+    hasher.update(b"\0");
+    hasher.update(max_h.to_le_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    let cache_dir = crate::app_paths::global_dir()?
+        .join("cache")
+        .join("seen-image-thumbnails");
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("create thumbnail cache failed: {e}"))?;
+    let target = cache_dir.join(format!("{digest}.png"));
+    if target.is_file() {
+        return Ok(Some(target.to_string_lossy().to_string()));
+    }
+
+    let bytes = fs::read(p).map_err(|e| format!("read failed: {e}"))?;
+    let image = match image::load_from_memory(&bytes) {
+        Ok(image) => image,
+        Err(_) => return Ok(None),
+    };
+    if image.width() <= max_w && image.height() <= max_h {
+        return Ok(Some(resolved.to_string_lossy().to_string()));
+    }
+    let thumb = image.thumbnail(max_w, max_h);
+    let mut encoded = Vec::new();
+    thumb
+        .write_to(&mut Cursor::new(&mut encoded), ImageFormat::Png)
+        .map_err(|e| format!("encode thumbnail failed: {e}"))?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = cache_dir.join(format!(
+        ".{digest}.{}.{}.tmp",
+        std::process::id(),
+        nonce
+    ));
+    fs::write(&temp, &encoded).map_err(|e| format!("write thumbnail failed: {e}"))?;
+    if target.is_file() {
+        let _ = fs::remove_file(&temp);
+    } else if let Err(error) = fs::rename(&temp, &target) {
+        if target.is_file() {
+            let _ = fs::remove_file(&temp);
+        } else {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("publish thumbnail failed: {error}"));
+        }
+    }
+    Ok(Some(target.to_string_lossy().to_string()))
+}
+
 /// The file to read for a reported image path: the path itself, or a unique
 /// near miss in the same folder (see `read_image_data_url`).
 fn resolve_image_path(path: &str) -> Result<std::path::PathBuf, String> {

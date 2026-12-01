@@ -35,6 +35,12 @@ import { isTauriRuntime, openExternal } from "../lib/api";
 import { isDocPath, openInDocTabIfEligible } from "../lib/openFile";
 import { isPageDragSource, onDragText } from "../lib/dragText";
 import {
+  decodeSeenImageDrag,
+  hasSeenImageDrag,
+  materializeSeenImageSource,
+  SEEN_IMAGE_DRAG_TYPE,
+} from "../lib/seenImageDrag";
+import {
   encodeMemoDrag,
   filterMemoEntries,
   formatMemoAge,
@@ -114,6 +120,7 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [tagsExpanded, setTagsExpanded] = useState(false);
   const [dropActive, setDropActive] = useState(false);
+  const htmlDropDepth = useRef(0);
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [draft, setDraft] = useState("");
@@ -417,6 +424,62 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
     if (entry.path) openTarget(entry.path);
   };
 
+  const onSeenImageDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!hasSeenImageDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    htmlDropDepth.current += 1;
+    setDropActive(true);
+  };
+
+  const onSeenImageDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!hasSeenImageDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const onSeenImageDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!hasSeenImageDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    htmlDropDepth.current = Math.max(0, htmlDropDepth.current - 1);
+    if (htmlDropDepth.current === 0) setDropActive(false);
+  };
+
+  const onSeenImageDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!hasSeenImageDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    htmlDropDepth.current = 0;
+    setDropActive(false);
+    const dropped = decodeSeenImageDrag(event.dataTransfer.getData(SEEN_IMAGE_DRAG_TYPE));
+    if (!dropped) {
+      showToast({ text: t("memo.saveFailed"), tone: "error" });
+      return;
+    }
+    setBusy(true);
+    void (async () => {
+      try {
+        const path = await materializeSeenImageSource(dropped.src);
+        if (path) {
+          const rows = await memoSavePaths([path], t("memo.sourceDrop"));
+          publish(rows);
+          return;
+        }
+        if (/^https?:/i.test(dropped.src)) {
+          const saved = await memoSaveText(dropped.src, dropped.name, t("memo.sourceDrop"));
+          if (!saved) throw new Error("memo save failed");
+          publish(await memoList());
+          return;
+        }
+        throw new Error("image bytes unavailable");
+      } catch (error) {
+        showToast({ text: t("memo.saveFailed"), detail: String(error), tone: "error" });
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
+
   const visibleVocabulary = tagsExpanded ? vocabulary : vocabulary.slice(0, TAG_FILTER_LIMIT);
   const hiddenTagCount = Math.max(0, vocabulary.length - TAG_FILTER_LIMIT);
 
@@ -428,6 +491,10 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
       aria-label={t("dock.pageMemo")}
       tabIndex={-1}
       onPaste={onPaste}
+      onDragEnter={onSeenImageDragEnter}
+      onDragOver={onSeenImageDragOver}
+      onDragLeave={onSeenImageDragLeave}
+      onDrop={onSeenImageDrop}
     >
       {/* Title / close live in the mount's chrome (dock strip title bar or the
           titlebar tab); Esc and the strip's 返回 still close. */}
