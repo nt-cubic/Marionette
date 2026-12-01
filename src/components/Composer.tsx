@@ -4661,26 +4661,59 @@ export function Composer({
                   <div className="composer-menu__label">{t("composer.sendShortcut")}</div>
                   <button
                     type="button"
-                    role="menuitem"
-                    className={!sendOnEnter ? "is-selected" : ""}
+                    role="menuitemradio"
+                    aria-checked={!sendOnEnter}
+                    className={`composer-menu__choice-row${!sendOnEnter ? " is-selected" : ""}`}
                     onClick={() => {
                       setSendOnEnter(false);
                       setMenu(null);
                     }}
                   >
-                    {t("composer.ctrlEnterSend")}
+                    <span className="composer-menu__choice-label">
+                      {t("composer.ctrlEnterSend")}
+                    </span>
+                    <span className="composer-menu__row-check" aria-hidden>
+                      {!sendOnEnter ? <Check size={12} strokeWidth={2.5} /> : null}
+                    </span>
                   </button>
                   <button
                     type="button"
-                    role="menuitem"
-                    className={sendOnEnter ? "is-selected" : ""}
+                    role="menuitemradio"
+                    aria-checked={sendOnEnter}
+                    className={`composer-menu__choice-row${sendOnEnter ? " is-selected" : ""}`}
                     onClick={() => {
                       setSendOnEnter(true);
                       setMenu(null);
                     }}
                   >
-                    {t("composer.enterSend")}
+                    <span className="composer-menu__choice-label">
+                      {t("composer.enterSend")}
+                    </span>
+                    <span className="composer-menu__row-check" aria-hidden>
+                      {sendOnEnter ? <Check size={12} strokeWidth={2.5} /> : null}
+                    </span>
                   </button>
+                  {isBusy && (
+                    <>
+                      <div className="composer-menu__divider" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu__choice-row composer-menu__queue-row"
+                        title={t("composer.waitTurnTitle")}
+                        disabled={!hasComposerContent}
+                        onClick={() => {
+                          submitText(draft, undefined, "wait");
+                          setMenu(null);
+                        }}
+                      >
+                        <Clock size={12} strokeWidth={1.8} aria-hidden />
+                        <span className="composer-menu__choice-label">
+                          {t("composer.waitTurnMenu")}
+                        </span>
+                      </button>
+                    </>
+                  )}
                   {onScheduleSend && (
                     <>
                       <div className="composer-menu__divider" />

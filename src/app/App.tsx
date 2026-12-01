@@ -1284,6 +1284,8 @@ function AppMain() {
     imageAttachments?: ImageAttachment[];
     /** Composer chips at original submit — mode lags on caps, so keep the snapshot. */
     composerSnap?: ComposerChipSnapshot;
+    /** Preserve the user's mid-turn choice while the path grant is pending. */
+    sendIntent?: "interrupt" | "wait";
   } | null>(null);
   const [pathGrantBusy, setPathGrantBusy] = useState(false);
   const lastEscAtRef = useRef(0);
@@ -9776,6 +9778,7 @@ function AppMain() {
         sessionId: sid,
         imageAttachments,
         composerSnap: opts ? { ...opts } : undefined,
+        sendIntent,
       });
       return;
     }
@@ -10448,7 +10451,13 @@ function AppMain() {
           return current;
         }, { publish: true });
         const queue = pendingSendsRef.current.get(sid) ?? [];
-        queue.push({ composed, imageAttachments, composerSnap, remote: options?.remote });
+        queue.push({
+          composed,
+          imageAttachments,
+          composerSnap,
+          remote: options?.remote,
+          waitForTurn: options?.waitForTurn === true,
+        });
         pendingSendsRef.current.set(sid, queue);
         setQueuedStripTick((t) => t + 1);
         pushDebug({
@@ -10459,7 +10468,9 @@ function AppMain() {
         });
         // Same contract as any mid-turn send: interrupt then send, so the
         // follow-up is wired as soon as the slot actually frees.
-        void cancelLiveTurn(sid, { announce: false });
+        if (!options?.waitForTurn) {
+          void cancelLiveTurn(sid, { announce: false });
+        }
         return;
       }
       setSessionStatusById(sid, "error");
@@ -10828,6 +10839,7 @@ function AppMain() {
           prompt.text,
           prompt.imageAttachments ?? [],
           prompt.composerSnap,
+          { waitForTurn: prompt.sendIntent === "wait" },
         );
       } finally {
         setPathGrantBusy(false);
@@ -11421,14 +11433,22 @@ function AppMain() {
           const preview = queuedSends
             .map((q) => (q.composed.length > 36 ? `${q.composed.slice(0, 36)}…` : q.composed))
             .join(t("common.listSep"));
+          const waitsForTurn = queuedSends.every((q) => q.waitForTurn === true);
           return (
-            <div className="queued-strip" title={t("app.interjectTitle")}>
-              <span className="queued-strip__badge">{t("app.interjectCount", { n: queuedSends.length })}</span>
+            <div
+              className="queued-strip"
+              title={t(waitsForTurn ? "app.queuedWaitTitle" : "app.interjectTitle")}
+            >
+              <span className="queued-strip__badge">
+                {t(waitsForTurn ? "app.queuedWaitCount" : "app.interjectCount", {
+                  n: queuedSends.length,
+                })}
+              </span>
               <span className="queued-strip__text">{preview}</span>
               <button
                 type="button"
                 className="queued-strip__dismiss"
-                title={t("app.cancelInterject")}
+                title={t(waitsForTurn ? "app.cancelQueuedWait" : "app.cancelInterject")}
                 onClick={() => {
                   pendingSendsRef.current.delete(session.id);
                   setQueuedStripTick((t) => t + 1);
@@ -11554,8 +11574,8 @@ function AppMain() {
           }}
           onAgentChange={(id) => void handleAgentChange(id, session.id)}
           onInterrupt={() => void cancelLiveTurn(session.id, { announce: true })}
-          onSend={(text, droppedPaths, imageAttachments, opts) =>
-            void handleSend(text, droppedPaths, imageAttachments, opts, session.id)
+          onSend={(text, droppedPaths, imageAttachments, opts, _sessionId, sendIntent) =>
+            void handleSend(text, droppedPaths, imageAttachments, opts, session.id, sendIntent)
           }
           onScheduleSend={(atMs, text, droppedPaths, imageAttachments, opts) =>
             void handleScheduleSend(atMs, text, droppedPaths, imageAttachments, opts, session.id)

@@ -208,6 +208,34 @@
   background: var(--panel-soft);
 }
 
+.composer .composer-menu button:disabled {
+  color: var(--text-faint);
+  background: transparent;
+  cursor: default;
+}
+
+/* Shortcut and queue rows keep their labels aligned while a right-side check marks the active choice. */
+.composer .composer-menu__choice-row {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: center;
+}
+
+.composer .composer-menu__choice-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.composer .composer-menu__choice-row > svg {
+  flex: 0 0 12px;
+  color: var(--text-muted);
+}
+
+.composer .composer-menu__queue-row:disabled > svg {
+  color: var(--text-faint);
+}
+
 /* Mode / permission rows: label left, check right */
 .composer .composer-menu--mode button,
 .composer .composer-menu--permission button {
@@ -224,6 +252,10 @@
 
 .composer .composer-menu button.is-selected:hover {
   background: var(--panel-soft);
+}
+
+.composer .composer-menu__choice-row.is-selected .composer-menu__row-check {
+  color: var(--accent);
 }
 
 .composer .composer-menu__row-check,
