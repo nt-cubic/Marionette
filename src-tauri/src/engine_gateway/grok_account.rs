@@ -175,6 +175,23 @@ pub(crate) fn discover() -> Option<Account> {
     read_credential(&grok_home()?)
 }
 
+pub(crate) fn subscription_accounts() -> Vec<super::SubscriptionAccount> {
+    let Some(account) = discover() else {
+        return Vec::new();
+    };
+    let expired = account.expired();
+    vec![super::SubscriptionAccount {
+        email: account.email,
+        display_name: String::new(),
+        plan: String::new(),
+        organization: String::new(),
+        project: String::new(),
+        account_ref: String::new(),
+        is_default: true,
+        expired,
+    }]
+}
+
 /// 合成来源：有账号才有。`responses` 指向 Grok 后端；不带 key/headers
 /// （签名在出站时现做）。用户在 providers.json 里自己定义了 `grok` 时调用方
 /// 负责让位。

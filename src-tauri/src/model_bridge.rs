@@ -685,9 +685,21 @@ fn home_family_of(agent: BridgeAgent) -> Option<&'static str> {
 /// `skip_family`：本家同族剔除（见 home_family_of）——只剔这一族，其余照推。
 fn push_engine_models(models: &mut Vec<BridgeModel>, skip_family: Option<&str>) -> bool {
     let (engine_ids, from_cache) = crate::engine::catalog_direct_or_cached();
+    let has_codex_account_rows = engine_ids
+        .iter()
+        .any(|id| id.starts_with("codex/") && id.contains('#'));
     for model_id in &engine_ids {
+        // Multiple Codex logins are all represented by explicit `#account`
+        // rows. Hide the unqualified default row so the picker has one entry
+        // per account instead of one account plus every account again.
+        if has_codex_account_rows && model_id.starts_with("codex/") && !model_id.contains('#') {
+            continue;
+        }
         if let Some(family) = skip_family {
-            if model_id.starts_with(&format!("{family}/")) {
+            // Account-pinned rows (`codex/<model>#<email>`) are the explicit
+            // multi-account switch and stay visible to the family's own agent.
+            // Only the unqualified home-family rows duplicate its native list.
+            if model_id.starts_with(&format!("{family}/")) && !model_id.contains('#') {
                 continue;
             }
         }
@@ -711,15 +723,28 @@ fn push_engine_models(models: &mut Vec<BridgeModel>, skip_family: Option<&str>) 
 /// 多段 `source-<hex>/vendor/model` 只剥第一段）。无该前缀的原样返回。
 pub(crate) fn engine_model_label(model_id: &str) -> String {
     let trimmed = model_id.trim();
-    if let Some(rest) = trimmed.strip_prefix("source-") {
+    let stripped = if let Some(rest) = trimmed.strip_prefix("source-") {
         if let Some(slash) = rest.find('/') {
             let hash = &rest[..slash];
             if !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()) {
-                return rest[slash + 1..].to_string();
+                &rest[slash + 1..]
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    if let Some(rest) = stripped.strip_prefix("codex/") {
+        if let Some((slug, account)) = rest.rsplit_once('#') {
+            if !slug.is_empty() && !account.trim().is_empty() && !account.contains('/') {
+                return format!("{} · {}", slug.trim(), account.trim());
             }
         }
     }
-    trimmed.to_string()
+    stripped.to_string()
 }
 
 // ─── opencode 原生跨用（provider「marionette」→ 引擎 /v1）───────────────────
@@ -3653,6 +3678,10 @@ mod tests {
             engine_model_label("openrouter/google/gemini-4-carbon"),
             "openrouter/google/gemini-4-carbon"
         );
+        assert_eq!(
+            engine_model_label("codex/gpt-6-luna#team@example.com"),
+            "gpt-6-luna \u{00b7} team@example.com"
+        );
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -4948,13 +4977,23 @@ official_marketplace_auto_installed = true\n";
         let _engine = crate::engine::test_running(vec![
             "alpha/grok-4.7".to_string(),
             "kimi/k2.6".to_string(),
+            "codex/gpt-6-luna".to_string(),
+            "codex/gpt-6-luna#team@example.test".to_string(),
         ]);
+        crate::engine::set_subscription_shares_for_tests(Some(&[("codex", true)]));
         for agent in ["codex", "codex-acp"] {
             let result = list_models_at(&credentials, &scan, agent);
             assert_eq!(result.sources.len(), 1, "codex 只列引擎源");
             assert_eq!(result.sources[0].entry_id, crate::engine::ENGINE_ENTRY_ID);
             let ids: Vec<&str> = result.models.iter().map(|m| m.model_id.as_str()).collect();
-            assert_eq!(ids, vec!["alpha/grok-4.7", "kimi/k2.6"]);
+            assert_eq!(
+                ids,
+                vec![
+                    "alpha/grok-4.7",
+                    "kimi/k2.6",
+                    "codex/gpt-6-luna#team@example.test"
+                ]
+            );
             assert!(result.note.is_none(), "unexpected note: {:?}", result.note);
         }
 

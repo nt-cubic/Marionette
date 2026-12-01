@@ -326,6 +326,92 @@ pub(crate) fn discover() -> Option<Account> {
     pick_best(discover_all())
 }
 
+fn same_identity(a: &Account, b: &Account) -> bool {
+    !a.email.is_empty()
+        && a.email.eq_ignore_ascii_case(&b.email)
+        && (a.account_id.is_empty() || b.account_id.is_empty() || a.account_id == b.account_id)
+}
+
+/// The `#account` spelling exposed in model ids. Email is preferred because it
+/// is readable in the picker; duplicate emails fall back to the saved login id
+/// or ChatGPT account id so a pin can never fan out to two accounts.
+fn pin_for(account: &Account, all: &[Account]) -> String {
+    if !account.email.is_empty()
+        && all
+            .iter()
+            .filter(|other| other.email.eq_ignore_ascii_case(&account.email))
+            .count()
+            == 1
+    {
+        return account.email.clone();
+    }
+    if !account.id.is_empty() {
+        return account.id.clone();
+    }
+    account.account_id.clone()
+}
+
+/// Display-only account identities for the model-sharing settings. Values come
+/// from the same read-only discovery used by routing and quota rows.
+pub(crate) fn subscription_accounts() -> Vec<super::SubscriptionAccount> {
+    let all = discover_all();
+    let default = pick_best(all.clone());
+    all.iter()
+        .map(|account| super::SubscriptionAccount {
+            email: account.email.clone(),
+            display_name: String::new(),
+            plan: account.plan.clone(),
+            organization: String::new(),
+            project: String::new(),
+            account_ref: pin_for(account, &all),
+            is_default: default
+                .as_ref()
+                .is_some_and(|chosen| same_identity(chosen, account)),
+            expired: account.expired(),
+        })
+        .collect()
+}
+
+/// Add explicit `model#account` rows for every signed-in Codex account. Native
+/// Codex keeps using its own built-in ids; the picker uses these rows as the
+/// explicit account switch without touching `auth.json` or rotating tokens.
+fn account_scoped_rows(rows: &[VendorRow]) -> Vec<VendorRow> {
+    let all = discover_all();
+    if all.len() < 2 {
+        return rows.to_vec();
+    }
+    let mut out = rows.to_vec();
+    for account in all.iter().filter(|account| !account.expired()) {
+        let pin = pin_for(account, &all);
+        if pin.is_empty() {
+            continue;
+        }
+        let identity = if account.email.is_empty() {
+            pin.clone()
+        } else if account.plan.is_empty() {
+            account.email.clone()
+        } else {
+            format!("{} / {}", account.email, account.plan)
+        };
+        for row in rows {
+            let mut scoped = row.clone();
+            scoped.id = format!("{}#{pin}", row.id);
+            if scoped.raw.is_object() {
+                let display = scoped
+                    .raw
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(&row.id)
+                    .to_string();
+                scoped.raw["display_name"] = json!(format!("{display} / {identity}"));
+            }
+            out.push(scoped);
+        }
+    }
+    out
+}
+
 /// 轮换账号序（Go codexFallBack 的账号轮换半边）：未过期的账号、最优的
 /// 提到队首（默认请求与旧行为一致），其余按发现序跟在后面——上一个
 /// 账号被额度类错误拒了就换下一个。
@@ -623,15 +709,22 @@ fn fetch_models(account: &Account) -> Result<(Vec<VendorRow>, HashMap<String, St
 /// 账号 / 令牌过期 / 用户自有 `codex` 来源 / 订阅共享未开启（2026-11-22 四族
 /// 默认不共享）→ 空（过期时有旧缓存就继续给旧的）。
 pub fn listed_rows(providers: &[Provider]) -> Vec<VendorRow> {
-    rows_impl(providers, true)
+    rows_impl(providers, true, true)
 }
 
 /// 管理面（模型设置里点开订阅行）：无视共享开关的只读清单，不进菜单/注入。
 pub fn listed_rows_for_inspection(providers: &[Provider]) -> Vec<VendorRow> {
-    rows_impl(providers, false)
+    rows_impl(providers, false, false)
 }
 
-fn rows_impl(providers: &[Provider], gated: bool) -> Vec<VendorRow> {
+fn rows_for_view(rows: &[VendorRow], include_accounts: bool) -> Vec<VendorRow> {
+    rows.iter()
+        .filter(|row| include_accounts || !row.id.contains('#'))
+        .cloned()
+        .collect()
+}
+
+fn rows_impl(providers: &[Provider], gated: bool, include_accounts: bool) -> Vec<VendorRow> {
     if providers.iter().any(|p| p.id == CODEX_ID) || (gated && !super::family_enabled(CODEX_ID)) {
         return Vec::new();
     }
@@ -642,13 +735,13 @@ fn rows_impl(providers: &[Provider], gated: bool) -> Vec<VendorRow> {
         let state = lock_state();
         if let Some(c) = state.cache.as_ref() {
             if c.at.elapsed() < CACHE_TTL {
-                return c.rows.clone();
+                return rows_for_view(&c.rows, include_accounts);
             }
         }
         let stale = state
             .cache
             .as_ref()
-            .map(|c| c.rows.clone())
+            .map(|c| rows_for_view(&c.rows, include_accounts))
             .unwrap_or_default();
         if account.expired() || state.backoff_until.is_some_and(|u| Instant::now() < u) {
             return stale;
@@ -656,6 +749,7 @@ fn rows_impl(providers: &[Provider], gated: bool) -> Vec<VendorRow> {
     }
     match fetch_models(&account) {
         Ok((rows, prompts)) => {
+            let rows = account_scoped_rows(&rows);
             let mut state = lock_state();
             state.backoff_until = None;
             state.cache = Some(ModelCache {
@@ -663,7 +757,7 @@ fn rows_impl(providers: &[Provider], gated: bool) -> Vec<VendorRow> {
                 rows: rows.clone(),
                 prompts,
             });
-            rows
+            rows_for_view(&rows, include_accounts)
         }
         Err(_) => {
             let mut state = lock_state();
@@ -671,7 +765,7 @@ fn rows_impl(providers: &[Provider], gated: bool) -> Vec<VendorRow> {
             state
                 .cache
                 .as_ref()
-                .map(|c| c.rows.clone())
+                .map(|c| rows_for_view(&c.rows, include_accounts))
                 .unwrap_or_default()
         }
     }
@@ -3507,6 +3601,40 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let after_fail = mock.hits();
         let _ = super::super::routes::route(&get("/v1/models"), &gateway);
         assert_eq!(mock.hits(), after_fail);
+    }
+
+    #[test]
+    fn catalog_lists_each_codex_account_with_an_explicit_pin() {
+        let mock = Mock::start();
+        mock.route(
+            "/backend-api/codex/models",
+            200,
+            "application/json",
+            MODELS_BODY,
+        );
+        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
+        let a = valid_token();
+        let b = fake_jwt(json!({ "exp": now_secs() + 5000 }));
+        write_logins_multi(
+            &w,
+            &[
+                ("acc-a", "plus@example.test", &a, "acct-a"),
+                ("acc-b", "team@example.test", &b, "acct-b"),
+            ],
+        );
+
+        let body = reply_json(super::super::routes::route(&get("/v1/models"), &gateway)).1;
+        let ids: Vec<&str> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"codex/gpt-6-luna#plus@example.test"));
+        assert!(ids.contains(&"codex/gpt-6-luna#team@example.test"));
+
+        let inspect = listed_rows_for_inspection(&[]);
+        assert!(inspect.iter().all(|row| !row.id.contains('#')));
     }
 
     #[test]

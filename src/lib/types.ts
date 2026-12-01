@@ -564,6 +564,8 @@ export type UsageWindow = {
   kind?: "context" | "rate_limit" | "cost" | "provider" | "tokens";
   /** Engine rows: other source ids that share this row's key. */
   sourceAliases?: string[];
+  /** Engine subscription account (email); keeps same-provider accounts apart. */
+  sourceAccount?: string | null;
 };
 
 export type UsageSnapshot = {

@@ -39,6 +39,7 @@ import {
   SUBSCRIPTION_FAMILIES,
   toggleRow,
   useModelLibrary,
+  type FamilyAccount,
   type LibraryGroup,
   type LibraryRow,
   type ModelLibraryPreferences,
@@ -76,7 +77,7 @@ const FAMILY_AGENT_ID = {
  * 显示/排序仍走底部保存。
  */
 export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]; onClose: () => void }) {
-  const { preferences, sources, warnings, paths, aliases, accounts, signedIn, error: loadError } = useModelLibrary(false);
+  const { preferences, sources, warnings, paths, aliases, accounts, signedIn, familyAccounts, error: loadError } = useModelLibrary(false);
   const [draft, setDraft] = useState(preferences);
   const [catalog, setCatalog] = useState<BridgeModelsResult | null>(null);
   const [quotas, setQuotas] = useState<EngineQuotaEntry[]>([]);
@@ -360,7 +361,12 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
               const on = subscriptionShareEnabled(preferences, family);
               const logged = loggedFamilies.has(family);
               const chosen = current.kind === "family" && current.family === family;
-              const status = on ? t("models.shareFamilyOn") : logged ? t("models.shareFamilyOff") : t(FAMILY_LOGIN_KEY[family]);
+              const identities = familyAccounts[family] ?? [];
+              const identityLine = identities.map(accountPrimary).filter(Boolean).join(" · ");
+              const status = [
+                on ? t("models.shareFamilyOn") : logged ? t("models.shareFamilyOff") : t(FAMILY_LOGIN_KEY[family]),
+                identityLine,
+              ].filter(Boolean).join(" · ");
               return <div key={family} className={`model-library-dialog__share${chosen ? " is-selected" : ""}`}>
                 <button type="button" className="model-library-dialog__share-pick" aria-current={chosen ? "true" : undefined} onClick={() => { setSelection({ kind: "family", family }); setFilter("all"); }}>
                   <span className="model-library-dialog__share-text">
@@ -420,7 +426,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
 
         {current.kind === "family"
           ? <FamilyDetail family={current.family} signedIn={loggedFamilies.has(current.family)} shared={subscriptionShareEnabled(preferences, current.family)}
-              models={familyModels[current.family]} note={familyNote} quota={quotaForFamily(current.family, quotas)} shareBusy={shareBusy || busy}
+              accounts={familyAccounts[current.family] ?? []} models={familyModels[current.family]} note={familyNote} quotas={quotasForFamily(current.family, quotas)} shareBusy={shareBusy || busy}
               agent={agents.find(candidate => candidate.id === FAMILY_AGENT_ID[current.family]) ?? null}
               loginBusy={loginBusy === current.family} loginNote={loginNote[current.family] ?? ""}
               onLogin={() => void loginFamily(current.family)}
@@ -525,10 +531,11 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
 }
 
 /** 订阅族详情：登录、额度、共享开关、这一族里有什么模型（只读 peek）。 */
-function FamilyDetail({ family, signedIn, shared, models, note, quota, shareBusy, agent, loginBusy, loginNote, onLogin, onToggleShare, onReload }: {
+function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas, shareBusy, agent, loginBusy, loginNote, onLogin, onToggleShare, onReload }: {
   family: SubscriptionFamily; signedIn: boolean; shared: boolean;
+  accounts: FamilyAccount[];
   models: EngineFamilyModel[] | "loading" | "error" | undefined;
-  note: string | null; quota: SourceQuota | null; shareBusy: boolean;
+  note: string | null; quotas: SourceQuota[]; shareBusy: boolean;
   agent: AgentConfig | null; loginBusy: boolean; loginNote: string;
   onLogin: () => void;
   onToggleShare: () => void; onReload: () => void;
@@ -544,20 +551,44 @@ function FamilyDetail({ family, signedIn, shared, models, note, quota, shareBusy
         <span className="model-library-dialog__faint">{t("models.shareSource")}</span>
         <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={shared} aria-label={t("models.shareSource")} disabled={shareBusy} onClick={onToggleShare}><i /></button>
       </div>
+      {accounts.length > 0 && <div className="model-library-dialog__accounts" aria-label={t("models.accountHeading")}>
+        {accounts.map((account, index) => {
+          const primary = accountPrimary(account) || t("models.accountUnknown");
+          const details = [
+            account.displayName && account.email && account.displayName !== account.email ? account.email : "",
+            planLabel(account.plan),
+            account.organization,
+            account.project ? t("models.accountProject", { project: account.project }) : "",
+          ].filter(Boolean);
+          return <div className={`model-library-dialog__account${account.isDefault ? " is-default" : ""}`} key={`${account.accountRef || account.email || account.project || "account"}:${index}`}>
+            <div className="model-library-dialog__account-head">
+              <span className="model-library-dialog__account-name">{primary}</span>
+              {account.isDefault && <span className="model-library-dialog__account-tag">{t("models.accountDefault")}</span>}
+              {account.expired && <span className="model-library-dialog__account-tag is-warn">{t("models.accountExpired")}</span>}
+            </div>
+            {details.length > 0 && <span className="model-library-dialog__account-detail">{details.join(" · ")}</span>}
+          </div>;
+        })}
+      </div>}
+      {family === "codex" && accounts.length > 1 && <p className="model-library-dialog__hint">{t("models.accountPinHint")}</p>}
       {!signedIn && <div className="model-library-dialog__login">
         <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={onLogin}>{loginBusy ? t("models.familyLoginStarting") : t("models.familyLogin")}</button>
         <span className="model-library-dialog__faint">{loginNote || (agent ? t("models.familyLoginHint") : t("models.familyLoginNoAgent"))}</span>
       </div>}
       {!signedIn && <p className="model-library-dialog__hint">{t(FAMILY_LOGIN_HOW_KEY[family])}</p>}
-      {quota && (quota.windows.length > 0 || quota.balance) && <div className="model-library-dialog__quota">
-        {quota.windows.length > 0 && <>
-          <div className="model-library-dialog__quota-head"><span>{t("models.quotaHeading")}</span><span className="model-library-dialog__faint">{quotaResetNote(quota.windows[0]!.w, t)}</span></div>
-          {quota.windows.map(({ w, used }, i) => <div key={w.name} className={`model-library-dialog__win${i === 0 ? " is-main" : ""} ${quotaTone(used)}`}>
+      {quotas.map((quota, quotaIndex) => {
+        const accountName = [quota.entry.user, planLabel(quota.entry.plan)].filter(Boolean).join(" · ");
+        return <div className="model-library-dialog__quota" key={`${quota.entry.provider}:${quota.entry.user || quotaIndex}`}>
+          <div className="model-library-dialog__quota-head">
+            <span>{accountName || t("models.quotaHeading")}</span>
+            <span className="model-library-dialog__faint">{quota.windows[0] ? quotaResetNote(quota.windows[0].w, t) : ""}</span>
+          </div>
+          {quota.windows.map(({ w, used }, i) => <div key={`${quota.entry.user || quotaIndex}:${w.name}`} className={`model-library-dialog__win${i === 0 ? " is-main" : ""} ${quotaTone(used)}`}>
             <span>{w.name}</span><i><span style={{ width: `${used}%` }} /></i><em>{used >= 100 ? t("models.quotaFull") : t("models.quotaLeft", { pct: Math.round(100 - used) })}</em>
           </div>)}
-        </>}
-        {quota.balance && <div className="model-library-dialog__balance"><span>{t("models.balance")}</span><b>{quota.balance}</b></div>}
-      </div>}
+          {quota.balance && <div className="model-library-dialog__balance"><span>{t("models.balance")}</span><b>{quota.balance}</b></div>}
+        </div>;
+      })}
     </div>
     <div className="model-library-dialog__models-head">
       <span>{t("models.familyModelsTitle")}{modelList ? <b>{modelList.length}</b> : null}</span>
@@ -736,6 +767,22 @@ function fmtTokens(n: number): string {
 }
 
 /** Strip the plan suffix and punctuation so `Grok (SuperGrok)` ≡ `grok`. */
+function accountPrimary(account: FamilyAccount): string {
+  return (account.displayName || account.email || account.project || account.accountRef).trim();
+}
+
+function planLabel(plan: string | null | undefined): string {
+  const value = (plan ?? "").trim().replace(/[_-]+/g, " ");
+  if (!value) return "";
+  const lower = value.toLowerCase();
+  if (lower.includes("team")) return "Team";
+  if (lower.includes("plus")) return "Plus";
+  if (lower.includes("max")) return "Max";
+  if (lower.includes("pro")) return "Pro";
+  if (lower.includes("supergrok")) return "SuperGrok";
+  return value.replace(/\b\w/g, letter => letter.toUpperCase());
+}
+
 function plain(value: string | undefined | null): string {
   return (value ?? "").replace(/\s*\([^()]*\)\s*$/, "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -753,24 +800,39 @@ function quotaTone(used: number | null): string {
   return level === "hot" ? "is-hot" : level === "warn" ? "is-warm" : "";
 }
 
-type SourceQuota = { windows: { w: EngineQuotaWindow; used: number }[]; balance: string | null };
+type SourceQuota = {
+  entry: EngineQuotaEntry;
+  windows: { w: EngineQuotaWindow; used: number }[];
+  balance: string | null;
+};
+
+function quotaOfEntry(entry: EngineQuotaEntry): SourceQuota | null {
+  const windows = entry.windows
+    .map(w => ({ w, used: usedOf(w) }))
+    .filter((x): x is { w: EngineQuotaWindow; used: number } => x.used != null)
+    .sort((a, b) => b.used - a.used);
+  const balance = entry.balance?.trim() || null;
+  return windows.length > 0 || balance ? { entry, windows, balance } : null;
+}
 
 function quotaWindows(entries: EngineQuotaEntry[], names: Set<string>): SourceQuota | null {
   if (entries.length === 0) return null;
   const entry = entries.find(e => names.has(plain(e.provider)) || names.has(plain(e.name)) || e.aliases?.some(id => names.has(plain(id))));
   if (!entry) return null;
-  const windows = entry.windows.map(w => ({ w, used: usedOf(w) })).filter((x): x is { w: EngineQuotaWindow; used: number } => x.used != null).sort((a, b) => b.used - a.used);
-  return { windows, balance: entry.balance?.trim() || null };
+  return quotaOfEntry(entry);
 }
 
 /** 订阅族 → 额度行：引擎里这一族的 provider id（gemini 族 = antigravity）。 */
-function quotaForFamily(family: SubscriptionFamily, entries: EngineQuotaEntry[]): SourceQuota | null {
+function quotasForFamily(family: SubscriptionFamily, entries: EngineQuotaEntry[]): SourceQuota[] {
   const names = new Set<string>();
   const add = (value: string) => { const base = plain(value); if (base) names.add(base); };
   add(family);
   if (family === "gemini") { add("antigravity"); add("gemini"); }
   if (family === "codex") add("chatgpt");
-  return quotaWindows(entries, names);
+  return entries
+    .filter(entry => names.has(plain(entry.provider)) || names.has(plain(entry.name)) || entry.aliases?.some(id => names.has(plain(id))))
+    .map(quotaOfEntry)
+    .filter((quota): quota is SourceQuota => quota != null);
 }
 
 /**

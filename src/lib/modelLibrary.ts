@@ -18,7 +18,18 @@ export type ModelSource = { id: string; label: string; endpoint: string; protoco
  * holding a copy of the same sign-in, whose listing must not appear twice.
  */
 export type EngineAccount = { engine: string; agent: string; provider: string; kind: "owner" | "duplicate" };
-export type SourceScan = { sources: ModelSource[]; warnings: string[]; paths: { path: string; status: string; detail: string }[]; aliases: Record<string, string>; accounts?: EngineAccount[]; signedIn?: string[] };
+/** Display-only subscription identity; never contains a token or credential. */
+export type FamilyAccount = {
+  email: string;
+  displayName: string;
+  plan: string;
+  organization: string;
+  project: string;
+  accountRef: string;
+  isDefault: boolean;
+  expired: boolean;
+};
+export type SourceScan = { sources: ModelSource[]; warnings: string[]; paths: { path: string; status: string; detail: string }[]; aliases: Record<string, string>; accounts?: EngineAccount[]; signedIn?: string[]; familyAccounts?: Record<string, FamilyAccount[]> };
 export type ModelLibraryPreferences = {
   hiddenProviders: string[];
   hiddenModels: string[];
@@ -156,7 +167,7 @@ export function useModelLibrary(scanOnMount = true) {
     }
     return () => { active = false; subscribers.delete(changed); disposers.forEach(fn => fn()); };
   }, [scanOnMount]);
-  return { preferences, sources: scan.sources, warnings: scan.warnings, paths: scan.paths ?? [], aliases: scan.aliases ?? {}, accounts: scan.accounts ?? [], signedIn: scan.signedIn ?? NO_SIGN_IN, error };
+  return { preferences, sources: scan.sources, warnings: scan.warnings, paths: scan.paths ?? [], aliases: scan.aliases ?? {}, accounts: scan.accounts ?? [], signedIn: scan.signedIn ?? NO_SIGN_IN, familyAccounts: scan.familyAccounts ?? {}, error };
 }
 
 export function ordered<T>(items: T[], order: string[], key: (item: T) => string, label: (item: T) => string): T[] {

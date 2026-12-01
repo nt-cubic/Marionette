@@ -824,6 +824,7 @@ mod tests {
             provider: "source-a".into(),
             name: "Plan".into(),
             user: Some("private-user".into()),
+            plan: None,
             windows: vec![EngineQuotaWindow {
                 name: "hourly".into(),
                 used: Some(100.0),

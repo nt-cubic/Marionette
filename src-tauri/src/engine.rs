@@ -2085,6 +2085,19 @@ pub fn signed_in_families() -> Vec<String> {
         .collect()
 }
 
+/// Display-only identities for the four subscription families. Reads the same
+/// local login files as routing/quota discovery; no network, token exposure or
+/// credential writes are involved.
+#[cfg(engine_rust_active)]
+pub fn subscription_family_accounts() -> serde_json::Value {
+    serde_json::json!({
+        "claude": crate::engine_gateway::claude_account::subscription_accounts(),
+        "codex": crate::engine_gateway::codex_account::subscription_accounts(),
+        "grok": crate::engine_gateway::grok_account::subscription_accounts(),
+        "gemini": crate::engine_gateway::antigravity_account::subscription_accounts(),
+    })
+}
+
 /// 引擎数据目录里的 providers.json（读不到 = None）。
 #[cfg(engine_rust_active)]
 fn engine_data_providers() -> Option<Vec<crate::engine_gateway::store::Provider>> {
@@ -2296,6 +2309,11 @@ pub fn signed_in_families() -> Vec<String> {
     }
 }
 
+#[cfg(not(engine_rust_active))]
+pub fn subscription_family_accounts() -> serde_json::Value {
+    serde_json::json!({})
+}
+
 /// Exact account aliases for menu presentation. Compare resolved credentials
 /// in memory, rather than merging unrelated accounts by model name.
 pub fn model_source_aliases(
@@ -2383,6 +2401,7 @@ pub struct EngineQuotaEntry {
     pub provider: String,
     pub name: String,
     pub user: Option<String>,
+    pub plan: Option<String>,
     pub windows: Vec<EngineQuotaWindow>,
     /// key 余额（DeepSeek 等没有窗口、只有一笔钱）。
     pub balance: Option<String>,
@@ -2443,6 +2462,7 @@ fn parse_quota_json(text: &str) -> Vec<EngineQuotaEntry> {
             provider,
             name: string(item, "name").unwrap_or_default(),
             user: string(item, "user"),
+            plan: string(item, "plan"),
             windows,
             balance: string(item, "balance"),
             aliases: item
@@ -3474,12 +3494,30 @@ fn split_member_effort(id: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn split_account_pin(id: &str) -> (&str, Option<&str>) {
+    let id = id.trim();
+    let Some(hash) = id.rfind('#') else {
+        return (id, None);
+    };
+    let account = id[hash + 1..].trim();
+    if hash > 0 && !account.is_empty() && !account.contains('/') {
+        (&id[..hash], Some(account))
+    } else {
+        (id, None)
+    }
+}
+
 /// Pin `:effort` on a magpie member id. Empty effort leaves the bare model.
 pub(crate) fn with_member_effort(engine_model: &str, effort: Option<&str>) -> String {
+    let (engine_model, account) = split_account_pin(engine_model);
     let (base, existing) = split_member_effort(engine_model);
-    match effort.map(str::trim).filter(|s| !s.is_empty()).or(existing) {
+    let pinned = match effort.map(str::trim).filter(|s| !s.is_empty()).or(existing) {
         Some(level) => format!("{base}:{level}"),
         None => base.to_string(),
+    };
+    match account {
+        Some(account) => format!("{pinned}#{account}"),
+        None => pinned,
     }
 }
 
@@ -6002,11 +6040,13 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].provider, "grok");
         assert_eq!(entries[0].user.as_deref(), Some("user@example.com"));
+        assert_eq!(entries[0].plan, None);
         assert_eq!(entries[0].windows[0].used, Some(68.0));
         assert_eq!(entries[0].windows[0].remaining, Some(32.0));
         assert!(entries[0].windows[0].resets_at.is_some());
         // 第二条无 user、无 resetsAt —— 全部容忍。
         assert_eq!(entries[1].user, None);
+        assert_eq!(entries[1].plan.as_deref(), Some("free"));
         assert_eq!(entries[1].windows[0].resets_at, None);
 
         assert!(parse_quota_json("not json").is_empty());
@@ -6270,6 +6310,18 @@ mod tests {
             "gpt-5.2-codex[xhigh]",
             "deepseek/deepseek-v4.1"
         ));
+    }
+
+    #[test]
+    fn with_member_effort_keeps_account_pin_last() {
+        assert_eq!(
+            with_member_effort("codex/gpt-6.1-terra#team@example.com", Some("xhigh")),
+            "codex/gpt-6.1-terra:xhigh#team@example.com"
+        );
+        assert_eq!(
+            with_member_effort("codex/gpt-6.1-terra:high#team@example.com", Some("max")),
+            "codex/gpt-6.1-terra:max#team@example.com"
+        );
     }
 
     #[test]

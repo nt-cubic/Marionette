@@ -1637,6 +1637,8 @@ export type EngineQuotaEntry = {
   provider: string;
   name: string;
   user?: string | null;
+  /** Subscription tier reported by the account/quota endpoint, when known. */
+  plan?: string | null;
   windows: EngineQuotaWindow[];
   /** Key balance when the vendor reports money instead of windows. */
   balance?: string | null;
