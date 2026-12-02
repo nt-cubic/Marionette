@@ -1,6 +1,6 @@
 # Vendored from Codeg (Apache-2.0)
 
-- Source repo: <https://github.com/spacering-net/codeg>（本地克隆 `D:\Projects\codeg`）
+- Source repo: <https://github.com/spacering-net/codeg>（本地克隆 `D:\Myself\Workspace\References\codeg`）
 - Version: v0.41.3（origin/main = `ddd1f09f`，2026-10-30 复核，两文件与 v0.40.0 tree hash 一致）
 - Upstream license: Apache-2.0（与 Codeg 主仓相同；保留本声明即满足署名要求）
 

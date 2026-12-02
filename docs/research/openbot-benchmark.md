@@ -172,13 +172,13 @@ OpenClaw 是这一类产品里安全事故最多的，且有公开可核对的�
 
 ## 附：本报告引用的本地文件
 
-- `D:\Myself\Marionette\AGENTS.md`（「远程助理 / Chief」节）
-- `D:\Myself\Marionette\docs\CURRENT.md`（第 28 行 Telegram 远程；第 330–358 行员工模式）
-- `D:\Myself\Marionette\docs\plans\plan-employee-mode.md`（§0.1 施工对账，2026-11-17）
-- `D:\Myself\Marionette\docs\plans\telegram-bridge.md`
-- `D:\Myself\Marionette\src-tauri\src\chief\tools.rs`（16 个工具；第 410 行为「不得有 approve」测试）
-- `D:\Myself\Marionette\src-tauri\src\chief\broker.rs`、`staff.rs`、`staff_commands.rs`、`commitments.rs`、`memory.rs`、`policy.rs`、`tee.rs`
-- `D:\Myself\Marionette\src-tauri\src\telegram_remote.rs`（入站仅文本；急停 `/stop` 约在 2585 与 2708 行）
+- `D:\Myself\Workspace\Apps\Marionette\AGENTS.md`（「远程助理 / Chief」节）
+- `D:\Myself\Workspace\Apps\Marionette\docs\CURRENT.md`（第 28 行 Telegram 远程；第 330–358 行员工模式）
+- `D:\Myself\Workspace\Apps\Marionette\docs\plans\plan-employee-mode.md`（§0.1 施工对账，2026-11-17）
+- `D:\Myself\Workspace\Apps\Marionette\docs\plans\telegram-bridge.md`
+- `D:\Myself\Workspace\Apps\Marionette\src-tauri\src\chief\tools.rs`（16 个工具；第 410 行为「不得有 approve」测试）
+- `D:\Myself\Workspace\Apps\Marionette\src-tauri\src\chief\broker.rs`、`staff.rs`、`staff_commands.rs`、`commitments.rs`、`memory.rs`、`policy.rs`、`tee.rs`
+- `D:\Myself\Workspace\Apps\Marionette\src-tauri\src\telegram_remote.rs`（入站仅文本；急停 `/stop` 约在 2585 与 2708 行）
 
 ## 附：外部来源
 

@@ -2,7 +2,7 @@
 
 - 参考仓库：<https://github.com/spacering-net/codeg>（Apache-2.0，分析时 v0.40.0，3752 个提交）
 - 2026-11-17 工作区/浏览器 UX 复核：`main` = `4991406e`；双栏 surface、页面→对话、Agent 分享和 dev server 预览链路见 [`research-browse-ux.md`](./research-browse-ux.md#codeg)。
-- 本地克隆：`D:\Projects\codeg`（Marionette 旁边；`git fetch --unshallow` 已补全历史）。更新：`cd D:\Projects\codeg && git pull`
+- 本地克隆：`D:\Myself\Workspace\References\codeg`（Marionette 旁边；`git fetch --unshallow` 已补全历史）。更新：`cd D:\Myself\Workspace\References\codeg && git pull`
 - 方法：8 个只读探索代理分区深挖（agent 接入与生命周期 / 对话流 UX / 多 agent 协作 / 会话聚合 / git 历史坑矿 / 富内容渲染 / 外部连接 / 技能与杂项），主代理核对 per-agent 文档与 ZCode 对接细节
 - 定位对比：Codeg 与 Marionette 同赛道（Tauri 2 + ACP 多 agent 壳），但走**全功能工作台**路线（编辑器/画布/merge editor/服务器/手机端/IM 通道）；Marionette 走**轻壳 + 贴边停靠 + 模型共享引擎**路线。本文只挑对 Marionette 有用的部分，不做整体搬运。
 - 重要事实：**Codeg 没有任何位置直连 LLM provider**——所有"智能"（commit 生成、委派、@assistant）都是起一个 agent 进程借 CLI 之力。Marionette 的共享引擎（壳层自有 LLM 路由）反而是 Codeg 没有的差异化能力：他们要付"起一个 agent 进程"的代价，我们可以一次 API 调用完成。
@@ -265,7 +265,7 @@ Codeg 的 `docs/agents/zcode.md`（他们唯一的 per-agent 文档）确认了�
 4. **长期/按需**：worktree 无人值守任务（"收菜"）；automations；codeg-cli；浏览器共享（先人→agent）；Computer Use；forge；Computer Use 之后的远程工作区（SOCKS 隧道设计已存档）。
 5. **防御性复查**（拿坑清单对我们的库过一遍）：退出路径同步 kill_tree；子进程输出 lossy 读 + spawn 入口强制 UTF-8；按字节切片复查；虚拟列表底部抖动/跳转与吸底锁打架预防；`Path/PATH` 双键注入；panic hook 覆盖面。
 
-> 分报告（8 份，含更细的文件行号证据）在本文件派生过程的探索代理输出中；深挖任何一块时直接到 `D:\Projects\codeg` 对应文件。
+> 分报告（8 份，含更细的文件行号证据）在本文件派生过程的探索代理输出中；深挖任何一块时直接到 `D:\Myself\Workspace\References\codeg` 对应文件。
 
 ## 2026-10-31 复核（v0.40.0 → v0.41.3）：两模块零变更 + Windows 坑补遗
 

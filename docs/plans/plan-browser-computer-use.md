@@ -1,7 +1,7 @@
 # 浏览器共享 + Computer Use 实施案（设计稿，2026-10-31 定稿；批次 2 已落地，见文末偏差记录）
 
 - 来源调研：`docs/research/research-codeg.md`（D5/D6 + 2026-10-31 复核节，全部 file:line 已对
-  v0.41.3 核实）；参考实现在 `D:\Projects\codeg`（Apache-2.0）。
+  v0.41.3 核实）；参考实现在 `D:\Myself\Workspace\References\codeg`（Apache-2.0）。
 - 用户定调：**分批交付、每批完整实现**（不是 MVP 裁剪）；体积/内存零默认开销
   （浏览器 tab 才起 WebView2 renderer，CU 首次使用才下载 driver）。
 - 批次：**批次 2 = 浏览器共享**（双方向全量）；**批次 3 = Computer Use**（Windows 全量）。
@@ -65,7 +65,7 @@
 
 ### 1.2 aria 引擎与注入（vendor Codeg 的 browser-agent）
 
-- 直接拷 `D:\Projects\codeg\browser-agent\`（TS 源码 + vendored Playwright v1.63.0
+- 直接拷 `D:\Myself\Workspace\References\codeg\browser-agent\`（TS 源码 + vendored Playwright v1.63.0
   ariaSnapshot 九文件 + `scripts/build-browser-agent.mjs` esbuild 构建）进
   `src-tauri/browser-agent/`，**保留 VENDOR.md 与 Apache-2.0 署名**；产物
   `agent.bundle.js` 提交进仓、Rust `include_str!`（Codeg 同款，CI 不用跑 esbuild）。
@@ -241,7 +241,7 @@ computer_stopped / computer_paused …`）。走 §0.1 同一个 localhost MCP�
 
 ## 5. 参考
 
-- Codeg 本地克隆 `D:\Projects\codeg`（Apache-2.0；browser/ `surface_child.rs`、
+- Codeg 本地克隆 `D:\Myself\Workspace\References\codeg`（Apache-2.0；browser/ `surface_child.rs`、
   `shim/windows.rs`、`agent.rs`、`handoff.rs`；computer/ `protocol.rs`、`keys.rs`、
   `driver.rs`、`overlay.rs`、`hwnd.rs`）。
 - 行号基准：v0.41.3（origin/main = `ddd1f09f`，2026-10-30 复核）。

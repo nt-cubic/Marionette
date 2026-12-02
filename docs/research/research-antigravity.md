@@ -7,7 +7,7 @@
 - 对 Marionette 有意义的是**第二条接入路径**：Antigravity 除了 IDE，还随包分发一个
   **first-party ACP server（`agy_acp_server`）**——协议就是我们主打的 ACP，模型是 Gemini 3.x/4.x，
   认证含「普通 Google 账号免费档」。壳不需要 IDE，直接把 server 当一个 ACP agent 跑。
-- 参考实现：codeg v0.46.0（本地克隆 `D:\Projects\codeg`，pin 版本 agy-acp-server **1.5.0**）。
+- 参考实现：codeg v0.46.0（本地克隆 `D:\Myself\Workspace\References\codeg`，pin 版本 agy-acp-server **1.5.0**）。
   方法：2 个只读探索代理分区深挖（Rust 接入链路 / 登录+解析+前端）+ 主代理核对关键事实
   （registry 条目、scratch 模块头、Marionette roster 历史注释均系原文引用）。
 - Marionette 侧接入点对照与改动清单在 [`../plans/plan-antigravity.md`](../plans/plan-antigravity.md)。
