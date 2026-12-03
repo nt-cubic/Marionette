@@ -22,6 +22,8 @@ export const en = {
   "errors.archivedHint": "Codex archived this session. Run `codex unarchive <session-id>` in a terminal and reconnect, or start a new session.",
   "errors.limitTitle": "Out of quota",
   "errors.limitHint": "Try again after the reset window, or switch to another model / account.",
+  "errors.openCodeFreeLimitTitle": "OpenCode free quota exhausted",
+  "errors.openCodeFreeLimitHint": "Wait for the quota to reset, or switch to another model / API provider.",
   "errors.networkTitle": "Network",
   "errors.networkHint": "Check your network, proxy, and provider status, then try again.",
   "errors.permissionTitle": "Permission denied",

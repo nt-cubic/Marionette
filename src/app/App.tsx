@@ -457,6 +457,29 @@ function compactNotifyDetail(value: string | null | undefined, max = 160): strin
   return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
 }
 
+const quotaToastAt = new Map<string, number>();
+
+function showQuotaLimitToast(
+  classified: { kind: string; title: string; actionHint?: string },
+  sessionId: string,
+  sessionLabel?: string | null,
+): void {
+  if (classified.kind !== "limit") return;
+  const now = Date.now();
+  if (now - (quotaToastAt.get(sessionId) ?? 0) < 5000) return;
+  quotaToastAt.set(sessionId, now);
+  if (quotaToastAt.size > 64) {
+    const oldest = quotaToastAt.keys().next().value;
+    if (oldest) quotaToastAt.delete(oldest);
+  }
+  showToast({
+    text: [sessionLabel?.trim(), classified.title].filter(Boolean).join(" · "),
+    detail: classified.actionHint,
+    tone: "error",
+    duration: 10_000,
+  });
+}
+
 /**
  * Status is runtime state, not history. On desktop, Rust `list_sessions_healed`
  * already keeps mid-turn / warm sessions live and demotes dead ones to exited —
@@ -3608,6 +3631,7 @@ function AppMain() {
             agentLabel: sessAgent?.label,
             currentModel,
           });
+          showQuotaLimitToast(classified, payload.sessionId, sess?.label);
           let body = formatClassifiedError(classified);
           // Auth and “CLI too old” both arrive as Internal error + data.message.
           // The banner carries the action; the transcript card keeps the detail.
@@ -9403,6 +9427,7 @@ function AppMain() {
             capsByIdRef.current[sid]?.currentModel ||
             undefined,
         });
+        showQuotaLimitToast(classified, sid, sess?.label);
         raiseClassifiedBanner(sess?.agentId, classified);
         updateSessionEvents(sid, (events) => [
           ...events,
@@ -10433,6 +10458,7 @@ function AppMain() {
           capsByIdRef.current[sid]?.currentModel ||
           undefined,
       });
+      showQuotaLimitToast(classified, sid, sess?.label);
       // The one-turn gate refused us: a live turn this side failed to bookkeep
       // as "running" (missed boundary, reconnect window) still owns the
       // connection. That is the queue condition, not a failure — route into

@@ -228,6 +228,18 @@ export function classifyAgentError(
   }
 
   if (
+    opts?.agentId === "opencode" &&
+    /free usage limit reached/i.test(message)
+  ) {
+    return {
+      kind: "limit",
+      title: t("errors.openCodeFreeLimitTitle"),
+      message,
+      actionHint: t("errors.openCodeFreeLimitHint"),
+    };
+  }
+
+  if (
     /rate.?limit|429|quota|usage.?limit|token.?limit|limit reached|out of credits|insufficient.?quota/i.test(
       message,
     )
