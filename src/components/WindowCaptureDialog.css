@@ -1,5 +1,4 @@
-/* P1-10 window capture dialog: same surface family as ComputerShareDialog,
-   with a two-column-free picker so it fits the edge dock's 620px dialog. */
+/* P1-10 window capture dialog: same surface family as ComputerShareDialog. */
 
 .window-capture.computer-dialog {
   width: min(620px, calc(100vw - 48px));

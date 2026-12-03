@@ -23,5 +23,4 @@ export const zh = {
   "doc.compareOff": "退出对照",
   "doc.openExternal": "在系统中打开",
   "doc.close": "关闭文档",
-  "dock.pageDoc": "文档",
 };

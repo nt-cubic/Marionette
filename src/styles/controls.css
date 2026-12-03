@@ -414,9 +414,7 @@
 .project-dialog-backdrop {
   position: fixed;
   inset: 0;
-  /* App-chrome top layer: the edge-dock page overlays (70/75) and footer (78)
-     live inside .app-shell, so a dialog at 20 opened underneath them while the
-     strip was docked. */
+  /* App-chrome top layer above in-app content and portals. */
   z-index: 9960;
   /* Flex + safe centering, same reason as .permission-dialog-backdrop: dialog
      content is agent- or user-supplied (a confirm with a whole error message,
@@ -1018,7 +1016,6 @@
   opacity: 0.55;
 }
 
-/* Edge dock is a drag gesture now; no footer toggle to style. */
 .sidebar-footer__button--collapse {
   margin-left: auto;
 }
@@ -1600,7 +1597,7 @@ body.is-project-reordering .project-list {
   opacity: 0.45;
 }
 
-/* Status-coloured variants stay for the command palette and dock list. */
+/* Status-coloured variants are shared by the command palette and session lists. */
 .session-row__dot.is-waiting {
   background: var(--yellow);
   opacity: 0.7;

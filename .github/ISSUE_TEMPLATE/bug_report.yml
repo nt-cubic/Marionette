@@ -57,7 +57,7 @@ body:
       options:
         - Agent / ACP connection
         - Chat / transcript rendering
-        - Edge dock / memo box
+        - Memo box / detached windows
         - Browser / computer use
         - Model sharing / provider credentials
         - App update / installation

@@ -1,6 +1,5 @@
 import { ArrowUpCircle, RefreshCw } from "lucide-react";
 import { memo, useCallback, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { t, useT } from "../lib/i18n";
 import { ChangesSection } from "./ChangesSection";
 import { SeenImagesSection } from "./seen/SeenImagesSection";
@@ -13,7 +12,6 @@ import { AgentsSection } from "./AgentsSection";
 import { UniversalPluginsSection } from "./UniversalPluginsSection";
 import { StaffSection } from "./StaffSection";
 import { UniversalSkillsSection } from "./UniversalSkillsSection";
-import { dockFooterHost, useDocked } from "../lib/dockFooter";
 import type { PlanEntry } from "../lib/acpPlan";
 import type { BackgroundTaskRow } from "../lib/backgroundTasks";
 import type { SessionStats } from "../lib/sessionStats";
@@ -284,8 +282,6 @@ export const ContextPanel = memo(function ContextPanel({
   onSendStaffTask,
 }: ContextPanelProps) {
   const t = useT();
-  /** Docked: the update control joins the strip's footer bar below the composer. */
-  const docked = useDocked();
   const [activeTab, setActiveTab] = useState<ContextTab>(readStoredContextTab);
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
@@ -366,7 +362,7 @@ export const ContextPanel = memo(function ContextPanel({
     },
   ];
 
-  /** Right rail's only footer control besides collapse; docked it moves below. */
+  /** Right rail footer control. */
   const updateButton = onCheckAppUpdate ? (
     <button
       className={`pill-action pill-action--icon pill-action--sm context-panel__button--update${appUpdateAvailable ? " is-update-ready" : ""}`}
@@ -706,7 +702,7 @@ export const ContextPanel = memo(function ContextPanel({
       </div>
 
       <div className="context-panel__footer">
-        {docked && updateButton ? createPortal(updateButton, dockFooterHost()) : updateButton}
+        {updateButton}
       </div>
     </aside>
   );

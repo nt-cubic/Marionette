@@ -1,9 +1,9 @@
 /**
- * Locale store (zh-CN / en): module-level truth + `useSyncExternalStore`
- * subscription, mirroring dockMode.ts. `t()` reads the module state so
+ * Locale store (zh-CN / en): module-level truth with a
+ * `useSyncExternalStore` subscription. `t()` reads the module state so
  * non-component lib code (errors.ts, suggestions.ts, …) called at event time
  * sees live values, while `useT()` re-renders any component that renders
- * strings — memo boundaries and body-level portals (dock footer) included.
+ * strings, including memoized components and portals.
  *
  * The pref follows the theme pattern (`marionette-theme`): localStorage
  * `marionette-language`, try/catch guarded, auto-detected from

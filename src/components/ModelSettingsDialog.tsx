@@ -868,9 +868,9 @@ function quotaResetNote(w: EngineQuotaWindow, t: Translate): string {
   const left = Date.parse(w.resetsAt) - Date.now();
   if (!Number.isFinite(left) || left <= 0) return "";
   const hr = Math.floor(left / 3_600_000);
-  const when = hr < 1 ? t("dock.resetMinutes", { n: Math.max(1, Math.round(left / 60_000)) })
-    : hr < 48 ? t("dock.resetHours", { n: hr })
-    : t("dock.resetDays", { n: Math.round(hr / 24) });
+  const when = hr < 1 ? t("v2composer.resetMinutes", { n: Math.max(1, Math.round(left / 60_000)) })
+    : hr < 48 ? t("v2composer.resetHours", { n: hr })
+    : t("v2composer.resetDays", { n: Math.round(hr / 24) });
   return `${w.name} · ${when}`;
 }
 

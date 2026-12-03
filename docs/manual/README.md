@@ -17,7 +17,6 @@
 | 引擎网关 | [engine-gateway.md](engine-gateway.md) | 进程内引擎（magpie 替身）：36 模块、合同面、SKU |
 | Token 用量 | [usage.md](usage.md) | 台账四桶、v2 分析页、回填、牌价 |
 | 圆桌 | [council.md](council.md) | 多模型协作状态机、worktree 执行、Attention 门 |
-| 贴边停靠 | [dock.md](dock.md) | 停靠几何、sliver、拖放路由、wry/tao 补丁 |
 | 收纳盒 | [memo-box.md](memo-box.md) | memos 存储、整窗拖放、origin:"memo" 会话 |
 | 视觉语言 | [ui-language.md](ui-language.md) | 设计系统入口（指南在 docs/guides/ui-language.md） |
 | i18n | [i18n.md](i18n.md) | fe-locale 片段、复数占位符、语言钉死教训 |

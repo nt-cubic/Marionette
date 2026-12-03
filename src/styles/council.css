@@ -1168,7 +1168,7 @@
   margin: 0 12px 8px;
 }
 
-.council-setup__dock {
+.council-setup__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1180,7 +1180,7 @@
   background: var(--composer-bg);
 }
 
-.council-setup__dock .council-btn--primary {
+.council-setup__footer .council-btn--primary {
   margin-left: auto;
 }
 
@@ -1935,7 +1935,7 @@
     flex: 1 1 100%;
   }
 
-  .council-setup__dock {
+  .council-setup__footer {
     flex-wrap: wrap;
   }
 

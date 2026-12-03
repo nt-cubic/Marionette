@@ -20,7 +20,6 @@ export type PlanApprovalPrompt = {
 type PlanApprovalCardProps = {
   prompt: PlanApprovalPrompt;
   busy?: boolean;
-  variant?: "dock" | "stream";
   onAnswer: (decision: PlanApprovalDecision, feedback?: string) => void | Promise<void>;
   onPermissionChoose?: (optionId: string) => void;
 };
@@ -32,7 +31,6 @@ type PlanApprovalCardProps = {
 export function PlanApprovalCard({
   prompt,
   busy = false,
-  variant = "stream",
   onAnswer,
   onPermissionChoose,
 }: PlanApprovalCardProps) {
@@ -68,11 +66,7 @@ export function PlanApprovalCard({
 
   return (
     <div
-      className={
-        variant === "stream"
-          ? "plan-approval-card plan-approval-card--in-stream"
-          : "plan-approval-card"
-      }
+      className="plan-approval-card plan-approval-card--in-stream"
       role="region"
       aria-label={t("v2transcript.planApprovalRegion")}
     >

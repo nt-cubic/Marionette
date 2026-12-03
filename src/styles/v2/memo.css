@@ -513,6 +513,44 @@
   }
 }
 
+@container (max-width: 560px) {
+  .memo-box__compose {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .memo-box__compose textarea {
+    width: 100%;
+    min-height: 36px;
+  }
+
+  .memo-box__compose-bar {
+    justify-content: flex-end;
+  }
+
+  .memo-box__head {
+    padding-inline: 6px;
+  }
+
+  .memo-box__filters {
+    padding-inline: 6px;
+  }
+
+  .memo-box__list {
+    padding-inline: 6px;
+  }
+
+  .memo-box__card,
+  .memo-box__card--image {
+    padding-left: 26px;
+  }
+
+  .memo-box__check {
+    left: 7px;
+  }
+}
+
 @container (max-width: 620px) {
   .memo-box__selbar {
     height: auto;

@@ -66,7 +66,7 @@ export type AreaFocusOptions = {
   /**
    * Don't cycle while a modal/overlay is open. Defaults to
    * `[aria-modal="true"]`. Pass `null` to disable, or a broader selector such
-   * as `[aria-modal="true"], .composer-menu, .dock-menu` to include menus.
+   * as `[aria-modal="true"], .composer-menu` to include menus.
    */
   overlaySelector?: string | null;
   /**
@@ -132,7 +132,7 @@ function isElementRendered(element: HTMLElement | null): boolean {
 
 /**
  * Visible for the purposes of area focus: rendered *and* intersecting the
- * viewport. Off-screen dock panels and collapsed columns are skipped.
+ * viewport. Collapsed and off-screen columns are skipped.
  */
 export function isElementVisible(element: HTMLElement | null): boolean {
   if (!isElementRendered(element) || !element) return false;

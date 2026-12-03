@@ -188,7 +188,7 @@
  * top hairline separates it from the chat list; the entry spans the same
  * width as the chat section above.
  */
-.sidebar-dock {
+.sidebar-bottom {
   flex-shrink: 0;
   margin-top: auto;
   padding: 8px 0 0;
@@ -197,7 +197,7 @@
 
 /* Entry spans the rail like the chat section; icons inset 8px so the first
    glyph centres on the entry's icon (10px padding + half the 13px glyph). */
-.sidebar-dock .sidebar-footer {
+.sidebar-bottom .sidebar-footer {
   margin-top: 0;
   padding: 6px 8px;
   border-top: 0;

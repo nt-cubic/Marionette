@@ -270,8 +270,7 @@
   background: transparent;
 }
 
-.ask-card--in-stream,
-.ask-card--composer-slot {
+.ask-card--in-stream {
   max-height: none;
 }
 
@@ -1710,7 +1709,7 @@ body.is-composer-resizing .composer {
   display: none;
 }
 
-.composer.is-compact .composer-dock-hub {
+.composer.is-compact .composer-compact-hub {
   max-width: min(220px, 46%);
 }
 
@@ -1872,7 +1871,7 @@ body.is-composer-resizing .composer {
     display: none;
   }
 
-  .composer-dock-hub {
+  .composer-compact-hub {
     max-width: min(220px, 46%);
   }
 }

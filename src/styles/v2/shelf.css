@@ -277,7 +277,7 @@
 }
 
 /* ── 6 · Footer bar: one 34px row — model sharing left, icons right. ── */
-.sidebar-dock.sidebar-dock {
+.sidebar-bottom.sidebar-bottom {
   display: flex;
   flex-direction: row;
   align-items: stretch;
@@ -285,7 +285,7 @@
   border-top: 1px solid var(--border);
 }
 
-.sidebar-dock .sidebar-footer.sidebar-footer {
+.sidebar-bottom .sidebar-footer.sidebar-footer {
   flex: 0 0 auto;
   gap: 0;
   height: 34px;
@@ -382,28 +382,28 @@
 .project-tree .project-row.is-active {
   background: transparent;
 }
-.sidebar-dock .engine-entry.engine-entry {
+.sidebar-bottom .engine-entry.engine-entry {
   flex: 1 1 auto;
   min-width: 0;
 }
-.sidebar-dock .engine-entry .engine-entry__label {
+.sidebar-bottom .engine-entry .engine-entry__label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sidebar-dock .sidebar-footer {
+.sidebar-bottom .sidebar-footer {
   flex: none;
 }
 
 /* Narrow sidebar: the model-sharing entry drops to its icon (label stays in aria-label)
    and the footer icons tighten to 28px, so nothing gets cut to a half word. */
-.sidebar-dock {
+.sidebar-bottom {
   container-type: inline-size;
 }
 
 @container (max-width: 260px) {
-  .sidebar-dock .engine-entry .engine-entry__label {
+  .sidebar-bottom .engine-entry .engine-entry__label {
     display: none;
   }
 
@@ -451,29 +451,29 @@
   opacity: 1;
 }
 
-.sidebar-dock .engine-entry .engine-entry__dot {
+.sidebar-bottom .engine-entry .engine-entry__dot {
   display: none;
 }
 
-.sidebar-dock .engine-entry.engine-entry .engine-entry__icon {
+.sidebar-bottom .engine-entry.engine-entry .engine-entry__icon {
   color: var(--text-faint);
 }
 
-.sidebar-dock .engine-entry.engine-entry.is-on .engine-entry__icon {
+.sidebar-bottom .engine-entry.engine-entry.is-on .engine-entry__icon {
   color: var(--accent);
 }
 
-.sidebar-dock .engine-entry.engine-entry.is-busy .engine-entry__icon {
+.sidebar-bottom .engine-entry.engine-entry.is-busy .engine-entry__icon {
   color: var(--yellow);
   animation: activity-pulse 1.2s ease-in-out infinite;
 }
 
-.sidebar-dock .engine-entry.engine-entry.is-fail .engine-entry__icon {
+.sidebar-bottom .engine-entry.engine-entry.is-fail .engine-entry__icon {
   color: var(--red);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-dock .engine-entry.engine-entry.is-busy .engine-entry__icon {
+  .sidebar-bottom .engine-entry.engine-entry.is-busy .engine-entry__icon {
     animation: none;
   }
 }

@@ -293,6 +293,19 @@ export async function openDetachedSurfaceWindow(
 /** Detached surface shell: ask main to re-adopt this panel tab. */
 export async function requestSurfaceMergeBack(ref: DetachedSurfaceRef): Promise<void> {
   if (!isTauriRuntime()) return;
+  // Main's WebView may be suspended while its window is minimized or hidden.
+  // Wake it before sending the event, otherwise its merge listener cannot run.
+  try {
+    const main = await WebviewWindow.getByLabel("main");
+    if (main) {
+      await withDetachedWebview("main", "show");
+      await main.show();
+      await main.unminimize();
+      await main.setFocus();
+    }
+  } catch {
+    /* still attempt the merge event */
+  }
   try {
     const origin = getCurrentWindow().label;
     await emit(MERGE_BACK_EVENT, { sessionId: "", origin, surface: ref } satisfies MergeBackPayload);

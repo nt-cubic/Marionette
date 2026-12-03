@@ -30,27 +30,6 @@
   padding: 10px 12px 12px;
 }
 
-.usage-dock-page {
-  position: fixed;
-  top: 32px;
-  left: 0;
-  right: 0;
-  bottom: 40px;
-  z-index: 75;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  border-top: 1px solid var(--border);
-  background: var(--panel-muted);
-  outline: none;
-  animation: dock-page-in var(--dur-slow, 280ms) var(--ease-out, ease-out);
-}
-
-.usage-dock-page .usage-page {
-  flex: 1 1 auto;
-}
-
 /* ── 分析大面板本体(project-dialog 骨架) ──────────────────────────── */
 
 .usage-analysis-dialog {

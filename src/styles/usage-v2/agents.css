@@ -168,7 +168,7 @@
   }
 }
 
-/* Very narrow dock pane: keep only the name and the token bar. */
+/* Very narrow pane: keep only the name and the token bar. */
 @container uv2 (max-width: 620px) {
   .uv2-agents__th,
   .uv2-agents__row,

@@ -23,5 +23,4 @@ export const en = {
   "doc.compareOff": "Exit compare",
   "doc.openExternal": "Open with system app",
   "doc.close": "Close document",
-  "dock.pageDoc": "Document",
 };

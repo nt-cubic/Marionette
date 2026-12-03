@@ -1043,7 +1043,7 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
 
         {error && <div className="council-warn council-warn--error council-setup__error">{error}</div>}
 
-        <footer className="council-setup__dock">
+        <footer className="council-setup__footer">
           <span className="council-setup__summary">
             {t("council.setup.summary", {
               seats: drafts.length,

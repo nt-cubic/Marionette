@@ -62,8 +62,7 @@ Tauri's window-level `hide()`/`show()` do NOT reach the webview-level
 `set_visible`, so Marionette pairs every window hide/show with a
 webview-level hide/show:
 
-- frontend: `lib/detachedWindow.ts` (`withDetachedWebview`), `lib/dockMode.ts`
-  `handleCloseFromRust` fallback, `app/App.tsx` merge-back show
+- frontend: `lib/detachedWindow.ts` (`withDetachedWebview`) and `app/App.tsx` merge-back show
 - Rust: `main.rs` detached-window close, `shell_integration.rs`
   second-instance handoff wake (`win.as_ref().show()` before `win.show()`)
 

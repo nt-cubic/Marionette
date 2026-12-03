@@ -34,7 +34,6 @@ import {
   splitPinnedGroup,
 } from "../src/lib/memos";
 import { installPageDragSourceTracker, isPageDragSource } from "../src/lib/dragText";
-import { DOCK_DROP_PATHS_EVENT, DOCK_DROP_TEXT_EVENT, dispatchDockDropText } from "../src/lib/dockDrop";
 import { isLegacyGhostProject, splitShelfChatSessions, withoutGhostProjects } from "../src/lib/sessionGroups";
 import type { MemoEntry, MemoKind } from "../src/lib/memos";
 import type { Project, Session } from "../src/lib/types";
@@ -154,9 +153,9 @@ function session(partial: Partial<Session> & { id: string }): Session {
 
 // ── 4. 文字拖放通道（vendor wry 补丁）─────────────────────────────────
 // 页内 HTML5 拖拽必须留在纯 HTML5 链路：tracker 把「本页是拖拽源」标记出来，
-// 所有 marionette-drag-text 监听据此让路；dock 路由的 chat 区文字经 DOM 事件转交。
+// All drag-text listeners defer to the in-page tracker.
 {
-  // dragText/dockDrop 都在调用时读 window —— 先装一个最小假 window。
+  // dragText reads window at call time, so install a minimal fake window.
   const fakeWindow = new EventTarget();
   (globalThis as Record<string, unknown>).window = fakeWindow;
 
@@ -174,14 +173,7 @@ function session(partial: Partial<Session> & { id: string }): Session {
   check("卸载后不再标记", isPageDragSource() === false);
   fakeWindow.dispatchEvent(new Event("dragend"));
 
-  check("文件路径 DOM 事件名不变", DOCK_DROP_PATHS_EVENT === "marionette:dock-drop-paths");
-  check("chat 区文字 DOM 事件就位", DOCK_DROP_TEXT_EVENT === "marionette:dock-drop-text");
-  let received = "";
-  fakeWindow.addEventListener(DOCK_DROP_TEXT_EVENT, (event) => {
-    received = (event as CustomEvent<string>).detail;
-  });
-  dispatchDockDropText("https://example.com/a");
-  check("dispatchDockDropText 携带原文", received === "https://example.com/a");
+
 }
 
 // ── 5. 帖子流（单列卡 + 顶上写一条）──────────────────────────────────
@@ -210,7 +202,7 @@ function session(partial: Partial<Session> & { id: string }): Session {
 
   const here = dirname(fileURLToPath(import.meta.url));
   const box = readFileSync(join(here, "../src/components/MemoBox.tsx"), "utf8");
-  const css = readFileSync(join(here, "../src/styles/dock.css"), "utf8");
+  const css = readFileSync(join(here, "../src/styles/memo.css"), "utf8");
   // Compose card copy lives in the i18n fragment since the 2026-10-30 conversion.
   check("顶上有写一条输入卡", box.includes("memo-box__compose") && (box.includes('t("memo.composePlaceholder")') || box.includes('t("v2memo.compose")')));
   check(
@@ -269,7 +261,7 @@ function session(partial: Partial<Session> & { id: string }): Session {
 
   const here = dirname(fileURLToPath(import.meta.url));
   const box = readFileSync(join(here, "../src/components/MemoBox.tsx"), "utf8");
-  const css = readFileSync(join(here, "../src/styles/dock.css"), "utf8");
+  const css = readFileSync(join(here, "../src/styles/memo.css"), "utf8");
   const shot = css.match(/\.memo-box__shot\s*\{[^}]+\}/);
   check(
     "图片卡走 contain 盒子，不再定高裁切",

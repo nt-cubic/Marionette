@@ -242,9 +242,7 @@ export function WindowCaptureDialog({
 
   if (typeof document === "undefined") return null;
 
-  // Portal to <body>: a capture opened from the edge-dock chrome must escape
-  // `.dock-chrome`'s stacking context (z-index 40) or the dialog renders under
-  // the dock's page overlays.
+  // Portal to <body> so the dialog escapes any local stacking context.
   return createPortal(
     <div className="project-dialog-backdrop" role="presentation" onClick={onClose}>
       <div

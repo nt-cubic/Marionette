@@ -1,4 +1,4 @@
-import { BarChart3, Check, ChevronDown, ChevronUp, Copy, FileText, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Plus, Search, Split, Square, UsersRound, X, FileDiff } from "lucide-react";
+import { BarChart3, Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Plus, Search, Split, Square, UsersRound, X, FileDiff } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -268,6 +268,7 @@ export function SessionTabs({
   browserTab,
   onSurfaceTabDragPreview,
   onSurfaceTabDragEnd,
+  onSurfaceTabPopOut,
 }: {
   openSessions: Session[];
   session: Session;
@@ -314,11 +315,7 @@ export function SessionTabs({
   onOpenBeside?: (session: Session, edge: DropEdge) => void;
   /** Titlebar mount: empty strip area drags the window (data-tauri-drag-region). */
   titlebarDragRegion?: boolean;
-  /**
-   * 收纳盒 pseudo-tab: a page that sits in this strip beside conversation
-   * tabs (not a session — no drag/tear-off/split). Rendered after the
-   * session tabs; `count` is the memo badge when > 0.
-   */
+  /** Memo Box pseudo-tab. It can move between panes or pop out. */
   memoTab?: {
     active: boolean;
     count: number;
@@ -349,11 +346,7 @@ export function SessionTabs({
     onSelect: () => void;
     onClose: () => void;
   };
-  /**
-   * Document pseudo-tabs (in-app markdown/text pages): same shape as the
-   * 收纳盒 tab — pages, not sessions, so no drag/tear-off/split either.
-   * Rendered after the memo tab, in strip order.
-   */
+  /** Document pseudo-tabs shown after Memo Box in strip order. */
   docTabs?: {
     path: string;
     title: string;
@@ -380,6 +373,8 @@ export function SessionTabs({
    */
   onSurfaceTabDragPreview?: (tabId: string, clientX: number, clientY: number) => void;
   onSurfaceTabDragEnd?: (tabId: string, clientX: number, clientY: number, cancelled: boolean) => void;
+  /** Open a surface tab (for example the memo box) in its own window. */
+  onSurfaceTabPopOut?: (tabId: string) => void | Promise<void>;
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const t = useT();
@@ -938,6 +933,21 @@ export function SessionTabs({
             <span>{t("session.memoBox")}</span>
             {memoTab.count > 0 && <b className="editor-tab__memo-count">{memoTab.count}</b>}
           </button>
+          {onSurfaceTabPopOut && (
+            <button
+              className="pill-action pill-action--icon pill-action--sm editor-tab__popout"
+              type="button"
+              title={t("session.openInWindow")}
+              aria-label={t("session.openInWindow")}
+              data-tauri-drag-region="false"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onSurfaceTabPopOut("memo");
+              }}
+            >
+              <ExternalLink size={11} />
+            </button>
+          )}
           <button
             className="pill-action pill-action--icon pill-action--sm editor-tab__close"
             type="button"

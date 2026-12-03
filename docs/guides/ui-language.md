@@ -17,7 +17,6 @@
 | `ModelShareV2.html` | 模型共享 |
 | `CouncilV2.html` | 圆桌运行页 |
 | `MemoV2.html` | 收纳盒 |
-| `DockV2.html` | 贴边窄条 |
 | `DiffTab.html` | 改动标签页 |
 
 ## 八条规则

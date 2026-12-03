@@ -57,9 +57,6 @@
 | 聊天 | chat |
 | 项目 | project |
 | 收纳盒 | Memo Box |
-| 贴边停靠 / 贴边 | edge dock / docked |
-| 窄条 | strip |
-| 解除贴边 | undock |
 | 模型共享 | Model Share |
 | 引擎 | engine |
 | 交付卡 | delivery card |

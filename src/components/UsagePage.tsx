@@ -4,8 +4,8 @@ import type { ScheduleAfterResetPayload } from "../lib/usageSchedule";
 import { UsageV2Body } from "./usage/UsageV2Body";
 
 /**
- * Token usage page - the pseudo tab / dock page mount. The mounting chrome owns
- * the title and close affordance (tab x / dock back); this file only lays out
+ * Token usage page used by the in-app pseudo tab.
+ * The mounting tab owns the title and close affordance.
  * the body. Esc closes, unless a nested control already handled it.
  */
 export function UsagePage({

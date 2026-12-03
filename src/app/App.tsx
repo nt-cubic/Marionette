@@ -129,9 +129,11 @@ import {
   scheduleDesktopNotify,
   setDesktopNotifyEnabled,
 } from "../lib/desktopNotify";
-import { enterDock, getDockState, initDockMode, readDockPrefs, subscribeDockPrefs, subscribeDockState, syncBackgroundMode, toggleAutoHideOnClose, undock } from "../lib/dockMode";
-import { DockChrome, DockResizeGrip, type DockPage } from "../components/DockChrome";
-import { DockDropRouter } from "../components/DockDropRouter";
+import {
+  readWindowBehaviorPrefs,
+  syncWindowBehavior,
+  toggleAutoHideOnClose,
+} from "../lib/windowBehavior";
 import { MemoBox } from "../components/MemoBox";
 import { CouncilPage } from "../components/CouncilPage";
 import { discardDocDraft, DocPage } from "../components/DocPage";
@@ -810,16 +812,12 @@ function AppMain() {
   });
   /** Taskbar flash + chime when AI replies / may be stuck. Completion also chimes while focused. */
   const [desktopNotifyOn, setDesktopNotifyOn] = useState(() => isDesktopNotifyEnabled());
-  /** Edge dock stage 0: close = retract to background instead of quitting. */
-  const [autoHideOnClose, setAutoHideOnClose] = useState(() => readDockPrefs().autoHideOnClose);
+  /** Close button behavior: exit immediately or keep running in the tray. */
+  const [autoHideOnClose, setAutoHideOnClose] = useState(
+    () => readWindowBehaviorPrefs().autoHideOnClose,
+  );
   /** AI 派活工具面开关的镜像（真相在 Rust 的 AtomicBool；这里只管 UI 与下发）。 */
   const [delegationKitOn, setDelegationKitOn] = useState(true);
-  /** Edge dock stage 1: main window is parked at a screen edge. */
-  const [dockActive, setDockActive] = useState(false);
-  const [dockExpanded, setDockExpanded] = useState(false);
-  /** Edge dock: the page covering the strip below its title bar (all dialogs / usage / 收纳盒). */
-  const [dockPage, setDockPage] = useState<DockPage | null>(null);
-  /** Edge dock stage 3: memo inbox overlay + its count badge. */
   const [memoCount, setMemoCount] = useState(0);
   /** Bumped on memo writes outside the MemoBox (composer save-to-box) so any open box re-lists. */
   const [memoRevision, setMemoRevision] = useState(0);
@@ -833,11 +831,11 @@ function AppMain() {
   /**
    * Token 用量 pseudo-tab, same lifecycle as 圆桌/收纳盒: `usageOpen` = the
    * tab exists, `usageActive` = it is the center page. Main window only —
-   * dock/detached fall back to the dialog (no tab strip there).
+   * detached windows fall back to the dialog.
    */
   const [usageOpen, setUsageOpen] = useState(false);
   const [usageActive, setUsageActive] = useState(false);
-  /** 「改动」pseudo-tab: changed files + diff. Main window only; dock/detached keep the dialog. */
+  /** Changed-files pseudo-tab; detached windows keep the dialog. */
   const [diffTabOpen, setDiffTabOpen] = useState(false);
   const [diffTabActive, setDiffTabActive] = useState(false);
   const [diffTabPath, setDiffTabPath] = useState<string | null>(null);
@@ -1358,15 +1356,11 @@ function AppMain() {
   /** Only a real split gets per-pane chrome. A surface in one pane stays a tab page. */
   const workspaceSplit =
     !IS_DETACHED_WINDOW &&
-    !dockActive &&
     leafCount(splitState) > 1;
   /** Full-page takeovers and single-pane surfaces both replace the two-row chat grid. */
   const activeBrowserHandoff =
     Object.values(browserHandoffs).find((request) => request.tabId === activeBrowserTabId) ?? null;
   const centerUsesSingleSurface = workspaceSplit || focusedActiveTabKind !== "session";
-  /** Split panes would be unreadable at strip width — paused while docked. */
-  const dockSplitPaused = dockActive && leafCount(splitState) > 1;
-
   const commitSplit = useLatestCallback((next: SplitWorkspaceState) => {
     splitStateRef.current = next;
     setSplitState(next);
@@ -1456,12 +1450,8 @@ function AppMain() {
     );
     if (leaf && sessionId) commitSplit(activateTab(tree, leaf.id, sessionId));
   });
-  /** Select the memo tab (normal window: focused pane; dock: full page). */
+  /** Select the memo tab in the focused pane. */
   const activateMemoSurface = useLatestCallback(() => {
-    if (dockActive) {
-      setDockPage("memo");
-      return;
-    }
     activateSurfaceTabInFocusedPane(MEMO_TAB_ID);
   });
   const respondBrowserHandoff = useCallback(
@@ -1538,12 +1528,9 @@ function AppMain() {
     });
   }, [currentSessionId]);
 
-  // Edge dock stage 0: mirror the persisted autoHideOnClose into the Rust
-  // close-path branch at launch (the flag resets every process start), and
-  // keep the toggle in sync with pref writes from any window.
+  // Mirror the close-path preference into Rust after launch.
   useEffect(() => {
-    void syncBackgroundMode();
-    return subscribeDockPrefs((prefs) => setAutoHideOnClose(prefs.autoHideOnClose));
+    void syncWindowBehavior();
   }, []);
 
   // AI 派活开关：启动时从 Rust 侧镜像一次（进程级 AtomicBool，默认开）。
@@ -1560,8 +1547,7 @@ function AppMain() {
     void setUiLocale(getLocale());
   }, []);
 
-  // Edge dock stage 3: memo count for the strip's badge (fetch once; the
-  // overlay publishes the live count while open).
+  // Keep the shelf memo badge current at launch.
   useEffect(() => {
     void memoList().then((rows) => setMemoCount(rows.length));
   }, []);
@@ -1569,44 +1555,6 @@ function AppMain() {
   // Text-drag channel (vendor wry patch): mark drags that start inside this
   // page so the OLE-side listeners leave them on the pure HTML5 path.
   useEffect(() => installPageDragSourceTracker(), []);
-
-  // Edge dock stage 1: dock engine bindings (close handoff, sliver hover,
-  // focus tracking) + footer button state. Stage 2: overlays only live while
-  // the strip is expanded — closing them on retract keeps the hidden state
-  // free of stale drawers.
-  useEffect(() => {
-    const disposeEngine = initDockMode();
-    const unsubState = subscribeDockState((state) => {
-      setDockActive(state !== "floating");
-      setDockExpanded(state === "docked-expanded");
-      // A floating page cannot stay open across the mode switch. Pane tabs
-      // (memo / docs) survive the dock cycle in the tree — only the full-page
-      // takeovers reset here (2026-11-18).
-      setCouncilOpen(false);
-      setCouncilActive(false);
-      if (state !== "docked-expanded") setDockPage(null);
-    });
-    return () => {
-      disposeEngine();
-      unsubState();
-    };
-  }, []);
-
-  // Edge dock: Esc is 返回 (the 收纳盒 handles its own Esc: select mode
-  // first), and picking a dialog from the full list goes back to it.
-  useEffect(() => {
-    if (!dockPage || dockPage === "memo") return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      setDockPage(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [dockPage]);
-
-  useEffect(() => {
-    setDockPage((page) => (page === "shelf" ? null : page));
-  }, [currentSessionId]);
 
   // Drop marks for sessions that no longer exist.
   useEffect(() => {
@@ -2706,7 +2654,10 @@ function AppMain() {
             tabs.some((tab) => tab.path === ref.path) ? tabs : [...tabs, { path: ref.path, title }],
           );
         }
-        const dropClient = await readMainDropClient();
+        // A button click should return to the focused pane, even when the
+        // floating window happens to overlap the main window. Only a real
+        // drag supplies a drop location.
+        const dropClient = payload.dropClient;
         let drop: DropKind = {
           kind: "activate",
           paneId: splitStateRef.current.focusedPaneId,
@@ -5850,56 +5801,6 @@ function AppMain() {
     [availableSessions],
   );
 
-  /**
-   * Edge dock strip (instead of tabs): every dialog still holding a process,
-   * plus the one in view, newest first. A finished (waiting) dialog stays
-   * listed until its process is really gone — the 2-hour auto-suspend, a
-   * manual park, or an agent exit flips it to `exited` and only then does the
-   * row leave (2026-10-26; the 60s-after-quiet eviction read as "finished
-   * dialogs vanish the moment they complete"). 全部对话 keeps the unread-done
-   * badge either way.
-   */
-  const [dockListTick, setDockListTick] = useState(0);
-  useEffect(() => {
-    if (!dockActive) return;
-    // No time-based eviction anymore — the tick only keeps the rows' "5m"
-    // recency labels honest while the strip sits idle.
-    const id = window.setInterval(() => setDockListTick((tick) => tick + 1), 15_000);
-    return () => window.clearInterval(id);
-  }, [dockActive]);
-
-  const dockActiveSessions = useMemo(() => {
-    if (!dockActive) return [];
-    void dockListTick;
-    return availableSessions
-      .filter(
-        (session) =>
-          session.id === currentSessionId ||
-          (!isDelegatedWorkerSession(session) && canPark(session)),
-      )
-      .sort((a, b) => lastActiveMs(b) - lastActiveMs(a));
-  }, [availableSessions, currentSessionId, dockActive, dockListTick]);
-
-  // Strip sliver: the parked handle breathes while any dialog is working.
-  const dockAnyBusy =
-    dockActive &&
-    (availableSessions.some((s) => s.status === "running" || s.status === "starting") ||
-      availableSessions.some((s) =>
-        sessionProcessAlive(s.status) &&
-        sessionHasLiveSubagents(
-          shadowBySessionRef.current.get(s.id) ?? EMPTY_EVENTS,
-          s.id,
-          { processAlive: true },
-        ),
-      ));
-  useEffect(() => {
-    document.documentElement.classList.toggle("dock-live", dockAnyBusy);
-  }, [dockAnyBusy]);
-
-  // ─── 后台任务面板 ──────────────────────────────────────────────────────────
-  // 聚合 @-delegate 子代理 / 排队委托 / ACP terminal/* 后台命令 / 排队发送 /
-  // 待审批（需要你）。子代理与排队发送的真相在 ref 里，靠 delegateTick /
-  // queuedStripTick / 会话状态变化触发重算；终端快照 3s 拉一次（幂等 invoke）。
   const [acpTerminals, setAcpTerminals] = useState<AcpTerminalRow[]>([]);
   const [backgroundTick, setBackgroundTick] = useState(0);
   useEffect(() => {
@@ -6261,9 +6162,7 @@ function AppMain() {
       };
     }
 
-    const page = dockActive
-      ? "dock:" + (dockPage ?? "chat")
-      : councilActive
+    const page = councilActive
         ? "council"
         : memoActive
           ? "memo"
@@ -6278,11 +6177,6 @@ function AppMain() {
     return buildDiagnosticUiState({
       surfaceKind: IS_DETACHED_WINDOW ? "detached" : "main",
       page,
-      dockMode: dockActive
-        ? dockExpanded
-          ? "docked-expanded"
-          : "docked-hidden"
-        : "floating",
       splitPanes: workspaceSplit ? leafCount(splitState) : 1,
       openTabs: openSessionIds.length,
       leftCollapsed,
@@ -6662,7 +6556,7 @@ function AppMain() {
     void loadSessionTranscript(nextSession.id);
   };
 
-  /** Open (or activate) an in-app document tab; docked mode shows it as the dock full page. */
+  /** Open or activate an in-app document tab. */
   const openDocTab = useCallback(
     (absolutePath: string) => {
       const title = absolutePath.split(/[\\/]/).pop() ?? absolutePath;
@@ -6670,10 +6564,8 @@ function AppMain() {
         tabs.some((tab) => tab.path === absolutePath) ? tabs : [...tabs, { path: absolutePath, title }],
       );
       activateSurfaceTabInFocusedPane(documentSurfaceTabId(absolutePath));
-      // While docked the strip has no tab row — the document takes the full page.
-      setDockPage((page) => (dockActive && page !== "doc" ? "doc" : page));
     },
-    [dockActive, activateSurfaceTabInFocusedPane],
+    [activateSurfaceTabInFocusedPane],
   );
 
   const closeDocTab = useCallback(
@@ -6693,10 +6585,9 @@ function AppMain() {
       });
       // Tree removal picks the next active tab in that pane (normalize).
       removeTabFromTree(documentSurfaceTabId(path));
-      if (dockPage === "doc" && activeDocPath === path) setDockPage(null);
       return true;
     },
-    [activeDocPath, dockPage, docDirtyPaths, removeTabFromTree],
+    [docDirtyPaths, removeTabFromTree],
   );
 
   const closeMemoSurface = useCallback(() => {
@@ -6727,7 +6618,6 @@ function AppMain() {
       if (!result) throw new Error("Could not open the browser tab.");
       selectBrowserTab(result.tabId);
       activateBrowserSurfaceInPlace();
-      if (getDockState() === "docked-expanded") setDockPage("browser");
     });
     return () => setBrowserLinkOpener(null);
   }, [activateBrowserSurfaceInPlace, selectBrowserTab]);
@@ -6794,12 +6684,6 @@ function AppMain() {
       if (workspaceTabId) {
         setActiveBrowserTabId(workspaceTabId);
         activateBrowserSurfaceInPlace();
-        // While docked the strip has no chip — the page itself takes over.
-        // Only a live, expanded strip takes the page: set while floating it
-        // would linger and pop the browser open the next time the user docks.
-        if (getDockState() === "docked-expanded") {
-          setDockPage((page) => (page === "browser" ? page : "browser"));
-        }
       }
       if (tabs.length === 0) {
         // Last inner tab gone → drop the browser pane tab as well.
@@ -6845,11 +6729,6 @@ function AppMain() {
       if (source) openSessionRef.current(source);
       setActiveBrowserTabId(request.tabId);
       activateBrowserSurface();
-      // The docked strip has no surface row — the full browser page is the
-      // only place the human step (and its Continue button) can show.
-      if (getDockState() === "docked-expanded") {
-        setDockPage((page) => (page === "browser" ? page : "browser"));
-      }
       setBrowserHandoffs((current) => ({ ...current, [request.requestId]: request }));
       const oldTimer = browserHandoffTimersRef.current.get(request.requestId);
       if (oldTimer) clearTimeout(oldTimer);
@@ -7259,7 +7138,6 @@ function AppMain() {
       });
       setComposerPrefill({ sessionId: created.id, text: prompt, token: Date.now() });
       setComposerAutoFocus(true);
-      if (dockActive) setDockPage(null);
       dismissToast(preparing);
       showToast({
         text: t("diagnostics.diagnoseReady"),
@@ -7351,7 +7229,6 @@ function AppMain() {
         imageInjectionTokenRef.current = token;
         setComposerPrefill({ sessionId, text: link.prompt, token });
         setComposerAutoFocus(true);
-        if (dockActive) setDockPage((page) => (page === "browser" ? null : page));
       } catch (error) {
         pushDebug({
           level: "warn",
@@ -7362,7 +7239,7 @@ function AppMain() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [dockActive, handleCreateChatSession, pushDebug],
+    [handleCreateChatSession, pushDebug],
   );
 
   applyPromptLinkRef.current = applyPromptLink;
@@ -7419,9 +7296,6 @@ function AppMain() {
         }
         setComposerPrefill({ sessionId, text: prompt, token });
         setComposerAutoFocus(true);
-        // The normal window already shows the live Composer beside the page.
-        // The narrow dock cannot, so only that mount steps back to its strip.
-        if (dockActive) setDockPage((page) => (page === "browser" ? null : page));
         return true;
       } catch (error) {
         pushDebug({
@@ -7433,7 +7307,7 @@ function AppMain() {
         return false;
       }
     },
-    [currentSession?.id, dockActive, handleCreateChatSession, pushDebug],
+    [currentSession?.id, handleCreateChatSession, pushDebug],
   );
 
   // P1-10: the capture dialog hands back file-path attachments plus a bounded
@@ -8169,16 +8043,15 @@ function AppMain() {
   const handleOpenDiff = useCallback(
     async (path: string) => {
       if (!currentProjectId || currentProjectId === CHAT_PROJECT_ID) return;
-      // Main window: the 改动 tab page. The dock strip / detached windows are too
-      // narrow for its two columns and keep the dialog.
-      if (!dockActive && !IS_DETACHED_WINDOW) {
+      // The main window uses the diff pseudo-tab; detached windows keep the dialog.
+      if (!IS_DETACHED_WINDOW) {
         openDiffTab(path);
         return;
       }
       const text = await getFileDiff(currentProjectId, path);
       setDiffPreview({ path, text: text || "(empty diff)" });
     },
-    [currentProjectId, dockActive, openDiffTab]
+    [currentProjectId, openDiffTab]
   );
 
   const handlePermissionChoose = useCallback(async (optionId: string) => {
@@ -11058,6 +10931,31 @@ function AppMain() {
     setDropPanes(dropPanesRef.current);
   };
 
+  const detachSurfaceTab = (tabId: string, atCursor = false) => {
+    const kind = splitTabKind(tabId);
+    if (kind === "memo") {
+      void openDetachedSurfaceWindow(
+        { kind: "memo" },
+        t("session.memoBox"),
+        { atCursor },
+      ).then((ok) => {
+        if (ok) removeTabFromTree(MEMO_TAB_ID);
+      });
+      return;
+    }
+    if (kind === "document") {
+      const path = documentTabPath(tabId);
+      if (!path) return;
+      void openDetachedSurfaceWindow(
+        { kind: "document", path },
+        path.split(/[\\/]/).pop() || path,
+        { atCursor },
+      ).then((ok) => {
+        if (ok) void closeDocTab(path, true);
+      });
+    }
+  };
+
   const handleSurfaceTabDragEnd = (tabId: string, clientX: number, clientY: number, cancelled: boolean) => {
     const drop = cancelled
       ? ({ kind: "cancel", reason: "miss" } as const)
@@ -11067,27 +10965,7 @@ function AppMain() {
     setDropPanes([]);
     if (cancelled || drop.kind === "cancel") return;
     if (drop.kind === "detach") {
-      const kind = splitTabKind(tabId);
-      if (kind === "memo") {
-        void openDetachedSurfaceWindow({ kind: "memo" }, t("dock.pageMemo"), { atCursor: true }).then(
-          (ok) => {
-            if (ok) {
-              removeTabFromTree(MEMO_TAB_ID);
-            }
-          },
-        );
-      } else if (kind === "document") {
-        const path = documentTabPath(tabId);
-        if (path) {
-          void openDetachedSurfaceWindow(
-            { kind: "document", path },
-            path.split(/[\\/]/).pop() || path,
-            { atCursor: true },
-          ).then((ok) => {
-            if (ok) void closeDocTab(path, true);
-          });
-        }
-      }
+      detachSurfaceTab(tabId, true);
       return;
     }
     const tree = surfaceTreeBase();
@@ -11129,9 +11007,6 @@ function AppMain() {
     }),
     onQuitApp: useLatestCallback(() => {
       void quitApp();
-    }),
-    onDockToEdge: useLatestCallback(() => {
-      void (getDockState() === "floating" ? enterDock() : undock());
     }),
     onCollapse: useLatestCallback(() => setLeftCollapsed(true)),
     onExpand: useLatestCallback(() => setLeftCollapsed(false)),
@@ -11374,7 +11249,6 @@ function AppMain() {
             if (known) {
               if (
                 !IS_DETACHED_WINDOW &&
-                !dockActive &&
                 window.innerWidth >= 1100 &&
                 !paneOfSession(splitStateRef.current, known.id)
               ) {
@@ -11397,7 +11271,6 @@ function AppMain() {
               ]);
               if (
                 !IS_DETACHED_WINDOW &&
-                !dockActive &&
                 window.innerWidth >= 1100 &&
                 !paneOfSession(splitStateRef.current, next.id)
               ) {
@@ -11527,7 +11400,6 @@ function AppMain() {
           agents={availableAgents}
           sessionId={session.id}
           sessionStatus={session.status}
-          docked={dockActive}
           staffMode={Boolean(staffIdentity)}
           staffName={staffIdentity?.name ?? null}
           staffTitle={staffIdentity?.title ?? null}
@@ -11659,6 +11531,7 @@ function AppMain() {
         onOpenBeside={IS_DETACHED_WINDOW ? undefined : handleOpenBeside}
         onSurfaceTabDragPreview={IS_DETACHED_WINDOW ? undefined : handleSurfaceTabDragPreview}
         onSurfaceTabDragEnd={IS_DETACHED_WINDOW ? undefined : handleSurfaceTabDragEnd}
+        onSurfaceTabPopOut={IS_DETACHED_WINDOW ? undefined : (tabId) => detachSurfaceTab(tabId)}
         memoTab={
           !leaf.tabIds.includes(MEMO_TAB_ID)
             ? undefined
@@ -11695,17 +11568,7 @@ function AppMain() {
     );
   };
 
-  /**
-   * memo box page — shared by the docked strip (dockPage === "memo") and the
-   * floating window's tab form (memoActive). The mount's chrome owns title
-   * and close (strip 返回 / titlebar tab). Using a note opens a dialog in the
-   * project in view; plain context can go to a chat when no project is open.
-   */
-  /**
-   * Document page factory, shared by the strip tab (normal window), the
-   * compare layout, and the dock full page. `escToClose` is false in the dock
-   * mount — the dock chrome owns Esc/返回 there.
-   */
+  /** Shared document page body. */
   const renderDocPage = (
     path: string,
     close: () => void,
@@ -11732,6 +11595,7 @@ function AppMain() {
     />
   );
 
+  /** Shared Memo Box page body. */
   const renderMemoBox = (close: () => void, embedded = false) => (
     <MemoBox
       onClose={close}
@@ -11804,7 +11668,7 @@ function AppMain() {
     <main className="app-shell">
       <div
         ref={workspaceGridRef}
-        className={`workspace-grid${leftCollapsed || IS_DETACHED_WINDOW ? " is-left-collapsed" : ""}${rightCollapsed ? " is-right-collapsed" : ""}${IS_DETACHED_WINDOW ? " is-detached" : ""}${dockActive ? " is-docked" : ""}${dockActive && dockPage === "shelf" ? " dock-drawer-open" : ""}${dockActive && dockPage === "context" ? " dock-context-open" : ""}`}
+        className={`workspace-grid${leftCollapsed || IS_DETACHED_WINDOW ? " is-left-collapsed" : ""}${rightCollapsed ? " is-right-collapsed" : ""}${IS_DETACHED_WINDOW ? " is-detached" : ""}`}
         style={
           {
             "--left-panel-width": `${leftWidth}px`,
@@ -11857,18 +11721,15 @@ function AppMain() {
             sessionPresentationSignals={shelfStable.sessionPresentationSignals}
             onSetSessionPresentation={shelfStable.onSetSessionPresentation}
             memoCount={memoCount}
-            onOpenMemo={dockActive ? undefined : activateMemoSurface}
-            onOpenCouncil={dockActive || IS_DETACHED_WINDOW ? undefined : () => {
+            onOpenMemo={activateMemoSurface}
+            onOpenCouncil={IS_DETACHED_WINDOW ? undefined : () => {
               leaveWorkspaceSurface();
               setCouncilOpen(true);
               setCouncilActive(true);
             }}
             staffRoster={staffController.roster}
             staffPaused={staffController.paused}
-            onStaffSelect={(member) => {
-              setDockPage(null);
-              void staffController.select(member);
-            }}
+            onStaffSelect={(member) => void staffController.select(member)}
             onHireStaff={staffController.openHire}
             onToggleStaffPause={() => void staffController.togglePause()}
           />
@@ -11986,11 +11847,7 @@ function AppMain() {
                 hint: t("allPlugins.paletteOpenHint"),
                 group: "workspace",
                 run: () => {
-                  if (dockActive) {
-                    setDockPage("context");
-                  } else {
-                    setRightCollapsed(false);
-                  }
+                  setRightCollapsed(false);
                   window.setTimeout(() => {
                     window.dispatchEvent(new CustomEvent("marionette:reveal-plugins"));
                   }, 160);
@@ -12014,10 +11871,6 @@ function AppMain() {
                 primary: true,
                 group: "workspace",
                 run: () => {
-                  if (dockActive) {
-                    setDockPage("memo");
-                    return;
-                  }
                   activateMemoSurface();
                 },
               },
@@ -12053,17 +11906,12 @@ function AppMain() {
               },
               {
                 // Token 用量分析:主界面不加按钮。普通窗口开伪标签页;
-                // 贴边走 DockPage「usage」整页;detached 弹窗兜底。
                 id: "open-usage-analysis",
                 label: t("usageLedger.paletteOpen"),
                 hint: t("usageLedger.paletteOpenHint"),
                 primary: true,
                 group: "workspace",
                 run: () => {
-                  if (dockActive) {
-                    setDockPage("usage");
-                    return;
-                  }
                   if (IS_DETACHED_WINDOW) {
                     setUsageDialogOpen(true);
                     return;
@@ -12253,13 +12101,6 @@ function AppMain() {
                 run: () => void applyLocale(nextLocale(getLocale())),
               },
               {
-                id: "dock-edge",
-                label: dockActive ? t("palette.undock") : t("palette.dockToEdge"),
-                hint: dockActive ? t("palette.undockHint") : t("palette.dockToEdgeHint"),
-                group: "settings",
-                run: shelfStable.onDockToEdge,
-              },
-              {
                 id: "auto-hide-close",
                 label: autoHideOnClose
                   ? t("palette.closeBehaviorHide")
@@ -12341,6 +12182,7 @@ function AppMain() {
             titlebarDragRegion
             onSurfaceTabDragPreview={IS_DETACHED_WINDOW ? undefined : handleSurfaceTabDragPreview}
             onSurfaceTabDragEnd={IS_DETACHED_WINDOW ? undefined : handleSurfaceTabDragEnd}
+            onSurfaceTabPopOut={IS_DETACHED_WINDOW ? undefined : (tabId) => detachSurfaceTab(tabId)}
             memoTab={
               IS_DETACHED_WINDOW || !focusedPane?.tabIds.includes(MEMO_TAB_ID)
                 ? undefined
@@ -12500,7 +12342,7 @@ function AppMain() {
               {rightCollapsed ? <ChevronLeft size={12} /> : <ChevronRight size={12} />}
             </button>
           )}
-          {councilActive && !dockActive && !IS_DETACHED_WINDOW ? (
+          {councilActive && !IS_DETACHED_WINDOW ? (
             // 圆桌 as a tab page: only the conversation-flow column switches
             // (shelf and context panel stay). Esc / × closes the tab.
             <div className="council-tab-page" aria-label={t("council.pageLabel")}>
@@ -12511,7 +12353,7 @@ function AppMain() {
                 }}
               />
             </div>
-          ) : diffTabActive && !dockActive && !IS_DETACHED_WINDOW ? (
+          ) : diffTabActive && !IS_DETACHED_WINDOW ? (
             <div className="diff-tab-page" aria-label={t("v2pages.diffTab")}>
               <DiffPage
                 projectId={currentProjectId && currentProjectId !== CHAT_PROJECT_ID ? currentProjectId : null}
@@ -12528,7 +12370,7 @@ function AppMain() {
                 onCommitAndPush={handleCommitAndPush}
               />
             </div>
-          ) : usageActive && !dockActive && !IS_DETACHED_WINDOW ? (
+          ) : usageActive && !IS_DETACHED_WINDOW ? (
             // Token 用量 pseudo-tab: same center-column takeover as 圆桌.
             <div className="usage-tab-page" aria-label={t("usageLedger.analysisTitle")}>
               <UsagePage
@@ -12574,7 +12416,7 @@ function AppMain() {
             />
           ) : memoActive ? (
             <>
-              <div className="memo-tab-page" aria-label={t("dock.pageMemo")}>
+              <div className="memo-tab-page" aria-label={t("session.memoBox")}>
                 {renderMemoBox(closeMemoSurface)}
               </div>
               {singlePaneDropOverlay}
@@ -12646,7 +12488,7 @@ function AppMain() {
         )}
 
         <ContextPanel
-          collapsed={rightCollapsed && !dockActive}
+          collapsed={rightCollapsed}
           onCollapse={() => setRightCollapsed(true)}
           onExpand={() => setRightCollapsed(false)}
           usage={usage}
@@ -12753,89 +12595,6 @@ function AppMain() {
         />
       </div>
       {/* Window-level: draw as soon as the prompt exists. Do not wait for pane focus. */}
-      {/* Edge dock stage 2: strip chrome bands + overlay backdrops. */}
-      {dockActive && (
-        <>
-          <DockChrome
-            page={dockPage}
-            onPage={setDockPage}
-            onNewChat={() => void handleCreateChatSession()}
-            onNewChatIn={(projectId) => void createSessionForProject(projectId)}
-            projects={shelfProjects}
-            memoCount={memoCount}
-            staffCount={staffController.profiles.length}
-            staffPaused={staffController.paused}
-            quotaRows={engineQuotaRows}
-            active={dockActiveSessions}
-            totalSessions={availableSessions.length}
-            currentSessionId={currentSessionId}
-            doneUnreadIds={doneUnreadIds}
-            onOpenSession={openSession}
-            onSuspendSession={handleSuspendSession}
-            onOpenPalette={() => setPaletteOpen(true)}
-            onToggleStaffPause={() => void staffController.togglePause()}
-            onUndock={() => void undock()}
-            onQuit={() => void quitApp()}
-            updateAvailable={Boolean(appUpdate?.updateAvailable)}
-            updateLabel={appUpdate?.latestVersion ?? null}
-            updateBusy={appUpdateBusy}
-            onCheckUpdate={handleCheckAppUpdate}
-            onUpdateAndRelaunch={handleUpdateAndRelaunch}
-            splitPaused={dockSplitPaused}
-          />
-          {/* Native drop routing for the whole strip: top band → 收纳盒,
-              conversation → composer (2026-10-26). */}
-          <DockDropRouter
-            page={dockPage}
-            hasConversation={currentSessionId != null}
-            onMemoCount={setMemoCount}
-          />
-          {/* Width grip only on the home view: the full pages are overlays and
-              keep their own width until 返回. */}
-          {dockExpanded && dockPage === null && <DockResizeGrip />}
-          {dockPage === "memo" && renderMemoBox(() => setDockPage(null))}
-          {dockPage === "usage" && (
-            <div className="usage-dock-page">
-              <UsagePage
-                onClose={() => setDockPage(null)}
-                onOpenSession={(id) => {
-                  const target = sessionsRef.current.find((item) => item.id === id);
-                  if (target) openSessionRef.current(target);
-                  setDockPage(null);
-                }}
-                onScheduleAfterReset={handleScheduleAfterReset}
-              />
-            </div>
-          )}
-          {dockPage === "doc" && activeDocPath && (
-            <div className="doc-dock-page">
-              {renderDocPage(activeDocPath, () => setDockPage(null), false)}
-            </div>
-          )}
-          {dockPage === "browser" && (
-            <div className="browser-dock-page">
-              <BrowserPage
-                tabs={browserTabs}
-                activeTabId={activeBrowserTabId}
-                onSelectTab={selectBrowserTab}
-                visible
-                onExit={() => setDockPage(null)}
-                onSendToChat={sendBrowserPicksToChat}
-                handoff={activeBrowserHandoff}
-                onHandoffRespond={respondBrowserHandoff}
-                ownerSessionLabel={(sessionId) =>
-                  availableSessions.find((session) => session.id === sessionId)?.label ??
-                  sessionId
-                }
-                pickModes={browserPickModes}
-                picksByTab={browserPicksByTab}
-                setPickModes={setBrowserPickModes}
-                setPicksByTab={setBrowserPicksByTab}
-              />
-            </div>
-          )}
-        </>
-      )}
       {permissionPrompt && (
         <PermissionDialog
           prompt={permissionPrompt}
@@ -13125,19 +12884,21 @@ function DetachedSurfaceShell({ surface }: { surface: DetachedSurfaceRef }) {
   const [docPath, setDocPath] = useState(surface.kind === "document" ? surface.path : "");
   const title =
     surface.kind === "memo"
-      ? t("dock.pageMemo")
+      ? t("session.memoBox")
       : (docPath.split(/[\/]/).pop() || docPath);
   const hideWindow = useCallback(() => {
     void (async () => {
       try {
-        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
-        await getCurrentWebview().hide();
+        // Hide the host first: hiding this WebView can suspend its own JS
+        // before a subsequent window.hide() has a chance to run.
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().hide();
       } catch {
         /* optional */
       }
       try {
-        const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().hide();
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        await getCurrentWebview().hide();
       } catch {
         /* optional */
       }
@@ -13146,36 +12907,24 @@ function DetachedSurfaceShell({ surface }: { surface: DetachedSurfaceRef }) {
   const mergeBack = useCallback(() => {
     void requestSurfaceMergeBack(
       surface.kind === "memo" ? surface : { kind: "document", path: docPath },
-    ).then(() => {
-      void hideWindow();
-    });
-  }, [docPath, hideWindow, surface]);
+    );
+  }, [docPath, surface]);
   return (
     <main className="detached-surface-shell">
-      <div className="detached-surface-shell__bar" data-tauri-drag-region>
+      <div className="detached-surface-shell__bar">
         <span className="detached-surface-shell__title" data-tauri-drag-region title={docPath || title}>
           {title}
         </span>
         <button
           type="button"
-          className="pill-action pill-action--icon pill-action--sm"
-          title="Merge back to main window"
-          aria-label="Merge back to main window"
-          data-tauri-drag-region="false"
+          className="pill-action pill-action--icon pill-action--sm editor-tab__mergeback detached-surface-shell__merge"
+          title={t("session.mergeBack")}
+          aria-label={t("session.mergeBack")}
           onClick={mergeBack}
         >
-          <Merge size={12} />
+          <Merge size={11} />
         </button>
-        <button
-          type="button"
-          className="pill-action pill-action--icon pill-action--sm"
-          title={t("common.close")}
-          aria-label={t("common.close")}
-          data-tauri-drag-region="false"
-          onClick={hideWindow}
-        >
-          <X size={12} />
-        </button>
+        <WindowControls onClose={hideWindow} />
       </div>
       <div className="detached-surface-shell__body">
         {surface.kind === "memo" ? (

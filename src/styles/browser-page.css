@@ -659,30 +659,6 @@
   color: var(--accent);
 }
 
-/* ── Docked mode: the page fills below the strip chrome ───────────────── */
-
-.browser-dock-page {
-  position: fixed;
-  top: 32px;
-  left: 0;
-  right: 0;
-  bottom: 40px;
-  z-index: 75;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 8px;
-  overflow: hidden;
-  border-top: 1px solid var(--border);
-  background: var(--panel);
-  outline: none;
-  animation: dock-page-in var(--dur-slow, 280ms) var(--ease-out, ease-out);
-}
-
-.browser-dock-page .browser-page {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-}
 
 /* Invisible full-screen catcher that closes the share menu on outside click. */
 .popover-scrim {

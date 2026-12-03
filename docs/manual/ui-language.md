@@ -10,8 +10,7 @@
 - **收纳盒 8px 卡只属于收纳盒页**——别把 8px 圆角带到别处。
 - **不要用通用设计库另起一套**。
 - 技能：`.grok/skills/marionette-ui`（`/marionette-ui`）。
-- z-index 全表：`src/styles/base-chrome.css` 头部（dock 菜单 10040、对话框
-  9950–9970 一段的顺序记在那）。
+- z-index table: `src/styles/base-chrome.css` header (dialogs 9950-9970, non-overlapping overlay layers).
 
 ## 通用纪律（跨域）
 

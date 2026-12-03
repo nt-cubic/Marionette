@@ -83,7 +83,6 @@ import { detectCapabilityDrift } from "../lib/capabilityDrift";
 import { t, useT } from "../lib/i18n";
 import { ensureModelSources, expandHiddenProviders, libraryGroups, refreshModelSources, visibleLibraryGroups, useModelLibrary } from "../lib/modelLibrary";
 import { modeTone } from "../lib/modeTone";
-import { DOCK_DROP_PATHS_EVENT, DOCK_DROP_TEXT_EVENT } from "../lib/dockDrop";
 import { isPageDragSource, onDragText } from "../lib/dragText";
 import {
   decodeSeenImageDrag,
@@ -308,12 +307,6 @@ type ComposerProps = {
    * Parent dedupes in-flight creates.
    */
   onEmptyActivate?: () => void;
-  /**
-   * Docked strip: height starts content-driven (auto); dragging the top-edge
-   * handle pins it (persisted separately from the floating height — key
-   * absent = auto), double-click the handle returns to auto.
-   */
-  docked?: boolean;
   /** People-facing employee conversation: hide agent workbench controls. */
   staffMode?: boolean;
   staffName?: string | null;
@@ -420,23 +413,9 @@ const COMPOSER_HEIGHT_MIN = 100;
 const COMPOSER_HEIGHT_MAX = 480;
 const COMPOSER_HEIGHT_DEFAULT = 112;
 const COMPOSER_HEIGHT_KEY = "marionette-composer-height";
-/**
- * Collapse the chip row into the dock hub once the composer itself (not the
- * window) is too narrow. Enter/exit are split so dragging a split sash across
- * the boundary does not flicker. 580 is about where even truncated chips
- * (mode + permission + always-approve + model + agent + send) collide.
- */
+/** Collapse the chip row into one hub when the composer itself is narrow. */
 const COMPACT_TOOLBAR_ENTER_PX = 580;
 const COMPACT_TOOLBAR_EXIT_PX = 640;
-/**
- * Docked strip composer height. Absent key = content-driven auto sizing
- * (default); a number is the height the user pinned by dragging the top-edge
- * handle. Kept separate from the floating-window height so docking never
- * drags the remembered floating size along.
- */
-const DOCK_COMPOSER_HEIGHT_KEY = "marionette-dock-composer-height";
-const DOCK_COMPOSER_HEIGHT_MIN = 84;
-const DOCK_COMPOSER_HEIGHT_MAX = 340;
 /** Enter sends immediately (vs default Ctrl+Enter). */
 const SEND_ON_ENTER_KEY = "marionette-send-on-enter";
 
@@ -465,25 +444,6 @@ function readSendOnEnter(): boolean {
 
 function clampComposerHeight(n: number): number {
   return Math.min(COMPOSER_HEIGHT_MAX, Math.max(COMPOSER_HEIGHT_MIN, Math.round(n)));
-}
-
-function clampDockComposerHeight(n: number): number {
-  // The dock css caps the box at min(52vh, 340px); honor the vh leg too so a
-  // drag stops exactly where the stylesheet would clamp it anyway.
-  const vhCap = Math.round(window.innerHeight * 0.52);
-  const max = Math.min(DOCK_COMPOSER_HEIGHT_MAX, Math.max(DOCK_COMPOSER_HEIGHT_MIN, vhCap));
-  return Math.min(max, Math.max(DOCK_COMPOSER_HEIGHT_MIN, Math.round(n)));
-}
-
-function readDockComposerHeight(): number | null {
-  try {
-    const raw = window.localStorage.getItem(DOCK_COMPOSER_HEIGHT_KEY);
-    const n = raw ? Number(raw) : NaN;
-    if (Number.isFinite(n)) return clampDockComposerHeight(n);
-  } catch {
-    // ignore
-  }
-  return null;
 }
 
 function applyCapabilities(
@@ -692,7 +652,6 @@ export function Composer({
   autoFocus = false,
   isFocused = true,
   onEmptyActivate,
-  docked = false,
   staffMode = false,
   staffName = null,
   staffTitle = null,
@@ -817,8 +776,6 @@ export function Composer({
   /** Mirror of composingRef so chip visibility re-renders on IME start/end. */
   const [isComposing, setIsComposing] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
-  /** Docked strip: null = content-driven auto; a number = user-pinned height. */
-  const [dockComposerHeight, setDockComposerHeight] = useState<number | null>(readDockComposerHeight);
   /** Floating/split: composer narrower than COMPACT_TOOLBAR_ENTER_PX. */
   const [compactByWidth, setCompactByWidth] = useState(false);
   const [resizingComposer, setResizingComposer] = useState(false);
@@ -909,8 +866,6 @@ export function Composer({
   const pinsRef = useRef<{ pins: OptionPins; until: number } | null>(null);
   const composerHeightRef = useRef(composerHeight);
   composerHeightRef.current = composerHeight;
-  const dockComposerHeightRef = useRef(dockComposerHeight);
-  dockComposerHeightRef.current = dockComposerHeight;
   const compactByWidthRef = useRef(compactByWidth);
   compactByWidthRef.current = compactByWidth;
   /** Latest disk prefs, read by effects that must not re-run on every write. */
@@ -1056,11 +1011,8 @@ export function Composer({
     return () => ro.disconnect();
   }, [imageAttachments.length, sessionReferences.length]);
 
-  // Collapse chips into the dock hub when *this* composer is too narrow
-  // (split pane, torn-off window, or a squeezed floating center). Docked
-  // always uses the hub regardless of width.
+  // Collapse chips into the compact hub when this composer is narrow.
   useLayoutEffect(() => {
-    if (docked) return;
     const el = composerRef.current;
     if (!el) return;
     const apply = (width: number) => {
@@ -1079,7 +1031,7 @@ export function Composer({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [docked]);
+  }, []);
 
   // Persist composer height.
   useEffect(() => {
@@ -1090,19 +1042,6 @@ export function Composer({
     }
   }, [composerHeight]);
 
-  // Persist docked composer height (absent key = auto sizing).
-  useEffect(() => {
-    try {
-      if (dockComposerHeight == null) {
-        window.localStorage.removeItem(DOCK_COMPOSER_HEIGHT_KEY);
-      } else {
-        window.localStorage.setItem(DOCK_COMPOSER_HEIGHT_KEY, String(dockComposerHeight));
-      }
-    } catch (error) {
-      console.warn("[Composer] failed to persist docked composer height", error);
-    }
-  }, [dockComposerHeight]);
-
   // Persist send-on-Enter preference.
   useEffect(() => {
     try {
@@ -1112,9 +1051,7 @@ export function Composer({
     }
   }, [sendOnEnter]);
 
-  // Drag-resize composer from the top edge (no React thrash mid-drag). Docked
-  // drags pin the strip composer's height (double-click the handle returns to
-  // auto); floating drags keep the shared remembered height as before.
+  // Drag-resize composer from the top edge; the height is remembered.
   useEffect(() => {
     if (!resizingComposer) return;
     let raf = 0;
@@ -1127,21 +1064,18 @@ export function Composer({
         if (!el) return;
         moved = true;
         const bottom = el.getBoundingClientRect().bottom;
-        const clamp = docked ? clampDockComposerHeight : clampComposerHeight;
+        const clamp = clampComposerHeight;
         // Persist the base height without the attachment strip; the strip is
         // added on top when pills are present.
         const base = clamp(clamp(bottom - event.clientY) - attachmentsExtraRef.current);
-        if (docked) dockComposerHeightRef.current = base;
-        else composerHeightRef.current = base;
+        composerHeightRef.current = base;
         el.style.height = `${base + attachmentsExtraRef.current}px`;
       });
     };
     const onUp = () => {
       if (raf) cancelAnimationFrame(raf);
-      // A press without movement must not pin an auto-height strip composer.
       if (moved) {
-        if (docked) setDockComposerHeight(dockComposerHeightRef.current);
-        else setComposerHeight(composerHeightRef.current);
+        setComposerHeight(composerHeightRef.current);
       }
       setResizingComposer(false);
     };
@@ -1154,7 +1088,7 @@ export function Composer({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [resizingComposer, docked]);
+  }, [resizingComposer]);
 
   // HARD RULE: capability state is rebound whenever dialog identity changes.
   // Prevents "OpenCode selected but Claude models still listed". Re-seeding from
@@ -2738,11 +2672,10 @@ export function Composer({
     insertDroppedPaths(paths);
   };
 
-  // Tauri-native file drops give absolute paths (HTML5 File.path is not always present).
-  // Off while docked: App's dock drop router owns native drops for the whole
-  // strip (top band → 收纳盒, conversation → here via DOCK_DROP_PATHS_EVENT).
+  // Tauri-native file drops give absolute paths; HTML5 File.path may be missing.
+
   useEffect(() => {
-    if (!isTauriRuntime() || docked) return;
+    if (!isTauriRuntime()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const field = () => textareaRef.current?.closest(".composer__field") as HTMLElement | null;
@@ -2792,36 +2725,13 @@ export function Composer({
       disposed = true;
       unlisten?.();
     };
-  }, [insertDroppedPaths, docked]);
-
-  // Chat-zone drops handed over by the dock router (the effect above is off
-  // while docked) — same insert path as a direct field drop.
-  useEffect(() => {
-    if (!docked) return;
-    const onDockDropPaths = (event: Event) => {
-      const paths = (event as CustomEvent<string[]>).detail;
-      if (Array.isArray(paths) && paths.length > 0) insertDroppedPaths(paths);
-    };
-    const onDockDropText = (event: Event) => {
-      const text = (event as CustomEvent<string>).detail;
-      if (typeof text !== "string" || !text.trim()) return;
-      const target = parseSessionReferenceText(text);
-      if (target) addSessionReference(target);
-      else insertDroppedText(text);
-    };
-    window.addEventListener(DOCK_DROP_PATHS_EVENT, onDockDropPaths);
-    window.addEventListener(DOCK_DROP_TEXT_EVENT, onDockDropText);
-    return () => {
-      window.removeEventListener(DOCK_DROP_PATHS_EVENT, onDockDropPaths);
-      window.removeEventListener(DOCK_DROP_TEXT_EVENT, onDockDropText);
-    };
-  }, [addSessionReference, docked, insertDroppedPaths, insertDroppedText]);
+  }, [insertDroppedPaths]);
 
   // Text/link drags over the field (vendor wry patch channel) while floating.
   // Rect-tested like the file effect above; the memo tab page replaces the
   // composer column while open, so no second consumer competes for the drop.
   useEffect(() => {
-    if (!isTauriRuntime() || docked) return;
+    if (!isTauriRuntime()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const field = () => textareaRef.current?.closest(".composer__field") as HTMLElement | null;
@@ -2861,7 +2771,7 @@ export function Composer({
       disposed = true;
       unlisten?.();
     };
-  }, [addSessionReference, docked, insertDroppedText]);
+  }, [addSessionReference, insertDroppedText]);
 
   /** OpenCode-style: Tab cycles execution mode when ≥2 modes exist. */
   const cycleMode = useCallback(
@@ -3125,16 +3035,7 @@ export function Composer({
     };
   }, [menu]);
 
-  /**
-   * Keep every composer popover inside the window.
-   *
-   * Chips flow left to right, but the model / agent / send menus are anchored
-   * `right: 0` on their own chip. In the 400px docked strip the model chip sits
-   * near x=8, so a 328px menu opened further left and WebView clipped almost
-   * all of it (the list "disappeared outside the sidebar"). Measure after the
-   * menu paints and pin its left edge inside an 8px viewport gutter; the same
-   * pass also rescues menus that would spill over the right edge.
-   */
+  /** Keep every composer popover inside the window with an 8px viewport gutter. */
   useLayoutEffect(() => {
     if (!menu) return;
     const root = composerRef.current;
@@ -3386,9 +3287,7 @@ export function Composer({
   const tone = modeTone(displayMode);
   const isTall = composerHeight > COMPOSER_HEIGHT_DEFAULT + 40;
 
-  /** Shared by the floating chip and the dock hub row: cold dialogs only
-   *  persist the preference — spinning an agent process up just to sync one
-   *  switch is waste; the next wake's pref restore replays the slash. */
+  /** Shared by the wide chip and compact hub: cold dialogs persist without spawning. */
   const toggleAlwaysApprove = () => {
     const next = !alwaysApprove;
     const prev = alwaysApprove;
@@ -3405,9 +3304,7 @@ export function Composer({
     });
   };
 
-  const dockFixedHeight = docked && dockComposerHeight != null ? dockComposerHeight : null;
-  /** Same hub as the docked strip: chips collapse, ＋ and send stay out. */
-  const compactToolbar = docked || compactByWidth;
+  const compactToolbar = compactByWidth;
 
   useEffect(() => {
     if (!compactToolbar && menu === "hub") setMenu(null);
@@ -3422,37 +3319,25 @@ export function Composer({
         isWarming ? "is-warming" : "",
         resizingComposer ? "is-resizing" : "",
         hasModes ? "has-mode" : "",
-        docked ? "is-docked" : "",
         compactToolbar ? "is-compact" : "",
         staffMode ? "is-staff-chat" : "",
-        dockFixedHeight != null ? "is-dock-fixed" : "",
       ]
         .filter(Boolean)
         .join(" ")}
       data-mode-tone={tone}
-      style={
-        docked
-          ? dockFixedHeight != null
-            ? { height: dockFixedHeight + attachmentsExtra }
-            : undefined
-          : { height: composerHeight + attachmentsExtra }
-      }
+      style={{ height: composerHeight + attachmentsExtra }}
       aria-label="Composer"
       onPointerDown={activateEmpty}
     >
-      {/* Drag handle: top edge — free height between MIN/MAX, remembered.
-          Docked: double-click returns to content-driven auto height. */}
+      {/* Drag handle: top edge between the height bounds, remembered globally. */}
       <button
         type="button"
         className="composer__resize"
         aria-label="Resize composer height"
-        title={docked ? t("v2composer.resizeDock") : t("v2composer.resize")}
+        title={t("v2composer.resize")}
         onMouseDown={(event) => {
           event.preventDefault();
           setResizingComposer(true);
-        }}
-        onDoubleClick={() => {
-          if (docked) setDockComposerHeight(null);
         }}
       />
       {/* Left rail — always-on mode cue, colored by tone. */}
@@ -3625,7 +3510,7 @@ export function Composer({
                 ? t("staff.chatPlaceholder", { name: staffName || agent.label })
                 : t("v2composer.placeholder", { agent: agent.label })
           }
-          rows={docked ? 2 : isTall ? 10 : 2}
+          rows={isTall ? 10 : 2}
           value={draft}
           onFocus={() => {
             activateEmpty();
@@ -3847,14 +3732,14 @@ export function Composer({
                 lags one frame). Hidden by CSS when the composer is wide. */}
             <div className="composer-menu-anchor composer-menu-anchor--hub">
                 <button
-                  className="composer-dock-hub"
+                  className="composer-compact-hub"
                   type="button"
                   title={t("composer.hubTitle")}
                   aria-expanded={menu === "hub"}
                   onClick={() => setMenu(menu === "hub" ? null : "hub")}
                 >
                   <SlidersHorizontal size={13} />
-                  <span className="composer-dock-hub__label">
+                  <span className="composer-compact-hub__label">
                     {bridgeChipLabel ?? displayModelLabel ?? t("composer.modeAndModel")}
                   </span>
                   <ChevronRight size={12} aria-hidden />

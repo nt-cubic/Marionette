@@ -5,9 +5,9 @@ import type { ScheduleAfterResetPayload } from "../lib/usageSchedule";
 import { UsageV2Body } from "./usage/UsageV2Body";
 
 /**
- * Token usage analysis in a dialog - the fallback surface for the edge dock's
+ * Token usage analysis in a standalone dialog.
  * narrow bar and detached windows that have no tab row. The page body is shared
- * with the pseudo tab / dock page, so the T3-style hierarchy is identical.
+ * The body is shared with the pseudo tab.
  */
 export function UsageAnalysisDialog({
   onClose,

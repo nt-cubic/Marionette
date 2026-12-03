@@ -79,5 +79,4 @@ export const zh = {
   "browser.viewportZoomOut": "\u7f29\u5c0f",
   "browser.viewportZoomReset": "100%",
   "palette.newBrowserTab": "新建浏览器标签",
-  "dock.pageBrowser": "浏览器",
 };

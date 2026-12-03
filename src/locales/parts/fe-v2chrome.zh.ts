@@ -1,7 +1,6 @@
 /** UI v2 · chrome 文案。 */
 export const zh = {
   "v2chrome.winControlsAria": "窗口控制",
-  "v2chrome.dockToEdge": "贴边驻留",
   "v2chrome.minimize": "最小化",
   "v2chrome.maximize": "最大化",
   "v2chrome.restore": "还原",

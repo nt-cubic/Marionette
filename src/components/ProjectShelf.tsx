@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, Folder, FolderOpen, GripVertical, MessageSquare, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Save, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X, Zap } from "lucide-react";
@@ -45,17 +45,7 @@ import { MODEL_SETTINGS_EVENT } from "../lib/modelSettings";
 import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
 import { StaffRoster, type StaffRosterItem } from "./StaffRoster";
 import type { DropEdge } from "../lib/splitWorkspace";
-import { dockFooterHost, useDocked } from "../lib/dockFooter";
 import { OPEN_ENGINE_EVENT, OPEN_PROXY_EVENT, OPEN_TELEGRAM_EVENT } from "../lib/shellActions";
-
-/**
- * Docked mode: the footer buttons are portaled below the composer. Their
- * popovers travel with them — inside a `translateX(100%)` rail overlay a
- * `position: fixed` popover would be parked off-screen too.
- */
-function DockedLayer({ docked, children }: { docked: boolean; children: ReactNode }) {
-  return docked ? createPortal(children, document.body) : <>{children}</>;
-}
 
 /** Visible sessions per project before "Show more". Chat/memo lists use the same count as a scroll window. */
 const SESSION_LIST_PREVIEW = 5;
@@ -1474,14 +1464,8 @@ export function ProjectShelf({
     </button>
   );
 
-  /**
-   * The rail's bottom block. Docked it is portaled into the strip's footer bar
-   * (below the composer); the collapse chevron only makes sense in the rail, so
-   * it stays here.
-   */
-  const docked = useDocked();
-  const dockFooter = (
-    <div className="sidebar-dock">
+  const shelfFooter = (
+    <div className="sidebar-bottom">
       {gatewayRow}
       <div className="sidebar-footer" ref={footerRef}>
         {onOpenPalette && (
@@ -2306,8 +2290,7 @@ export function ProjectShelf({
         </section>
       )}
 
-      {docked ? null : dockFooter}
-      <DockedLayer docked={docked}>
+      {shelfFooter}
       {proxyOpen && proxyAnchor && (
         <div
           ref={proxyPopRef}
@@ -2802,10 +2785,8 @@ export function ProjectShelf({
           )}
         </div>
       )}
-      </DockedLayer>
       </div>
     </section>
-    {docked ? createPortal(dockFooter, dockFooterHost()) : null}
     {modelLibraryOpen && <ModelSettingsDialog agents={agents} onClose={() => setModelLibraryOpen(false)} />}
     {pendingDelete && (
       <ConfirmDialog

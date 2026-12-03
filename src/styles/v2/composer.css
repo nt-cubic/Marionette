@@ -48,7 +48,7 @@
 /* ── Toolbar chips: 22px, transparent, hover fill ───────────────────── */
 .composer .composer-tool,
 .composer .composer-select,
-.composer .composer-dock-hub,
+.composer .composer-compact-hub,
 .composer .composer-mode-chip {
   height: 22px;
   border-color: transparent;
@@ -58,14 +58,14 @@
 
 .composer .composer-tool:hover,
 .composer .composer-select:hover,
-.composer .composer-dock-hub:hover {
+.composer .composer-compact-hub:hover {
   color: var(--text);
   border-color: transparent;
   background: var(--panel-soft);
 }
 
 .composer .composer-select[aria-expanded="true"],
-.composer .composer-dock-hub[aria-expanded="true"] {
+.composer .composer-compact-hub[aria-expanded="true"] {
   color: var(--text);
   border-color: transparent;
   background: var(--panel-soft);
@@ -78,6 +78,75 @@
   justify-content: center;
   padding: 0;
   color: var(--text-muted);
+}
+
+/* Narrow-pane hub: one line that opens the original model/agent/mode menus. */
+.composer .composer-compact-hub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  padding: 0 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.composer .composer-compact-hub__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer .composer-compact-hub > svg {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.composer-menu--hub {
+  right: auto;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 232px;
+}
+
+.composer-menu .composer-menu__hub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-menu .composer-menu__hub-row:hover {
+  background: var(--panel-soft);
+}
+
+.composer-menu .composer-menu__hub-name {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.composer-menu .composer-menu__hub-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-menu .composer-menu__hub-row > svg {
+  flex: none;
+  color: var(--text-faint);
 }
 
 /* Mode chip shows the active mode: accent chip style */

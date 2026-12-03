@@ -16,6 +16,8 @@ export const en = {
   "session.taskDone": "Task done",
   "session.openRight": "Open to the Right",
   "session.memoBox": "Memo Box",
+  "session.openInWindow": "Open in its own window",
+  "session.mergeBack": "Merge back to main window",
   "session.releaseToMergeBack": "Release to merge back into the main window",
   "session.dragToMerge": "Drag over the main window to merge",
   "session.releaseToNewWindow": "Release to open in a new window",
