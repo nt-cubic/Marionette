@@ -64,7 +64,8 @@
 
 /* Soft 宽松 · 夜间 */
 :root[data-style="soft"][data-scheme="dark"] {
-  --ring-sh: rgba(0,0,0,.55);
+  --ring-sh1: rgba(0,0,0,.5);
+  --ring-sh2: rgba(0,0,0,.35);
   --q-warn: #f0c35a;
   --q-full: #f2737a;
   --scrim: rgba(4,7,12,.55);
