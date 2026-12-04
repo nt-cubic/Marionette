@@ -67,6 +67,11 @@ a{color:#1f8a76}a:hover{color:#166b5c}
 .mr.on2{background:var(--sunk);box-shadow:var(--sh-sunk)}
 .pc{border-radius:var(--prc,var(--pr,10px));background:var(--c-bg,var(--panel));background-size:1440px 900px;background-repeat:no-repeat;background-position:calc(-1 * (var(--pad,8px) + 248px + var(--gap,8px))) calc(-1 * var(--pad,8px));box-shadow:var(--c-sh,var(--sh-panel));z-index:2}
 .ps{border-radius:var(--prr,var(--pr,10px));background:var(--s-bg,var(--panel));background-size:1440px 900px;background-repeat:no-repeat;background-position:calc(var(--pad,8px) + 292px - 1440px) calc(-1 * var(--pad,8px));box-shadow:var(--s-sh,var(--sh-panel));z-index:1}
+.sh .ib,.hd .ib{opacity:0;transition:opacity var(--dur-fast,120ms)}
+.sh:hover .ib,.sh:focus-within .ib,.hd:hover .ib,.hd:focus-within .ib{opacity:1}
+.lv{position:relative}.lv::after{content:"";position:absolute;inset:-3px;border-radius:50%;border:1.5px solid currentColor;opacity:.45}
+.wt{width:6px;height:6px;border-radius:50%;background:var(--sb-yellow,var(--yellow));flex:none;margin-left:auto}
+.hov{background:rgba(127,140,160,.10)}
 @keyframes nine{0%,100%{opacity:.25}50%{opacity:1}}
 @media (prefers-reduced-motion: reduce){.nine i{animation:none;opacity:.6}}
 </style>
@@ -80,26 +85,23 @@ a{color:#1f8a76}a:hover{color:#166b5c}
 <span class="mono" style="font-size:10.5px;color:var(--sb-muted)">Ctrl K</span>
 </label>
 <div style="flex:1;min-height:0;display:flex;flex-direction:column;gap:1px;padding-top:12px">
-<div class="row" style="height:26px"><span class="sf" style="font-weight:600">员工</span><button type="button" class="ib" aria-label="添加员工" style="margin-left:auto;width:22px;height:22px;color:var(--sb-muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M8 3v10M3 8h10"></path></svg></button></div>
-<div class="row" style="height:44px;gap:10px"><span style="width:28px;height:28px;border-radius:4px;background:var(--sb-sunk);box-shadow:var(--sb-sh-sunk);display:grid;place-items:center;flex:none"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted)"><circle cx="8" cy="5.5" r="2.5"></circle><path d="M3 13.5c.8-2.4 2.7-3.5 5-3.5s4.2 1.1 5 3.5"></path></svg></span><span style="display:flex;flex-direction:column;line-height:1.3"><span><b style="font-weight:600">Mari</b><span class="sf" style="margin-left:6px">你的助手</span></span><span class="sf">空闲</span></span></div>
-<div style="display:flex;gap:14px;padding:4px 16px 2px;font-size:11.5px;color:var(--sb-muted)"><span>等你 <b style="font-weight:600;color:var(--sb-yellow)">1</b></span><span>运行中 <b style="font-weight:600;color:var(--sb-text)">1</b></span></div>
+<div class="row hd" style="height:26px"><span class="sf" style="font-weight:600">员工</span><button type="button" class="ib" aria-label="添加员工" style="margin-left:auto;width:22px;height:22px;color:var(--sb-muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M8 3v10M3 8h10"></path></svg></button></div>
+<div class="row" style="height:34px;gap:10px" title="Mari · 你的助手 · 空闲"><span style="width:22px;height:22px;border-radius:4px;background:var(--sb-sunk);box-shadow:var(--sb-sh-sunk);display:grid;place-items:center;flex:none"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted)"><circle cx="8" cy="5.5" r="2.5"></circle><path d="M3 13.5c.8-2.4 2.7-3.5 5-3.5s4.2 1.1 5 3.5"></path></svg></span><b style="font-weight:600">Mari</b></div>
 <div style="height:1px;background:var(--line);margin:8px 16px"></div>
-<div class="row" style="height:26px"><span class="sf" style="font-weight:600">项目</span><button type="button" class="ib" aria-label="添加项目" style="margin-left:auto;width:22px;height:22px;color:var(--sb-muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M8 3v10M3 8h10"></path></svg></button></div>
-<div class="row" style="font-weight:600"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);transform:rotate(90deg);width:12px;height:12px"><path d="M6 4l4 4-4 4"></path></svg>demo-app<span class="sf" style="margin-left:auto;font-weight:400">3</span></div>
-<div class="sub">今天</div>
-<div class="row hatch" style="padding-left:28px;background-color:var(--sb-raised);box-shadow:var(--sb-sh-raise);font-weight:500"><span class="dot" style="background:var(--ag-claude)"></span><span style="flex:1">greet 中英文两版</span><span class="sf">运行中</span></div>
-<div class="row" style="padding-left:28px"><span class="dot" style="background:var(--ag-zcode)"></span><span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">README 补安装说明</span><span style="font-size:11px;color:var(--sb-muted)">2h</span></div>
-<div class="sub">昨天</div>
-<div class="row" style="padding-left:28px"><span class="dot" style="background:var(--ag-codex)"></span><span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">测试改成 vitest</span><span style="font-size:11px;color:var(--sb-yellow)">等你</span></div>
-<div class="row" style="margin-top:2px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M6 4l4 4-4 4"></path></svg>Marionette<span class="sf" style="margin-left:auto">12</span></div>
+<div class="row hd" style="height:26px"><span class="sf" style="font-weight:600">项目</span><button type="button" class="ib" aria-label="添加项目" style="margin-left:auto;width:22px;height:22px;color:var(--sb-muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M8 3v10M3 8h10"></path></svg></button></div>
+<div class="row" style="font-weight:600"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);transform:rotate(90deg);width:12px;height:12px"><path d="M6 4l4 4-4 4"></path></svg>demo-app</div>
+<div class="row hatch" style="padding-left:28px;background-color:var(--sb-raised);box-shadow:var(--sb-sh-raise);font-weight:500"><span class="dot lv" style="background:var(--ag-claude);color:var(--ag-claude)" title="运行中"></span><span style="flex:1">greet 中英文两版</span></div>
+<div class="row hov" style="padding-left:28px"><span class="dot" style="background:var(--ag-zcode)"></span><span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">README 补安装说明</span><span style="font-size:11px;color:var(--sb-muted)">2h</span></div>
+<div class="row" style="padding-left:28px"><span class="dot" style="background:var(--ag-codex)"></span><span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">测试改成 vitest</span><span class="wt" title="等你确认" aria-label="等你确认"></span></div>
+<div class="row" style="margin-top:2px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M6 4l4 4-4 4"></path></svg>Marionette</div>
 <div style="height:1px;background:var(--line);margin:10px 16px"></div>
-<div class="row"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted)"><rect x="2.5" y="3" width="11" height="3" rx="1"></rect><path d="M3.5 6v7h9V6M6.5 9h3"></path></svg>收纳盒<span class="sf" style="margin-left:auto">4</span></div>
+<div class="row"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted)"><rect x="2.5" y="3" width="11" height="3" rx="1"></rect><path d="M3.5 6v7h9V6M6.5 9h3"></path></svg>收纳盒</div>
 <div class="row"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted)"><ellipse cx="8" cy="8.5" rx="5.5" ry="3.5"></ellipse><path d="M8 2.5v2M2.5 4.5l1.3 1.2M13.5 4.5l-1.3 1.2"></path></svg>圆桌</div>
-<div class="row" style="height:26px;margin-top:10px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);transform:rotate(90deg);width:11px;height:11px;margin-left:-2px"><path d="M6 4l4 4-4 4"></path></svg><span class="sf" style="font-weight:600;margin-left:-4px">聊天</span><span class="sf" style="font-weight:400">8</span><button type="button" class="ib" aria-label="新建聊天" style="margin-left:auto;width:22px;height:22px;color:var(--sb-muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M8 3v10M3 8h10"></path></svg></button></div>
+<div class="row hd" style="height:26px;margin-top:10px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);transform:rotate(90deg);width:11px;height:11px;margin-left:-2px"><path d="M6 4l4 4-4 4"></path></svg><span class="sf" style="font-weight:600;margin-left:-4px">聊天</span><button type="button" class="ib" aria-label="新建聊天" style="margin-left:auto;width:22px;height:22px;color:var(--sb-muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="color:var(--sb-muted);width:12px;height:12px"><path d="M8 3v10M3 8h10"></path></svg></button></div>
 <div class="row" style="padding-left:28px"><span class="dot" style="background:var(--ag-other)"></span><span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">周报润色</span><span class="sf">1d</span></div>
 <div class="row" style="padding-left:28px"><span class="dot" style="background:var(--ag-claude)"></span><span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">帮我接上 GitHub 看看那个 PR</span><span class="sf">2d</span></div>
 <div class="row" style="padding-left:28px"><span class="dot" style="background:var(--ag-deepseek)"></span><span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">给电脑装一个 DeepSeek harness</span><span class="sf">3d</span></div>
-<div class="row" style="padding-left:28px;height:26px"><span class="sf">显示更多 · 5</span></div>
+<div class="row" style="padding-left:28px;height:26px"><span class="sf">更多</span></div>
 <div style="flex:1"></div>
 </div>
 <div style="display:flex;align-items:center;gap:2px;padding:6px 10px 8px;margin-top:6px;border-top:1px solid var(--line);color:var(--sb-muted)">
@@ -337,8 +339,8 @@ a{color:#1f8a76}a:hover{color:#166b5c}
 <div style="display:flex;align-items:center;gap:2px;height:46px;box-sizing:border-box;padding:0 8px 0 10px;flex:none">
 <div role="tablist" aria-label="右栏视图" style="{{trackStyle}}">
 <button type="button" role="tab" aria-selected="{{onCur}}" onClick="{{pickCur}}" class="chip" style="{{tabCur}}">当前</button>
-<button type="button" role="tab" aria-selected="{{onShared}}" onClick="{{pickShared}}" class="chip" style="{{tabShared}}">共享<span class="f">17</span></button>
-<button type="button" role="tab" aria-selected="{{onImg}}" onClick="{{pickImg}}" class="chip" style="{{tabImg}}">图片<span class="f">8</span></button>
+<button type="button" role="tab" aria-selected="{{onShared}}" onClick="{{pickShared}}" class="chip" style="{{tabShared}}">共享</button>
+<button type="button" role="tab" aria-selected="{{onImg}}" onClick="{{pickImg}}" class="chip" style="{{tabImg}}">图片</button>
 </div>
 <div style="flex:1"></div>
 <div aria-label="窗口控制" style="display:flex;color:var(--muted)">
@@ -352,14 +354,13 @@ a{color:#1f8a76}a:hover{color:#166b5c}
 <sc-if value="{{isCur}}" hint-placeholder-val="{{ true }}">
 <div style="padding:4px 0 10px">
 <div class="sh">任务<span class="f" style="font-weight:400">2 / 4</span><button type="button" class="ib" aria-label="添加任务" style="margin-left:auto;width:22px;height:22px;color:var(--muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="width:12px;height:12px"><path d="M8 3v10M3 8h10"></path></svg></button></div>
-<div class="ln" style="color:var(--faint)"><span style="width:12px;text-align:center;color:var(--green)">✓</span><span style="text-decoration:line-through">定位 reduce_english_filter</span></div>
 <div class="ln" style="color:var(--strong);font-weight:500"><span style="width:12px;text-align:center;color:var(--accent)">◐</span>改过滤规则</div>
 <div class="ln"><span style="width:12px;text-align:center;color:var(--faint)">○</span>补回归测试</div>
-<div class="ln" style="color:var(--muted)"><span style="width:12px;text-align:center">⋯</span>后台 · 跑 rime 测试<span class="r f">42s</span></div>
+<div class="ln" style="color:var(--muted)"><span style="width:12px;text-align:center">⋯</span>跑 rime 测试</div>
 </div>
 <div class="sec">
-<div class="sh">子代理<span class="f" style="font-weight:400">1 个在跑</span></div>
-<div style="position:relative;margin:2px 14px 0;padding:4px 0 4px 11px"><div class="bar" style="background:var(--ag-codex);left:0;top:4px;bottom:4px"></div><div style="display:flex;font-size:12px;color:var(--strong)">补回归测试<span class="f" style="margin-left:auto">3m</span></div><div class="f">Codex · gpt-6.2 · 只读</div></div>
+<div class="sh">子代理</div>
+<div style="position:relative;margin:2px 14px 0;padding:4px 0 4px 11px"><div class="bar" style="background:var(--ag-codex);left:0;top:4px;bottom:4px"></div><div style="display:flex;font-size:12px;color:var(--strong)" title="Codex · gpt-6.2 · 只读 · 3m">补回归测试</div></div>
 </div>
 <div class="sec">
 <div class="sh">额度<button type="button" class="ib" aria-label="刷新额度" style="margin-left:auto;width:22px;height:22px;color:var(--muted)"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="width:12px;height:12px"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"></path></svg></button><button type="button" class="ib" aria-label="更多" style="width:22px;height:22px;color:var(--muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style="width:12px;height:12px"><circle cx="3.5" cy="8" r="1.2"></circle><circle cx="8" cy="8" r="1.2"></circle><circle cx="12.5" cy="8" r="1.2"></circle></svg></button></div>
@@ -371,11 +372,9 @@ a{color:#1f8a76}a:hover{color:#166b5c}
 <div title="已用完 · 12/20 恢复" style="display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 2px 8px;border-radius:6px;"><div style="position:relative;width:56px;height:56px"><svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="24" fill="none" stroke="var(--line)" stroke-width="4"/><circle cx="28" cy="28" r="24" fill="none" stroke="var(--q-full)" stroke-width="4" stroke-linecap="round" stroke-dasharray="150.8 150.8" transform="rotate(-90 28 28)"/></svg><span style="position:absolute;inset:0;display:grid;place-items:center;font-size:13px;font-weight:600;color:var(--strong);font-variant-numeric:tabular-nums;letter-spacing:-.01em">满</span></div><span style="font-size:11.5px;font-weight:500;color:var(--strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">opencode.ai</span><span style="font-size:10.5px;line-height:1;color:var(--q-full)">12/20 恢复</span></div>
 <div title="余额 ¥16.73" style="display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 2px 8px;border-radius:6px;"><div style="position:relative;width:56px;height:56px"><svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="24" fill="none" stroke="var(--line)" stroke-width="4"/></svg><span style="position:absolute;inset:0;display:grid;place-items:center;font-size:11.5px;font-weight:600;color:var(--strong);font-variant-numeric:tabular-nums;letter-spacing:-.01em">¥16.7</span></div><span style="font-size:11.5px;font-weight:500;color:var(--strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">DeepSeek</span></div>
 </div>
-<div class="f" style="display:flex;align-items:center;gap:10px;padding:0 14px 4px;font-size:10.5px"><span style="display:inline-flex;align-items:center;gap:4px"><i style="width:10px;height:3px;border-radius:2px;background:var(--muted)"></i>外圈 5 小时</span><span style="display:inline-flex;align-items:center;gap:4px"><i style="width:10px;height:3px;border-radius:2px;background:var(--muted);opacity:.45"></i>内圈 7 天</span></div>
 </div>
 <div class="sec">
 <div class="sh">改动文件<span class="f" style="font-weight:400"><span style="color:var(--green)">+48</span> <span style="color:var(--red)">−6</span></span><button type="button" class="ib" aria-label="让 AI 写 commit 并推送" style="margin-left:auto;width:22px;height:22px;color:var(--muted);margin-right:-6px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="width:12px;height:12px"><circle cx="8" cy="8" r="2.5"></circle><path d="M1.5 8h4M10.5 8h4"></path></svg></button></div>
-<div class="ln f" style="height:20px">分支 fix/but-candidate</div>
 <div class="ln"><span class="mono" style="width:10px;font-size:11px;color:var(--yellow)">M</span>rime/default.yaml<span class="r f">+3 −75</span></div>
 <div class="ln"><span class="mono" style="width:10px;font-size:11px;color:var(--green)">A</span>test/but.test.ts<span class="r f">+31</span></div>
 </div>
