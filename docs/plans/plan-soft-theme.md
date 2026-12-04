@@ -151,6 +151,19 @@ Agent 身份色（`--agent-*`）两种明暗都沿用经典的值：白天用 `[
 - **松弛 ↔ 紧凑**（菜单里手动切换时）：外框、缝、圆角用 200ms `--ease-out` 过渡（`padding`、`gap`、`border-radius`）。这是唯一允许过渡布局属性的地方，因为只在用户点击时发生一次。
 - **最大化时自动切紧凑：不做过渡**。系统的最大化动画和我们的过渡会叠在一起，看起来像在抖。直接切。
 
+**Token 页进场动画（2026-12-04 加，WP9 做结构时一起做，三种风格都有）**：打开页面时各块依次「啪啪啪」长出来。**不引入动画库**（AGENTS.md：用量页动效零依赖），全部是 CSS keyframes 加一个很小的数字滚动 hook。
+- **什么时候播**：只在页面挂载时播一次（打开标签、从别处切回来重新挂载）。切换时间范围、数据刷新**不重播进场**，只让数值从旧值过渡到新值（柱高、圈弧、数字都走 280ms `--ease-out`）。
+- **顺序**（整套不超过 700ms，用户等不到它播完就已经能读数）：
+  1. 各分区：`opacity 0→1` + `translateY(6px)→0`，220ms `--ease-out`；每个分区用 `--i` 序号错开 50ms。
+  2. 顶部大数字：从 0 滚到实际值，600ms，减速曲线。用 `src/lib/useCountUp.ts`（约 30 行，`requestAnimationFrame`，最后一帧必须落到精确值）。数字用 `tabular-nums`，滚动时宽度不跳；格式化仍走 `primitives.tsx` 的 `fmt*`。
+  3. 每日柱状图：每根柱子 `scaleY(0→1)`，`transform-origin: bottom`，360ms `--ease-settle`（落地带一点回弹）；第 i 根延迟 `min(i × 12ms, 240ms)`，从左往右一排长起来。
+  4. 模型用量圆饼：圈弧用 `stroke-dashoffset` 从空画到实际值，600ms `--ease-out`；各段依次接着画。SVG 弧线不是 transform，这是 motion.css「只动 transform / opacity」规矩的唯一例外，只限这几条弧。
+  5. 活动热图：格子只做 `opacity 0→1`，160ms；延迟按 `(行 + 列) × 6ms`，封顶 300ms，像一道斜着扫过去的波。延迟写成内联的 `--d` 变量，不要每格一个 JS 定时器。
+  6. 排名条：`scaleX(0→1)`，`transform-origin: left`，320ms；每条错开 40ms。
+- **减少动画**（`prefers-reduced-motion`）：整套不播，数字直接显示最终值，图表直接出现。
+- **文件**：`src/lib/useCountUp.ts`（新）、`src/styles/usage-v2/motion.css`（新，在 usage-v2 的入口里引入）、各分区组件加 `style={{"--i": n}}` 和对应 class。
+- **验收**：连续打开关闭用量页 10 次不卡、不闪；切换 7 天 / 30 天 / 全部时进场不重播；Performance 面板里没有布局抖动（除那几条圈弧外只动 transform / opacity）；打开「减少动画」后什么都不动。
+
 **新内容出现**：对话流新行的进场动画已经有了（`useArrivalStamps` 控制），不要动它，也不要给历史记录加动画。
 
 **验收方法**（WP14 里走查）：
@@ -295,6 +308,7 @@ Agent 身份色（`--agent-*`）两种明暗都沿用经典的值：白天用 `[
 - 文件：`components/usage/*`、`styles/usage-v2/*`、i18n 片段 `fe-uv2*`。
 - 数据仍然只从 `aggregateInsights` 来，**不准在组件里读台账**（见 AGENTS.md「Token 用量页 v2」）。
 - 验收：`verify-usage-insights.mts`、`verify-usage-ledger.mts`、`usage-smoke.mts` 全过；中间栏 830px 宽时不出现滚动条。
+- 进场动画按 2.6「Token 页进场动画」一起做，属于本包的验收项。
 
 **WP10 模型设置**
 - 对照画板：I（白天）、S（夜间）。
