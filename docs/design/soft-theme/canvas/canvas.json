@@ -103,10 +103,10 @@
     },
     "Guide.dc.html": {
       "h": 900,
-      "title": "M · 首启引导",
+      "title": "M · 首启引导 ① 选 agent",
       "w": 1440,
       "x": 47,
-      "y": 4172
+      "y": 8344
     },
     "DepthLift.dc.html": {
       "h": 900,
@@ -198,6 +198,20 @@
       "w": 1440,
       "x": 3087,
       "y": 7301
+    },
+    "GuideModel.dc.html": {
+      "h": 900,
+      "title": "M · 首启引导 ② 选模型来源",
+      "w": 1440,
+      "x": 1567,
+      "y": 8344
+    },
+    "GuideReady.dc.html": {
+      "h": 900,
+      "title": "M · 首启引导 ③ 准备好了",
+      "w": 1440,
+      "x": 3087,
+      "y": 8344
     }
   },
   "createdOnFiles": {
@@ -246,7 +260,9 @@
     "DarkPaint.dc.html",
     "ThemeMenu.dc.html",
     "Compact.dc.html",
-    "DarkCompact.dc.html"
+    "DarkCompact.dc.html",
+    "GuideModel.dc.html",
+    "GuideReady.dc.html"
   ],
   "pages": [],
   "title": "Marionette Soft 主题"

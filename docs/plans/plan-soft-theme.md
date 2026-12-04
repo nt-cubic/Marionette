@@ -263,7 +263,7 @@ Agent 身份色（`--agent-*`）两种明暗都沿用经典的值：白天用 `[
 | WP8 | 浮层：通用对话框、Ctrl K、模型和 agent 菜单、输入框弹层 | F、G、H | `dialogs.css`、`v2/dialogs.css`、`composer-popovers.css`、`CommandPalette.tsx` | `soft/overlays.css` |
 | WP11 | 收纳盒 | J | `v2/memo.css`、`MemoBox.tsx` | `soft/memo.css` |
 | WP12 | 圆桌：召集 + 进行中 | K、L、R | `council.css`、`v2/council.css` | `soft/council.css` |
-| WP13 | 首启引导 | M | `GettingStartedGuide.tsx` 用到的样式 | `soft/guide.css` |
+| WP13 | 首启引导（**已改为结构包，见第 2 批 WP13**） | M、M②、M③ | `GettingStartedGuide.tsx` | `soft/guide.css` |
 
 各包的要点：
 - **WP6a 聊天区结构（会改 TSX，三种风格一起生效，经典也要改）**：
@@ -361,6 +361,21 @@ Agent 身份色（`--agent-*`）两种明暗都沿用经典的值：白天用 `[
 - 不动：状态的数据来源与判定逻辑、侧栏状态过滤 chip（AGENTS.md「反馈批二」那套）、贴边窄条的进行中列表。
 - 验收：`npx tsc --noEmit`、`node scripts/verify-all.mjs`；读屏或 Tab 键能拿到每个被隐藏成点 / 悬停的信息；贴边与普通窗口都检查；按钮淡入在 reduced-motion 下改为直接显示。
 
+**WP13 首启引导改成分步（2026-12-04 改，三种风格一起换）**
+- **推翻旧定案**：AGENTS.md「模型设置统一 + 首启引导」写的是「一页式，不做向导」。用户 2026-12-04 试看一页式后反馈「打开全是信息，懵了，要克制」，改成分步。落地后 WP15 要同步改 AGENTS.md 和 `docs/CURRENT.md` 那一条。
+- 对照画板：M ①、M ②、M ③（画布最下面一排）。
+- 形状：窄对话框（520px），每页只问一件事、只有一个主按钮。顶部左边是步骤点（当前步是拉长的短条），右边是「跳过」文字链；底部左「上一步」、右主按钮。不再有「下次不再自动弹出」勾选框：**走完或点跳过都算看过**，之后只从 Ctrl K「开始使用」打开。
+- 三页：
+  1. **先选一个 agent**：副标题一句「在你电脑上找到了 N 个，之后随时可以换」。列出已安装的前 3 个（agent 色点 + 名字），默认选第一个，选中项凸起 + 强调色描边 + 对勾；其余收成「还有 N 个」。不显示版本号。
+  2. **用哪里的模型？**：两张大卡二选一：已登录的订阅（「Claude 订阅 / Max · 已登录」）和「API Key（DeepSeek、智谱、中转…）」。选 API Key 时主按钮变成「添加来源」，打开现有的自定义来源对话框，加完回到这一页。
+  3. **准备好了**：一个对勾圆章 + 「准备好了」+ 一行「Claude Code · opus-5.5」，主按钮「开始第一场对话」。
+- **能跳就跳**（克制的关键）：检测到只有一个可用 agent → 第 1 页不出现；检测到已登录订阅或已有 API 来源 → 第 2 页不出现；两样都齐 → 直接只出第 3 页。步骤点按实际出现的页数画。
+- 一个都没检测到（没有 agent 或没有任何模型来源）时，第 2 页的大卡换成「登录订阅 / 添加 API Key / 先随便看看」三条路，沿用现有引导的三条路逻辑。
+- 自动弹出的条件照旧（没有任何会话且没看过）；localStorage 键照旧 `marionette-getting-started-v1`。
+- 动效：换页用 `opacity` + `translateX(12px)→0` 140ms，「上一步」反方向；步骤点的长条滑到新位置（同分段切换器的滑块机制）。
+- 文件：`GettingStartedGuide.tsx`、对应样式、i18n（新增各页文案，en 同步）。检测数据来源不变。
+- 验收：`npx tsc --noEmit`、`node scripts/verify-all.mjs`；四种检测情形（全齐 / 缺 agent 选择 / 缺模型来源 / 什么都没有）各走一遍，确认跳页正确、跳过后不再自动弹出。
+
 ### 第 3 批：入口、适配、文档
 
 **WP16 动效（DS，第 1 批之后做，或者和 WP14 一起做）**
@@ -420,10 +435,10 @@ Agent 身份色（`--agent-*`）两种明暗都沿用经典的值：白天用 `[
 ```
 第 0 批  WP0 → WP1 ─┬─ WP3 ──┐
                     └─ WP2 ──┤  （WP2 是 DS，和 WP1 并行）
-第 1 批  WP5 WP6a WP7(+7b) WP8 WP11 WP12 WP13 WP4   （DS 全部并行）
+第 1 批  WP5 WP6a WP7(+7b) WP8 WP11 WP12 WP4   （DS 全部并行）
          WP6b                                   （等 WP6a 合并后）
          WP16                                   （动效，等第 1 批的皮肤都落下来）
-第 2 批  WP9 + WP10 + WP17                                 （DS，主会话逐个审 diff）
+第 2 批  WP9 + WP10 + WP17 + WP13                                 （DS，主会话逐个审 diff）
 第 3 批  WP14（主会话） + WP15（DS 写初稿）
 ```
 
