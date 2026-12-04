@@ -36,7 +36,7 @@ a{color:#1f8a76}a:hover{color:#166b5c}
 .ck.on{background:var(--dark);box-shadow:var(--sh-dark);color:var(--on-dark)}
 .th{position:relative;aspect-ratio:1/1;border-radius:4px;background:var(--sunk);box-shadow:var(--sh-sunk);overflow:hidden;display:flex;align-items:flex-end;padding:6px;box-sizing:border-box;font-size:10px;color:var(--faint)}
 .lr{display:grid;grid-template-columns:58px minmax(0,1fr) 24px;column-gap:8px;align-items:center;height:14px;font-size:11px;color:var(--muted)}
-.lr em{font-style:normal;text-align:right;font-family:var(--mono,ui-monospace,monospace);font-size:10.5px;color:var(--faint)}
+.lr em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;font-size:11px;color:var(--faint)}
 .tl{position:relative;display:flex;flex-direction:column;gap:2px}
 .tl-grid{position:absolute;left:66px;right:32px;top:0;bottom:16px;pointer-events:none;--gl:color-mix(in srgb,var(--line) 45%,transparent);background:linear-gradient(var(--gl),var(--gl)) 24.59% 0/1px 100% no-repeat,linear-gradient(var(--gl),var(--gl)) 49.18% 0/1px 100% no-repeat,linear-gradient(var(--gl),var(--gl)) 73.77% 0/1px 100% no-repeat}
 .tl-now{position:absolute;right:31.5px;top:0;bottom:14px;width:1px;background:color-mix(in srgb,var(--ag) 70%,transparent)}
@@ -181,7 +181,7 @@ div:hover>.hvr,div:focus-within>.hvr{opacity:1}
 <div class="sk" style="border-radius:0 6px 6px 0;padding:12px 16px;display:flex;flex-direction:column;gap:10px;position:relative;box-shadow:var(--sh-sunk),inset 0 0 0 1px color-mix(in srgb,var(--ag-claude) 35%,transparent)">
 <div class="bar" style="background:var(--ag-claude);left:0;top:0;bottom:0"></div>
 <div style="display:flex;align-items:center;gap:8px;font-size:12px"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="width:11px;height:11px;color:var(--muted);transform:rotate(90deg)"><path d="M6 4l4 4-4 4"></path></svg><b style="font-weight:600;color:var(--strong)">10 thoughts, 7 commands, 5 reads, 1 edit</b><span class="f">1m 1s</span><span class="mono" style="font-size:10.5px;color:var(--green)">+3</span><span class="mono" style="font-size:10.5px;color:var(--red)">−75</span><span class="nine" aria-hidden="true" style="margin-left:auto"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
-<div class="rz" style="padding:8px 12px 6px;border-radius:6px">
+<div style="padding:8px 12px 6px;border-radius:6px;background:color-mix(in srgb,var(--raised) 45%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--line) 40%,transparent)">
 <div class="tl" style="--ag:var(--ag-claude)">
 <div class="tl-grid" aria-hidden="true"></div>
 <div class="lr"><span>thought</span><div class="lane"><i class="t" style="left:0%;width:4%"></i><i class="t" style="left:10%;width:1%"></i><i class="t" style="left:20.5%;width:3.4%"></i><i class="t" style="left:36%;width:5.3%"></i><i class="t" style="left:52.5%;width:5.4%"></i><i class="t" style="left:69%;width:1%"></i><i class="on" style="left:95%;width:5%"></i></div><em>10</em></div>
@@ -189,7 +189,6 @@ div:hover>.hvr,div:focus-within>.hvr{opacity:1}
 <div class="lr"><span>read</span><div class="lane"><i style="left:33.3%;width:2.7%"></i><i style="left:41.3%;width:11.2%"></i><i style="left:91.9%;width:3.1%"></i></div><em>5</em></div>
 <div class="lr"><span>edit</span><div class="lane"><i style="left:58%;width:5.5%"></i></div><em>1</em></div>
 <div class="lr" style="height:12px;margin-top:2px"><span></span><div class="tl-ax"><span style="left:0">0s</span><span style="left:24.59%">15s</span><span style="left:49.18%">30s</span><span style="left:73.77%">45s</span><span style="left:100%">1m 1s</span></div><span></span></div>
-<div class="tl-now" aria-hidden="true" title="现在"></div>
 </div>
 </div>
 <div style="display:flex;flex-direction:column;gap:3px"><span class="f" style="color:var(--muted)">正在思考</span><div style="font-size:12.5px;line-height:1.55;color:var(--text);height:58px;overflow:hidden">也许测试工具输入的是 <span class="ic">but</span>，但输入法把 <span class="ic">but</span> 当成英文单词，首选 "but" 被降权，中文候选因为 but 不是合法拼音所以没生成？可截图里明明生成了。也许是改成 <span class="ic">reduce_english_filter/mode: all</span> 之后，过滤器把 "but" 挪走了……</div></div>
