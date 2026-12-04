@@ -373,6 +373,75 @@ export function splitShelfChatSessions(sessions: ReadonlyArray<Session>): ShelfC
   return { staff, chat, memo, workers };
 }
 
+/** Why a project that lives in the library has to surface on the shelf. */
+export type TemporaryProjectReason = "running" | "waiting" | "error";
+
+export type TemporaryProject = {
+  project: Project;
+  /** Only the sessions that need attention; idle shelf work stays in the library. */
+  sessions: Session[];
+  reason: TemporaryProjectReason;
+};
+
+/**
+ * A library project temporarily appears when one of its dialogs is running,
+ * waiting for a human, or failed. Status overrides from App are honoured so a
+ * backend-driven session (staff task, Telegram, schedule) counts even when the
+ * persisted status lags behind.
+ */
+export function temporarySessionReason(
+  session: Pick<Session, "status">,
+  signals?: SessionPresentationSignals,
+): TemporaryProjectReason | null {
+  const status = signals?.status ?? session.status;
+  if (status === "error") return "error";
+  if (status === "waiting" || signals?.approvalPending || signals?.questionPending) {
+    return "waiting";
+  }
+  if (
+    status === "starting" ||
+    status === "running" ||
+    signals?.delegated ||
+    signals?.activeBackgroundWork
+  ) {
+    return "running";
+  }
+  return null;
+}
+
+const TEMPORARY_REASON_RANK: Record<TemporaryProjectReason, number> = {
+  running: 0,
+  waiting: 1,
+  error: 2,
+};
+
+/** Projects parked in the library that must reappear, newest project order kept. */
+export function temporaryProjectsForShelf(
+  projects: ReadonlyArray<Project>,
+  sessions: ReadonlyArray<Session>,
+  signalsById?: ReadonlyMap<string, SessionPresentationSignals>,
+): TemporaryProject[] {
+  const out: TemporaryProject[] = [];
+  for (const project of projects) {
+    if (project.shelf !== "library") continue;
+    const attention: Session[] = [];
+    let reason: TemporaryProjectReason | null = null;
+    for (const session of sessions) {
+      if (session.projectId !== project.id) continue;
+      const next = temporarySessionReason(session, signalsById?.get(session.id));
+      if (!next) continue;
+      attention.push(session);
+      if (!reason || TEMPORARY_REASON_RANK[next] > TEMPORARY_REASON_RANK[reason]) {
+        reason = next;
+      }
+    }
+    if (reason && attention.length > 0) {
+      out.push({ project, sessions: attention, reason });
+    }
+  }
+  return out;
+}
+
 /**
  * Ghost project left behind by the abandoned 2026-10-22 orb-assistant
  * "capture inbox" scheme: a project whose root lives under Marionette's own

@@ -676,3 +676,258 @@
     transition: none;
   }
 }
+
+/* ---- PL2 · project shelf + project library ------------------------------------------
+   Structural rules for all styles. Soft-only colours live in soft/shelf.css. */
+.project-tree .shelf-divider {
+  height: 1px;
+  margin: 8px 16px;
+  background: var(--border);
+}
+
+.project-tree .shelf-group__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  margin-right: -6px;
+}
+
+.project-tree .shelf-group__actions .shelf-group__add.shelf-group__add {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.project-tree .shelf-group__library,
+.project-tree .shelf-group__actions .shelf-group__add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.project-tree .shelf-group__library:hover {
+  background: var(--panel-soft);
+  color: var(--text);
+}
+
+/* Small muted chevron + the project name, no folder glyph. */
+.project-tree .project-row__select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 0;
+}
+
+.project-tree .project-row__content {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-tree .project-row__content strong {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.project-tree .project-row__toggle {
+  color: var(--text-muted);
+}
+
+.project-tree .project-row__toggle svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Staff rows share the new 22px avatar / 15px regular name rhythm. */
+.project-tree .staff-row {
+  min-height: 34px;
+  margin: 0 6px;
+}
+
+.project-tree .staff-row__avatar {
+  width: 22px;
+  height: 22px;
+}
+
+.project-tree .staff-row__name strong {
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.project-tree .project-row__temp-badge {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 400;
+}
+
+.project-tree .project-group.is-temporary {
+  opacity: 0.72;
+}
+
+@keyframes shelf-project-leave {
+  from {
+    max-height: 2000px;
+    opacity: 1;
+  }
+  to {
+    max-height: 0;
+    opacity: 0;
+  }
+}
+
+.project-tree .project-group.is-leaving {
+  overflow: hidden;
+  pointer-events: none;
+  animation: shelf-project-leave 120ms var(--ease-out, ease-out) forwards;
+}
+
+/* Expanded sessions sit under the project with a 22px indent. */
+.project-tree .session-row.session-row:not(.session-row--empty) {
+  padding-left: 22px;
+}
+
+.project-tree .session-row__content strong {
+  font-size: 14px;
+}
+
+.project-tree .shelf-library-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-tree .shelf-library-entry svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+}
+
+.project-tree .shelf-library-entry:hover {
+  background: var(--panel-soft);
+  color: var(--text);
+}
+
+.project-tree .shelf-memo-entry.shelf-memo-entry {
+  height: 30px;
+  font-size: 15px;
+}
+
+.project-tree .chat-section__chev {
+  transform: rotate(90deg);
+}
+
+/* Footer left is the network glyph only; the label stays in aria-label/title. */
+.sidebar-bottom .engine-entry .engine-entry__label {
+  display: none;
+}
+
+.project-tree .shelf-library-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 6px 6px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.project-tree .shelf-library-hint__text {
+  min-width: 0;
+  flex: 1;
+}
+
+.project-tree .shelf-library-hint__open {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.project-tree .shelf-library-hint__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.project-tree .shelf-library-hint__close:hover {
+  background: var(--sunk, var(--panel-muted));
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-tree .project-group.is-leaving {
+    animation-duration: 0.01ms;
+  }
+}
+
+/* PL2 flow: the project library row, Memo Box, Roundtable and Chats follow the
+   projects instead of sitting pinned above the footer. The project list only
+   takes the height its rows need and scrolls once the rail runs out of room;
+   the footer is pushed down by the free space instead. */
+.project-tree__body > .project-list {
+  flex: 0 1 auto;
+  min-height: 84px;
+}
+
+.project-tree__body > .sidebar-bottom {
+  margin-top: auto;
+}
+
+/* Reference: one hairline separates the project block (ending with the library
+   row) from Memo Box / Roundtable. */
+.project-tree__body > .shelf-library-entry {
+  position: relative;
+  margin-bottom: 9px;
+}
+
+.project-tree__body > .shelf-library-entry::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: -5px;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+:root[data-style="soft"] .project-tree__body > .shelf-library-entry::after {
+  background: var(--line);
+}

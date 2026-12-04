@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
-import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, Folder, FolderOpen, GripVertical, MessageSquare, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Save, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X, Zap } from "lucide-react";
+import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, FolderOpen, GripVertical, Library, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Save, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X, Zap } from "lucide-react";
 // Refresh on a project row folds CLI history into the normal session list.
 import type { AgentConfig, Project, ProxyConfig, ProxyTestResult, Session } from "../lib/types";
 import { t, useLocale, useT, type DictKey } from "../lib/i18n";
@@ -13,13 +13,16 @@ import {
   DEFAULT_SESSION_QUIET_MS,
   isSessionHiddenFromShelf,
   resolveSessionPresentation,
+  temporaryProjectsForShelf,
   type SessionPresentationSignals,
   type SessionPresentationState,
+  type TemporaryProjectReason,
 } from "../lib/sessionGroups";
 import { suspendControl } from "../lib/sessionSuspend";
 import { showToast } from "../lib/toast";
 import { loadCollapsedProjectIds, saveCollapsedProjectIds } from "../lib/uiRestore";
 import {
+  setProjectShelf,
   engineCheckUpdate,
   engineEnable,
   engineRestoreFactory,
@@ -46,12 +49,22 @@ import { MODEL_SETTINGS_EVENT } from "../lib/modelSettings";
 import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { StaffRoster, type StaffRosterItem } from "./StaffRoster";
+import { ProjectLibraryDialog } from "./ProjectLibraryDialog";
 import type { DropEdge } from "../lib/splitWorkspace";
 import { OPEN_ENGINE_EVENT, OPEN_PROXY_EVENT, OPEN_TELEGRAM_EVENT } from "../lib/shellActions";
 
 /** Visible sessions per project before "Show more". Chat/memo lists use the same count as a scroll window. */
 const SESSION_LIST_PREVIEW = 5;
 const EMPTY_DONE_UNREAD: ReadonlySet<string> = new Set();
+const LIBRARY_HINT_DISMISSED_KEY = "marionette-project-library-hint-dismissed";
+
+function libraryHintDismissed(): boolean {
+  try {
+    return localStorage.getItem(LIBRARY_HINT_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Shelf popovers open upward from a footer button (`bottom` = distance above
@@ -101,6 +114,66 @@ function PinnedMark({ className }: { className: string }) {
     </span>
   );
 }
+
+/** Right-click menu on a project row: the same "move back to library" as the ×. */
+function ProjectContextMenu({
+  x,
+  y,
+  onMove,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  onMove: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  useEffect(() => {
+    const onDown = () => onClose();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    const timer = window.setTimeout(() => {
+      document.addEventListener("mousedown", onDown);
+      document.addEventListener("keydown", onKey);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+
+  const left = Math.max(8, Math.min(x, window.innerWidth - 188));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 48));
+  return createPortal(
+    <div
+      className="split-beside-menu project-context-menu"
+      style={{ left, top }}
+      role="menu"
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onMove();
+          onClose();
+        }}
+      >
+        <Library size={13} aria-hidden />
+        {t("shelf.moveToLibrary")}
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
+const TEMPORARY_REASON_KEY: Record<TemporaryProjectReason, DictKey> = {
+  running: "shelf.temporaryRunning",
+  waiting: "shelf.temporaryWaiting",
+  error: "shelf.temporaryError",
+};
 
 /** Overflow menu for a session row: pin, rename, export. Park and delete stay on the row. */
 function SessionMoreMenu({
@@ -336,6 +409,8 @@ type ProjectShelfProps = {
   /** Quiet period before App may auto-settle; defaults to 15 minutes. */
   presentationQuietMs?: number;
   onDeleteProject: (projectId: string) => void;
+  /** Apply the project returned by `setProjectShelf` to the parent's list. */
+  onProjectShelfChanged?: (project: Project) => void;
   /** Manual rename — always persists (like first-message auto-title). */
   onRenameSession?: (sessionId: string, label: string) => void;
   /** Park an idle dialog: stop its agent process, reconnect on the next send. */
@@ -490,6 +565,7 @@ export function ProjectShelf({
   onSetSessionPresentation,
   presentationQuietMs = DEFAULT_SESSION_QUIET_MS,
   onDeleteProject,
+  onProjectShelfChanged,
   onRenameSession,
   onSuspendSession,
   onReorderProjects,
@@ -561,6 +637,32 @@ export function ProjectShelf({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sessions, sessionPresentationSignals, presentationPolicy, presentationNow],
   );
+  const temporaryProjects = useMemo(() => {
+    const signalsById = new Map<string, SessionPresentationSignals>();
+    for (const session of sessions) {
+      const signals = presentationSignalFor(session);
+      if (signals) signalsById.set(session.id, signals);
+    }
+    return temporaryProjectsForShelf(projects, sessions, signalsById);
+    // presentationSignalFor is a render-local closure over these deps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects, sessions, sessionPresentationSignals, presentationPolicy, presentationNow]);
+  const temporaryByProject = useMemo(
+    () => new Map(temporaryProjects.map((entry) => [entry.project.id, entry])),
+    [temporaryProjects],
+  );
+  /** Loaded rows plus the library projects that must temporarily surface. */
+  const shelfProjects = useMemo(
+    () => [
+      ...projects.filter((project) => project.shelf !== "library"),
+      ...temporaryProjects.map((entry) => entry.project),
+    ],
+    [projects, temporaryProjects],
+  );
+  const libraryProjectCount = useMemo(
+    () => projects.filter((project) => project.shelf === "library").length,
+    [projects],
+  );
   const archivedSessions = useMemo(
     () =>
       presentationSessions.filter(
@@ -593,7 +695,60 @@ export function ProjectShelf({
   };
   /** Collapsed project ids (persisted). Default for unknown ids is expanded. */
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => loadCollapsedProjectIds());
+
+  const applyShelfMove = async (
+    projectId: string,
+    shelf: "loaded" | "library",
+  ) => {
+    try {
+      const project = await setProjectShelf(projectId, shelf);
+      onProjectShelfChanged?.(project);
+      if (shelf === "loaded") {
+        setCollapsedProjects((current) => {
+          if (!current.has(projectId)) return current;
+          const next = new Set(current);
+          next.delete(projectId);
+          return next;
+        });
+      }
+    } catch (error) {
+      showToast({
+        text: t("shelf.shelfMoveFailed"),
+        detail: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+      throw error;
+    }
+  };
+
+  const moveProjectToLibrary = (projectId: string) => {
+    if (leavingProjectIds.has(projectId)) return;
+    setLeavingProjectIds((current) => new Set(current).add(projectId));
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    window.setTimeout(() => {
+      void applyShelfMove(projectId, "library").finally(() => {
+        setLeavingProjectIds((current) => {
+          const next = new Set(current);
+          next.delete(projectId);
+          return next;
+        });
+      });
+    }, reduced ? 0 : 120);
+  };
+
+  /** Dialog "open": load it, then make sure the project is expanded in the shelf. */
+  const openProjectFromLibrary = (projectId: string) => {
+    setCollapsedProjects((current) => {
+      if (!current.has(projectId)) return current;
+      const next = new Set(current);
+      next.delete(projectId);
+      return next;
+    });
+    void applyShelfMove(projectId, "loaded").catch(() => undefined);
+  };
+
   const [query, setQuery] = useState("");
+  const [chatsExpanded, setChatsExpanded] = useState(false);
   /** Proxy popover: draft config, anchor + open state. */
   const [proxyOpen, setProxyOpen] = useState(false);
   const [proxyDraft, setProxyDraft] = useState<ProxyConfig>(() =>
@@ -616,6 +771,16 @@ export function ProjectShelf({
     x: number;
     y: number;
   } | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{
+    project: Project;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [leavingProjectIds, setLeavingProjectIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [hintDismissed, setHintDismissed] = useState(libraryHintDismissed);
 
   /** Keep the draft in sync when the persisted config changes externally. */
   useEffect(() => {
@@ -1136,10 +1301,10 @@ export function ProjectShelf({
           sessionsByProject.set(session.projectId, list);
         }
       }
-      return { projects, sessionsByProject };
+      return { projects: shelfProjects, sessionsByProject };
     }
     if (!q && !activeStatusFilter) {
-      return { projects, sessionsByProject: null as Map<string, Session[]> | null };
+      return { projects: shelfProjects, sessionsByProject: null as Map<string, Session[]> | null };
     }
     const statusOk = (session: Session) =>
       !activeStatusFilter || sessionMatchesStatus(session, activeStatusFilter, unreadDone);
@@ -1158,7 +1323,7 @@ export function ProjectShelf({
       }
     }
 
-    for (const project of projects) {
+    for (const project of shelfProjects) {
       if (q && project.name.toLowerCase().includes(q)) {
         const own = shelfSessions.filter((s) => s.projectId === project.id && statusOk(s));
         // Under a status filter a name match alone does not list the project.
@@ -1169,10 +1334,10 @@ export function ProjectShelf({
     }
 
     return {
-      projects: projects.filter((p) => projectIds.has(p.id)),
+      projects: shelfProjects.filter((p) => projectIds.has(p.id)),
       sessionsByProject,
     };
-  }, [projects, query, shelfSessions, activeStatusFilter, unreadDone]);
+  }, [shelfProjects, query, shelfSessions, activeStatusFilter, unreadDone]);
 
   const toggleProject = (projectId: string) => {
     setCollapsedProjects((current) => {
@@ -1493,6 +1658,15 @@ export function ProjectShelf({
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatSessions, query, searching, activeStatusFilter, unreadDone, sessionPresentationSignals, presentationPolicy, presentationNow]);
+  const sortedChatSessions = useMemo(
+    () => sortSessionsNewestFirst(visibleChatSessions),
+    [visibleChatSessions],
+  );
+  const chatRows =
+    searching || chatsExpanded
+      ? sortedChatSessions
+      : sortedChatSessions.slice(0, SESSION_LIST_PREVIEW);
+  const hiddenChatCount = Math.max(0, sortedChatSessions.length - chatRows.length);
   const visibleMemoSessions = useMemo(() => {
     const visible = memoSessions.filter((session) => !isHiddenByPresentation(session));
     if (!searching) return visible;
@@ -1788,6 +1962,7 @@ export function ProjectShelf({
           onTogglePause={onToggleStaffPause}
         />
       )}
+      {showStaffRoster && <div className="shelf-divider" aria-hidden />}
       {hasStatusCounts && (
         <div className="shelf-status" role="toolbar" aria-label={t("shelf.filterByStatus")}>
           {SHELF_STATUS_ORDER.filter(({ id }) => statusCounts[id] > 0).map(({ id, label }) => (
@@ -1827,18 +2002,61 @@ export function ProjectShelf({
       )}
       <div className="shelf-group">
         <span className="shelf-group__label">{t("v2shelf.projects")}</span>
-        <button
-          className="shelf-group__add"
-          type="button"
-          title={t("v2shelf.addProject")}
-          aria-label={t("v2shelf.addProject")}
-          onClick={onAddProject}
-        >
-          <Plus size={12} />
-        </button>
+        <span className="shelf-group__actions">
+          <button
+            className="shelf-group__library"
+            type="button"
+            title={t("shelf.projectLibrary")}
+            aria-label={t("shelf.projectLibrary")}
+            aria-haspopup="dialog"
+            aria-expanded={libraryOpen}
+            onClick={() => setLibraryOpen(true)}
+          >
+            <Library size={13} />
+          </button>
+          <button
+            className="shelf-group__add"
+            type="button"
+            title={t("v2shelf.addProject")}
+            aria-label={t("v2shelf.addProject")}
+            onClick={onAddProject}
+          >
+            <Plus size={12} />
+          </button>
+        </span>
       </div>
 
       <div className="project-list custom-scrollbar scrollbar-autohide" aria-label={t("v2shelf.projectsAria")}>
+        {!hintDismissed && libraryProjectCount > 0 && !searching && (
+          <div className="shelf-library-hint" role="status">
+            <span className="shelf-library-hint__text">
+              {t("shelf.libraryHint", { n: libraryProjectCount })}
+            </span>
+            <button
+              className="shelf-library-hint__open"
+              type="button"
+              onClick={() => setLibraryOpen(true)}
+            >
+              {t("shelf.openProjectLibrary")}
+            </button>
+            <button
+              className="shelf-library-hint__close"
+              type="button"
+              title={t("common.close")}
+              aria-label={t("shelf.dismissLibraryHint")}
+              onClick={() => {
+                setHintDismissed(true);
+                try {
+                  localStorage.setItem(LIBRARY_HINT_DISMISSED_KEY, "1");
+                } catch {
+                  /* storage denied */
+                }
+              }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
         {allVisibleProjects.length === 0 && !searching && (
           <div className="project-list__empty">{t("v2shelf.noProjects")}</div>
         )}
@@ -1848,7 +2066,21 @@ export function ProjectShelf({
           </div>
         )}
         {allVisibleProjects.map((project) => {
-          const derivedShelf = memoPerProject(
+          const temporary = temporaryByProject.get(project.id);
+          const temporarySessions = temporary
+            ? activeStatusFilter
+              ? temporary.sessions.filter((session) =>
+                  sessionMatchesStatus(session, activeStatusFilter, unreadDone),
+                )
+              : temporary.sessions
+            : [];
+          const derivedShelf = temporary
+            ? {
+                projectSessions: sortSessionsNewestFirst(temporarySessions),
+                visibleSessions: sortSessionsNewestFirst(temporarySessions),
+                hiddenSessionCount: 0,
+              }
+            : memoPerProject(
             projectShelfCacheRef.current,
             project.id,
             [filtered.sessionsByProject, shelfSessions, unreadDone, sessionsExpandedByProject, searching, activeStatusFilter, Math.floor(Date.now() / 60000), locale],
@@ -1871,8 +2103,9 @@ export function ProjectShelf({
             },
           );
           const { projectSessions, visibleSessions, hiddenSessionCount } = derivedShelf;
-          const projectExpanded = isProjectExpanded(project.id);
+          const projectExpanded = temporary ? true : isProjectExpanded(project.id);
           const filteredOutByStatus = activeStatusFilter != null && projectSessions.length === 0;
+          const isLeaving = leavingProjectIds.has(project.id);
 
           const showLineBefore =
             dropHint?.targetId === project.id &&
@@ -1894,15 +2127,17 @@ export function ProjectShelf({
             isPinnedHere ? "is-open-here" : "",
             hasDoneUnread ? "is-done" : "",
             filteredOutByStatus ? "is-filtered-out" : "",
+            temporary ? "is-temporary" : "",
           ]
             .filter(Boolean)
             .join(" ");
 
           return (
             <div
-              className={`project-group${filteredOutByStatus ? " is-filtered-out" : ""}`}
+              className={`project-group${filteredOutByStatus ? " is-filtered-out" : ""}${temporary ? " is-temporary" : ""}${isLeaving ? " is-leaving" : ""}`}
               key={project.id}
               data-project-id={project.id}
+              title={temporary ? t(TEMPORARY_REASON_KEY[temporary.reason]) : undefined}
             >
               {showLineBefore && (
                 <div className="project-drop-line" aria-hidden>
@@ -1910,7 +2145,14 @@ export function ProjectShelf({
                   <span className="project-drop-line__bar" />
                 </div>
               )}
-              <div className={rowClass}>
+              <div
+                className={rowClass}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setProjectMenu({ project, x: event.clientX, y: event.clientY });
+                }}
+              >
                 {onReorderProjects && !searching ? (
                   <button
                     className="project-row__grip"
@@ -1927,27 +2169,34 @@ export function ProjectShelf({
                 ) : (
                   <span className="project-row__grip project-row__grip--spacer" aria-hidden />
                 )}
-                <button className="project-row__toggle" type="button" title={projectExpanded ? t("v2shelf.collapseProject") : t("v2shelf.expandProject")} aria-label={projectExpanded ? t("v2shelf.collapseNamed", { name: project.name }) : t("v2shelf.expandNamed", { name: project.name })} aria-expanded={projectExpanded} onClick={() => toggleProject(project.id)}>
+                <button className="project-row__toggle" type="button" disabled={Boolean(temporary)} title={projectExpanded ? t("v2shelf.collapseProject") : t("v2shelf.expandProject")} aria-label={projectExpanded ? t("v2shelf.collapseNamed", { name: project.name }) : t("v2shelf.expandNamed", { name: project.name })} aria-expanded={projectExpanded} onClick={() => toggleProject(project.id)}>
                   <ChevronRight size={14} className={`project-row__chev${projectExpanded ? " is-open" : ""}`} />
                 </button>
                 <button
                   className="project-row__select"
                   type="button"
                   title={
-                    isPinnedHere
-                      ? t("shelf.hereTitle", { path: project.rootPath })
-                      : project.rootPath
+                    temporary
+                      ? t(TEMPORARY_REASON_KEY[temporary.reason])
+                      : isPinnedHere
+                        ? t("shelf.hereTitle", { path: project.rootPath })
+                        : project.rootPath
                   }
                   onClick={() => {
                     // 点具体项目/对话 = 「带我去这里」，状态过滤随之解除——
                     // 过滤是用来找东西的，不是要一直留着的视图（2026-10-25）。
                     setStatusFilter(null);
+                    if (temporary) void applyShelfMove(project.id, "loaded").catch(() => undefined);
                     onProjectSelect(project.id);
                   }}
                 >
-                  <Folder size={15} />
                   <span className="project-row__content">
                     <strong>{project.name}</strong>
+                    {temporary && (
+                      <em className="project-row__temp-badge">
+                        {t("shelf.temporary")}
+                      </em>
+                    )}
                     {isPinnedHere && (
                       <em className="project-row__here-badge" title={t("shelf.hereBadgeTitle")}>
                         {t("shelf.here")}
@@ -1961,6 +2210,21 @@ export function ProjectShelf({
                   </span>
                 </button>
                 <span className="project-row__actions">
+                  {!temporary && (
+                    <button
+                      className="project-row__action project-row__action--move"
+                      type="button"
+                      title={t("shelf.moveToLibrary")}
+                      aria-label={t("shelf.moveToLibrary")}
+                      disabled={isLeaving}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        moveProjectToLibrary(project.id);
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
                   <button className="project-row__action" type="button" title={t("v2shelf.newSession")} aria-label={t("v2shelf.newSession")} onClick={() => onNewSession(project.id)}>
                     <Plus size={13} />
                   </button>
@@ -2104,6 +2368,7 @@ export function ProjectShelf({
                             aria-label={rowAria}
                             onClick={() => {
                               setStatusFilter(null);
+                              if (temporary) void applyShelfMove(project.id, "loaded").catch(() => undefined);
                               onSessionSelect(session);
                             }}
                             onDoubleClick={(e) => {
@@ -2199,6 +2464,18 @@ export function ProjectShelf({
         })}
       </div>
 
+      <button
+        className="shelf-library-entry"
+        type="button"
+        title={t("shelf.projectLibrary")}
+        aria-haspopup="dialog"
+        aria-expanded={libraryOpen}
+        onClick={() => setLibraryOpen(true)}
+      >
+        <Library size={13} aria-hidden />
+        <span>{t("shelf.projectLibrary")}</span>
+      </button>
+
       {onOpenMemo && (
         <button
           className="shelf-memo-entry"
@@ -2225,7 +2502,7 @@ export function ProjectShelf({
             title={defaultFolderPath ? t("shelf.chatWorkdir", { path: defaultFolderPath }) : t("shelf.chatWorkdirDefault")}
           >
             <span className="chat-section__title">
-              <MessageSquare size={13} aria-hidden />
+              <ChevronRight size={11} className="chat-section__chev" aria-hidden />
               {t("v2shelf.chats")}
             </span>
             {onNewChat && (
@@ -2245,8 +2522,18 @@ export function ProjectShelf({
             aria-label={t("v2shelf.chatListAria")}
             style={{ ["--chat-list-preview" as string]: String(SESSION_LIST_PREVIEW) }}
           >
-            {sortSessionsNewestFirst(visibleChatSessions).map(renderChatRow)}
+            {chatRows.map(renderChatRow)}
           </div>
+          {hiddenChatCount > 0 && (
+            <button
+              className="shelf-clip__more shelf-clip__more--faint"
+              type="button"
+              title={t("v2shelf.showMoreSessions", { n: hiddenChatCount })}
+              onClick={() => setChatsExpanded(true)}
+            >
+              {t("shelf.more")}
+            </button>
+          )}
         </section>
       )}
 
@@ -2300,6 +2587,22 @@ export function ProjectShelf({
         </section>
       )}
 
+      <ProjectLibraryDialog
+        open={libraryOpen}
+        onClose={() => setLibraryOpen(false)}
+        projects={projects}
+        sessions={presentationSessions}
+        onOpenProject={openProjectFromLibrary}
+        onAddFolder={onAddProject}
+      />
+      {projectMenu && (
+        <ProjectContextMenu
+          x={projectMenu.x}
+          y={projectMenu.y}
+          onMove={() => moveProjectToLibrary(projectMenu.project.id)}
+          onClose={() => setProjectMenu(null)}
+        />
+      )}
       {shelfFooter}
       {proxyOpen && proxyAnchor && (
         <div

@@ -215,3 +215,148 @@
     transform: none;
   }
 }
+
+/* ---- PL2 · project shelf + library (WP5 / WP17 colours) ---- */
+:root[data-style="soft"] .project-tree .shelf-divider {
+  background: var(--line);
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__library {
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out), color var(--dur-fast, 120ms) var(--ease-out, ease-out), transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__library:hover {
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__library:active {
+  transform: scale(.94);
+}
+
+:root[data-style="soft"] .project-tree .project-row__toggle {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .project-tree .project-row__content strong {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .project-tree .project-row__temp-badge {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .project-tree .session-row__content strong {
+  color: var(--text);
+}
+
+/* Staff rows: 22px sunk square avatar, 15px regular name. */
+:root[data-style="soft"] .project-tree .staff-row {
+  min-height: 34px;
+  margin: 0 6px;
+  border-radius: var(--radius-ctl);
+}
+
+:root[data-style="soft"] .project-tree .staff-row__avatar {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .project-tree .staff-row__name strong {
+  font-size: 15px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .project-tree .staff-row:hover,
+:root[data-style="soft"] .project-tree .staff-row.is-active {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+:root[data-style="soft"] .project-tree .staff-roster__empty {
+  border-radius: var(--radius-ctl);
+}
+
+/* 收纳盒 / 圆桌 / 项目库: outline icons in muted ink, never accent. */
+:root[data-style="soft"] .project-tree .shelf-memo-entry svg,
+:root[data-style="soft"] .project-tree .shelf-library-entry svg {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry.shelf-memo-entry {
+  color: var(--text);
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-entry {
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out), color var(--dur-fast, 120ms) var(--ease-out, ease-out), transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-entry:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-entry:active {
+  transform: scale(.985);
+}
+
+/* Chat section chevron + faint "more". */
+:root[data-style="soft"] .project-tree .chat-section__chev {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .project-tree .shelf-clip__more--faint {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-hint {
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-hint__open {
+  color: var(--accent);
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-hint__close:hover {
+  background: var(--raised);
+}
+
+/* Footer: network icon only on the left (accent), four muted buttons right. */
+:root[data-style="soft"] .sidebar-bottom .engine-entry.engine-entry {
+  flex: 0 0 auto;
+}
+
+:root[data-style="soft"] .sidebar-bottom .engine-entry.engine-entry .engine-entry__icon {
+  color: var(--accent);
+}
+
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button:hover {
+  background: var(--sunk);
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .project-tree .shelf-group__library,
+  :root[data-style="soft"] .project-tree .shelf-library-entry {
+    transition: none;
+  }
+
+  :root[data-style="soft"] .project-tree .shelf-group__library:active,
+  :root[data-style="soft"] .project-tree .shelf-library-entry:active {
+    transform: none;
+  }
+}

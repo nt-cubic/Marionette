@@ -11037,6 +11037,11 @@ function AppMain() {
     onSessionSelect: useLatestCallback(openSession),
     onDeleteSession: useLatestCallback(deleteSession),
     onDeleteProject: useLatestCallback(handleDeleteProject),
+    onProjectShelfChanged: useLatestCallback((project: Project) => {
+      setAvailableProjects((current) =>
+        current.map((item) => (item.id === project.id ? project : item)),
+      );
+    }),
     onOpenBeside: useLatestCallback(handleOpenBeside),
     onRevealProject: useLatestCallback((project: Project) => {
       void revealInFileManager(project.rootPath).catch(() => undefined);
@@ -11720,6 +11725,7 @@ function AppMain() {
             onRefreshExternal={handleRefreshExternal}
             onDeleteSession={shelfStable.onDeleteSession}
             onDeleteProject={shelfStable.onDeleteProject}
+            onProjectShelfChanged={shelfStable.onProjectShelfChanged}
             onRenameSession={handleRenameSession}
             onSuspendSession={handleSuspendSession}
             onToggleSessionPin={handleToggleSessionPin}
