@@ -128,6 +128,37 @@
 .rail-act {
   margin-left: auto;
   display: flex;
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+.rail-sh:hover .rail-act,
+.rail-sh:focus-within .rail-act,
+.context-card__heading:hover .context-card__heading-actions,
+.context-card__heading:focus-within .context-card__heading-actions,
+.context-lend__labelrow:hover .context-card__heading-actions,
+.context-lend__labelrow:focus-within .context-card__heading-actions {
+  opacity: 1;
+}
+
+.context-card__heading-actions {
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-act,
+  .context-card__heading-actions {
+    opacity: 1;
+    transition: none;
+  }
+}
+
+.context-lend__off {
+  margin-left: 6px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 
 /* ----- icon buttons ----- */

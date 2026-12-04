@@ -144,7 +144,6 @@ const CHANGES_PREVIEW = 10;
 
 export const ChangesSection = memo(function ChangesSection({
   changedFiles = NO_FILES,
-  changedFilesNote = null,
   onRefresh,
   gitBranch = null,
   onCommitAndPush,
@@ -159,6 +158,8 @@ export const ChangesSection = memo(function ChangesSection({
   const visibleFiles = expanded ? changedFiles : changedFiles.slice(0, CHANGES_PREVIEW);
   const hiddenFiles = changedFiles.length - visibleFiles.length;
 
+  if (changedFiles.length === 0) return null;
+
   const counted = changedFiles.some((f) => f.additions != null || f.deletions != null);
   const added = changedFiles.reduce((sum, f) => sum + (f.additions ?? 0), 0);
   const deleted = changedFiles.reduce((sum, f) => sum + (f.deletions ?? 0), 0);
@@ -166,7 +167,9 @@ export const ChangesSection = memo(function ChangesSection({
   return (
     <section className="rail-sec" id="context-changes" aria-label={t("rail.changes")}>
       <div className="rail-sh">
-        <span>{t("rail.changes")}</span>
+        <span title={gitBranch ? t("rail.branch", { name: gitBranch }) : undefined}>
+          {t("rail.changes")}
+        </span>
         {changedFiles.length > 0 && (
           <span className="rail-sh__meta">
             {counted ? <Delta added={added} deleted={deleted} /> : t("rail.changesCount", { count: changedFiles.length })}
@@ -197,14 +200,7 @@ export const ChangesSection = memo(function ChangesSection({
           )}
         </span>
       </div>
-      {gitBranch ? (
-        <div className="rail-ph rail-branch" title={gitBranch}>
-          {t("rail.branch", { name: gitBranch })}
-        </div>
-      ) : null}
-      {changedFiles.length === 0 ? (
-        <p className="rail-empty">{changedFilesNote ?? t("rail.noChanges")}</p>
-      ) : (
+      {changedFiles.length > 0 && (
         <ul className="rail-list">
           {visibleFiles.map((file) => (
             <ChangedFileRow
@@ -228,8 +224,7 @@ export const ChangesSection = memo(function ChangesSection({
             aria-label={t("rail.showMoreItems", { n: hiddenFiles })}
             onClick={() => setExpanded(true)}
           >
-            {t("rail.showMore")}
-            <span className="shelf-clip__count">{hiddenFiles}</span>
+            {t("shelf.more")}
           </button>
         </div>
       )}

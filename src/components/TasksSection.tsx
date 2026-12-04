@@ -168,6 +168,7 @@ export const TasksSection = memo(function TasksSection({
     (planList && onAbsorbPlan) || (onSendTodosToAi && todoItems.length > 0) || onRequestAiTodoUpdate || onPrepareAiTodoMerge,
   );
   const empty = total === 0 && backgroundTasks.length === 0 && !planModeActive;
+  if (empty) return null;
 
   return (
     <section className="rail-sec" id="context-tasks" aria-label={t("context.tasks")}>
@@ -410,7 +411,6 @@ export const TasksSection = memo(function TasksSection({
         </ul>
       )}
 
-      {empty && <p className="rail-empty">{t("rail.tasksEmpty")}</p>}
     </section>
   );
 });

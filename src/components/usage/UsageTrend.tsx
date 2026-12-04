@@ -3,12 +3,12 @@
  * four token buckets per day/week column, a dashed list-price cost overlay
  * and a hover / keyboard callout per column.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useT } from "../../lib/i18n";
 import type { DayPoint, UsageInsights } from "../../lib/usageInsights";
 import { SectionHead, Seg, fmtTokens, fmtUsd } from "./primitives";
 
-const H = 170;
+const H = 96;
 const GAP = 8;
 
 type Grain = "day" | "week";
@@ -182,7 +182,10 @@ export function UsageTrend({ ins }: { ins: UsageInsights }) {
                 </span>
               </span>
             )}
-            <span className="uv2-trend__stack">
+            <span
+              className="uv2-trend__stack"
+              style={{ "--d": `${Math.min(i * 12, 240)}ms` } as CSSProperties}
+            >
               <i
                 className="uv2-trend__seg uv2-trend__seg--top uv2-trend__k-output"
                 style={{ height: px((p.output / max) * H) }}

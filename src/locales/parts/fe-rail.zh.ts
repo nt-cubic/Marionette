@@ -65,6 +65,7 @@ export const zh = {
   "rail.shareReconnectTitle":
     "重启 agent 连接，让晚起的 MCP 服务接上。服务只在 session/new 时提供，之后才起来的要等会话重建。对话保留。",
   "rail.handoffTarget": "目标：{agent}",
+  "rail.handoffHintShort": "切换 agent 时带上摘要",
   "rail.handoffHint": "每个对话一份文件，在 .marionette/handoff/ 下，已预填进输入框（不会自动发送）。",
   "rail.handoffEmpty": "切换 agent 时会写 .marionette/handoff/<会话>.md 并预填输入框。",
   "rail.shareRescanTitle": "重新扫描 agent 配置和技能文件夹",

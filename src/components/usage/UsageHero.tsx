@@ -9,6 +9,7 @@
  */
 import { useT } from "../../lib/i18n";
 import type { UsageInsights } from "../../lib/usageInsights";
+import { useCountUp } from "../../lib/useCountUp";
 import { SourceTag, Sparkline, fmtDelta, fmtPct, fmtTokens, fmtUsd } from "./primitives";
 
 export function UsageHero({
@@ -23,11 +24,12 @@ export function UsageHero({
   const t = useT();
   const costLead = view === "cost";
 
+  const animatedLead = useCountUp(costLead ? (ins.usd.value ?? 0) : ins.totals.total);
   const leadValue = costLead
     ? ins.usd.value == null
       ? "\u2014"
-      : `\u2248 ${fmtUsd(ins.usd.value)}`
-    : fmtTokens(ins.totals.total);
+      : `\u2248 ${fmtUsd(animatedLead)}`
+    : fmtTokens(animatedLead);
   const leadNoun = costLead ? t("usageV2.hero.cost.noun") : t("usageV2.hero.total.noun");
   const leadSeries = ins.daily.map((day) => (costLead ? (day.usd ?? 0) : day.total));
   const delta = costLead ? ins.delta.usd : ins.delta.total;

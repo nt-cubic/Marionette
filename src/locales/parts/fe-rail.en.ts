@@ -67,6 +67,7 @@ export const en = {
   "rail.shareReconnectTitle":
     "Restart the agent connection so MCP servers that came up late can attach. Servers are only offered at session/new, so a late one stays unavailable until the session is replaced. Your conversation is kept.",
   "rail.handoffTarget": "Target: {agent}",
+  "rail.handoffHintShort": "Carry a summary when switching agents",
   "rail.handoffHint": "One file per conversation under .marionette/handoff/, prefilled in the composer (not auto-sent).",
   "rail.handoffEmpty": "Switching agent writes .marionette/handoff/<session>.md and prefills the composer.",
   "rail.shareRescanTitle": "Rescan agent configs and skill folders",

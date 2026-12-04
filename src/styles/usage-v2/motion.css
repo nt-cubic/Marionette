@@ -1,0 +1,314 @@
+/* Token usage page v2 — one-screen layout + entry motion (WP9).
+ * Structural rules (all three styles) live here because this sheet is imported
+ * last from the usage-v2 entry (src/main.tsx). The Soft-only ring float is
+ * namespaced with :root[data-style="soft"]. No animation library is used.
+ */
+
+/* ── One-screen shell ───────────────────────────────────────────────── */
+
+.uv2-screen {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.uv2-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 20px 0;
+}
+
+.uv2-screen .uv2-hero {
+  padding: 10px 20px 12px;
+}
+
+.uv2-screen .uv2-sec {
+  padding: 8px 0 10px;
+}
+
+.uv2-screen .uv2-sh {
+  margin-bottom: 8px;
+}
+
+.uv2-screen .uv2-trend__chart {
+  height: 96px;
+  margin-bottom: 16px;
+}
+
+/* The first-screen views show no scrollbar (the content is meant to fit at
+ * 830px); opening the detailed layer restores a normal scrollbar. :has is
+ * supported by WebView2; older engines simply keep the original overflow. */
+.usage-page__scroll--flush:has(.uv2-screen--cost),
+.usage-page__scroll--flush:has(.uv2-screen--tokens) {
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.usage-page__scroll--flush:has(.uv2-screen--cost)::-webkit-scrollbar,
+.usage-page__scroll--flush:has(.uv2-screen--tokens)::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.usage-page__scroll--flush:has(.uv2-more__body) {
+  overflow-y: auto;
+  scrollbar-width: auto;
+}
+
+.usage-page__scroll--flush:has(.uv2-more__body)::-webkit-scrollbar {
+  width: initial;
+  height: initial;
+}
+
+/* ── Model donut + legend ───────────────────────────────────────────── */
+
+.uv2-models__body {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  min-width: 0;
+}
+
+.uv2-ring {
+  display: inline-flex;
+  flex: none;
+  width: 150px;
+  height: 150px;
+}
+
+.uv2-ring svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.uv2-models__legend {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.uv2-models__row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto 40px;
+  gap: 9px;
+  align-items: center;
+  height: 30px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12.5px;
+}
+
+.uv2-models__row:last-child {
+  border-bottom: 0;
+}
+
+.uv2-models__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.uv2-models__name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.uv2-models__name b,
+.uv2-models__name em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uv2-models__name b {
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.uv2-models__name em {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.uv2-models__row .num {
+  color: var(--text-muted);
+}
+
+.uv2-models__row .uv2-models__pct {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+.uv2-models__none {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/* ── Activity heatmap: 7 rows of 13px cells ─────────────────────────── */
+
+.uv2-heat__grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 13px);
+  gap: 2px;
+  width: 100%;
+}
+
+.uv2-heat__cell {
+  display: block;
+  border-radius: 2px;
+  background: var(--sunk, var(--panel-soft));
+}
+
+.uv2-heat__cell.s1 {
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel-raised));
+}
+
+.uv2-heat__cell.s2 {
+  background: color-mix(in srgb, var(--accent) 40%, var(--panel-raised));
+}
+
+.uv2-heat__cell.s3 {
+  background: color-mix(in srgb, var(--accent) 62%, var(--panel-raised));
+}
+
+.uv2-heat__cell.s4 {
+  background: var(--accent);
+}
+
+.uv2-heat__cell.is-empty {
+  background: transparent;
+}
+
+.uv2-heat__empty {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/* ── Entry motion ───────────────────────────────────────────────────── */
+
+.uv2-enter {
+  animation: uv2-enter 220ms var(--ease-out, ease-out) both;
+  animation-delay: calc(var(--i, 0) * 50ms);
+}
+
+@keyframes uv2-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.uv2-trend__stack {
+  transform-origin: bottom;
+  animation: uv2-bar-rise 360ms var(--ease-settle, ease-out) both;
+  animation-delay: var(--d, 0ms);
+}
+
+@keyframes uv2-bar-rise {
+  from {
+    transform: scaleY(0);
+  }
+
+  to {
+    transform: scaleY(1);
+  }
+}
+
+.uv2-ring__arc {
+  animation: uv2-ring-draw 600ms var(--ease-out, ease-out) both;
+  animation-delay: var(--d, 0ms);
+}
+
+@keyframes uv2-ring-draw {
+  from {
+    stroke-dasharray: 0 100;
+  }
+
+  to {
+    stroke-dasharray: var(--len) 100;
+  }
+}
+
+.uv2-heat__cell {
+  animation: uv2-fade 160ms var(--ease-out, ease-out) both;
+  animation-delay: var(--d, 0ms);
+}
+
+@keyframes uv2-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.uv2-act__bar s,
+.uv2-shares__bar s {
+  transform-origin: left;
+  animation: uv2-bar-grow 320ms var(--ease-out, ease-out) both;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+
+@keyframes uv2-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* Press feedback for every clickable control on the page (plan 2.6). */
+.uv2 button {
+  transition: transform 70ms var(--ease-press, cubic-bezier(0.3, 0, 0.5, 1));
+}
+
+.uv2 button:active {
+  transform: translateY(1px);
+}
+
+/* ── Soft-only ring float (plan 2.6) ────────────────────────────────── */
+
+:root[data-style="soft"] .uv2-ring {
+  filter: drop-shadow(0 2px 2px var(--ring-sh1)) drop-shadow(0 5px 7px var(--ring-sh2));
+}
+
+@container uv2 (max-width: 620px) {
+  .uv2-models__body {
+    gap: 18px;
+  }
+
+  .uv2-ring {
+    width: 126px;
+    height: 126px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uv2-enter,
+  .uv2-trend__stack,
+  .uv2-ring__arc,
+  .uv2-heat__cell,
+  .uv2-act__bar s,
+  .uv2-shares__bar s {
+    animation: none !important;
+  }
+}

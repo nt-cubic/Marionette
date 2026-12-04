@@ -198,8 +198,7 @@ function LendClip({
           aria-label={t("rail.showMoreItems", { n: hidden })}
           onClick={onExpand}
         >
-          {t("rail.showMore")}
-          <span className="shelf-clip__count">{hidden}</span>
+          {t("shelf.more")}
         </button>
       </div>
     );
@@ -341,25 +340,18 @@ export const ContextPanel = memo(function ContextPanel({
   ]
     .filter(Boolean)
     .join(" · ");
-  const sharedItemCount = sharedMcpCount + sharedSkillCount + (pluginCount ?? 0) + (memoryCount ?? 0);
   const contextTabs: Array<{
     key: ContextTab;
     label: string;
-    count?: number;
     title?: string;
   }> = [
     { key: "current", label: t("rail.tab.current") },
     {
       key: "shared",
       label: t("rail.tab.shared"),
-      count: sharedItemCount > 0 ? sharedItemCount : undefined,
       title: sharedSummary || undefined,
     },
-    {
-      key: "images",
-      label: t("rail.tab.images"),
-      count: seenImages && seenImages.length > 0 ? seenImages.length : undefined,
-    },
+    { key: "images", label: t("rail.tab.images") },
   ];
 
   /** Right rail footer control. */
@@ -418,7 +410,6 @@ export const ContextPanel = memo(function ContextPanel({
             }}
           >
             <span>{tab.label}</span>
-            {tab.count != null && <span className="context-panel__tab-count">{tab.count}</span>}
           </button>
         ))}
       </div>
@@ -497,13 +488,6 @@ export const ContextPanel = memo(function ContextPanel({
         aria-labelledby="context-tab-shared"
         hidden={activeTab !== "shared"}
       >
-        <div
-          className="context-panel__pane-note"
-          title={activeAgentLabel ? t("rail.sharedTo", { agent: activeAgentLabel }) : undefined}
-        >
-          <span>{t("rail.shared")}</span>
-          <span>{sharedSummary}</span>
-        </div>
         <section className="rail-sec rail-shared">
       <section className="context-card" id="context-project">
         <div className="context-card__heading">
@@ -526,10 +510,6 @@ export const ContextPanel = memo(function ContextPanel({
           </p>
         ) : (
           <div className="context-lend">
-            <p className="context-lend__hint" title={t("rail.shareHint")}>
-              {t("rail.shareHint")}
-            </p>
-
             <div className="context-lend__labelrow">
               <span className="context-lend__label">{t("rail.shareMcp")}</span>
               <span className="context-lend__count">
@@ -558,7 +538,12 @@ export const ContextPanel = memo(function ContextPanel({
                     const native = activeAgentId ? server.agents.includes(activeAgentId) : false;
                     return (
                       <li key={server.id}>
-                        <label className="context-lend__row" title={server.sourcePaths.join("\n")}>
+                        <label
+                          className="context-lend__row"
+                          title={[server.sourcePaths.join("\n"), mcpServerLine(server, native), enabled ? "" : t("allPlugins.disabledTag")]
+                            .filter(Boolean)
+                            .join("\n")}
+                        >
                           <input
                             type="checkbox"
                             checked={enabled}
@@ -567,9 +552,9 @@ export const ContextPanel = memo(function ContextPanel({
                             }
                           />
                           <span className="context-lend__name">{server.name}</span>
-                          <span className="context-lend__meta">
-                            {mcpServerLine(server, native)}
-                          </span>
+                          {!enabled && (
+                            <span className="context-lend__off">{t("allPlugins.disabledTag")}</span>
+                          )}
                         </label>
                       </li>
                     );
@@ -603,7 +588,15 @@ export const ContextPanel = memo(function ContextPanel({
                       <li key={skill.id}>
                         <label
                           className="context-lend__row"
-                          title={`${skill.description || skill.name}\n${skill.file}`}
+                          title={[
+                            skill.description || skill.name,
+                            skill.file,
+                            skill.sources.join(", "),
+                            native ? t("rail.shareNativeHere") : "",
+                            enabled ? "" : t("allPlugins.disabledTag"),
+                          ]
+                            .filter(Boolean)
+                            .join("\n")}
                         >
                           <input
                             type="checkbox"
@@ -613,10 +606,9 @@ export const ContextPanel = memo(function ContextPanel({
                             }
                           />
                           <span className="context-lend__name">{skill.name}</span>
-                          <span className="context-lend__meta">
-                            {skill.sources.join(", ")}
-                            {native ? ` · ${t("rail.shareNativeHere")}` : ""}
-                          </span>
+                          {!enabled && (
+                            <span className="context-lend__off">{t("allPlugins.disabledTag")}</span>
+                          )}
                         </label>
                       </li>
                     );
@@ -666,12 +658,11 @@ export const ContextPanel = memo(function ContextPanel({
           <span>{t("context.handoff")}</span>
         </div>
         {handoff ? (
-          <div className="handoff-block">
+          <div className="handoff-block" title={handoff.handoffPath}>
             <strong title={handoff.handoffPath}>{handoff.summary || handoff.prompt.slice(0, 80)}</strong>
             <small>{t("rail.handoffTarget", { agent: handoff.targetAgentId })}</small>
-            <small title={handoff.handoffPath}>{handoff.handoffPath}</small>
             <p className="handoff-block__hint" title={t("rail.handoffHint")}>
-              {t("rail.handoffHint")}
+              {t("rail.handoffHintShort")}
             </p>
           </div>
         ) : (

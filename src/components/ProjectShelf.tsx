@@ -408,45 +408,20 @@ function sessionIsBusy(status: Session["status"]): boolean {
   return status === "running" || status === "starting";
 }
 
-/** Day bucket for the shelf's group labels; pinned rows keep their own group. */
-function shelfDayLabel(session: Session, nowMs: number): string {
-  if (pinStamp(session) != null) return t("shelf.pin");
-  const ms = Date.parse(session.lastActiveAt);
-  if (!Number.isFinite(ms)) return t("common.earlier");
-  const start = new Date(nowMs);
-  start.setHours(0, 0, 0, 0);
-  const today = start.getTime();
-  if (ms >= today) return t("common.today");
-  if (ms >= today - 86_400_000) return t("common.yesterday");
-  if (ms >= today - 6 * 86_400_000) return t("common.thisWeek");
-  return t("common.earlier");
-}
-
-/** First row of each day bucket → its label; only long lists get labels. */
-function shelfDayHeaders(list: Session[], nowMs: number, minRows: number): Map<string, string> {
-  const heads = new Map<string, string>();
-  if (list.length <= minRows) return heads;
-  let last = "";
-  for (const session of list) {
-    const label = shelfDayLabel(session, nowMs);
-    if (label !== last) heads.set(session.id, label);
-    last = label;
-  }
-  return heads;
-}
-
 /**
- * Row status as right-hand text (docs/guides/ui-language.md v2: state lives in words,
- * the dot is the agent's ink). Running stays neutral, waiting yellow, error red.
+ * Row status as a shape (WP17): running is a thin breathing ring around the agent
+ * dot; waiting / error / unread-done are a tail dot. Words live only in the tooltip.
  */
-function sessionStatusWord(
+type RowStatusTone = "running" | "waiting" | "error" | "done";
+
+function sessionStatusShape(
   session: Session,
   doneUnread: boolean,
-): { tone: "running" | "waiting" | "error" | "done"; text: string } | null {
-  if (sessionIsBusy(session.status)) return { tone: "running", text: t("shelf.running") };
-  if (session.status === "error") return { tone: "error", text: t("shelf.error") };
-  if (doneUnread) return { tone: "done", text: t("shelf.done") };
-  if (session.status === "waiting") return { tone: "waiting", text: t("shelf.waiting") };
+): { tone: RowStatusTone; labelKey: DictKey } | null {
+  if (sessionIsBusy(session.status)) return { tone: "running", labelKey: "shelf.running" };
+  if (session.status === "error") return { tone: "error", labelKey: "shelf.errorDot" };
+  if (doneUnread) return { tone: "done", labelKey: "shelf.done" };
+  if (session.status === "waiting") return { tone: "waiting", labelKey: "shelf.waitingDot" };
   return null;
 }
 
@@ -1640,8 +1615,16 @@ export function ProjectShelf({
       setRenamingId(session.id);
       setRenameDraft(session.label);
     };
-    const chatDot = <span className="chat-row__dot" aria-hidden />;
-    const chatStatus = sessionStatusWord(session, doneUnread);
+    const chatStatus = sessionStatusShape(session, doneUnread);
+    const chatDot = (
+      <span
+        className={`chat-row__dot${busy ? " is-busy" : ""}`}
+        aria-hidden={busy ? undefined : true}
+        role={busy ? "img" : undefined}
+        aria-label={busy ? t("shelf.running") : undefined}
+        title={busy ? t("shelf.running") : undefined}
+      />
+    );
     return (
       <div
         className={[
@@ -1723,8 +1706,13 @@ export function ProjectShelf({
             {presentationState === "archived" && (
               <span className="shelf-origin-chip">{t("shelf.archived")}</span>
             )}
-            {chatStatus && (
-              <span className={`chat-row__status is-${chatStatus.tone}`}>{chatStatus.text}</span>
+            {chatStatus && chatStatus.tone !== "running" && (
+              <span
+                className={`shelf-row-status is-${chatStatus.tone}`}
+                role="img"
+                aria-label={t(chatStatus.labelKey)}
+                title={t(chatStatus.labelKey)}
+              />
             )}
           </button>
         )}
@@ -1879,12 +1867,10 @@ export function ProjectShelf({
                 ? collapsedShelfSessions(projectSessions, SESSION_LIST_PREVIEW, unreadDone)
                 : projectSessions;
               const hiddenSessionCount = Math.max(0, projectSessions.length - visibleSessions.length);
-              // Long, fully listed projects get 今天 / 昨天 / 本周 / 更早 labels.
-              const dayHeads = shelfDayHeaders(visibleSessions, Date.now(), SESSION_LIST_PREVIEW);
-              return { projectSessions, visibleSessions, hiddenSessionCount, dayHeads };
+              return { projectSessions, visibleSessions, hiddenSessionCount };
             },
           );
-          const { projectSessions, visibleSessions, hiddenSessionCount, dayHeads } = derivedShelf;
+          const { projectSessions, visibleSessions, hiddenSessionCount } = derivedShelf;
           const projectExpanded = isProjectExpanded(project.id);
           const filteredOutByStatus = activeStatusFilter != null && projectSessions.length === 0;
 
@@ -2033,7 +2019,6 @@ export function ProjectShelf({
                     <div className="session-row session-row--empty">{t("v2shelf.noSessions")}</div>
                   )}
                   {visibleSessions.map((session) => {
-                    const dayLabel = dayHeads.get(session.id);
                     const busy = sessionIsBusy(session.status);
                     const isRenaming = renamingId === session.id;
                     const pinned = pinStamp(session) != null;
@@ -2044,17 +2029,23 @@ export function ProjectShelf({
                       setRenamingId(session.id);
                       setRenameDraft(session.label);
                     };
-                    // Dot = which agent (its ink); status is the word on the right.
+                    // Dot = which agent (its ink); status is a shape, never a word.
                     const statusMark = (
                       <span
                         className={`session-row__dot is-ink${busy ? " is-busy" : ""}`}
-                        aria-hidden
+                        aria-hidden={busy ? undefined : true}
+                        role={busy ? "img" : undefined}
+                        aria-label={busy ? t("shelf.running") : undefined}
+                        title={busy ? t("shelf.running") : undefined}
                       />
                     );
-                    const statusWord = sessionStatusWord(session, doneUnread);
+                    const statusShape = sessionStatusShape(session, doneUnread);
+                    const recency = shelfRecency(session.lastActiveAt, Date.now());
+                    const rowAria = [agentLabel(session.agentId), session.label, statusShape ? t(statusShape.labelKey) : "", recency]
+                      .filter(Boolean)
+                      .join(" · ");
                     return (
                       <Fragment key={session.id}>
-                      {dayLabel && <div className="shelf-day">{dayLabel}</div>}
                       <div
                         className={[
                           "session-row",
@@ -2110,7 +2101,7 @@ export function ProjectShelf({
                           <button
                             className="session-row__select"
                             type="button"
-                            aria-label={`${agentLabel(session.agentId)} · ${session.label}`}
+                            aria-label={rowAria}
                             onClick={() => {
                               setStatusFilter(null);
                               onSessionSelect(session);
@@ -2142,14 +2133,15 @@ export function ProjectShelf({
                               {presentationState === "archived" && (
                                 <span className="shelf-origin-chip">{t("shelf.archived")}</span>
                               )}
-                              {statusWord && (
-                                <span className={`session-row__status is-${statusWord.tone}`}>
-                                  {statusWord.text}
-                                </span>
+                              {statusShape && statusShape.tone !== "running" && (
+                                <span
+                                  className={`shelf-row-status is-${statusShape.tone}`}
+                                  role="img"
+                                  aria-label={t(statusShape.labelKey)}
+                                  title={t(statusShape.labelKey)}
+                                />
                               )}
-                              {statusWord?.tone !== "running" &&
-                                statusWord?.tone !== "error" &&
-                                shelfRecency(session.lastActiveAt, Date.now())}
+                              <span className="session-row__recency">{recency}</span>
                             </span>
                           </button>
                         )}
@@ -2175,8 +2167,7 @@ export function ProjectShelf({
                           });
                         }}
                       >
-                        {t("v2shelf.showMore")}
-                        <span className="shelf-clip__count">{hiddenSessionCount}</span>
+                        {t("shelf.more")}
                       </button>
                     </div>
                   )}
@@ -2217,7 +2208,6 @@ export function ProjectShelf({
         >
           <Archive size={13} aria-hidden />
           <span className="shelf-memo-entry__label">{t("shelf.memoBox")}</span>
-          <span className="shelf-memo-entry__count">{memoCount}</span>
         </button>
       )}
       {onOpenCouncil && (

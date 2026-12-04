@@ -1621,8 +1621,62 @@ body.is-project-reordering .project-list {
   opacity: 1;
 }
 
-.session-row__dot.is-busy {
-  animation: activity-pulse 1.2s ease-in-out infinite;
+.session-row__dot.is-busy,
+.chat-row__dot.is-busy {
+  position: relative;
+}
+
+/* Running = a thin same-ink ring that breathes; the dot itself stays still. */
+.session-row__dot.is-busy::after,
+.chat-row__dot.is-busy::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--agent-ink, var(--accent));
+  opacity: 0.45;
+  animation: shelf-live-ring 2.4s ease-in-out infinite;
+}
+
+@keyframes shelf-live-ring {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-row__dot.is-busy::after,
+  .chat-row__dot.is-busy::after {
+    animation: none;
+    opacity: 0.45;
+  }
+}
+
+/* Status shapes: waiting / error / unread-done, 6px at the row tail. */
+.shelf-row-status {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border-radius: 50%;
+}
+
+.shelf-row-status.is-waiting {
+  background: var(--yellow);
+}
+
+.shelf-row-status.is-error {
+  background: var(--red);
+}
+
+.shelf-row-status.is-done {
+  background: var(--green);
 }
 
 .session-row__status {
@@ -1907,7 +1961,7 @@ body.is-project-reordering .project-list {
   grid-template-columns: 10px minmax(0, 1fr) auto;
 }
 
-/* Last active, quiet; the hover actions float over it. */
+/* Last active is not resident: it fades in only when the row is inspected. */
 .project-tree .session-row__time {
   color: var(--text-faint);
   font-size: 11px;
@@ -1915,10 +1969,23 @@ body.is-project-reordering .project-list {
   white-space: nowrap;
 }
 
-.project-tree .session-row:hover .session-row__time,
-.project-tree .session-row:focus-within .session-row__time,
-.project-tree .session-row.is-more-open .session-row__time {
+.project-tree .session-row__recency {
+  opacity: 0;
   visibility: hidden;
+  transition: opacity 120ms ease;
+}
+
+.project-tree .session-row:hover .session-row__recency,
+.project-tree .session-row:focus-within .session-row__recency,
+.project-tree .session-row.is-more-open .session-row__recency {
+  opacity: 1;
+  visibility: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-tree .session-row__recency {
+    transition: none;
+  }
 }
 
 /* Actions float over the metadata only when the row is being inspected. */

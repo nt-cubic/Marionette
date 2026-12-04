@@ -199,11 +199,7 @@ export function UniversalPluginsSection({
 
   const heading = (
     <div className={embedded ? "context-lend__labelrow" : "context-card__heading"}>
-      {embedded ? (
-        <span className="context-lend__label">{t("rail.pluginsAllAgents")}</span>
-      ) : (
-        <span>{t("allPlugins.title")}</span>
-      )}
+      {!embedded && <span>{t("allPlugins.title")}</span>}
       <div className="context-card__heading-actions">
         <button
           className="pill-action pill-action--icon pill-action--sm"

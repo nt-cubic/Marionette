@@ -215,8 +215,9 @@ function session(partial: Partial<Session> & { id: string }): Session {
   check("Ctrl+Enter 保存写下的内容", (box.includes("memo.composePlaceholder") || box.includes("v2memo.compose")) && box.includes('event.key !== "Enter"'));
   const shelf = readFileSync(join(here, "../src/components/ProjectShelf.tsx"), "utf8");
   check(
-    "收纳盒入口常显数量",
-    shelf.includes("shelf-memo-entry__count") &&
+    // WP17 (2026-12-04): counts are no longer resident; the number stays in the aria-label.
+    "收纳盒入口数量只进读屏标签",
+    !shelf.includes("shelf-memo-entry__count") &&
       shelf.includes("memoCount") &&
       /aria-label=\{`\$\{t\("shelf.memoBox"\)\} \$\{memoCount\}`\}/.test(shelf),
   );

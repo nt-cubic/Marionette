@@ -1299,7 +1299,8 @@
   display: grid;
   /* textarea | toolbar — pills optional via .has-attachments */
   grid-template-rows: minmax(36px, 1fr) auto;
-  gap: 6px;
+  --composer-row-gap: 6px;
+  gap: var(--composer-row-gap);
   width: 100%;
   min-width: 0;
   height: 100%;
@@ -1312,6 +1313,35 @@
 
 .composer__field.has-attachments {
   grid-template-rows: auto minmax(36px, 1fr) auto;
+}
+
+/* Relaxed look keeps the canvas 22px between the input row and the toolbar;
+   the compact hub keeps today's value so short panes do not grow. */
+:root[data-style="soft"] .composer__field {
+  --composer-row-gap: 22px;
+}
+
+:root[data-style="soft"] .composer__field.has-attachments {
+  /* Three grid rows already grow the composer; keep the attachments variant
+     from clipping the toolbar in the fixed-height field. */
+  --composer-row-gap: 6px;
+}
+
+:root[data-style="soft"][data-density="compact"] .composer__field,
+.composer.is-compact .composer__field {
+  --composer-row-gap: 6px;
+}
+
+.composer__input-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.composer__input-row textarea {
+  flex: 1 1 auto;
 }
 
 .composer__field.is-drop-target {
@@ -1403,9 +1433,8 @@
 }
 
 .composer-expand {
-  position: absolute;
-  top: 8px;
-  right: 10px;
+  position: static;
+  flex: none;
   z-index: 5;
   display: grid;
   width: 24px;
@@ -1428,6 +1457,16 @@
 .composer-expand[aria-pressed="true"] {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.composer-expand:active {
+  transform: translateY(1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-expand:active {
+    transform: none;
+  }
 }
 
 /* ── Resize handle (top edge drag) ──────────────────────────────────── */
@@ -1671,6 +1710,12 @@ body.is-composer-resizing .composer {
   overflow: visible;
 }
 
+/* Canvas left cluster: attach, memo, permission. Mode stays available after
+   the permission axis instead of sitting between them. */
+.composer-menu-anchor--mode {
+  order: 1;
+}
+
 /* Compact toolbar: hub is in the tree always; hidden until this composer
    is too narrow. The container query covers the first paint of a split
    pane; `.is-compact` is the JS hysteresis (enter 580 / exit 640). */
@@ -1700,6 +1745,7 @@ body.is-composer-resizing .composer {
 
 .composer.is-compact .composer-mode-chip,
 .composer.is-compact .composer-select--model,
+.composer.is-compact .composer-select--effort,
 .composer.is-compact .composer-select--agent {
   display: none;
 }
@@ -1837,6 +1883,25 @@ body.is-composer-resizing .composer {
   color: var(--text-faint);
 }
 
+.composer-select--effort {
+  flex: none;
+  padding: 0 6px;
+}
+
+.composer-select--effort .composer-select__effort {
+  margin-left: 0;
+}
+
+.composer-select--effort:active {
+  transform: translateY(1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-select--effort:active {
+    transform: none;
+  }
+}
+
 /* First paint of a pane already under 580px — same collapse as `.is-compact`,
    no JS wait. After the chip display rules so these win on specificity. */
 @container composer (max-width: 580px) {
@@ -1862,6 +1927,7 @@ body.is-composer-resizing .composer {
 
   .composer-mode-chip,
   .composer-select.composer-select--model,
+  .composer-select.composer-select--effort,
   .composer-select.composer-select--agent {
     display: none;
   }
@@ -2509,6 +2575,41 @@ body.is-composer-resizing .composer {
 .send-button svg {
   width: 14px;
   height: 14px;
+}
+
+/* Split send: left half sends, the small right half opens the existing
+   send-options menu (right-click on the left half stays as an alias). */
+.composer-send-split {
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.composer-send-split .send-button--send {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.composer-send-split .send-button--options {
+  width: 18px;
+  min-width: 18px;
+  padding: 0;
+  margin-left: -1px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.composer-send-split .send-button--options svg {
+  width: 10px;
+  height: 10px;
+}
+
+.composer-send-split .send-button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-send-split .send-button:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 /* Send-shortcut menu (right-click send button): drop up, right-aligned. */

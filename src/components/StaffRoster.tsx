@@ -102,25 +102,30 @@ export function StaffRoster({
       ) : (
         staff.map((member) => {
           const active = Boolean(member.sessionId && member.sessionId === activeSessionId);
-          const taskCount = Math.max(0, member.taskCount ?? 0);
           const dueCommitmentCount = Math.max(0, member.dueCommitmentCount ?? 0);
           const pendingCount = Math.max(0, member.pendingCount ?? 0);
           const unreadDelivered = Math.max(0, member.unreadDeliveredCount ?? 0);
-          const clock = pendingCount > 0 || unreadDelivered > 0 ? "" : staffRowClock(member.lastEventAt);
+          const clock = staffRowClock(member.lastEventAt);
           const pendingLabel = t("staff.pendingShort", { n: pendingCount });
-          // 行位永远按注册表顺序；右侧尾部才回答「谁需要我」。
-          const title = pendingCount
-            ? pendingLabel
-            : unreadDelivered
-              ? t("staff.unreadDeliveriesShort", { n: unreadDelivered })
-              : member.primaryTaskTitle || member.name + " · " + member.title;
+          const stateLabel = t(STATE_LABEL[member.displayState] as never);
+          // 行位永远按注册表顺序；名字之外的信息都进悬停提示。
+          const title = [
+            member.name,
+            member.title,
+            stateLabel,
+            member.primaryTaskTitle,
+            dueCommitmentCount ? t("staff.commitmentsDueShort", { n: dueCommitmentCount }) : null,
+            pendingCount ? pendingLabel : null,
+            unreadDelivered ? t("staff.unreadDeliveriesShort", { n: unreadDelivered }) : null,
+            clock ? t("staff.lastActivityAt", { time: clock }) : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
           const className =
             "staff-row is-" +
             member.displayState +
             (active ? " is-active" : "") +
             (member.paused ? " is-paused" : "");
-          // 尾部已经写了「等你 · N」时，左侧的状态字不再重复一个「等你」。
-          const showState = !(member.displayState === "waiting_user" && pendingCount > 0);
           return (
             <button
               key={member.staffId}
@@ -135,15 +140,6 @@ export function StaffRoster({
               <span className="staff-row__content">
                 <span className="staff-row__name">
                   <strong>{member.name}</strong>
-                  <em>{member.title}</em>
-                </span>
-                <span className="staff-row__meta">
-                  {showState ? (
-                    <span className="staff-row__state">{t(STATE_LABEL[member.displayState] as never)}</span>
-                  ) : null}
-                  {member.primaryTaskTitle ? (
-                    <span className="staff-row__task">{member.primaryTaskTitle}</span>
-                  ) : null}
                 </span>
               </span>
               <span className="staff-row__tail">
@@ -155,15 +151,10 @@ export function StaffRoster({
                     {dueCommitmentCount}
                   </span>
                 ) : null}
-                {taskCount > 1 ? <span className="staff-row__count">{taskCount}</span> : null}
                 {pendingCount > 0 ? (
                   <span className="staff-row__pending">{pendingLabel}</span>
                 ) : unreadDelivered > 0 ? (
                   <span className="staff-row__unread">{unreadDelivered}</span>
-                ) : clock ? (
-                  <span className="staff-row__time" title={t("staff.lastActivityAt", { time: clock })}>
-                    {clock}
-                  </span>
                 ) : null}
               </span>
             </button>

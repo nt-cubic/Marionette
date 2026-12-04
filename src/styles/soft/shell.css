@@ -47,13 +47,180 @@
   transition: border-radius 200ms var(--ease-out);
 }
 
-/* Title bar: option (b) from the plan. Keep the 34px row and paint it with the
- * art frame color; the centre / right panels start on row 2. (Option (a) would
- * need the panels to run under the title bar and overlap the drag region and
- * window controls, which is not safe with CSS only and no TSX edits.) */
+/* Title bar: option (a) from the plan. The centre and right panels run from
+ * row 1 to the last row, so their rounded painted surfaces start at the top
+ * like the left rail. The titlebar floats over their first 46px. Its right
+ * padding reserves the real right column (plus the grid gap) so the tab strip
+ * is exactly the centre column's width even while the rail is resized. */
+:root[data-style="soft"] .workspace-grid {
+  --soft-win-w: calc(34px * 3);
+  --soft-right-col: var(--right-panel-width, 270px);
+  grid-template-rows: 46px minmax(0, 1fr);
+}
+
+:root[data-style="soft"] .workspace-grid.is-right-collapsed {
+  --soft-right-col: 0px;
+}
+
+:root[data-style="soft"] .center-workspace {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  /* Leave the floating tab row clear of the transcript / composer. */
+  padding-top: 46px;
+}
+
+:root[data-style="soft"] .context-panel {
+  grid-column: 3;
+  grid-row: 1 / -1;
+}
+
 :root[data-style="soft"] .workspace-titlebar {
-  background: var(--bg);
+  position: relative;
+  z-index: 6;
+  box-sizing: border-box;
+  height: 46px;
+  padding: 0 calc(var(--soft-right-col) + var(--soft-gap)) 0 0;
+  background: transparent;
   border-bottom: 0;
+  /* The overlay only catches pointer events on its own children: the right
+   * rail's view tabs must stay clickable underneath the reserved area. */
+  pointer-events: none;
+}
+
+:root[data-style="soft"] .workspace-titlebar > .editor-tabs__tablist {
+  flex: 1 1 auto;
+  align-self: stretch;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 10px;
+  pointer-events: auto;
+}
+
+:root[data-style="soft"] .workspace-titlebar__spacer {
+  display: none;
+}
+
+:root[data-style="soft"] .workspace-titlebar__fill {
+  pointer-events: auto;
+}
+
+/* Window buttons sit at the right end of the right panel's 46px row. */
+:root[data-style="soft"] .workspace-titlebar .window-controls {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  justify-content: flex-end;
+  width: var(--soft-win-w);
+  height: 46px;
+  pointer-events: auto;
+}
+
+:root[data-style="soft"] .workspace-titlebar .window-controls__btn {
+  width: 34px;
+  height: 46px;
+  color: var(--text-muted);
+  background: transparent;
+  transition:
+    background-color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    transform 70ms var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .workspace-titlebar .window-controls__btn:hover {
+  color: var(--text-strong);
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .workspace-titlebar .window-controls__btn:active {
+  transform: scale(0.92);
+}
+
+:root[data-style="soft"] .workspace-titlebar .window-controls__btn--close:hover {
+  color: #fff;
+  background: var(--red);
+}
+
+/* Right rail tabs stay left in the same row; keep their pill track clear of
+ * the window buttons instead of stretching under them. */
+:root[data-style="soft"] .workspace-grid:not(.is-right-collapsed) .context-panel__tabs {
+  align-self: flex-start;
+  width: calc(100% - var(--soft-win-w) - 2px);
+}
+
+/* The tab row itself is the 46px overlay; a small top pad keeps the first
+ * rail card off the titlebar seam. */
+:root[data-style="soft"] .context-panel__view {
+  padding-top: 4px;
+}
+
+/* Tabs: selected = raised; the rest stay plain, with a soft hover tint. */
+:root[data-style="soft"] .workspace-titlebar .editor-tab {
+  flex: 0 1 220px;
+  align-self: center;
+  height: 30px;
+  max-height: 30px;
+  margin: 0;
+  padding: 0 4px 0 10px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  background: transparent;
+  box-shadow: none;
+  transition:
+    background-color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    transform 70ms var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab::before,
+:root[data-style="soft"] .workspace-titlebar .editor-tab.is-active::after {
+  display: none;
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab:not(.is-active):not(.is-done):hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab.is-done:not(.is-active) {
+  color: var(--green);
+  background: transparent;
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab.is-active {
+  color: var(--text-strong);
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab:active {
+  transform: scale(0.98);
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab .pill-action,
+:root[data-style="soft"] .workspace-titlebar .editor-tab__new {
+  transition:
+    background-color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    transform 70ms var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab .pill-action:hover,
+:root[data-style="soft"] .workspace-titlebar .editor-tab__new:hover {
+  color: var(--text-strong);
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .workspace-titlebar .editor-tab .pill-action:active,
+:root[data-style="soft"] .workspace-titlebar .editor-tab__new:active {
+  transform: scale(0.92);
+}
+
+/* With the rail collapsed the window buttons float over the end of the tab
+ * strip; inset the tabs so the new-tab button never sits under them. */
+:root[data-style="soft"] .workspace-grid.is-right-collapsed .workspace-titlebar > .editor-tabs__tablist {
+  padding-right: calc(var(--soft-win-w) + 12px);
 }
 
 /* Inner scroll containers, lists and headers must be transparent so the
@@ -97,7 +264,18 @@
   :root[data-style="soft"] .left-rail,
   :root[data-style="soft"] .center-workspace,
   :root[data-style="soft"] .context-panel,
-  :root[data-style="soft"] .panel-resizer {
+  :root[data-style="soft"] .panel-resizer,
+  :root[data-style="soft"] .workspace-titlebar .editor-tab,
+  :root[data-style="soft"] .workspace-titlebar .editor-tab .pill-action,
+  :root[data-style="soft"] .workspace-titlebar .editor-tab__new,
+  :root[data-style="soft"] .workspace-titlebar .window-controls__btn {
     transition: none;
+  }
+
+  :root[data-style="soft"] .workspace-titlebar .editor-tab:active,
+  :root[data-style="soft"] .workspace-titlebar .editor-tab .pill-action:active,
+  :root[data-style="soft"] .workspace-titlebar .editor-tab__new:active,
+  :root[data-style="soft"] .workspace-titlebar .window-controls__btn:active {
+    transform: none;
   }
 }

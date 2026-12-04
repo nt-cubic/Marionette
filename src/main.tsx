@@ -32,6 +32,7 @@ import "./styles/usage-v2/where.css";
 import "./styles/usage-v2/agents.css";
 import "./styles/usage-v2/activity.css";
 import "./styles/usage-v2/sessions.css";
+import "./styles/usage-v2/motion.css";
 import "./styles/seen-images/base.css";
 import "./styles/seen-images/rail.css";
 import "./styles/seen-images/viewer.css";

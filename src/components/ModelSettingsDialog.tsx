@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowDown, ArrowUp, ChevronRight, Plus, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, Image as ImageIcon, Plus, RefreshCw, Search, X } from "lucide-react";
 import {
   bridgeAddKey,
   bridgeDeleteEntry,
@@ -341,6 +341,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
     <div className="project-dialog model-library-dialog model-settings-dialog" role="dialog" aria-modal="true" aria-label={t("models.settingsTitle")} onClick={e => e.stopPropagation()}>
       <div className="model-library-dialog__header">
         <span className="model-library-dialog__title">{t("models.settingsTitle")}</span>
+        {engine?.state === "running" && <span className="model-library-dialog__engine-dot" title={t("models.engineDotTitle")} aria-label={t("models.engineDotAria")} />}
         <span className="model-library-dialog__status">{busy ? t("models.scanning") : t("models.sourceCount", { count: groups.length })}</span>
         <span className="model-library-dialog__spacer" />
         <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => void refresh()}>{t("models.rescan")}</button>
@@ -354,7 +355,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
       <div className="model-library-dialog__body">
         <div className="model-library-dialog__sources">
           <label className="model-library-dialog__search"><Search size={13} aria-hidden /><input type="search" placeholder={t("models.searchPlaceholder")} aria-label={t("models.searchPlaceholder")} value={query} onChange={e => setQuery(e.target.value)} /></label>
-          {/* 订阅共享四族：点行看详情（登录、额度、这一族里有什么模型），右侧开关即时生效。 */}
+          {/* 订阅共享四族：点行看详情（登录、额度、这一族里有什么模型），共享开关在详情标题行。 */}
           <div className="model-library-dialog__shares">
             <span className="model-library-dialog__section-title" title={t("models.shareFamiliesHint")}>{t("models.shareFamilies")}</span>
             {SUBSCRIPTION_FAMILIES.map(family => {
@@ -362,19 +363,19 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
               const logged = loggedFamilies.has(family);
               const chosen = current.kind === "family" && current.family === family;
               const identities = familyAccounts[family] ?? [];
-              const identityLine = identities.map(accountPrimary).filter(Boolean).join(" · ");
-              const status = [
-                on ? t("models.shareFamilyOn") : logged ? t("models.shareFamilyOff") : t(FAMILY_LOGIN_KEY[family]),
-                identityLine,
-              ].filter(Boolean).join(" · ");
+              const plans = identities.map(account => planLabel(account.plan)).filter(Boolean);
+              const identityLine = (plans.length > 0 ? plans : identities.map(accountPrimary).filter(Boolean)).join(" · ");
+              const status = logged
+                ? [identityLine, t("models.familySignedIn")].filter(Boolean).join(" · ")
+                : t(FAMILY_LOGIN_KEY[family]);
+              const familyName = t(FAMILY_LABEL_KEY[family]);
+              const signingIn = loginBusy === family;
               return <div key={family} className={`model-library-dialog__share${chosen ? " is-selected" : ""}`}>
-                <button type="button" className="model-library-dialog__share-pick" aria-current={chosen ? "true" : undefined} onClick={() => { setSelection({ kind: "family", family }); setFilter("all"); }}>
-                  <span className="model-library-dialog__share-text">
-                    <span className="model-library-dialog__share-name" title={t(FAMILY_LABEL_KEY[family])}>{t(FAMILY_LABEL_KEY[family])}</span>
-                    <span className={`model-library-dialog__share-sub${on ? " is-on" : logged ? "" : " is-faint"}`} title={status}>{status}</span>
-                  </span>
+                <button type="button" className="model-library-dialog__share-pick" title={status} aria-label={`${familyName} · ${status}`} aria-current={chosen ? "true" : undefined} onClick={() => { setSelection({ kind: "family", family }); setFilter("all"); }}>
+                  <span className="model-library-dialog__share-name">{familyName}</span>
+                  {on && <span className="model-library-dialog__share-dot" title={t("models.shareDotTitle")} aria-label={t("models.shareFamilyOn")} />}
                 </button>
-                <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={on} aria-label={`${t("models.shareSource")} · ${t(FAMILY_LABEL_KEY[family])}`} disabled={busy || shareBusy} onClick={() => { if (on) void applyShare(family, false); else setPendingShare(family); }}><i /></button>
+                {!logged && <button type="button" className="model-library-dialog__login-link" disabled={signingIn || busy} onClick={() => void loginFamily(family)}>{signingIn ? t("models.familyLoginStarting") : t("models.familyLogin")}</button>}
               </div>;
             })}
           </div>
@@ -392,10 +393,13 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
                 : entry.rows.length === 0 ? { text: t("models.noModelsYet"), warn: false }
                 : shared === 0 ? { text: t("models.unshared"), warn: false }
                 : { text: `${t("models.shared")} ${shared} / ${entry.rows.length}`, warn: false };
+              const protocol = [...new Set(memberSources.map(source => source?.protocol).filter((value): value is string => !!value))].join(" · ");
+              const countText = entry.rows.length > 0 ? t("creds.modelCount", { count: entry.rows.length }) : "";
+              const tip = [protocol, countText, sub.warn ? sub.text : ""].filter(Boolean).join(" · ");
               const quota = summarizeQuota(entry.members.map(member => quotaFor(member, sourceOf(member, sources, aliases), quotas)).find((candidate): candidate is SourceQuota => !!candidate) ?? null, t);
               const chosen = current.kind === "group" && current.key === entry.key;
-              return <button type="button" key={entry.key} className={`model-library-dialog__source${chosen ? " is-selected" : ""}`} aria-current={chosen ? "true" : undefined} onClick={() => { setSelection({ kind: "group", key: entry.key }); setFilter("all"); }}>
-                <span className="model-library-dialog__source-text"><span className="model-library-dialog__source-name">{entry.label}</span><span className={`model-library-dialog__source-sub${sub.warn ? " is-warn" : ""}`}>{sub.text}</span></span>
+              return <button type="button" key={entry.key} className={`model-library-dialog__source${chosen ? " is-selected" : ""}`} title={tip} aria-label={`${entry.label} · ${tip}`} aria-current={chosen ? "true" : undefined} onClick={() => { setSelection({ kind: "group", key: entry.key }); setFilter("all"); }}>
+                <span className="model-library-dialog__source-text"><span className="model-library-dialog__source-name">{entry.label}</span></span>
                 {quota.label && <span className={`model-library-dialog__source-quota ${quota.tone}`}>{quota.label}</span>}
               </button>;
             })}
@@ -445,6 +449,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
                     <span className="model-library-dialog__faint">{t("models.shareSource")}</span>
                     <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={currentShared > 0} aria-label={t("models.shareSource")} disabled={!currentDisplay.rows.length} onClick={() => toggleDisplay(currentDisplay, currentShared === 0)}><i /></button>
                   </div>
+                  <QuotaStrip quotas={currentQuota ? [currentQuota] : []} t={t} />
                   {currentDisplay.members.map(member => {
                     const source = sourceOf(member, sources, aliases);
                     if (!source) return null;
@@ -465,18 +470,9 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
                     {originAgents(currentSource, agents, t).map(a => <span key={a.name} className="model-library-dialog__agent" style={agentInkStyle(a.id)}>{a.name}</span>)}
                     <span className="model-library-dialog__endpoint" title={[currentSource.endpoint, ...currentSource.origins].join("\n")}>{currentSource.endpoint}</span>
                   </div>}
-                  {currentQuota && (currentQuota.windows.length > 0 || currentQuota.balance) && <div className="model-library-dialog__quota">
-                    {currentQuota.windows.length > 0 && <>
-                      <div className="model-library-dialog__quota-head"><span>{t("models.quotaHeading")}</span><span className="model-library-dialog__faint">{quotaResetNote(currentQuota.windows[0]!.w, t)}</span></div>
-                      {currentQuota.windows.map(({ w, used }, i) => <div key={w.name} className={`model-library-dialog__win${i === 0 ? " is-main" : ""} ${quotaTone(used)}`}>
-                        <span>{w.name}</span><i><span style={{ width: `${used}%` }} /></i><em>{used >= 100 ? t("models.quotaFull") : t("models.quotaLeft", { pct: Math.round(100 - used) })}</em>
-                      </div>)}
-                    </>}
-                    {currentQuota.balance && <div className="model-library-dialog__balance"><span>{t("models.balance")}</span><b>{currentQuota.balance}</b></div>}
-                  </div>}
                   <div className="model-library-dialog__filters" role="group">
                     {([["all", t("models.all"), currentDisplay.rows.length], ["on", t("models.shared"), currentShared], ["off", t("models.unshared"), currentDisplay.rows.length - currentShared]] as const).map(([id, label, n]) =>
-                      <button type="button" key={id} className={`model-library-dialog__chip${filter === id ? " is-active" : ""}`} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label} {n}</button>)}
+                      <button type="button" key={id} className={`model-library-dialog__chip${filter === id ? " is-active" : ""}`} title={id === "all" ? t("models.modelsCountHint") : undefined} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label} {n}</button>)}
                   </div>
                 </div>
                 <div className="model-library-dialog__models">
@@ -530,6 +526,45 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
   </div>;
 }
 
+const QUOTA_RING_R = 19;
+const QUOTA_RING_C = 2 * Math.PI * QUOTA_RING_R;
+
+/** 右栏顶部额度条：每个窗口一个小圆环（填充 = 已用），旁边是名字与重置时间。 */
+function QuotaStrip({ quotas, t }: { quotas: SourceQuota[]; t: Translate }) {
+  const windows = quotas.flatMap((quota, quotaIndex) =>
+    quota.windows.map(({ w, used }) => ({ key: `${quota.entry.provider}:${quota.entry.user || quotaIndex}:${w.name}`, w, used })),
+  );
+  const balances = quotas.filter(quota => quota.balance).map(quota => ({ key: `${quota.entry.provider}:${quota.entry.user || quota.entry.name}`, balance: quota.balance! }));
+  if (windows.length === 0 && balances.length === 0) return null;
+  return <div className="model-library-dialog__quota-strip">
+    {windows.map(({ key, w, used }) => {
+      const tone = quotaTone(used);
+      const reset = quotaResetNote(w, t);
+      const resetOnly = reset.startsWith(`${w.name} · `) ? reset.slice(w.name.length + 3) : reset;
+      const value = used >= 100 ? t("models.quotaFull") : `${Math.round(used)}%`;
+      const tip = [w.name, t("models.quotaLeft", { pct: Math.round(100 - used) }), resetOnly].filter(Boolean).join(" · ");
+      return <div className="model-library-dialog__dial" key={key} title={tip} aria-label={tip}>
+        <span className={`model-library-dialog__dial-ring rg ${tone}`}>
+          <svg width="46" height="46" viewBox="0 0 46 46" aria-hidden="true">
+            <circle className="model-library-dialog__dial-track" cx="23" cy="23" r={QUOTA_RING_R} />
+            <circle className={`model-library-dialog__dial-arc ${tone}`} cx="23" cy="23" r={QUOTA_RING_R}
+              strokeDasharray={`${((used / 100) * QUOTA_RING_C).toFixed(1)} ${QUOTA_RING_C.toFixed(1)}`} transform="rotate(-90 23 23)" />
+          </svg>
+          <b>{value}</b>
+        </span>
+        <span className="model-library-dialog__dial-copy">
+          <span className="model-library-dialog__dial-name">{w.name}</span>
+          {resetOnly && <span className="model-library-dialog__dial-reset">{resetOnly}</span>}
+        </span>
+      </div>;
+    })}
+    {balances.map(item => <div className="model-library-dialog__dial" key={item.key} title={`${t("models.balance")} · ${item.balance}`} aria-label={`${t("models.balance")} · ${item.balance}`}>
+      <span className="model-library-dialog__dial-ring is-balance rg"><b>{item.balance}</b></span>
+      <span className="model-library-dialog__dial-copy"><span className="model-library-dialog__dial-name">{t("models.balance")}</span></span>
+    </div>)}
+  </div>;
+}
+
 /** 订阅族详情：登录、额度、共享开关、这一族里有什么模型（只读 peek）。 */
 function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas, shareBusy, agent, loginBusy, loginNote, onLogin, onToggleShare, onReload }: {
   family: SubscriptionFamily; signedIn: boolean; shared: boolean;
@@ -542,15 +577,24 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
 }) {
   const t = useT();
   const modelList = Array.isArray(models) ? models : null;
+  const defaultAccount = accounts.find(account => account.isDefault) ?? accounts[0];
+  const plan = planLabel(defaultAccount?.plan);
+  const planSubtitle = plan ? t("models.planSubtitle", { plan }) : t(signedIn ? "models.familySignedIn" : "models.familyNotSignedIn");
+  const loginSource = defaultAccount
+    ? [defaultAccount.displayName, defaultAccount.email, plan, defaultAccount.organization].filter(Boolean).join(" · ")
+    : "";
   return <div className="model-library-dialog__detail">
     <div className="model-library-dialog__detail-head">
       <div className="model-library-dialog__detail-title">
-        <span className="model-library-dialog__detail-name">{t(FAMILY_LABEL_KEY[family])}</span>
-        <span className={`model-library-dialog__badge${signedIn ? " is-on" : ""}`}>{t(signedIn ? "models.familySignedIn" : "models.familyNotSignedIn")}</span>
+        <div className="model-library-dialog__detail-heading">
+          <span className="model-library-dialog__detail-name">{t(FAMILY_LABEL_KEY[family])}</span>
+          <span className="model-library-dialog__detail-sub" title={loginSource || undefined}>{planSubtitle}</span>
+        </div>
         <span className="model-library-dialog__spacer" />
         <span className="model-library-dialog__faint">{t("models.shareSource")}</span>
         <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={shared} aria-label={t("models.shareSource")} disabled={shareBusy} onClick={onToggleShare}><i /></button>
       </div>
+      <QuotaStrip quotas={quotas} t={t} />
       {accounts.length > 0 && <div className="model-library-dialog__accounts" aria-label={t("models.accountHeading")}>
         {accounts.map((account, index) => {
           const primary = accountPrimary(account) || t("models.accountUnknown");
@@ -560,58 +604,46 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
             account.organization,
             account.project ? t("models.accountProject", { project: account.project }) : "",
           ].filter(Boolean);
-          return <div className={`model-library-dialog__account${account.isDefault ? " is-default" : ""}`} key={`${account.accountRef || account.email || account.project || "account"}:${index}`}>
+          return <div className={`model-library-dialog__account${account.isDefault ? " is-default" : ""}`} key={`${account.accountRef || account.email || account.project || "account"}:${index}`} title={details.join(" · ") || undefined}>
             <div className="model-library-dialog__account-head">
               <span className="model-library-dialog__account-name">{primary}</span>
               {account.isDefault && <span className="model-library-dialog__account-tag">{t("models.accountDefault")}</span>}
               {account.expired && <span className="model-library-dialog__account-tag is-warn">{t("models.accountExpired")}</span>}
             </div>
-            {details.length > 0 && <span className="model-library-dialog__account-detail">{details.join(" · ")}</span>}
           </div>;
         })}
       </div>}
       {family === "codex" && accounts.length > 1 && <p className="model-library-dialog__hint">{t("models.accountPinHint")}</p>}
       {!signedIn && <div className="model-library-dialog__login">
         <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={onLogin}>{loginBusy ? t("models.familyLoginStarting") : t("models.familyLogin")}</button>
-        <span className="model-library-dialog__faint">{loginNote || (agent ? t("models.familyLoginHint") : t("models.familyLoginNoAgent"))}</span>
+        <span className="model-library-dialog__faint" title={t(FAMILY_LOGIN_HOW_KEY[family])}>{loginNote || (agent ? t("models.familyLoginHint") : t("models.familyLoginNoAgent"))}</span>
       </div>}
-      {!signedIn && <p className="model-library-dialog__hint">{t(FAMILY_LOGIN_HOW_KEY[family])}</p>}
-      {quotas.map((quota, quotaIndex) => {
-        const accountName = [quota.entry.user, planLabel(quota.entry.plan)].filter(Boolean).join(" · ");
-        return <div className="model-library-dialog__quota" key={`${quota.entry.provider}:${quota.entry.user || quotaIndex}`}>
-          <div className="model-library-dialog__quota-head">
-            <span>{accountName || t("models.quotaHeading")}</span>
-            <span className="model-library-dialog__faint">{quota.windows[0] ? quotaResetNote(quota.windows[0].w, t) : ""}</span>
-          </div>
-          {quota.windows.map(({ w, used }, i) => <div key={`${quota.entry.user || quotaIndex}:${w.name}`} className={`model-library-dialog__win${i === 0 ? " is-main" : ""} ${quotaTone(used)}`}>
-            <span>{w.name}</span><i><span style={{ width: `${used}%` }} /></i><em>{used >= 100 ? t("models.quotaFull") : t("models.quotaLeft", { pct: Math.round(100 - used) })}</em>
-          </div>)}
-          {quota.balance && <div className="model-library-dialog__balance"><span>{t("models.balance")}</span><b>{quota.balance}</b></div>}
-        </div>;
-      })}
     </div>
     <div className="model-library-dialog__models-head">
-      <span>{t("models.familyModelsTitle")}{modelList ? <b>{modelList.length}</b> : null}</span>
+      <span title={t("models.familyModelsNote")}>{t("models.familyModelsTitle")}{modelList ? <b title={t("models.modelsCountHint")}>{modelList.length}</b> : null}</span>
       <button type="button" className="model-library-dialog__text-btn" onClick={onReload}>{t("models.familyModelsRefresh")}</button>
     </div>
     <div className="model-library-dialog__models">
       {models === "loading" && <p className="model-library-dialog__empty">{t("models.familyModelsLoading")}</p>}
       {models === "error" && <p className="model-library-dialog__empty">{t("models.familyModelsFailed")}</p>}
       {modelList && modelList.length === 0 && <p className="model-library-dialog__empty">{note || t("models.familyModelsEmpty")}</p>}
-      {modelList && modelList.length > 0 && <>
-        <p className="model-library-dialog__hint">{t("models.familyModelsNote")}</p>
-        {modelList.map(model => <div className="model-library-dialog__model is-on" key={model.id}>
+      {modelList && modelList.length > 0 && modelList.map(model => {
+        const meta = [
+          model.contextWindow > 0 ? fmtTokens(model.contextWindow) : "",
+          model.images ? t("models.familyModelVision") : "",
+          model.levels.length > 0 ? t("models.familyModelThinking", { count: model.levels.length }) : "",
+        ].filter(Boolean).join(" · ");
+        return <div className="model-library-dialog__model is-on" key={model.id} title={meta || undefined} aria-label={meta || undefined}>
           <label>
             <span className="model-library-dialog__name" title={model.id}>{model.displayName || model.id}</span>
             <small>{model.id}</small>
           </label>
-          <span className="model-library-dialog__model-meta">
+          <span className="model-library-dialog__model-meta" title={meta || undefined} aria-label={meta || undefined}>
             {model.contextWindow > 0 && <em>{fmtTokens(model.contextWindow)}</em>}
-            {model.images && <em>{t("models.familyModelVision")}</em>}
-            {model.levels.length > 0 && <em>{model.levels.join(" / ")}</em>}
+            {model.images && <ImageIcon className="model-library-dialog__vision" size={12} strokeWidth={1.4} aria-label={t("models.familyModelVision")} />}
           </span>
-        </div>)}
-      </>}
+        </div>;
+      })}
     </div>
   </div>;
 }

@@ -14,7 +14,7 @@
  * All numbers still come from usageInsights.aggregateInsights over the local
  * ledger; no data or analysis was removed, only re-layered.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { ChevronRight, Download } from "lucide-react";
 import { useT } from "../../lib/i18n";
 import { agentDisplayName, agentInkStyle } from "../../lib/agentInk";
@@ -35,6 +35,7 @@ import { fmtPct } from "./primitives";
 import { UsageHero } from "./UsageHero";
 import { UsageTrend } from "./UsageTrend";
 import { UsageShares } from "./UsageShares";
+import { UsageDailyHeatmap } from "./UsageDailyHeatmap";
 import { UsageLimits, type UsageQuotaState } from "./UsageLimits";
 import { UsageOverrides } from "./UsageOverrides";
 import { UsageWhere } from "./UsageWhere";
@@ -216,7 +217,7 @@ export function UsageV2Body({
   };
 
   return (
-    <div className="uv2">
+    <div className={`uv2 uv2-screen uv2-screen--${view}`}>
       <div className="uv2-top">
         <div className="uv2-top__row">
           <h1>{t("usageV2.title")}</h1>
@@ -294,9 +295,20 @@ export function UsageV2Body({
             <UsageLimits ins={ins} quota={quota} onScheduleAfterReset={scheduleAfterReset} />
           ) : (
             <>
-              <UsageHero ins={ins} view={view} customPrices={customPrices} />
-              <UsageShares ins={ins} />
-              <UsageTrend ins={ins} />
+              <div className="uv2-enter" style={{ "--i": 0 } as CSSProperties}>
+                <UsageHero ins={ins} view={view} customPrices={customPrices} />
+              </div>
+              <div className="uv2-main">
+                <div className="uv2-enter" style={{ "--i": 1 } as CSSProperties}>
+                  <UsageTrend ins={ins} />
+                </div>
+                <div className="uv2-enter" style={{ "--i": 2 } as CSSProperties}>
+                  <UsageShares ins={ins} />
+                </div>
+                <div className="uv2-enter" style={{ "--i": 3 } as CSSProperties}>
+                  <UsageDailyHeatmap ins={ins} />
+                </div>
+              </div>
             </>
           )}
 

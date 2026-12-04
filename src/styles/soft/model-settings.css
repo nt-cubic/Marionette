@@ -1,0 +1,52 @@
+/* WP10 · 模型设置对话框（Soft 专属表面处理）。
+ * 结构（额度圆环条、左栏行高、减字）由 composer-popovers.css 与 TSX 负责；
+ * 这里只放 Soft 的凹陷选中、悬浮条与圆环投影。 */
+
+:root[data-style="soft"] .model-library-dialog__share,
+:root[data-style="soft"] .model-library-dialog__source {
+  transition: background-color var(--dur-fast, 120ms) var(--ease-standard, ease),
+    box-shadow var(--dur-fast, 120ms) var(--ease-standard, ease);
+}
+
+:root[data-style="soft"] .model-library-dialog__share:hover,
+:root[data-style="soft"] .model-library-dialog__source:hover {
+  background: var(--panel-soft);
+}
+
+:root[data-style="soft"] .model-library-dialog__share:active,
+:root[data-style="soft"] .model-library-dialog__source:active {
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .model-library-dialog__share.is-selected,
+:root[data-style="soft"] .model-library-dialog__source.is-selected {
+  background: var(--sunk);
+  color: var(--text-strong);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .model-library-dialog__source.is-selected .model-library-dialog__source-name {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .model-library-dialog__quota-strip {
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .model-library-dialog__dial + .model-library-dialog__dial {
+  border-left-color: var(--line);
+}
+
+/* 环本身浮起来：跟着环形状走，不加底盘（plan 2.6）。 */
+:root[data-style="soft"] .model-library-dialog__dial-ring {
+  filter: drop-shadow(0 2px 2px var(--ring-sh1)) drop-shadow(0 5px 7px var(--ring-sh2));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .model-library-dialog__share,
+  :root[data-style="soft"] .model-library-dialog__source {
+    transition: none;
+  }
+}

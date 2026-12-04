@@ -650,3 +650,29 @@
 .shelf-clip__more.shelf-clip__more:hover .shelf-clip__count {
   color: var(--accent);
 }
+
+/* Section-header buttons are chrome, not information: fade them in on hover/focus. */
+.project-tree .shelf-group .shelf-group__add,
+.project-tree .chat-section__header .chat-section__new,
+.staff-roster__head .staff-roster__actions {
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+.project-tree .shelf-group:hover .shelf-group__add,
+.project-tree .shelf-group:focus-within .shelf-group__add,
+.project-tree .chat-section__header:hover .chat-section__new,
+.project-tree .chat-section__header:focus-within .chat-section__new,
+.staff-roster__head:hover .staff-roster__actions,
+.staff-roster__head:focus-within .staff-roster__actions {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-tree .shelf-group .shelf-group__add,
+  .project-tree .chat-section__header .chat-section__new,
+  .staff-roster__head .staff-roster__actions {
+    opacity: 1;
+    transition: none;
+  }
+}

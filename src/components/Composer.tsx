@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -3387,29 +3387,6 @@ export function Composer({
         onDragLeave={onComposerDragLeave}
         onDrop={onComposerDrop}
       >
-        {/* Expand/collapse height — floats top-right, clear of the textarea. */}
-        <button
-          className="composer-expand"
-          type="button"
-          title={isTall ? t("v2composer.collapse") : t("v2composer.expand")}
-          aria-label={isTall ? t("v2composer.collapse") : t("v2composer.expand")}
-          aria-pressed={isTall}
-          onMouseDown={(event) => {
-            event.preventDefault();
-          }}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            setComposerHeight((h) =>
-              h > COMPOSER_HEIGHT_DEFAULT + 40
-                ? COMPOSER_HEIGHT_DEFAULT
-                : Math.min(COMPOSER_HEIGHT_MAX, Math.round(window.innerHeight * 0.36))
-            );
-            requestAnimationFrame(() => textareaRef.current?.focus());
-          }}
-        >
-          {isTall ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-        </button>
         {dropActive && <div className="composer__drop-hint">{t("v2composer.dropHint")}</div>}
         {/* Pills live inside the field (Codex-style), not above it next to suggestions. */}
         {(imageAttachments.length > 0 || sessionReferences.length > 0) && (
@@ -3499,6 +3476,7 @@ export function Composer({
             ))}
           </div>
         )}
+        <div className="composer__input-row">
         <textarea
           ref={textareaRef}
           aria-label="Prompt composer"
@@ -3672,6 +3650,29 @@ export function Composer({
             }
           }}
         />
+          <button
+            className="composer-expand"
+            type="button"
+            title={isTall ? t("v2composer.collapse") : t("v2composer.expand")}
+            aria-label={isTall ? t("v2composer.collapse") : t("v2composer.expand")}
+            aria-pressed={isTall}
+            onMouseDown={(event) => {
+              event.preventDefault();
+            }}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setComposerHeight((h) =>
+                h > COMPOSER_HEIGHT_DEFAULT + 40
+                  ? COMPOSER_HEIGHT_DEFAULT
+                  : Math.min(COMPOSER_HEIGHT_MAX, Math.round(window.innerHeight * 0.36))
+              );
+              requestAnimationFrame(() => textareaRef.current?.focus());
+            }}
+          >
+            {isTall ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+          </button>
+        </div>
         <div className="composer__toolbar">
           <div className="composer__controls">
             {/* Browser fallback only — desktop uses native pick_files (absolute paths). */}
@@ -3965,14 +3966,25 @@ export function Composer({
                   className="composer-select composer-select--model"
                   type="button"
                   title={bridgeChipTitle ?? displayModelTitle}
-                  aria-expanded={menu === "model" || menu === "effort"}
+                  aria-expanded={menu === "model"}
                   onClick={() => setMenu(menu === "model" ? null : "model")}
                 >
                     <ModelChipLabel
                       text={bridgeChipLabel ?? displayModelLabel ?? t("v2composer.chooseModel")}
-                      effort={displayEffort != null && hasEffort ? String(displayEffort) : null}
+                      effort={null}
                     />
                 </button>
+                {hasEffort && displayEffort != null && (
+                  <button
+                    className="composer-select composer-select--effort"
+                    type="button"
+                    title={t("v2composer.effort")}
+                    aria-expanded={menu === "effort"}
+                    onClick={() => setMenu(menu === "effort" ? null : "effort")}
+                  >
+                    <span className="composer-select__effort">{displayEffort}</span>
+                  </button>
+                )}
 
                 {menu === "model" && (
                   <div
@@ -4515,63 +4527,88 @@ export function Composer({
                 While the agent is running: non-empty draft → interrupt + send;
                 empty draft → interrupt. Right-click toggles Enter shortcut. */}
             <div className="composer-menu-anchor composer-menu-anchor--send">
-              <button
-                className={
-                  isBusy && canCancel && !hasComposerContent
-                    ? "send-button is-interrupting"
-                    : hasComposerContent
-                      ? "send-button is-ready"
-                      : "send-button"
-                }
-                type="button"
-                title={
-                  isBusy && hasComposerContent
-                    ? t("composer.interruptAndSendTitle")
-                    : isBusy && canCancel
-                      ? t("v2composer.interruptEsc")
-                      : isBusy && !canCancel
-                        ? t("v2composer.busy")
-                        : t("composer.sendHint")
-                }
-                aria-label={
-                  isBusy && hasComposerContent
-                    ? t("v2composer.interruptAndSend")
-                    : isBusy && canCancel
-                      ? t("v2composer.interrupt")
-                      : isBusy && !canCancel
-                        ? t("v2composer.busy")
-                        : t("v2composer.send")
-                }
-                aria-haspopup="menu"
-                aria-expanded={menu === "send"}
-                disabled={
-                  isBusy &&
-                  !canCancel &&
-                  !hasComposerContent
-                }
-                onClick={() => {
-                  setMenu(null);
-                  if (hasComposerContent) {
-                    submit();
-                    return;
+              <div className="composer-send-split">
+                <button
+                  className={
+                    isBusy && canCancel && !hasComposerContent
+                      ? "send-button send-button--send is-interrupting"
+                      : hasComposerContent
+                        ? "send-button send-button--send is-ready"
+                        : "send-button send-button--send"
                   }
-                  if (isBusy && canCancel) onInterrupt();
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  const opening = menu !== "send";
-                  if (opening) {
-                    setScheduleCustom(toDatetimeLocalValue(Date.now() + 30 * 60_000));
+                  type="button"
+                  title={
+                    isBusy && hasComposerContent
+                      ? t("composer.interruptAndSendTitle")
+                      : isBusy && canCancel
+                        ? t("v2composer.interruptEsc")
+                        : isBusy && !canCancel
+                          ? t("v2composer.busy")
+                          : t("composer.sendHint")
                   }
-                  setMenu(opening ? "send" : null);
-                }}
-              >
-                {isBusy && canCancel && !hasComposerContent ? (
-                  <Square size={12} fill="currentColor" />
-                ) : (
-                  <SendHorizontal size={12} />
-                )}
-              </button>
+                  aria-label={
+                    isBusy && hasComposerContent
+                      ? t("v2composer.interruptAndSend")
+                      : isBusy && canCancel
+                        ? t("v2composer.interrupt")
+                        : isBusy && !canCancel
+                          ? t("v2composer.busy")
+                          : t("v2composer.send")
+                  }
+                  aria-haspopup="menu"
+                  aria-expanded={menu === "send"}
+                  disabled={
+                    isBusy &&
+                    !canCancel &&
+                    !hasComposerContent
+                  }
+                  onClick={() => {
+                    setMenu(null);
+                    if (hasComposerContent) {
+                      submit();
+                      return;
+                    }
+                    if (isBusy && canCancel) onInterrupt();
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    const opening = menu !== "send";
+                    if (opening) {
+                      setScheduleCustom(toDatetimeLocalValue(Date.now() + 30 * 60_000));
+                    }
+                    setMenu(opening ? "send" : null);
+                  }}
+                >
+                  {isBusy && canCancel && !hasComposerContent ? (
+                    <Square size={12} fill="currentColor" />
+                  ) : (
+                    <SendHorizontal size={12} />
+                  )}
+                </button>
+                <button
+                  className={
+                    isBusy && canCancel && !hasComposerContent
+                      ? "send-button send-button--options is-interrupting"
+                      : hasComposerContent
+                        ? "send-button send-button--options is-ready"
+                        : "send-button send-button--options"
+                  }
+                  type="button"
+                  title={t("composer.sendOptions")}
+                  aria-label={t("composer.sendOptions")}
+                  aria-haspopup="menu"
+                  aria-expanded={menu === "send"}
+                  onClick={() => {
+                    const opening = menu !== "send";
+                    if (opening) {
+                      setScheduleCustom(toDatetimeLocalValue(Date.now() + 30 * 60_000));
+                    }
+                    setMenu(opening ? "send" : null);
+                  }}
+                >
+                  <ChevronDown size={10} aria-hidden />
+                </button>
+              </div>
               {isBusy && hasComposerContent && (
                 <button
                   className="send-button send-button--wait"
