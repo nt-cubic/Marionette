@@ -66,6 +66,7 @@
 
 | 位置 | 性质 |
 |---|---|
+| [`plans/plan-project-library.md`](./plans/plan-project-library.md) | **方案（2026-12-04）**：项目库（左栏只放装载的项目，在跑的临时出现，14 天迁移）+ 标签栏按项目分组（Edge 式凹陷分组、可折叠、不给项目配色）；施工包 PL1–PL5，与 Soft 主题方案 WP5/WP17 的文件冲突说明。画布见 Soft 画布 `W · 项目库 ①②`。 |
 | [plans/plan-github-maintenance.md](./plans/plan-github-maintenance.md) | **路线图（草案，2026-11-18）**：GitHub Issue / PR 自动 triage、隔离复现、draft PR 修复和 PR 维护循环；明确只读起步、外部文本数据化、不自动 merge/release。 |
 | [`plans/plan-edge-dock.md`](./plans/plan-edge-dock.md) | 贴边停靠设计稿（阶段 0–3 已落地，现行行为以 `CURRENT.md`「贴边停靠」与 `AGENTS.md` 红线为准；文内记了与实现的偏差）。**悬浮球计划已废弃并入本计划**（原件 [`archive/plan-orb-assistant.md`](./archive/plan-orb-assistant.md)） |
 | [`plans/plan-codeg-borrow.md`](./plans/plan-codeg-borrow.md) | **路线图（2026-10-25）**：从 Codeg 借什么、什么不借——对照现状（代理层/跨 agent handoff/12 parser/registry 安装/Ctrl K 搜索已对齐）分 P0 速赢→P1 对话流骨架→P2 数据与能力分发→P3 协作与远程→P4 按需，含明确不做清单、依赖关系与工程纪律 |

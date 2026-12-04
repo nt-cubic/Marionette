@@ -212,6 +212,20 @@
       "w": 1440,
       "x": 3087,
       "y": 8344
+    },
+    "Workspace.dc.html": {
+      "h": 900,
+      "title": "W · 项目库 ① 左栏只放装载的项目 + 标签按项目分组",
+      "w": 1440,
+      "x": 47,
+      "y": 9387
+    },
+    "ProjectLib.dc.html": {
+      "h": 900,
+      "title": "W · 项目库 ② 项目库弹窗",
+      "w": 1440,
+      "x": 1567,
+      "y": 9387
     }
   },
   "createdOnFiles": {
@@ -262,7 +276,9 @@
     "Compact.dc.html",
     "DarkCompact.dc.html",
     "GuideModel.dc.html",
-    "GuideReady.dc.html"
+    "GuideReady.dc.html",
+    "Workspace.dc.html",
+    "ProjectLib.dc.html"
   ],
   "pages": [],
   "title": "Marionette Soft 主题"
