@@ -5,6 +5,8 @@
 
 /* Soft 宽松 · 白天 */
 :root[data-style="soft"][data-scheme="light"] {
+  --q-warn: #d99a00;
+  --q-full: #e5484d;
   --ag-claude: #9a5b43;
   --ag-codex: #557a33;
   --ag-zcode: #4d5c95;
@@ -58,6 +60,10 @@
 
 /* Soft 宽松 · 夜间 */
 :root[data-style="soft"][data-scheme="dark"] {
+  --q-warn: #f0c35a;
+  --q-full: #f2737a;
+  --scrim: rgba(4,7,12,.55);
+  --dlg-bg: #242c38;
   --ag-claude: #d29a82;
   --ag-codex: #a8c98a;
   --ag-zcode: #a3afe0;
@@ -88,7 +94,7 @@
   --yellow: #e7c86a;
   --sh-panel: inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 0 1px rgba(190,210,240,.06),0 2px 4px rgba(0,0,0,.3),0 16px 40px rgba(0,0,0,.4);
   --sh-raise: inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(190,210,240,.07),0 1px 2px rgba(0,0,0,.4),0 4px 12px rgba(0,0,0,.3);
-  --sh-float: inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(190,210,240,.09),0 4px 10px rgba(0,0,0,.35),0 26px 60px rgba(0,0,0,.5);
+  --sh-float: inset 0 1px 0 rgba(255,255,255,.12),inset 0 0 0 1px rgba(190,210,240,.20),0 4px 10px rgba(0,0,0,.4),0 26px 60px rgba(0,0,0,.6);
   --sh-sunk: inset 0 1px 3px rgba(0,0,0,.45),inset 0 0 0 1px rgba(190,210,240,.05);
   --sh-dark: 0 0 0 1px rgba(255,255,255,.1),0 4px 14px rgba(150,180,230,.18);
   --art: #0a0e14;
