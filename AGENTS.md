@@ -1767,7 +1767,7 @@ Telegram 远程首席助理的底层仍保留：裸文本固定进一个 Chief �
   守卫之前**——`agents_list`/`models_list` 是有意与 chief 重名的共享只读列表
   （chief 会话早退走自己的实现，普通会话由派活面接管）。
 - **天花板**：delegate_task 的 schema **刻意没有 projectId**——项目恒等于父会话
-  的项目，不开放跨项目；每父会话并发 2（`SESSION_DELEGATION_CAP`）；schema 红线
+  的项目，不开放跨项目；每父会话并发上限默认 0 = 不限制（`delegation_routing::max_concurrent_delegations`，设置里可改）；schema 红线
   同 chief（永无 cwd/permissionMode/env 等提权字段）。
 - **权限档 = 父会话的权限档（子只能等于或收窄父，2026-11-23 改）**：
   `delegation::parent_permission_tier` 把父会话落盘的模式与免审批偏好归成

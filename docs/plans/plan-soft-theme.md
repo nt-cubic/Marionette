@@ -1,0 +1,395 @@
+# Soft 主题落地方案（2026-12-04）
+
+设计在 Claude Design 画布上定稿（artifact `3235efdf-5e9c-47a3-a020-f0f9dfbc0e24`）。画布源码整份拷进了仓库，**视觉真相以仓库内的这份为准**：
+
+| 文件 | 用途 |
+|---|---|
+| `docs/design/soft-theme/canvas/Main.dc.html` | 全部画板的唯一源码（其余 `*.dc.html` 只是给 Main 传参的壳） |
+| `docs/design/soft-theme/canvas/canvas.json` | 画板标题与排布 |
+| `docs/design/soft-theme/soft-tokens.draft.css` | 从 Main 的 `renderVals()` 直接求值得到的白天 / 夜间 / 紧凑三组变量 |
+| `docs/design/soft-theme/extract-tokens.mjs` | 重新生成上面那份：`node docs/design/soft-theme/extract-tokens.mjs docs/design/soft-theme/canvas/Main.dc.html docs/design/soft-theme/soft-tokens.draft.css` |
+
+**给子代理的提示**：DeepSeek 多数看不了图。子代理要的数值（颜色、阴影、圆角、间距、字号）一律从 `Main.dc.html` 里查：搜画板对应的 `<sc-if value="{{isUsage}}">`、`{{ovSettings}}` 这类块，块内全是内联样式，类名定义在文件顶部的 `<style>` 里。
+
+---
+
+## 1. 定案（不再讨论）
+
+- **三种风格，界面上的正式名是「松弛 / 紧凑 / 经典」**：
+  - `松弛`：8px 外框和间距，面板圆角 10px。卡片说明写「圆角、留缝、晕染」。
+  - `紧凑`：面板贴住窗口边，面板之间 1px 缝，没有圆角。卡片说明写「贴边，细缝分隔」。
+  - `经典`：现有的浅夜 / 纯白。**皮肤**（颜色、阴影、圆角）不变，但**结构改动一起跟上**，见下一条。
+  - 本文和代码里的 `Soft` 是松弛和紧凑两种风格的总称（内部名）。i18n 键用 `appearance.style.relaxed` / `.compact` / `.classic`，用户界面上不出现「Soft」这个词。
+- **结构改动三种风格都要做，经典也一样**：聊天区（中间面板的标签行、对话流、输入框的布局和按钮排布）、Token 页、模型设置。这些属于信息结构，不是皮肤。经典保持自己的颜色和 3px 圆角，只是布局跟着变。
+- **明暗**：白天 / 夜间 / 跟随系统，三种风格共用。
+  - 经典：白天 = 纯白（`white`），夜间 = 浅夜（`dim`）。
+  - Soft 白天 = 画布的 `cool`，Soft 夜间 = 画布的 `dark`（有月光）。
+  - 其它色调（neutral / white / warm）全部砍掉。
+- **颜色全部是写死的**。外框和缝是纯色（`--art`）。晕染直接画在不透明的面板上，各块面板按窗口坐标对齐，拼起来是一整团（左下青色和蓝色往上晕，夜间右上多一团月光）。两侧面板染得深，中间面板染得浅，中间面板阴影更重，看起来浮在上面。
+  - 不用 `backdrop-filter`，不用 Mica / Acrylic，不透窗。
+- **所有浮层不透明**：对话框、Ctrl K、各种菜单、引导页。
+- **圆角分级**：面板 10，卡片和输入框 6，控件 4，数据条 1。胶囊形只给分段切换器用。
+- **层次**：凸起 `--raised` + `--sh-raise`，凹陷 `--sunk` + `--sh-sunk`，平面不加阴影。状态颜色只用在文字上。
+- **输入框**保持现在产品的结构：左侧 3px agent 色条，形状 `0 6px 6px 0`，阴影 `--sh-float`。
+- **动效和静态视觉同等重要**：画布只有静态视觉，落地时每个能点的东西都必须有按下、悬停、状态切换的反馈。规范见 2.6，由 WP16 统一实现。
+- **默认值**：新用户是松弛 + 跟随系统；老用户升级后仍是经典，明暗沿用原来的选择。
+- **紧凑模式的开关**：「最大化时自动用紧凑布局」，默认开。另外贴边窄条和撕出的独立小窗一律用紧凑（窄条宽度 400px 左右，加 8px 外框太挤）。
+- **外观菜单**：点侧栏底部的太阳按钮打开，Ctrl K 里也有入口。菜单里有三张带缩略图的风格卡片、明暗分段切换、最大化开关。太阳按钮不再是一点就切换主题（`nextTheme` 退役）。
+- **重新设计的窗口**：Token 页、模型设置、Ctrl K、模型和 agent 菜单、收纳盒、圆桌（召集和进行中）、首启引导。
+
+## 2. 机制
+
+### 2.1 DOM 上的三个属性
+
+```
+<html data-theme="dim|white" data-style="classic|soft" data-density="compact"?>
+```
+
+- **`data-theme` 不改语义**，仍然只有 `dim` / `white`，由明暗算出来（夜间 → `dim`，白天 → `white`）。现有读它的地方一行不用改：`MdMermaid.tsx`（判 `=== "white"`）、`WebReplyBody.tsx`（MutationObserver）、`rich-markdown.css` / `controls.css` 的 `[data-theme="white"]`、`color-scheme`。
+- `data-style="soft"` 打开 Soft 的变量和样式；经典时值为 `classic`，所有 Soft 规则都不生效。
+- `data-density="compact"` 只在 Soft 下有意义。以下情况会设上：风格是紧凑；Soft 下窗口最大化且开关开着；贴边模式；独立小窗。
+
+### 2.2 偏好与迁移
+
+| localStorage 键 | 值 | 说明 |
+|---|---|---|
+| `marionette-theme` | `dim` / `white` | **保留**，经典的明暗，同时作为「老用户」的判据 |
+| `marionette-style` | `relaxed` / `compact` / `classic` | 新增（松弛 / 紧凑 / 经典） |
+| `marionette-scheme` | `light` / `dark` / `system` | 新增 |
+| `marionette-compact-when-maximized` | `1` / `0` | 新增，缺省按 `1` |
+
+- **迁移只在 `marionette-style` 缺失时跑一次**：
+  - 有 `marionette-theme` 或 `agentshell-theme` → 老用户：style 设为 `classic`，scheme 从旧值推（`white` → `light`，其余 → `dark`）。
+  - 两个都没有 → 新用户：style 设为 `relaxed`，scheme 设为 `system`。
+- **写回**：每次改明暗，同时把算出来的 `dim` / `white` 写回 `marionette-theme`，这样回退到旧版本也不会乱。
+- **`system`**：用 `matchMedia("(prefers-color-scheme: dark)")` 加 change 监听。
+- **`index.html` 的首屏预载脚本必须同步改**，用同一套迁移和计算逻辑设好三个属性，否则首屏会闪。它和 `theme.ts` 互为镜像，文件头注释已经写明了这一点。
+  - 预载脚本拿不到「是否最大化」，首屏按非最大化处理，React 挂载后再纠正。
+
+### 2.3 面板晕染
+
+- **把窗口坐标里的晕染画到面板上**：`background: var(--soft-paint-side); background-attachment: fixed;`。
+  - `fixed` 时背景的定位区域是视口，`radial-gradient(55% 65% at 0% 100%)` 里的百分比正好就是相对窗口的。各块面板各画各的，拼起来就是一整团，不需要算偏移。
+  - 画布里用的 `background-size:1440px 900px; background-position:-x -y` 只是固定画板尺寸下的模拟，产品里不要照抄。
+- **坑 1：祖先有 `transform` 时 `fixed` 会失效**，背景会改成相对那个祖先定位。贴边模式的侧栏是 `translateX` 覆盖层，所以贴边一律走紧凑，紧凑下面板用纯色（`--panel`），不画晕染。
+- **坑 2：晕染只画在面板最外层**。面板里面的滚动容器、列表、头部在 Soft 下背景必须透明，否则会盖住晕染。凸起的卡片、凹陷的区域照常用实色。
+- **性能**：静态渐变，没有模糊，没有动画，不透窗。只有窗口尺寸变化时重画，代价和现在差不多。
+
+### 2.4 变量分层（保证经典不变的关键）
+
+1. **经典的变量一个不动**。Soft 在 `:root[data-style="soft"][data-theme="white"]` 和 `:root[data-style="soft"][data-theme="dim"]` 下，**覆盖同名的产品变量**（`--bg`、`--panel`、`--border`、`--text-*` 等）。这样大部分组件不用改，换了变量自然变色。
+2. **新增的变量**（阴影、圆角分级、晕染、外框），在 `:root` 上定义经典的回退值，回退值等于现在写死的值。例如：
+   - `--radius-card: var(--radius)`
+   - `--radius-panel: 0px`
+   - `--sh-raise: none`
+   组件改成读新变量以后，经典下算出来还是原值。
+3. **组件级的 Soft 样式只写进新文件** `src/styles/soft/*.css`，每条规则都带 `:root[data-style="soft"]` 前缀，并且在 `app.css` 的最后引入。**不改任何已有样式文件里的规则**。这条既保证经典不变，也让各个子代理改的文件互不重叠。
+   - 例外 1：需要读新变量时，可以把已有规则里写死的值换成 `var(--新变量)`，前提是这个新变量在经典下的回退值和原来的值完全一样。这类改动只在 WP2 里集中做。
+   - 例外 2：**结构改动**（WP6a、WP9、WP10）直接改 TSX 和已有样式，三种风格一起生效。这几个包会改变经典的布局，所以它们的验收标准是「经典的颜色、圆角、阴影不变，布局和画布一致」，而不是「经典像素不变」。WP0 的截图对比也要相应排除这几个区域。
+
+### 2.5 变量映射（WP2 的起点，以 `tokens.css` 实际内容为准）
+
+| 产品变量 | Soft 白天 / 夜间取自草稿的 |
+|---|---|
+| `--bg`（外框和缝） | `--art` |
+| `--panel` | `--panel` |
+| `--panel-raised` | `--raised` |
+| `--panel-soft` | `--raised-flat` |
+| `--panel-muted` | `--sunk` |
+| `--border` / `--hairline` | `--line` |
+| `--border-strong` | `--lane` |
+| `--text-strong` / `--text` / `--text-muted` / `--text-faint` | `--strong` / `--text` / `--muted` / `--faint` |
+| `--accent` / `--green` / `--red` / `--yellow` | 同名 |
+| `--workspace-bg` / `--editor-bg` | 透明（让晕染露出来）或 `--panel` |
+| `--composer-bg` | `--raised` |
+| `--shadow` | 保留，但 Soft 的组件改用 `--sh-*` |
+
+新增变量：
+- 阴影：`--sh-panel`、`--sh-raise`、`--sh-float`、`--sh-sunk`、`--sh-dark`
+- 面板晕染和中间面板阴影：`--soft-paint-side`、`--soft-paint-center`、`--soft-sh-center`（分别对应草稿的 `--s-bg`、`--c-bg`、`--c-sh`）
+- 圆角：`--radius-panel` 10、`--radius-card` 6、`--radius-ctl` 4、`--radius-bar` 1
+- 外框：`--soft-pad` 8、`--soft-gap` 8；紧凑时 `--soft-pad` 0、`--soft-gap` 1、`--radius-panel` 0
+- 草稿里 `--flat` 出现两次，以后面那个（paint 段）为准。
+
+Agent 身份色（`--agent-*`）两种明暗都沿用经典的值，WP2 只需要检查它们在 Soft 白天的底色上对比度够不够。
+
+### 2.6 动效
+
+画布是静态的。落地时如果按下去什么都不动，凸起 / 凹陷这套立体感马上就露馅。所以动效是验收项，不是锦上添花。
+
+**基础**：沿用 `src/styles/motion.css` 里已有的变量，不另起一套：
+- 缓动：`--ease-out`、`--ease-standard`、`--ease-settle`（带一点回弹）
+- 时长：`--dur-fast` 120ms、`--dur-base` 180ms、`--dur-slow` 280ms
+- 那个文件的三条规矩照旧：只动 `transform` / `opacity`（阴影和背景色的过渡只允许用在小元素上）；循环动画只给正在运行的元素；每个动画都要有 `prefers-reduced-motion` 分支。
+
+新增两个变量，放在 `motion.css` 里：
+- `--dur-press: 70ms`
+- `--ease-press: cubic-bezier(.3, 0, .5, 1)`
+
+**逐项规范**（三种风格都要有；经典可以只要按下和浮层两项，幅度减半）：
+
+| 元素 | 悬停 | 按下（`:active`） | 状态切换 |
+|---|---|---|---|
+| 凸起按钮、芯片、卡片（`--sh-raise`） | 阴影加深一档，120ms | `translateY(1px)`，阴影换成 `--sh-sunk` 的轻版，70ms；松手后用 `--ease-settle` 回弹，180ms | — |
+| 图标按钮（`.ib` 类） | 底色淡入 `--sunk`，120ms | `scale(.94)`，70ms | — |
+| 发送按钮（`--dark`） | 亮度 +6% | `scale(.96)`，阴影收小 | 发送瞬间箭头往上 `translateY(-2px)` 后归位，180ms；变成停止按钮时图标交叉淡入淡出，120ms |
+| 分段切换器（明暗、右栏标签、Token 页的时间范围） | 未选中项文字变深 | — | **选中块是一个独立元素**，用 `transform: translateX` 和宽度滑到新位置，280ms `--ease-out`。不准选中块原地闪现。 |
+| 开关（最大化紧凑） | — | 圆点横向拉宽 2px | 圆点滑动 180ms `--ease-settle`，底色交叉淡入淡出 |
+| 列表行（会话行、菜单行、模型行） | 底色淡入，90ms | 底色加深 | 选中态的凹陷样式淡入，120ms |
+| 风格卡片（外观菜单） | 抬起一点：`translateY(-1px)`，阴影加深 | 压下 | 对勾用 `scale(.6)→1` 加 `--ease-settle` 弹出 |
+| 菜单、弹层 | — | — | 打开：`opacity 0→1` + `translateY(4px)→0` + `scale(.98)→1`，140ms `--ease-out`，以锚点那一侧为变换原点；关闭：100ms，只淡出 |
+| 对话框（模型设置、首启引导） | — | — | 遮罩淡入 180ms；面板 `scale(.97)→1` 加淡入，180ms `--ease-out`；关闭 120ms |
+| Ctrl K | — | — | 同对话框。另外高亮行在键盘上下移动时，用一个独立的高亮块滑过去，120ms，和分段切换器同一个机制 |
+| 面板（三栏） | — | — | 侧栏折叠沿用现有的 grid 过渡；面板本身不做悬停效果 |
+
+**切换外观时的动画**：
+- **明暗切换和风格切换**：用 `document.startViewTransition()` 做整窗交叉淡入淡出，240ms（WebView2 支持这个 API）。不支持时直接切，不做任何过渡。不准给颜色变量逐个加 `transition`，那样会每个元素各自变色、互相不同步。
+- **松弛 ↔ 紧凑**（菜单里手动切换时）：外框、缝、圆角用 200ms `--ease-out` 过渡（`padding`、`gap`、`border-radius`）。这是唯一允许过渡布局属性的地方，因为只在用户点击时发生一次。
+- **最大化时自动切紧凑：不做过渡**。系统的最大化动画和我们的过渡会叠在一起，看起来像在抖。直接切。
+
+**新内容出现**：对话流新行的进场动画已经有了（`useArrivalStamps` 控制），不要动它，也不要给历史记录加动画。
+
+**验收方法**（WP14 里走查）：
+- 每种可点的元素都按住不放，看是否有压下的状态。
+- 菜单、对话框连续快速开关十次，不卡、不闪。
+- 系统设置里打开「减少动画」，所有过渡和弹跳都消失，只保留淡入淡出或直接切换。
+- 在 4K 屏最大化的窗口里，开着开发者工具的 Performance 面板拖动侧栏宽度，不能出现长帧。晕染是 `fixed` 背景，窗口尺寸变化时会重画，要确认代价可以接受。
+
+## 3. 工作包
+
+规则：
+- **主会话**指 Opus。架构、外壳、终审都留在主会话做。
+- **DS** 指交给 DeepSeek 子代理做的包。
+- 每个包都列出文件范围，**不在范围里的文件不准动**。
+- 子代理一律**不提交**。
+
+> 并发：用 OpenCode + DeepSeek 或 Marionette 自己派活都可以。Marionette 派活的并发上限默认是 0（不限制），可以在设置里改（`delegation_routing::max_concurrent_delegations`）。第 1 批的 8 个包文件互不重叠，可以一次全开。
+
+### 第 0 批：地基（主会话，按顺序做）
+
+**WP0 经典基线截图（主会话）**
+- 动手之前，用 `tools\demo-instance.bat` 拍经典浅夜和纯白各一套：主窗口、Ctrl K、模型设置、Token 页、收纳盒、圆桌、贴边。
+- 截图存在 `%TEMP%`，不进仓库。最后验收「经典没变」就拿这一套对比。
+
+**WP1 外观数据模型（主会话；写代码部分可以交给 Sonnet implementer）**
+- 文件：
+  - `src/lib/theme.ts`：可以重构成 `appearance.ts`，`theme.ts` 留作转发。
+  - `index.html` 的预载脚本。
+  - `App.tsx`：主题 state、写 DOM 的 effect（大约在 776 行和 5641 行附近）、两处 `nextTheme` 调用（大约 11113 行和 12217 行）。
+  - 新增 `scripts/verify-appearance.mts`。
+- 要做的：
+  - 2.1 的三个属性、2.2 的偏好和迁移、`system` 监听。
+  - 最大化信号：`getCurrentWindow().isMaximized()` 加 `onResized`，150ms 防抖。
+  - 贴边和独立小窗强制紧凑。
+  - 对外暴露 `useAppearance()`，返回 `{style, scheme, compactWhenMaximized, set*}`，给 WP4 用。
+- 验收：
+  - 迁移的四种情况都有单测：新用户；老用户 dim；老用户 white；旧键 `agentshell-theme`。
+  - 预载脚本和 TS 版对同样的输入算出同样的属性（verify 脚本里把两份逻辑都跑一遍对比）。
+  - 经典下 `<html>` 上的属性和现在完全一样（只多一个 `data-style="classic"`）。
+- 红线：
+  - `data-theme` 的取值集合不扩大。
+  - 不在主窗口上调用 `setFocus` / `hide`，不碰贴边状态机。
+
+**WP2 Soft 变量层（DS，可以和 WP1 并行）**
+- 文件：
+  - 新增 `src/styles/soft/tokens.css`。
+  - `src/styles/tokens.css`：只允许在 `:root` 上加新变量的经典回退值。
+  - `app.css`：加一行 import。
+- 要做的：照 2.4 和 2.5 写变量；搜出 181 处 `box-shadow` 和写死的 `border-radius`，列一张清单，标出「卡片 / 控件 / 浮层 / 面板」各属于哪一级。**只写清单，不改代码**，清单交给后面各包用。
+- 验收：
+  - `npx tsc --noEmit` 和 `npm run build` 通过。
+  - 在开发者工具里把 `data-style` 改成 `soft`，整体颜色要变成画布的色调（组件形状此时还没变，属正常）。
+  - 改回 `classic` 后，和 WP0 的截图一致。
+
+**WP3 外壳布局（主会话）**
+- 文件：
+  - 新增 `src/styles/soft/shell.css`。
+  - `base-chrome.css`：只换变量，见 2.4 的例外条款。
+  - `App.tsx` 的 `.app-shell` 和 `.workspace-grid`：需要的话加 class。
+- 要做的：
+  - `.app-shell` 的 padding 设为 `--soft-pad`，背景设为 `--bg`（也就是 `--art`）。
+  - grid 的 gap 设为 `--soft-gap`。
+  - 三块面板加 `--radius-panel`；两侧画 `--soft-paint-side`，中间画 `--soft-paint-center`，都用 `background-attachment: fixed`。中间面板的阴影用 `--soft-sh-center`，两侧用 `--sh-panel`。
+  - 去掉 `.app-shell` 的 1px 内描边。
+  - **标题栏是难点**：画布里没有横跨全窗的标题栏，标签行在中间面板的顶部，窗口按钮在右侧面板的顶部。可选做法：
+    - (a) Soft 下标题栏那一行透明，各列的面板从第 1 行延伸到第 2 行，标题栏的内容盖在各自面板的顶部。
+    - (b) 保留标题栏这一行，用 `--art` 纯色，面板从第 2 行开始。
+  - 先试 (a)，拖动区域（`data-tauri-drag-region`）和窗口按钮的点击区域必须照常能用。(a) 改动太大就退回 (b)。
+  - 侧栏折叠的动画、`--left-panel-width` / `--right-panel-width` 拖宽都要照常能用。
+- 验收：
+  - 1440×900 下和画布 A（白天）、P（夜间）摆在一起比，外框、缝、圆角、晕染的位置一致。
+  - 最大化后变成紧凑（和画布 Y / Z 一致）。
+  - 贴边窄条是紧凑而且没有晕染。
+  - 分屏下每一格都正常。
+
+### 第 1 批：组件换装（DS，全部并行，文件互不重叠）
+
+例外：WP6a 改的是结构（TSX），WP6b 要用 WP6a 产出的类名，所以 WP6b 排在 WP6a 合并之后。
+
+通用验收（每个包都要满足）：
+- 只新增自己的 `src/styles/soft/<区域>.css`，每条规则都带 `:root[data-style="soft"]` 前缀。
+- 白天和夜间都对过画布，文字对比度不低于 4.5:1。
+- 经典下没有任何变化。
+- `npx tsc --noEmit` 和 `npm run build` 通过。
+
+| 包 | 区域 | 对照画板 | 只读的现有文件（找类名） | 新文件 |
+|---|---|---|---|---|
+| WP5 | 左侧栏（项目、会话行、底栏） | A、P | `v2/shelf.css`、`ProjectShelf.tsx` | `soft/shelf.css` |
+| WP6b | 对话流卡片 + 输入框 + 标签行的皮肤 | A、P | `transcript.css`、`stream-cards.css`、`composer.css`、`v2/transcript.css`、`v2/composer.css` | `soft/transcript.css`、`soft/composer.css` |
+| WP7 | 右栏（当前 / 共享 / 图片、额度环） | A、RailShared、RailImages | `rail.css`、`controls.css`（context-panel）、`seen-images/` | `soft/rail.css` |
+| WP8 | 浮层：通用对话框、Ctrl K、模型和 agent 菜单、输入框弹层 | F、G、H | `dialogs.css`、`v2/dialogs.css`、`composer-popovers.css`、`CommandPalette.tsx` | `soft/overlays.css` |
+| WP11 | 收纳盒 | J | `v2/memo.css`、`MemoBox.tsx` | `soft/memo.css` |
+| WP12 | 圆桌：召集 + 进行中 | K、L、R | `council.css`、`v2/council.css` | `soft/council.css` |
+| WP13 | 首启引导 | M | `GettingStartedGuide.tsx` 用到的样式 | `soft/guide.css` |
+
+各包的要点：
+- **WP6a 聊天区结构（会改 TSX，三种风格一起生效，经典也要改）**：
+  - 对照画板 A（`Main.dc.html` 里中间面板 `.pn.pc` 那一段：标签行、对话流、输入框）。
+  - 第一步**只出清单**：逐项对比画布和现在的 `Composer.tsx`、`SessionTabs`、`SessionView`，列出所有布局差异，交给主会话确认后再动手。画布里已知的几处：
+    - 标签行高 46px，放在中间面板顶部；选中的标签是凸起样式。
+    - 输入框分两行：第一行是占位文字，右上角是放大按钮；第二行工具栏从左到右是：添加文件、存入收纳盒、权限芯片、留白、模型名、推理档位、agent 名和版本号、上下文圆环按钮、发送按钮。
+    - 发送按钮是分体的：左半边发送，右半边是一个小下拉，用来打开发送选项。
+    - 两行之间的间距是 22px。
+  - 贴边窄条和窄格（宽度不超过 580px）的单入口 hub 模式（`.composer.is-compact`）不能坏，见 AGENTS.md 第 4 条和「窄格 / 窄窗底栏」。
+  - 文件：`Composer.tsx`、`SessionTabs.tsx`、它们现有的样式文件、i18n。不改发送链路和模型 / 档位的提交逻辑。
+  - 验收：`npx tsc --noEmit`、`npx tsx scripts/verify-bridge-routing.mts`、`node scripts/verify-all.mjs`；普通窗口、贴边、分屏的窄格三种形态都要能正常发消息。
+- **WP6b**：
+  - 输入框：`0 6px 6px 0` 的圆角，3px agent 色条保留，阴影 `--sh-float`。
+  - 发送按钮：`--dark` 底，`--sh-dark` 阴影。
+  - 卡片：底色 `--raised-flat`，1px `--line` 描边，圆角 `0 6px 6px 0`。You 卡的 3px 左边条保留。
+- **WP7**：分段切换器用胶囊形，凹陷的轨道里放一个凸起的选中块（画布 `renderVals` 里 `pills` 那一段）。
+- **WP8**：
+  - 浮层一律实色 `--raised` 加 `--sh-float`，遮罩用 `rgba(20,27,37,.2)`。
+  - 对话框圆角 10，菜单圆角 6。
+  - 菜单的选中行用凹陷样式（`--sunk` + `--sh-sunk`），也就是画布里的 `.mr.on2`。
+  - **贴边浮层的 z-index 表不准改**（见 `base-chrome.css` 里的注释和 AGENTS.md）。
+- **WP12**：进行中页面如果需要改结构（阶段步进条、席位列表），**先只换皮**，结构改动单独开包，并告诉主会话。
+
+### 第 2 批：结构重做（DS，每个包都会改 TSX，审核要严）
+
+这两个包改的是信息结构，不只是换皮，**经典风格也一起换成新版**（用户要的是新的信息结构）。如果用户想让经典保留旧版，就在 TSX 里按 `style` 分支，主会话做决定。
+
+**WP9 Token 页一屏版**
+- 对照画板：E（白天）、Q（夜间）。参考 ZCode：一屏显示完，不用往下滚。
+- 版式：
+  - 顶部是使用统计的大数字行（保持现在的样子）。
+  - 往下是一行每日 token 柱状图。
+  - 再往下是大号的模型用量圆饼，带图例。
+  - 再往下是活动热图，7 行，`grid-template-rows: repeat(7, 13px)`。
+  - 下面几块内容左右各收 20px，铺满宽度。
+- 文件：`components/usage/*`、`styles/usage-v2/*`、i18n 片段 `fe-uv2*`。
+- 数据仍然只从 `aggregateInsights` 来，**不准在组件里读台账**（见 AGENTS.md「Token 用量页 v2」）。
+- 验收：`verify-usage-insights.mts`、`verify-usage-ledger.mts`、`usage-smoke.mts` 全过；中间栏 830px 宽时不出现滚动条。
+
+**WP10 模型设置**
+- 对照画板：I（白天）、S（夜间）。
+- 保持现在的左右两栏，加两处：
+  - 右栏顶部加一条额度条，每个额度一个小圆环，加名字和剩余量。
+  - 左栏的选中行和模型菜单的选中行一样清楚，用凹陷样式。
+- 文件：`ModelSettingsDialog.tsx`、它对应的样式、i18n。
+- 不改任何 Rust 命令和数据流。
+- 验收：`npx tsc --noEmit`、`node scripts/verify-all.mjs`。
+
+### 第 3 批：入口、适配、文档
+
+**WP16 动效（DS，第 1 批之后做，或者和 WP14 一起做）**
+- 按 2.6 实现。
+- 文件：
+  - `src/styles/motion.css`：加两个新变量，加经典也要有的按下和浮层动效。
+  - 新增 `src/styles/soft/motion.css`：Soft 专属的动效（凸起的回弹、风格卡片等）。
+  - 分段切换器和 Ctrl K 的滑动高亮块需要一个小组件或 hook，例如 `useSlidingIndicator(containerRef, activeKey)`：量出选中项的位置和宽度，写成 CSS 变量。放在 `src/lib/`，给 WP7、WP4、WP9、WP8 共用。
+  - 外观切换的 `startViewTransition` 写在 WP1 的 `useAppearance` 里（由 WP16 补上）。
+- 验收：2.6 末尾的四条，加 `npx tsc --noEmit` 和 `npm run build`。
+
+**WP4 外观菜单 + Ctrl K（DS，第 0 批完成后可以和第 1 批并行）**
+- 对照画板：X。
+- 文件：
+  - 新增 `components/AppearanceMenu.tsx`。
+  - `ProjectShelf.tsx` 的太阳按钮（大约 1321 行）改成打开这个菜单。
+  - `CommandPalette.tsx` 加入口。
+  - 新增 i18n 片段 `locales/parts/fe-appearance.{zh,en}.ts`，并在 `zh-CN.ts` / `en.ts` 里合并进来。
+  - 新增 `soft/appearance.css`。
+- 菜单内容：
+  - 三张风格卡片（松弛 / 紧凑 / 经典）。缩略图用 CSS 画的带内容的小窗口，**不用图片**，照抄画板 X 里的写法。
+  - 明暗三段切换。
+  - 「最大化时自动用紧凑布局」开关。
+- Ctrl K 加两条：「外观…」打开同一个菜单；「切换明暗」只在白天和夜间之间切。
+- 红线：
+  - 贴边态下这个菜单必须 portal 出去，走 `DockedLayer` 那一套，否则会被 `.dock-chrome` 的层叠上下文盖住（AGENTS.md「贴边浮层」）。
+  - en 片段要用 `satisfies`，少一个键 tsc 就报错。
+  - 在 `useMemo` 里算的文案要把 `locale` 放进依赖数组。
+- 验收：在普通窗口、贴边、独立小窗三种形态下都能打开菜单并切换；切换后不需要重载就生效。
+
+**WP14 四种形态 × 两种明暗走查（主会话）**
+- 四种形态：普通窗口、贴边、分屏、独立小窗。两种明暗：白天、夜间。
+- 每种组合都检查一遍：
+  - 对比度。
+  - 浮层能不能盖住面板。
+  - 晕染有没有被面板里的容器挡住。
+  - 最大化 / 还原能不能来回切。
+  - 经典有没有变化（对比 WP0 的截图）。
+- 浏览器标签（child WebView2）区域：Soft 下它是方角矩形，盖在圆角面板上，会把面板角露出来。处理办法：让浏览器所在的那一格面板内缩 1px，或者接受方角。主会话决定。
+
+**WP15 文档（DS 写初稿，主会话审）**
+- `docs/guides/ui-language.md` 加「Soft」一节，内容来自 2.1–2.4 和第 1 节里的规矩：
+  - 浮层不透明、不准用 `backdrop-filter`；
+  - 圆角分级；
+  - 凸起 / 凹陷 / 平面的用法；
+  - 晕染只画在面板最外层；
+  - Soft 样式只写进 `soft/` 目录。
+- `docs/CURRENT.md` 加外观菜单的行为说明。
+- `AGENTS.md` 加一节红线摘要：
+  - 预载脚本和 `theme.ts` 必须同步；
+  - `data-theme` 不扩值；
+  - 贴边一律紧凑；
+  - `fixed` 背景遇到带 `transform` 的祖先会失效。
+
+## 4. 派活顺序
+
+```
+第 0 批  WP0 → WP1 ─┬─ WP3 ──┐
+                    └─ WP2 ──┤  （WP2 是 DS，和 WP1 并行）
+第 1 批  WP5 WP6a WP7 WP8 WP11 WP12 WP13 WP4   （DS 全部并行）
+         WP6b                                   （等 WP6a 合并后）
+         WP16                                   （动效，等第 1 批的皮肤都落下来）
+第 2 批  WP9 + WP10                                  （DS，主会话逐个审 diff）
+第 3 批  WP14（主会话） + WP15（DS 写初稿）
+```
+
+每个包结束时，主会话做三件事：
+1. 看 diff，确认没有越出文件范围。
+2. 用 `demo-instance` 打开白天和夜间，和画布对比。
+3. 抽查一眼经典：颜色和圆角没变；如果这个包是结构包（WP6a、WP9、WP10），经典的布局应该跟着变。
+4. 按 2.6 的验收方法试一遍按下和开关。
+
+## 5. 派活简报模板（贴给 OpenCode 的子代理）
+
+```
+你在 Marionette 仓库（Tauri 2 + React）里实现 Soft 主题的 <WP 编号>：<一句话目标>。
+
+必读：
+- docs/plans/plan-soft-theme.md 的第 1、2 节和 <WP 编号> 这一条
+- docs/guides/ui-language.md
+- 视觉真相：docs/design/soft-theme/canvas/Main.dc.html。在里面搜 <画板对应的 sc-if 块名>，数值从内联样式和顶部 <style> 里查。
+- 变量：docs/design/soft-theme/soft-tokens.draft.css，以及 src/styles/soft/tokens.css（WP2 的产物）
+
+只准改这些文件：<列表>。其它文件一律不动；需要动的话停下来，写进最终报告。
+规则：Soft 的规则只写进 src/styles/soft/<区域>.css，每条都带 :root[data-style="soft"] 前缀。不改已有样式文件里的规则。经典主题的颜色、圆角、阴影必须保持原样（结构包 WP6a / WP9 / WP10 除外：它们改的是三种风格共用的布局）。每个能点的元素都要按 2.6 做按下和悬停的反馈。
+不准：backdrop-filter、半透明的浮层、提交 git、改 Rust。
+
+完成标准：npx tsc --noEmit 和 npm run build 都通过；<该包自己的验收>。
+最终报告写清楚：改了哪些文件；画布上哪些地方没能对上，原因是什么；需要主会话决定的问题。
+```
+
+## 6. 风险
+
+| 风险 | 对策 |
+|---|---|
+| 标题栏并进面板，拖动区域或窗口按钮失效 | WP3 先试方案 (a)，不行就退到 (b) |
+| 带 `transform` 的祖先让晕染错位 | 贴边一律紧凑并改用纯色；其它带 `transform` 的容器在 WP14 里排查 |
+| 子代理改了已有样式文件，导致经典走样 | 每个包都看 diff 加 WP0 截图对比；第 1 批除 WP6a 外只允许新增文件 |
+| 181 处 `box-shadow` 的分级判断错 | WP2 只出清单，由各区域的包按清单逐个判断 |
+| 只做了静态皮肤、没有动效，一按就露馅 | 动效写进每个包的简报；WP16 统一补齐；WP14 走查时逐个按住试 |
+| 老用户被迁移成 Soft | 迁移只认「有没有旧的主题键」；WP1 的单测覆盖四种情况 |
+
+回归命令：`npx tsc --noEmit`、`npm run build`、`node scripts/verify-all.mjs`、`npx tsx scripts/verify-appearance.mts`（WP1 新增）。第 2 批另外要跑 usage 的三个脚本。

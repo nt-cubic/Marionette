@@ -1,0 +1,253 @@
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "Main.dc.html": {
+      "h": 900,
+      "title": "A · 松弛 · 白天（缝和外框是纯色，晕染烘焙在面板上）",
+      "w": 1440,
+      "x": 47,
+      "y": 23,
+      "is_interactive": true
+    },
+    "Neutral.dc.html": {
+      "h": 900,
+      "title": "B · 中性灰 + 深色侧栏",
+      "w": 1440,
+      "x": 1520,
+      "y": 0
+    },
+    "White.dc.html": {
+      "h": 900,
+      "title": "C · 近白",
+      "w": 1440,
+      "x": 3040,
+      "y": 0
+    },
+    "RailShared.dc.html": {
+      "h": 900,
+      "title": "A · 右栏「共享」",
+      "w": 1440,
+      "x": 47,
+      "y": 1043
+    },
+    "RailImages.dc.html": {
+      "h": 900,
+      "title": "A · 右栏「图片」",
+      "w": 1440,
+      "x": 1567,
+      "y": 1043
+    },
+    "Warm.dc.html": {
+      "h": 900,
+      "title": "D · 暖白 · 陶土",
+      "w": 1440,
+      "x": 3087,
+      "y": 1043
+    },
+    "Usage.dc.html": {
+      "h": 900,
+      "title": "E · 使用统计（参考 ZCode）",
+      "w": 1440,
+      "x": 47,
+      "y": 2086
+    },
+    "Palette.dc.html": {
+      "h": 900,
+      "title": "F · Ctrl K",
+      "w": 1440,
+      "x": 1567,
+      "y": 2086
+    },
+    "ModelMenu.dc.html": {
+      "h": 900,
+      "title": "G · 模型菜单",
+      "w": 1440,
+      "x": 3087,
+      "y": 2086
+    },
+    "AgentMenu.dc.html": {
+      "h": 900,
+      "title": "H · Agent 菜单",
+      "w": 1440,
+      "x": 4607,
+      "y": 2086
+    },
+    "Settings.dc.html": {
+      "h": 900,
+      "title": "I · 模型设置",
+      "w": 1440,
+      "x": 47,
+      "y": 3129
+    },
+    "Memo.dc.html": {
+      "h": 900,
+      "title": "J · 收纳盒",
+      "w": 1440,
+      "x": 1567,
+      "y": 3129
+    },
+    "Council.dc.html": {
+      "h": 900,
+      "title": "K · 圆桌 · 召集",
+      "w": 1440,
+      "x": 3087,
+      "y": 3129
+    },
+    "CouncilRun.dc.html": {
+      "h": 900,
+      "title": "L · 圆桌 · 进行中",
+      "w": 1440,
+      "x": 4607,
+      "y": 3129
+    },
+    "Guide.dc.html": {
+      "h": 900,
+      "title": "M · 首启引导",
+      "w": 1440,
+      "x": 47,
+      "y": 4172
+    },
+    "DepthLift.dc.html": {
+      "h": 900,
+      "title": "N · 层次 ① 中间浮起、两侧压低",
+      "w": 1440,
+      "x": 1567,
+      "y": 4172
+    },
+    "DepthGlow.dc.html": {
+      "h": 900,
+      "title": "O · 层次 ② 左下晕染 + 半透（同 A）",
+      "w": 1440,
+      "x": 3087,
+      "y": 4172
+    },
+    "Dark.dc.html": {
+      "h": 900,
+      "title": "P · 松弛 · 夜间",
+      "w": 1440,
+      "x": 47,
+      "y": 5215
+    },
+    "DarkUsage.dc.html": {
+      "h": 900,
+      "title": "Q · 夜间 · 使用统计",
+      "w": 1440,
+      "x": 1567,
+      "y": 5215
+    },
+    "DarkCouncil.dc.html": {
+      "h": 900,
+      "title": "R · 夜间 · 圆桌进行中",
+      "w": 1440,
+      "x": 3087,
+      "y": 5215
+    },
+    "DarkSettings.dc.html": {
+      "h": 900,
+      "title": "S · 夜间 · 模型设置",
+      "w": 1440,
+      "x": 4607,
+      "y": 5215
+    },
+    "FrameNone.dc.html": {
+      "h": 900,
+      "title": "对比 · 打底晕染、贴边",
+      "w": 1440,
+      "x": 47,
+      "y": 6258
+    },
+    "FrameFull.dc.html": {
+      "h": 900,
+      "title": "对比 · 旧：打底晕染 + 圆角外框",
+      "w": 1440,
+      "x": 1567,
+      "y": 6258
+    },
+    "Paint.dc.html": {
+      "h": 900,
+      "title": "对比 · 面板染色、贴边无缝",
+      "w": 1440,
+      "x": 3087,
+      "y": 6258
+    },
+    "DarkPaint.dc.html": {
+      "h": 900,
+      "title": "对比 · 夜间 旧：打底晕染 + 外框",
+      "w": 1440,
+      "x": 4607,
+      "y": 6258
+    },
+    "ThemeMenu.dc.html": {
+      "h": 900,
+      "title": "X · 外观菜单（侧栏底部主题按钮）",
+      "w": 1440,
+      "x": 47,
+      "y": 7301
+    },
+    "Compact.dc.html": {
+      "h": 900,
+      "title": "Y · 紧凑 · 白天",
+      "w": 1440,
+      "x": 1567,
+      "y": 7301
+    },
+    "DarkCompact.dc.html": {
+      "h": 900,
+      "title": "Z · 紧凑 · 夜间",
+      "w": 1440,
+      "x": 3087,
+      "y": 7301
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-12-04T09:00:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "launch": {
+    "view": "canvas"
+  },
+  "notes": {
+    "title": {
+      "kind": "title1",
+      "maxW": 4480,
+      "text": "Soft 主题 · 主窗口三种色调",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Neutral.dc.html",
+    "White.dc.html",
+    "RailShared.dc.html",
+    "RailImages.dc.html",
+    "Warm.dc.html",
+    "Usage.dc.html",
+    "Palette.dc.html",
+    "ModelMenu.dc.html",
+    "AgentMenu.dc.html",
+    "Settings.dc.html",
+    "Memo.dc.html",
+    "Council.dc.html",
+    "CouncilRun.dc.html",
+    "Guide.dc.html",
+    "DepthLift.dc.html",
+    "DepthGlow.dc.html",
+    "Dark.dc.html",
+    "DarkUsage.dc.html",
+    "DarkCouncil.dc.html",
+    "DarkSettings.dc.html",
+    "FrameNone.dc.html",
+    "FrameFull.dc.html",
+    "Paint.dc.html",
+    "DarkPaint.dc.html",
+    "ThemeMenu.dc.html",
+    "Compact.dc.html",
+    "DarkCompact.dc.html"
+  ],
+  "pages": [],
+  "title": "Marionette Soft 主题"
+}
