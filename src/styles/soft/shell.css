@@ -1,0 +1,103 @@
+/* Soft shell layout (WP3). Classic is untouched: every rule is scoped to
+ * :root[data-style="soft"]. Paint uses the percentage gradients from
+ * soft/tokens.css so background-attachment: fixed lines up with the viewport
+ * (plan 2.3). Compact falls back to --panel / radius 0 via tokens.css. */
+
+:root[data-style="soft"] .app-shell {
+  padding: var(--soft-pad);
+  background: var(--bg);
+  /* The frameless-window 1px inner outline is replaced by the art frame. */
+  box-shadow: none;
+  transition: padding 200ms var(--ease-out);
+}
+
+:root[data-style="soft"] .workspace-grid {
+  gap: var(--soft-gap);
+  /* Keep the sidebar collapse transition; add the frame gap for relaxed<->compact. */
+  transition: grid-template-columns 0.15s ease, gap 200ms var(--ease-out);
+}
+
+/* Never animate column widths while the panel resizer is dragging. */
+:root[data-style="soft"] body.is-panel-resizing .workspace-grid {
+  transition: none;
+}
+
+:root[data-style="soft"] .left-rail,
+:root[data-style="soft"] .context-panel {
+  background: var(--soft-paint-side);
+  box-shadow: var(--sh-panel);
+  border-right: 0;
+  border-left: 0;
+}
+
+:root[data-style="soft"] .center-workspace {
+  background: var(--soft-paint-center);
+  box-shadow: var(--soft-sh-center);
+  border: 0;
+}
+
+/* The paint is pinned to the viewport, so all three panels share one wash. */
+:root[data-style="soft"] .left-rail,
+:root[data-style="soft"] .center-workspace,
+:root[data-style="soft"] .context-panel {
+  border-radius: var(--radius-panel);
+  background-attachment: fixed;
+  background-size: 100vw 100vh;
+  background-repeat: no-repeat;
+  transition: border-radius 200ms var(--ease-out);
+}
+
+/* Title bar: option (b) from the plan. Keep the 34px row and paint it with the
+ * art frame color; the centre / right panels start on row 2. (Option (a) would
+ * need the panels to run under the title bar and overlap the drag region and
+ * window controls, which is not safe with CSS only and no TSX edits.) */
+:root[data-style="soft"] .workspace-titlebar {
+  background: var(--bg);
+  border-bottom: 0;
+}
+
+/* Inner scroll containers, lists and headers must be transparent so the
+ * fixed panel paint shows through (plan 2.3 trap 2). Raised cards, sunk
+ * wells and controls keep their own solid fills. */
+:root[data-style="soft"] .project-tree.project-tree,
+:root[data-style="soft"] .project-tree .sidebar-title.titlebar-row,
+:root[data-style="soft"] .context-panel__tabs,
+:root[data-style="soft"] .context-panel__view,
+:root[data-style="soft"] .context-panel__footer,
+:root[data-style="soft"] .center-workspace .clean-surface,
+:root[data-style="soft"] .center-workspace .event-list,
+:root[data-style="soft"] .center-workspace .session-pane__tabs {
+  background: transparent;
+}
+
+:root[data-style="soft"] .project-tree.project-tree {
+  border-right: 0;
+}
+
+/* The resizer is the only pointer target owned by the shell; give it the
+ * Soft hover / press ink (small element, so a background transition is fine). */
+:root[data-style="soft"] .panel-resizer {
+  transition: background-color 120ms var(--ease-out);
+}
+
+:root[data-style="soft"] .panel-resizer:hover,
+:root[data-style="soft"] .panel-resizer:focus-visible {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+:root[data-style="soft"] .panel-resizer:active,
+:root[data-style="soft"] .panel-resizer.is-dragging {
+  background: color-mix(in srgb, var(--accent) 48%, transparent);
+  transform: scaleX(1.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .app-shell,
+  :root[data-style="soft"] .workspace-grid,
+  :root[data-style="soft"] .left-rail,
+  :root[data-style="soft"] .center-workspace,
+  :root[data-style="soft"] .context-panel,
+  :root[data-style="soft"] .panel-resizer {
+    transition: none;
+  }
+}

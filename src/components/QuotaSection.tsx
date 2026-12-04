@@ -1,6 +1,5 @@
 import { MoreHorizontal, RefreshCw } from "lucide-react";
 import { memo, useState } from "react";
-import { agentInkStyle } from "../lib/agentInk";
 import { useT } from "../lib/i18n";
 import { openModelSettings } from "../lib/modelSettings";
 import {
@@ -97,105 +96,143 @@ function GroupRows({ group, tight }: { group: UsageGroup; tight: UsageWindow | n
   );
 }
 
-function PrimaryBlock({
-  primary,
-  agentId,
-  agentLabel,
-}: {
-  primary: QuotaPrimary;
-  agentId?: string;
-  agentLabel: string;
-}) {
-  const t = useT();
-  const { group, own, unknown } = primary;
-  const tight = tightestWindow(group);
-  const hasBars = group.windows.some((w) => w.percentage != null);
-  const balance = hasBars ? null : groupBalance(group);
-  const name = own ? t("rail.ownSub", { agent: agentLabel }) : group.name;
-  const note = unknown ? t("rail.quotaUnknown") : own ? null : t("rail.quotaVia", { agent: agentLabel });
-  // Re-mounting on a new billing source replays the one-shot bar flash.
-  const flashKey = `${agentId ?? ""}|${group.key}|${own ? "own" : "bridge"}`;
-
-  return (
-    <div key={flashKey} className="quota-cur" style={agentInkStyle(agentId)}>
-      <div className="quota-cur__name">
-        <span className="quota-cur__title">{name}</span>
-        {note && <span className="quota-cur__note">{note}</span>}
-      </div>
-      {balance != null ? (
-        <div className="quota-cur__balance">
-          <span className="quota-cur__big">{balance}</span>
-          <span className="quota-cur__note">{t("rail.balance")}</span>
-        </div>
-      ) : (
-        <GroupRows group={group} tight={tight} />
-      )}
-    </div>
-  );
-}
-
 /** Dials shown before "Show more" (two rows of three). */
 const DIAL_PREVIEW = 6;
+const DIAL_WARN_PCT = 80;
 
-function otherValue(
-  group: UsageGroup,
-  t: ReturnType<typeof useT>,
-): { text: string; level: "ok" | "warn" | "hot" } {
-  if (group.peak != null) {
-    const level = pctLevel(group.peak);
-    return { text: isExhausted(group.peak) ? t("rail.full") : formatPct(group.peak), level };
-  }
-  const balance = groupBalance(group);
-  return { text: balance ? t("rail.balanceOf", { balance }) : "", level: "ok" };
+type DialTone = "ok" | "warn" | "hot";
+
+/** ≥80% is nearly full; exhausted is full. The ring and its caption share the tone. */
+function dialTone(group: UsageGroup): DialTone {
+  if (group.peak == null) return "ok";
+  if (isExhausted(group.peak)) return "hot";
+  return group.peak >= DIAL_WARN_PCT ? "warn" : "ok";
 }
 
-/** Concentric arcs, one per window: the shortest window outermost (Apple-activity style). */
-function Dial({ group, tight }: { group: UsageGroup; tight: UsageWindow | null }) {
+/** ¥16.73 → ¥16.7: the ring centre only has room for four glyphs. */
+function centreMoney(balance: string): string {
+  const match = /^([^\d-]*)([\d,]+)(?:\.(\d+))?/.exec(balance);
+  if (!match) return balance;
+  return `${match[1]}${match[2]}${match[3] ? `.${match[3][0]}` : ""}`;
+}
+
+function dialValue(group: UsageGroup, t: ReturnType<typeof useT>): { text: string; tone: DialTone } {
+  if (group.peak == null) {
+    const balance = groupBalance(group);
+    return { text: balance ? centreMoney(balance) : "—", tone: "ok" };
+  }
+  const tone = dialTone(group);
+  if (tone === "hot") return { text: t("rail.quotaFullShort"), tone };
+  return { text: `${Math.round(group.peak)}%`, tone };
+}
+
+function dialLabel(
+  group: UsageGroup,
+  primary: QuotaPrimary | null,
+  t: ReturnType<typeof useT>,
+  agentLabel: string,
+): string {
+  if (primary ? primary.own : group.key === "agent") return t("rail.ownSub", { agent: agentLabel });
+  return group.name;
+}
+
+function dialTitle(
+  group: UsageGroup,
+  primary: QuotaPrimary | null,
+  t: ReturnType<typeof useT>,
+  agentLabel: string,
+): string | undefined {
+  const note = primary?.unknown
+    ? t("rail.quotaUnknown")
+    : primary && !primary.own
+      ? t("rail.quotaVia", { agent: agentLabel })
+      : null;
+  return [note, groupTitle(group)].filter(Boolean).join("\n") || undefined;
+}
+
+/** Outer ring = shortest window; inner ring = the second window, only when it exists. */
+function Dial({ group }: { group: UsageGroup }) {
+  const t = useT();
   const bars = group.windows
     .filter((w) => w.percentage != null)
     .map((w) => ({ w, h: periodHours(usagePeriod(w, group.name)) ?? 9999 }))
     .sort((x, y) => x.h - y.h)
-    .slice(0, 3);
-  const size = 52;
-  const c = size / 2;
+    .slice(0, 2);
+  const { text, tone } = dialValue(group, t);
+  const c = 28;
   return (
-    <svg className="quota-dial__svg" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
-      {bars.map(({ w }, i) => {
-        const r = 24 - i * 4.5;
-        const len = 2 * Math.PI * r;
-        const pct = Math.min(100, Math.max(0, w.percentage as number));
-        const level = pctLevel(pct);
-        return (
-          <g key={w.id}>
-            <circle className="quota-dial__track" cx={c} cy={c} r={r} />
-            {pct > 0 && (
-              <circle
-                className={`quota-dial__arc is-${level}${w === tight ? " is-tight" : ""}`}
-                cx={c}
-                cy={c}
-                r={r}
-                strokeDasharray={`${((pct / 100) * len).toFixed(2)} ${len.toFixed(2)}`}
-                transform={`rotate(-90 ${c} ${c})`}
-              />
-            )}
-          </g>
-        );
-      })}
-      {bars.length === 0 && <circle className="quota-dial__track is-balance" cx={c} cy={c} r={24} />}
-    </svg>
+    <span className="quota-dial__ring rg">
+      <svg className="quota-dial__svg" width={56} height={56} viewBox="0 0 56 56" aria-hidden="true">
+        {bars.length === 0 ? (
+          <circle className="quota-dial__track is-balance" cx={c} cy={c} r={24} />
+        ) : (
+          <>
+            <circle className="quota-dial__track" cx={c} cy={c} r={24} />
+            {bars.length > 1 && <circle className="quota-dial__track is-inner" cx={c} cy={c} r={18} />}
+            {bars.map(({ w }, i) => {
+              const r = i === 0 ? 24 : 18;
+              const len = 2 * Math.PI * r;
+              const pct = Math.min(100, Math.max(0, w.percentage as number));
+              return (
+                <circle
+                  key={w.id}
+                  className={`quota-dial__arc is-${tone}${i === 1 ? " is-inner" : ""}`}
+                  cx={c}
+                  cy={c}
+                  r={r}
+                  strokeDasharray={`${((pct / 100) * len).toFixed(2)} ${len.toFixed(2)}`}
+                  transform={`rotate(-90 ${c} ${c})`}
+                />
+              );
+            })}
+          </>
+        )}
+      </svg>
+      <b className={`quota-dial__value${text.length > 4 ? " is-long" : ""}`}>{text}</b>
+    </span>
   );
 }
 
+function DialStatus({
+  group,
+  primary,
+  tight,
+}: {
+  group: UsageGroup;
+  primary: QuotaPrimary | null;
+  tight: UsageWindow | null;
+}) {
+  const t = useT();
+  const tone = dialTone(group);
+  if (tone === "hot") {
+    const when = compactReset(resetHint(tight));
+    return when ? <span className="quota-dial__reset is-full">{t("rail.quotaRecover", { when })}</span> : null;
+  }
+  if (tone === "warn") {
+    return <span className="quota-dial__reset is-warn">{t("rail.quotaNearlyFull")}</span>;
+  }
+  if (!primary) return null;
+  const when = compactReset(resetHint(tight));
+  return when ? <span className="quota-dial__reset">{t("rail.resetAt", { when })}</span> : null;
+}
+
 /**
- * Every other source as a dial in a three-up grid (no boxes): rings = its windows,
- * centre = the tightest %, or the balance; under it the name and the next reset.
- * Picking a dial lays its windows out as bars in one strip under the grid.
+ * One three-up grid: the current billing source is the first, raised cell; every
+ * other source follows. Picking a cell lays its complete windows out under the grid.
  */
-function OtherDials({ groups, agentLabel }: { groups: UsageGroup[]; agentLabel: string }) {
+function QuotaGrid({
+  primary,
+  groups,
+  agentLabel,
+}: {
+  primary: QuotaPrimary | null;
+  groups: UsageGroup[];
+  agentLabel: string;
+}) {
   const t = useT();
   const [picked, setPicked] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const current = groups.find((g) => g.key === picked) ?? null;
+  const preview = primary ? DIAL_PREVIEW - 1 : DIAL_PREVIEW;
   // Nearly-used sources float to the front; exhausted ones sink to the back and stay folded
   // (nothing left to spend, so they only show on "Show more"). Stable within a level.
   // Fold on "exhausted", not on the red band: 92% used still has credit left, and a source
@@ -203,45 +240,38 @@ function OtherDials({ groups, agentLabel }: { groups: UsageGroup[]; agentLabel: 
   const rank = (g: UsageGroup) => (g.peak == null ? 1 : isExhausted(g.peak) ? 0 : pctLevel(g.peak) === "warn" ? 2 : 1);
   const ordered = groups.map((g, i) => ({ g, i })).sort((a, b) => rank(b.g) - rank(a.g) || a.i - b.i).map((x) => x.g);
   const usable = ordered.filter((g) => rank(g) > 0);
-  const shown = expanded ? ordered : usable.slice(0, DIAL_PREVIEW);
+  const shown = expanded ? ordered : usable.slice(0, preview);
   const hidden = ordered.length - shown.length;
+  const all = [...(primary ? [primary.group] : []), ...groups];
+  const current = picked ? all.find((g) => g.key === picked) ?? null : null;
+  const currentPrimary = current && primary?.group === current ? primary : null;
+
+  const cell = (group: UsageGroup, isPrimary: boolean) => {
+    const tight = tightestWindow(group);
+    const { tone } = dialValue(group, t);
+    const on = group.key === picked;
+    return (
+      <button
+        key={group.key}
+        type="button"
+        role="listitem"
+        className={`quota-dial${isPrimary ? " is-primary" : ""}${on ? " is-on" : ""} is-${tone}`}
+        aria-pressed={on}
+        title={dialTitle(group, isPrimary ? primary : null, t, agentLabel)}
+        onClick={() => setPicked(on ? null : group.key)}
+      >
+        <Dial group={group} />
+        <span className="quota-dial__name">{dialLabel(group, isPrimary ? primary : null, t, agentLabel)}</span>
+        <DialStatus group={group} primary={isPrimary ? primary : null} tight={tight} />
+      </button>
+    );
+  };
+
   return (
     <div className="quota-dials">
       <div className="quota-dials__grid" role="list">
-        {shown.map((group) => {
-          const tight = tightestWindow(group);
-          const value = otherValue(group, t);
-          const balance = group.peak == null ? groupBalance(group) : null;
-          const reset = compactReset(resetHint(tight));
-          const label = group.key === "agent" ? t("rail.ownSub", { agent: agentLabel }) : group.name;
-          const on = group.key === picked;
-          return (
-            <button
-              key={group.key}
-              type="button"
-              role="listitem"
-              className={`quota-dial${on ? " is-on" : ""} is-${value.level}`}
-              aria-pressed={on}
-              title={groupTitle(group)}
-              onClick={() => setPicked(on ? null : group.key)}
-            >
-              <span className="quota-dial__ring">
-                <Dial group={group} tight={tight} />
-                <b className="quota-dial__value">
-                  {balance != null
-                    ? "¥"
-                    : group.peak == null
-                      ? "—"
-                      : isExhausted(group.peak)
-                        ? t("rail.full")
-                        : `${Math.round(group.peak)}%`}
-                </b>
-              </span>
-              <span className="quota-dial__name">{label}</span>
-              <span className="quota-dial__reset">{balance ?? reset ?? " "}</span>
-            </button>
-          );
-        })}
+        {primary && cell(primary.group, true)}
+        {shown.map((group) => cell(group, false))}
       </div>
       {!expanded && hidden > 0 && (
         <div className="shelf-clip shelf-clip--lend">
@@ -251,7 +281,7 @@ function OtherDials({ groups, agentLabel }: { groups: UsageGroup[]; agentLabel: 
           </button>
         </div>
       )}
-      {expanded && (usable.length < groups.length || groups.length > DIAL_PREVIEW) && (
+      {expanded && (usable.length < groups.length || groups.length > preview) && (
         <div className="shelf-clip shelf-clip--lend shelf-clip--expanded">
           <button className="shelf-clip__more" type="button" onClick={() => setExpanded(false)}>
             {t("rail.showLess")}
@@ -261,7 +291,7 @@ function OtherDials({ groups, agentLabel }: { groups: UsageGroup[]; agentLabel: 
       {current && (
         <div className="quota-dials__detail">
           <div className="quota-dials__detail-head">
-            <span>{current.key === "agent" ? t("rail.ownSub", { agent: agentLabel }) : current.name}</span>
+            <span>{dialLabel(current, currentPrimary, t, agentLabel)}</span>
           </div>
           <GroupRows group={current} tight={tightestWindow(current)} />
         </div>
@@ -341,8 +371,7 @@ export const QuotaSection = memo(function QuotaSection({
         </span>
       </div>
       {engineOfflineNote && <p className="rail-empty">{engineOfflineNote}</p>}
-      {view.primary && <PrimaryBlock primary={view.primary} agentId={agentId} agentLabel={usage.agentLabel} />}
-      {view.others.length > 0 && <OtherDials groups={view.others} agentLabel={usage.agentLabel} />}
+      {!empty && <QuotaGrid primary={view.primary} groups={view.others} agentLabel={usage.agentLabel} />}
       {empty && <p className="rail-empty">{t("rail.quotaEmpty")}</p>}
     </section>
   );

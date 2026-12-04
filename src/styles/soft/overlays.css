@@ -1,0 +1,160 @@
+/* Soft theme — overlays (WP8): generic dialogs, Ctrl K, menus and composer
+ * popovers. Scoped so classic is untouched. Values follow
+ * docs/design/soft-theme/canvas/Main.dc.html boards F/G/H. */
+
+@keyframes soft-overlay-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@keyframes soft-overlay-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+}
+
+@keyframes soft-overlay-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ── Scrims ─────────────────────────────────────────────────────────────── */
+:root[data-style="soft"] .project-dialog-backdrop,
+:root[data-style="soft"] .permission-dialog-backdrop,
+:root[data-style="soft"] .command-palette-backdrop {
+  background: var(--scrim);
+}
+
+/* ── Dialogs: opaque, 10px even in compact, float shadow ────────────────── */
+:root[data-style="soft"] .project-dialog,
+:root[data-style="soft"] .permission-dialog {
+  border-color: transparent;
+  border-radius: 10px;
+  background: var(--dlg-bg);
+  box-shadow: var(--sh-float);
+  animation: soft-overlay-dialog-in 180ms var(--ease-out) backwards;
+}
+
+/* Ctrl K uses the raised surface but the dialog radius and motion. */
+:root[data-style="soft"] .command-palette {
+  border-color: transparent;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+  animation: soft-overlay-dialog-in 180ms var(--ease-out) backwards;
+}
+
+/* ── Menus and composer popovers: opaque raised, 6px ───────────────────── */
+:root[data-style="soft"] .composer-menu,
+:root[data-style="soft"] .composer-slash,
+:root[data-style="soft"] .proxy-popover {
+  border-color: transparent;
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+  animation: soft-overlay-menu-in 140ms var(--ease-out) backwards;
+}
+
+:root[data-style="soft"] .composer-menu__search {
+  border-color: transparent;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+/* ── Rows: 90ms hover tint, sunk selected/active, pressed deepens ──────── */
+:root[data-style="soft"] .command-palette__row,
+:root[data-style="soft"] .composer-menu button,
+:root[data-style="soft"] .composer-slash__item {
+  border-radius: var(--radius-ctl);
+  transition:
+    background-color 90ms var(--ease-standard),
+    color 90ms var(--ease-standard);
+}
+
+:root[data-style="soft"] .command-palette__row:hover,
+:root[data-style="soft"] .composer-menu button:not(:disabled):hover,
+:root[data-style="soft"] .composer-slash__item:hover {
+  background: color-mix(in srgb, var(--sunk) 55%, var(--raised));
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .command-palette__row:active,
+:root[data-style="soft"] .composer-menu button:not(:disabled):active,
+:root[data-style="soft"] .composer-slash__item:active {
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .command-palette__row.is-active,
+:root[data-style="soft"] .command-palette__row.is-active:hover,
+:root[data-style="soft"] .command-palette__row.is-active:active,
+:root[data-style="soft"] .composer-menu button.is-selected,
+:root[data-style="soft"] .composer-menu button.is-selected:hover,
+:root[data-style="soft"] .composer-menu button.is-selected:active,
+:root[data-style="soft"] .composer-slash__item.is-active,
+:root[data-style="soft"] .composer-slash__item.is-active:hover,
+:root[data-style="soft"] .composer-slash__item.is-active:active {
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .command-palette__foot {
+  background: var(--panel);
+}
+
+/* ── Dialog controls: hover + press feedback ───────────────────────────── */
+:root[data-style="soft"] .project-dialog__close,
+:root[data-style="soft"] .project-dialog__cancel,
+:root[data-style="soft"] .project-dialog__submit,
+:root[data-style="soft"] .permission-dialog__btn {
+  transition:
+    background-color 120ms var(--ease-standard),
+    color 120ms var(--ease-standard),
+    opacity 120ms var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .project-dialog__close:hover {
+  background: var(--sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .project-dialog__cancel:hover {
+  background: color-mix(in srgb, var(--panel-soft) 68%, var(--sunk));
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .project-dialog__submit:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-strong));
+}
+
+:root[data-style="soft"] .permission-dialog__btn:hover:not(:disabled) {
+  background: var(--sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .project-dialog__close:active,
+:root[data-style="soft"] .project-dialog__cancel:active,
+:root[data-style="soft"] .project-dialog__submit:active,
+:root[data-style="soft"] .permission-dialog__btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* Reduced motion: fades only, no travel or scale. */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .project-dialog,
+  :root[data-style="soft"] .permission-dialog,
+  :root[data-style="soft"] .command-palette,
+  :root[data-style="soft"] .composer-menu,
+  :root[data-style="soft"] .composer-slash,
+  :root[data-style="soft"] .proxy-popover {
+    animation: soft-overlay-fade-in var(--dur-fast) var(--ease-out) backwards !important;
+  }
+}

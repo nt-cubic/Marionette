@@ -52,6 +52,7 @@ import { zh as zhFePicker } from "./parts/fe-picker.zh";
 import { zh as zhFeDelegate } from "./parts/fe-delegate.zh";
 import { zh as zhFeProjectActions } from "./parts/fe-projectactions.zh";
 import { zh as zhFeCheapText } from "./parts/fe-cheaptext.zh";
+import { zh as zhFeAppearance } from "./parts/fe-appearance.zh";
 
 export const zh = {
   ...zhCommon,
@@ -102,4 +103,5 @@ export const zh = {
   ...zhFeDelegate,
   ...zhFeCheapText,
   ...zhFeProjectActions,
+  ...zhFeAppearance,
 } as const;

@@ -1,0 +1,320 @@
+import { useEffect, useRef, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { Check, Monitor, Moon, Sun } from "lucide-react";
+import type { Scheme, Style } from "../lib/appearance";
+import { useT } from "../lib/i18n";
+
+const STYLE_OPTIONS: Style[] = ["relaxed", "compact", "classic"];
+const SCHEME_OPTIONS: Scheme[] = ["light", "dark", "system"];
+
+function styleLabel(translate: ReturnType<typeof useT>, style: Style): string {
+  if (style === "relaxed") return translate("appearance.styleRelaxed");
+  if (style === "compact") return translate("appearance.styleCompact");
+  return translate("appearance.styleClassic");
+}
+
+function schemeLabel(translate: ReturnType<typeof useT>, scheme: Scheme): string {
+  if (scheme === "light") return translate("appearance.schemeLight");
+  if (scheme === "dark") return translate("appearance.schemeDark");
+  return translate("appearance.schemeSystem");
+}
+
+function schemeIcon(scheme: Scheme) {
+  if (scheme === "light") return <Sun size={12} aria-hidden />;
+  if (scheme === "dark") return <Moon size={12} aria-hidden />;
+  return <Monitor size={12} aria-hidden />;
+}
+
+function StyleThumb({ variant }: { variant: Style }) {
+  const compact = variant === "compact";
+  const classic = variant === "classic";
+  const gap = compact ? 1 : classic ? 2 : 4;
+  const pad = compact ? 0 : classic ? 3 : 4;
+  const radius = compact ? 0 : classic ? 3 : 4;
+  const lineStyle = (width: string): CSSProperties => ({
+    display: "block",
+    height: 3,
+    width,
+    borderRadius: 1,
+    background: "var(--text-faint)",
+    opacity: 0.42,
+  });
+  const column: CSSProperties = {
+    display: "flex",
+    flexDirection: "column",
+    gap: 3,
+    padding: compact ? "4px 3px" : "6px 5px",
+    boxSizing: "border-box",
+    minWidth: 0,
+    background: "var(--panel-soft)",
+    borderRadius: radius,
+  };
+  const center: CSSProperties = { ...column, background: "var(--panel-raised)" };
+  return (
+    <span
+      aria-hidden
+      style={{
+        display: "grid",
+        gridTemplateColumns: "24% 1fr 24%",
+        gap,
+        padding: pad,
+        height: 62,
+        boxSizing: "border-box",
+        borderRadius: 4,
+        overflow: "hidden",
+        background: classic ? "var(--panel-muted)" : "var(--bg)",
+        boxShadow: "inset 0 0 0 1px var(--border)",
+      }}
+    >
+      <span style={column}>
+        <span style={lineStyle("70%")} />
+        <span style={lineStyle("55%")} />
+        <span style={lineStyle("62%")} />
+      </span>
+      <span style={center}>
+        <span style={lineStyle("46%")} />
+        <span style={lineStyle("78%")} />
+        <span style={lineStyle("64%")} />
+        <span style={{ flex: 1 }} />
+        <span
+          style={{
+            display: "block",
+            height: 9,
+            borderRadius: compact ? 0 : "0 2px 2px 0",
+            borderLeft: "2px solid var(--accent)",
+            background: "var(--panel-raised)",
+          }}
+        />
+      </span>
+      <span style={column}>
+        <span style={lineStyle("66%")} />
+        <span style={lineStyle("48%")} />
+        <span style={lineStyle("58%")} />
+      </span>
+    </span>
+  );
+}
+
+export function AppearanceMenu({
+  style,
+  scheme,
+  compactWhenMaximized,
+  onStyleChange,
+  onSchemeChange,
+  onCompactWhenMaximizedChange,
+  onClose,
+}: {
+  style: Style;
+  scheme: Scheme;
+  compactWhenMaximized: boolean;
+  onStyleChange: (style: Style) => void;
+  onSchemeChange: (scheme: Scheme) => void;
+  onCompactWhenMaximizedChange: (value: boolean) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDown = (event: MouseEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      if ((event.target as Element | null)?.closest?.("[data-appearance-trigger]")) return;
+      onClose();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    const timer = window.setTimeout(() => {
+      document.addEventListener("mousedown", onDown);
+      document.addEventListener("keydown", onKey);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    menuRef.current?.focus();
+  }, []);
+
+  const trigger = document.querySelector<HTMLElement>("[data-appearance-trigger]");
+  const rect = trigger?.getBoundingClientRect();
+  const width = 340;
+  const left = rect ? Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) : 16;
+  const position: CSSProperties = rect
+    ? rect.top > 380
+      ? { left, bottom: Math.max(8, window.innerHeight - rect.top + 6) }
+      : { left, top: Math.min(rect.bottom + 6, window.innerHeight - 340) }
+    : { left: 16, bottom: 52 };
+  const schemeIndex = Math.max(0, SCHEME_OPTIONS.indexOf(scheme));
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="split-beside-menu appearance-menu"
+      role="dialog"
+      aria-label={t("appearance.menuAria")}
+      tabIndex={-1}
+      style={{
+        ...position,
+        width,
+        maxHeight: "calc(100vh - 24px)",
+        overflowY: "auto",
+        display: "flex",
+        flexDirection: "column",
+        gap: 12,
+        padding: 12,
+      }}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <div style={{ display: "flex", alignItems: "baseline" }}>
+        <b style={{ fontSize: 13, fontWeight: 600, color: "var(--text-strong)" }}>{t("appearance.title")}</b>
+      </div>
+
+      <div>
+        <div className="appearance-menu__label" style={{ paddingBottom: 6, fontSize: 11, color: "var(--text-faint)" }}>{t("appearance.style")}</div>
+        <div className="appearance-menu__styles" role="radiogroup" aria-label={t("appearance.styleAria")} style={{ display: "flex", gap: 8 }}>
+          {STYLE_OPTIONS.map((option) => {
+            const selected = style === option;
+            const label = styleLabel(t, option);
+            return (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                aria-label={label}
+                className={`appearance-card${selected ? " is-selected" : ""}`}
+                onClick={() => onStyleChange(option)}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                  padding: 6,
+                  borderRadius: 6,
+                  background: "var(--panel-raised)",
+                  boxShadow: "var(--sh-raise)",
+                }}
+              >
+                <StyleThumb variant={option} />
+                <span
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                    minWidth: 0,
+                    fontSize: 11.5,
+                    fontWeight: selected ? 600 : 500,
+                    color: selected ? "var(--text-strong)" : "var(--text)",
+                  }}
+                >
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
+                  {selected && <Check size={11} aria-hidden style={{ marginLeft: "auto", flex: "none", color: "var(--accent)" }} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div>
+        <div className="appearance-menu__label" style={{ paddingBottom: 6, fontSize: 11, color: "var(--text-faint)" }}>{t("appearance.scheme")}</div>
+        <div
+          className="appearance-segments"
+          role="radiogroup"
+          aria-label={t("appearance.schemeAria")}
+          style={{
+            position: "relative",
+            display: "flex",
+            padding: 3,
+            borderRadius: 999,
+            background: "var(--panel-muted)",
+            boxShadow: "var(--sh-sunk)",
+            ["--seg-index" as string]: String(schemeIndex),
+          }}
+        >
+          <span className="appearance-segments__thumb" aria-hidden />
+          {SCHEME_OPTIONS.map((option) => {
+            const selected = scheme === option;
+            return (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                aria-label={schemeLabel(t, option)}
+                onClick={() => onSchemeChange(option)}
+                style={{
+                  position: "relative",
+                  zIndex: 1,
+                  flex: 1,
+                  width: "auto",
+                  minHeight: 22,
+                  height: 22,
+                  padding: "0 6px",
+                  justifyContent: "center",
+                  gap: 5,
+                  borderRadius: 999,
+                  background: "transparent",
+                  fontSize: 11.5,
+                  fontWeight: selected ? 600 : 500,
+                  color: selected ? "var(--text-strong)" : "var(--text-muted)",
+                }}
+              >
+                {schemeIcon(option)}
+                <span>{schemeLabel(t, option)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="appearance-menu__toggle" style={{ display: "flex", alignItems: "center", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{t("appearance.compactWhenMaximized")}</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={compactWhenMaximized}
+          aria-label={t("appearance.compactToggleAria")}
+          className={`appearance-switch${compactWhenMaximized ? " is-on" : ""}`}
+          onClick={() => onCompactWhenMaximizedChange(!compactWhenMaximized)}
+          style={{
+            position: "relative",
+            width: 30,
+            height: 18,
+            marginLeft: "auto",
+            padding: 0,
+            border: 0,
+            borderRadius: 999,
+            background: compactWhenMaximized ? "var(--dark)" : "var(--panel-muted)",
+            boxShadow: compactWhenMaximized ? "var(--sh-dark)" : "var(--sh-sunk)",
+          }}
+        >
+          <span
+            className="appearance-switch__knob"
+            aria-hidden
+            style={{
+              position: "absolute",
+              left: 2,
+              top: 2,
+              width: 14,
+              height: 14,
+              borderRadius: "50%",
+              background: "var(--panel-raised)",
+              boxShadow: "var(--sh-raise)",
+              transform: compactWhenMaximized ? "translateX(12px)" : "none",
+            }}
+          />
+        </button>
+      </div>
+    </div>,
+    document.body,
+  );
+}

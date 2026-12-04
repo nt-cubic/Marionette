@@ -1,0 +1,835 @@
+/* Soft · 圆桌（召集 / 进行中）。对照画布 K / L / R。
+   只覆盖皮肤；阶段步进条、席位列表的结构差异见交付说明。
+   所有规则限定在 :root[data-style="soft"]，经典不受影响。 */
+
+/* ── 地面：让中栏晕染透出来（plan 2.3） ── */
+
+:root[data-style="soft"] .council-page,
+:root[data-style="soft"] .council-list,
+:root[data-style="soft"] .council-setup__body,
+:root[data-style="soft"] .council-run {
+  background: transparent;
+}
+
+:root[data-style="soft"] .council-setup__chrome {
+  height: 46px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+
+:root[data-style="soft"] .council-setup__chrome h2 {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-back {
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-back:hover {
+  color: var(--text-strong);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-back:active {
+  transform: scale(.96);
+}
+
+/* ── 召集：标题 / 双栏 ── */
+
+:root[data-style="soft"] .council-setup__body {
+  padding: 18px 24px 0;
+}
+
+:root[data-style="soft"] .council-setup__grid {
+  gap: 24px;
+}
+
+:root[data-style="soft"] .council-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-sub {
+  color: var(--text-muted);
+}
+
+/* 议题卡：raised-flat + 1px line，左侧 3px accent 条。 */
+:root[data-style="soft"] .council-brief__paper {
+  gap: 10px;
+  padding: 14px 16px 12px 18px;
+  border: 1px solid var(--line);
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--raised-flat);
+}
+
+:root[data-style="soft"] .council-brief__paper::before {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  border-radius: 0;
+  background: var(--accent);
+}
+
+:root[data-style="soft"] .council-brief__title {
+  padding: 0;
+  border-bottom: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+:root[data-style="soft"] .council-brief__title:focus {
+  border-bottom-color: transparent;
+}
+
+:root[data-style="soft"] .council-brief__task {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+:root[data-style="soft"] .council-brief__bar {
+  gap: 8px 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+:root[data-style="soft"] .council-brief__hint {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* 模式切换：凹槽胶囊 + 凸起选中块。 */
+:root[data-style="soft"] .council-seg {
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-seg__opt {
+  height: 22px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: transparent;
+  font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-seg__opt:hover {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: transparent;
+}
+
+:root[data-style="soft"] .council-seg__opt.is-active {
+  color: var(--text-strong);
+  background: var(--raised);
+  border-color: transparent;
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .council-seg__opt:active:not(.is-active) {
+  transform: scale(.96);
+}
+
+/* 步进器：凹陷槽里放图标按钮。 */
+:root[data-style="soft"] .council-stepper__ctrl {
+  gap: 0;
+  padding: 0 2px;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-stepper__btn {
+  width: 24px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-stepper__btn:hover:not(:disabled) {
+  color: var(--text-strong);
+  background: var(--panel-soft);
+  border-color: transparent;
+}
+
+:root[data-style="soft"] .council-stepper__btn:active:not(:disabled) {
+  transform: scale(.92);
+}
+
+:root[data-style="soft"] .council-stepper__val {
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 执行器下拉 / 路径：软边小控件。 */
+:root[data-style="soft"] .council-exec-row select,
+:root[data-style="soft"] .council-exec-row input {
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background-color: var(--panel-soft);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .council-exec-row select:focus,
+:root[data-style="soft"] .council-exec-row input:focus {
+  border-color: var(--accent);
+  background-color: var(--raised);
+}
+
+/* ── 席位（召集） ── */
+
+:root[data-style="soft"] .council-seats__meta {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-chip {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  background: transparent;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-chip:hover:not(:disabled) {
+  color: var(--text-strong);
+  background: var(--panel-soft);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-style="soft"] .council-chip:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+:root[data-style="soft"] .council-chip.is-active,
+:root[data-style="soft"] .council-chip.is-accent {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+:root[data-style="soft"] .council-chip__x:hover {
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-style="soft"] .council-tpls__name {
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctl);
+}
+
+:root[data-style="soft"] .council-tpls__name:hover,
+:root[data-style="soft"] .council-tpls__name:focus {
+  border-color: var(--line);
+  background: var(--panel-soft);
+}
+
+:root[data-style="soft"] .council-form {
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--raised-flat);
+}
+
+:root[data-style="soft"] .council-form__row {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+/* 成员行：凸起卡 + full-height agent 墨条。 */
+:root[data-style="soft"] .council-member {
+  gap: 6px;
+  padding: 10px 12px 10px 14px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .council-member::before {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  border-radius: var(--radius-card) 0 0 var(--radius-card);
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .council-member.is-chair {
+  border-color: transparent;
+}
+
+:root[data-style="soft"] .council-member__name {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-member__model,
+:root[data-style="soft"] .council-member__tier,
+:root[data-style="soft"] .council-member__duty {
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctl);
+}
+
+:root[data-style="soft"] .council-member__model:hover,
+:root[data-style="soft"] .council-member__tier:hover,
+:root[data-style="soft"] .council-member__duty:hover {
+  border-color: var(--line);
+  background-color: var(--panel-soft);
+}
+
+:root[data-style="soft"] .council-member__model:focus,
+:root[data-style="soft"] .council-member__tier:focus,
+:root[data-style="soft"] .council-member__duty:focus {
+  border-color: var(--accent);
+  background-color: var(--raised);
+}
+
+:root[data-style="soft"] .council-chair-toggle {
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-chair-toggle:hover {
+  color: var(--text-strong);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-chair-toggle.is-chair {
+  color: var(--accent);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+:root[data-style="soft"] .council-chair-toggle:active {
+  transform: scale(.96);
+}
+
+:root[data-style="soft"] .council-member--add {
+  min-height: 36px;
+  border: 0;
+  border-radius: var(--radius-card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  background: transparent;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-member--add:hover {
+  border-color: transparent;
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    var(--sh-raise);
+  background: var(--panel-soft);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-member--add:active {
+  transform: translateY(1px);
+}
+
+/* ── 按钮 ── */
+
+:root[data-style="soft"] .council-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--sh-raise);
+  font-weight: 500;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--panel-raised);
+  box-shadow: var(--sh-float);
+}
+
+:root[data-style="soft"] .council-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-btn:disabled {
+  box-shadow: none;
+  opacity: .45;
+}
+
+:root[data-style="soft"] .council-btn--primary {
+  background: var(--dark);
+  border-color: transparent;
+  color: var(--on-dark);
+  box-shadow: var(--sh-dark);
+}
+
+:root[data-style="soft"] .council-btn--primary:hover:not(:disabled) {
+  background: var(--dark);
+  border-color: transparent;
+  filter: brightness(1.06);
+}
+
+:root[data-style="soft"] .council-btn--primary:active:not(:disabled) {
+  filter: none;
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-btn--danger {
+  color: var(--text-muted);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-style="soft"] .council-btn--danger:hover:not(:disabled) {
+  color: var(--red);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 45%, var(--line));
+}
+
+:root[data-style="soft"] .council-btn--danger:active:not(:disabled) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 45%, var(--line));
+}
+
+:root[data-style="soft"] .council-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-ctl);
+  color: var(--text-faint);
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, cubic-bezier(.3, 0, .5, 1));
+}
+
+:root[data-style="soft"] .council-icon-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-icon-btn:active:not(:disabled) {
+  transform: scale(.94);
+}
+
+:root[data-style="soft"] .council-link-btn:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+
+/* 徽标：中性小芯，状态只走字色。 */
+:root[data-style="soft"] .council-badge {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--panel-soft);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .council-badge--live {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--raised));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/* ── 召集底栏 ── */
+
+:root[data-style="soft"] .council-setup__footer {
+  min-height: 52px;
+  padding: 10px 24px;
+  border-top: 1px solid var(--line);
+  background: transparent;
+}
+
+:root[data-style="soft"] .council-setup__summary {
+  color: var(--text-faint);
+}
+
+/* ── 进行中：头部 ── */
+
+:root[data-style="soft"] .council-run__head {
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+:root[data-style="soft"] .council-run__head .council-frame--wide {
+  padding: 14px 24px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .council-run__head .council-frame--wide::before {
+  display: none;
+}
+
+:root[data-style="soft"] .council-run__head-row {
+  gap: 14px;
+}
+
+:root[data-style="soft"] .council-run__title strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .council-run__controls {
+  gap: 8px;
+}
+
+/* ── 进行中：阶段步进 ──
+   画布用「对勾 + 胶囊」，现有 DOM 只有圆点；只换皮，结构差异见交付说明。 */
+:root[data-style="soft"] .council-rail {
+  gap: 0;
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+}
+
+:root[data-style="soft"] .council-rail__step {
+  flex: 0 0 auto;
+  gap: 0;
+}
+
+:root[data-style="soft"] .council-rail__dot {
+  display: none;
+}
+
+:root[data-style="soft"] .council-rail__label {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  margin: 0;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-rail__step.is-done .council-rail__label {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-rail__step.is-current .council-rail__label {
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .council-rail__step.is-error .council-rail__label {
+  color: var(--red);
+}
+
+:root[data-style="soft"] .council-rail__line {
+  display: block;
+  width: 22px;
+  height: 1px;
+  min-width: 0;
+  margin: 0;
+  flex: 0 0 22px;
+  background: var(--lane2);
+}
+
+:root[data-style="soft"] .council-rail__step:last-child .council-rail__line {
+  display: none;
+}
+
+/* ── 进行中：席位与预算 ── */
+
+:root[data-style="soft"] .council-run__members {
+  display: block;
+  border-top: 1px solid var(--line);
+}
+
+:root[data-style="soft"] .council-member-chip {
+  padding: 10px 12px 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+:root[data-style="soft"] .council-member-chip::before {
+  width: 3px;
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .council-member-chip.is-chair {
+  background: color-mix(in srgb, var(--agent-ink, var(--accent)) 6%, var(--panel));
+}
+
+:root[data-style="soft"] .council-member-chip.is-working {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--agent-ink, var(--accent)) 8%, var(--raised-flat));
+}
+
+:root[data-style="soft"] .council-member-chip__chair,
+:root[data-style="soft"] .council-member-chip__tier {
+  height: 18px;
+  border-radius: var(--radius-ctl);
+  background: var(--panel-soft);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .council-member-chip__name {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-budget {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-kv {
+  height: 28px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .council-kv b {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-kv b.is-warn {
+  color: var(--yellow);
+}
+
+/* ── 进行中：发言 / 计划 / 任务 ── */
+
+:root[data-style="soft"] .council-timeline,
+:root[data-style="soft"] .council-tgroup {
+  gap: 8px;
+}
+
+:root[data-style="soft"] .council-tgroup__title {
+  gap: 10px;
+  height: 26px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-tgroup__title::before,
+:root[data-style="soft"] .council-tgroup__title::after {
+  background: var(--line);
+}
+
+:root[data-style="soft"] .council-msg {
+  padding: 11px 14px 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--raised-flat);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .council-msg::before {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .council-msg.is-arriving {
+  background: var(--raised);
+  border-color: transparent;
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .council-msg--system {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .council-msg__head {
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+:root[data-style="soft"] .council-msg__author {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-msg__model {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-msg__kind {
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--panel-soft);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .council-msg__time {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-msg__body {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+:root[data-style="soft"] .council-plan,
+:root[data-style="soft"] .council-attention {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--raised-flat);
+}
+
+:root[data-style="soft"] .council-plan.is-gate {
+  border-color: color-mix(in srgb, var(--yellow) 40%, var(--line));
+  background: color-mix(in srgb, var(--yellow) 8%, var(--raised-flat));
+}
+
+:root[data-style="soft"] .council-plan__step {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .council-plan__step-id,
+:root[data-style="soft"] .council-task__id,
+:root[data-style="soft"] .council-plan__verify code {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: var(--panel-soft);
+}
+
+:root[data-style="soft"] .council-plan__gate {
+  margin: 10px -14px -12px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .council-task {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--raised-flat);
+}
+
+:root[data-style="soft"] .council-warn {
+  border: 1px solid color-mix(in srgb, var(--orange) 40%, var(--line));
+  border-radius: var(--radius-card);
+  background: var(--raised-flat);
+}
+
+/* ── 窄栏回退 ── */
+
+@container council (max-width: 560px) {
+  :root[data-style="soft"] .council-setup__body {
+    padding: 14px 14px 0;
+  }
+
+  :root[data-style="soft"] .council-setup__footer {
+    padding: 10px 14px;
+  }
+
+  :root[data-style="soft"] .council-run__head .council-frame--wide {
+    padding: 10px 14px;
+  }
+}
+
+/* ── 减少动画 ── */
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .council-back,
+  :root[data-style="soft"] .council-btn,
+  :root[data-style="soft"] .council-icon-btn,
+  :root[data-style="soft"] .council-chip,
+  :root[data-style="soft"] .council-seg__opt,
+  :root[data-style="soft"] .council-stepper__btn,
+  :root[data-style="soft"] .council-chair-toggle,
+  :root[data-style="soft"] .council-member--add {
+    transition: none;
+  }
+
+  :root[data-style="soft"] .council-back:active,
+  :root[data-style="soft"] .council-btn:active:not(:disabled),
+  :root[data-style="soft"] .council-icon-btn:active:not(:disabled),
+  :root[data-style="soft"] .council-chip:active:not(:disabled),
+  :root[data-style="soft"] .council-seg__opt:active:not(.is-active),
+  :root[data-style="soft"] .council-stepper__btn:active:not(:disabled),
+  :root[data-style="soft"] .council-chair-toggle:active,
+  :root[data-style="soft"] .council-member--add:active {
+    transform: none;
+  }
+}

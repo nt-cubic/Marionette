@@ -137,3 +137,30 @@
   --soft-paint-center: var(--panel);
   --soft-sh-center: none;
 }
+
+/* Draft-named aliases (WP2 follow-up). Component packages read these names
+   directly from the canvas source, so they exist under Soft with the draft's values. */
+:root[data-style="soft"][data-theme="white"] {
+  --raised: #f9fbfd;
+  --raised-flat: #f6f8fb;
+  --sunk: #e2e8ee;
+  --line: #d7dee6;
+  --lane: #b6c0cc;
+  --lane2: #6f7b8b;
+  --dark: #1b2331;
+  --on-dark: #f3f6fa;
+  --ground: #d9e0e8;
+  --hatch: rgba(110,130,160,.18);
+}
+:root[data-style="soft"][data-theme="dim"] {
+  --raised: #28313e;
+  --raised-flat: #222a36;
+  --sunk: #141a23;
+  --line: #3a4453;
+  --lane: #46515f;
+  --lane2: #a9b6c8;
+  --dark: #e9eef6;
+  --on-dark: #121820;
+  --ground: #111720;
+  --hatch: rgba(200,215,240,.08);
+}

@@ -1,0 +1,644 @@
+/* Soft · Memo Box skin (WP11). Visual source: canvas board J ("收纳盒").
+   Skin only: no layout or copy changes. Every rule is scoped to Soft so the
+   classic skin renders exactly as before. */
+
+/* --- page ground: let the panel paint show through ---------------------- */
+:root[data-style="soft"] .memo-box {
+  background: transparent;
+  color: var(--text);
+}
+
+/* Canvas keeps the memo column at 600px, centred on the panel. */
+:root[data-style="soft"] .memo-box__compose,
+:root[data-style="soft"] .memo-box__head,
+:root[data-style="soft"] .memo-box__list {
+  width: min(600px, 100%);
+  margin-inline: auto;
+}
+
+/* --- compose box: a sunk card, not a flush strip ------------------------ */
+:root[data-style="soft"] .memo-box__compose {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-height: 0;
+  width: min(600px, calc(100% - 24px));
+  margin: 12px auto 0;
+  padding: 12px 14px;
+  border: 0;
+  border-bottom: 0;
+  border-radius: var(--radius-card);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .memo-box__compose:focus-within {
+  border-color: transparent;
+  box-shadow:
+    var(--sh-sunk),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+:root[data-style="soft"] .memo-box__compose textarea {
+  width: 100%;
+  min-height: 28px;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+:root[data-style="soft"] .memo-box__compose textarea::placeholder {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .memo-box__compose-bar {
+  justify-content: flex-end;
+  gap: 10px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .memo-box__compose-hint {
+  max-width: min(40vw, 320px);
+}
+
+:root[data-style="soft"] .memo-box__compose-save {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .memo-box__compose-save:hover:not(:disabled) {
+  color: var(--text-strong);
+  box-shadow: var(--sh-float);
+}
+
+:root[data-style="soft"] .memo-box__compose-save:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .memo-box__compose-save:disabled {
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+/* --- search: a quiet sunk field ----------------------------------------- */
+:root[data-style="soft"] .memo-box__head {
+  padding: 8px 8px 0;
+}
+
+:root[data-style="soft"] .memo-box__search {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .memo-box__search:focus-within {
+  box-shadow:
+    var(--sh-sunk),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+:root[data-style="soft"] .memo-box__search input {
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .memo-box__search input::placeholder {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .memo-box__busy {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+/* --- kind filters: one pill track with a raised selected segment -------- */
+:root[data-style="soft"] .memo-box__filters:not(.memo-box__tagfilter) {
+  display: flex;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin: 8px auto 0;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .memo-box__filters:not(.memo-box__tagfilter) .memo-box__chip {
+  height: 22px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .memo-box__filters:not(.memo-box__tagfilter) .memo-box__chip:hover {
+  background: transparent;
+  color: var(--text);
+}
+
+:root[data-style="soft"] .memo-box__filters:not(.memo-box__tagfilter) .memo-box__chip:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .memo-box__filters:not(.memo-box__tagfilter) .memo-box__chip.is-on {
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .memo-box__chip b {
+  color: var(--text-faint);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-style="soft"] .memo-box__filters:not(.memo-box__tagfilter) .memo-box__chip.is-on b {
+  color: var(--text-muted);
+}
+
+/* --- tag filters: small inset pills, like the canvas ------------------- */
+:root[data-style="soft"] .memo-box__filters.memo-box__tagfilter {
+  width: auto;
+  max-width: none;
+  margin: 6px 0 0;
+  padding: 0 2px;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .memo-box__tagfilter .memo-box__chip {
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .memo-box__tagfilter .memo-box__chip:hover {
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--lane);
+}
+
+:root[data-style="soft"] .memo-box__tagfilter .memo-box__chip:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .memo-box__tagfilter .memo-box__chip.is-on {
+  background: var(--raised);
+  box-shadow:
+    var(--sh-raise),
+    inset 0 0 0 1px var(--lane);
+  color: var(--text-strong);
+}
+
+/* --- day headers: quiet labels, no rule under them ---------------------- */
+:root[data-style="soft"] .memo-box__day {
+  height: 24px;
+  margin: 0;
+  padding: 0 10px 3px;
+  align-items: flex-end;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .memo-box__day::after {
+  display: none;
+}
+
+:root[data-style="soft"] .memo-box__group + .memo-box__group {
+  margin-top: 10px;
+}
+
+/* --- list / feed -------------------------------------------------------- */
+:root[data-style="soft"] .memo-box__list {
+  padding: 2px 8px 14px;
+}
+
+:root[data-style="soft"] .memo-box__feed {
+  gap: 10px;
+}
+
+:root[data-style="soft"] .memo-box__empty strong {
+  color: var(--text-strong);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .memo-box__empty span,
+:root[data-style="soft"] .memo-box__none {
+  color: var(--text-faint);
+}
+
+/* --- cards: raised-flat + 1px line, 6px radius -------------------------- */
+:root[data-style="soft"] .memo-box__card {
+  gap: 8px;
+  padding: 12px 14px 12px 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--raised-flat);
+  box-shadow: none;
+  color: var(--text);
+  font-size: 12.5px;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .memo-box__card:hover {
+  border-color: var(--lane);
+  background: var(--raised-flat);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .memo-box__card:active {
+  transform: translateY(1px);
+  border-color: var(--line);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .memo-box__card.is-picked {
+  border-color: transparent;
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .memo-box__card--image {
+  gap: 8px;
+  padding: 12px 14px 12px 30px;
+}
+
+:root[data-style="soft"] .memo-box__shot-wrap {
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .memo-box__shot {
+  display: block;
+  max-width: 100%;
+}
+
+:root[data-style="soft"] .memo-box__check {
+  top: 14px;
+  left: 10px;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: transparent;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .memo-box__check:hover {
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .memo-box__check:active {
+  transform: scale(0.92);
+}
+
+:root[data-style="soft"] .memo-box__check.is-on {
+  background: var(--dark);
+  box-shadow: var(--sh-dark);
+  color: var(--on-dark);
+}
+
+:root[data-style="soft"] .memo-box__note {
+  color: var(--text-strong);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+:root[data-style="soft"] .memo-box__title,
+:root[data-style="soft"] .memo-box__card--link .memo-box__title,
+:root[data-style="soft"] .memo-box__card--text .memo-box__title {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .memo-box__link-host {
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .memo-box__url {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .memo-box__icon {
+  border-radius: 6px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .memo-box__meta,
+:root[data-style="soft"] .memo-box__age {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+/* --- tags inside cards -------------------------------------------------- */
+:root[data-style="soft"] .memo-box__tag {
+  height: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .memo-box__tag:hover {
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--lane);
+}
+
+:root[data-style="soft"] .memo-box__tag:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .memo-box__tag.is-on {
+  background: var(--raised);
+  box-shadow:
+    var(--sh-raise),
+    inset 0 0 0 1px var(--lane);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .memo-box__tag--add,
+:root[data-style="soft"] .memo-box__tag--add.is-on {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .memo-box__tag--add:hover,
+:root[data-style="soft"] .memo-box__tag--add.is-on:hover {
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .memo-box__tag-more {
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+
+/* --- card actions: icon buttons on the raised language ----------------- */
+:root[data-style="soft"] .memo-box__cardact,
+:root[data-style="soft"] .memo-box__cardedit {
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-faint);
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    opacity var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .memo-box__cardact:hover,
+:root[data-style="soft"] .memo-box__cardedit:hover,
+:root[data-style="soft"] .memo-box__cardact:focus-visible,
+:root[data-style="soft"] .memo-box__cardedit:focus-visible {
+  background: var(--sunk);
+  color: var(--text);
+  opacity: 1;
+}
+
+:root[data-style="soft"] .memo-box__cardact:active,
+:root[data-style="soft"] .memo-box__cardedit:active {
+  transform: scale(0.94);
+}
+
+:root[data-style="soft"] .memo-box__card-menu {
+  border-top: 1px solid var(--line);
+}
+
+:root[data-style="soft"] .memo-box__card-menu button {
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-muted);
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .memo-box__card-menu button:hover,
+:root[data-style="soft"] .memo-box__card-menu button:focus-visible {
+  background: var(--sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .memo-box__card-menu button:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .memo-box__card-menu button.is-danger {
+  color: var(--red);
+}
+
+/* --- edit form ---------------------------------------------------------- */
+:root[data-style="soft"] .memo-box__edit-title,
+:root[data-style="soft"] .memo-box__edit-content,
+:root[data-style="soft"] .memo-box__tag-input {
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text);
+}
+
+/* --- multi-select footer: the canvas floating pill ---------------------- */
+:root[data-style="soft"] .memo-box__selbar {
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  height: auto;
+  min-height: 44px;
+  margin: 8px auto 10px;
+  padding: 5px 8px;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .memo-box__selbar b {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .memo-box__sel-hint {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .memo-box__act {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .memo-box__act:hover:not(:disabled) {
+  border: 0;
+  background: var(--sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .memo-box__act:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+:root[data-style="soft"] .memo-box__act.is-primary {
+  border: 0;
+  background: var(--dark);
+  box-shadow: var(--sh-dark);
+  color: var(--on-dark);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .memo-box__act.is-primary:hover:not(:disabled) {
+  background: var(--dark);
+  color: var(--on-dark);
+  box-shadow: var(--sh-dark);
+  filter: brightness(1.06);
+}
+
+:root[data-style="soft"] .memo-box__act.is-primary:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .memo-box__act--ghost {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .memo-box__act--ghost:hover:not(:disabled) {
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .memo-box__act:disabled {
+  opacity: 0.45;
+}
+
+/* --- focus rings -------------------------------------------------------- */
+:root[data-style="soft"] .memo-box :is(button, [tabindex]):focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* --- narrow padding: keep the canvas rhythm in detached windows --------- */
+@container (max-width: 560px) {
+  :root[data-style="soft"] .memo-box__compose {
+    width: calc(100% - 16px);
+    margin-top: 8px;
+  }
+
+  :root[data-style="soft"] .memo-box__head {
+    padding-inline: 6px;
+  }
+
+  :root[data-style="soft"] .memo-box__list {
+    padding-inline: 6px;
+  }
+}
+
+@container (max-width: 620px) {
+  :root[data-style="soft"] .memo-box__selbar {
+    width: calc(100% - 16px);
+    flex-wrap: wrap;
+  }
+}
+
+/* --- reduced motion: keep states, drop travel -------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .memo-box__card:active,
+  :root[data-style="soft"] .memo-box__check:active,
+  :root[data-style="soft"] .memo-box__tag:active,
+  :root[data-style="soft"] .memo-box__chip:active,
+  :root[data-style="soft"] .memo-box__cardact:active,
+  :root[data-style="soft"] .memo-box__cardedit:active,
+  :root[data-style="soft"] .memo-box__compose-save:active,
+  :root[data-style="soft"] .memo-box__act:active {
+    transform: none;
+  }
+}

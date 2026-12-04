@@ -1,0 +1,98 @@
+/* Soft appearance menu (WP4). Classic keeps the base .split-beside-menu look. */
+
+:root[data-style="soft"] .appearance-menu {
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+}
+
+:root[data-style="soft"] .appearance-menu:focus {
+  outline: none;
+}
+
+:root[data-style="soft"] .appearance-menu:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
+
+:root[data-style="soft"] .appearance-card {
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .appearance-card:hover {
+  transform: translateY(-1px);
+}
+
+:root[data-style="soft"] .appearance-card:active {
+  transform: translateY(1px);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .appearance-card.is-selected {
+  outline: 1px solid color-mix(in srgb, var(--accent) 58%, transparent);
+  outline-offset: -1px;
+}
+
+:root[data-style="soft"] .appearance-segments {
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .appearance-segments__thumb {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  bottom: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 999px;
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  transform: translateX(calc(var(--seg-index, 0) * 100%));
+  transition: transform var(--dur-slow) var(--ease-out);
+}
+
+:root[data-style="soft"] .appearance-segments button {
+  background: transparent;
+  color: var(--muted);
+}
+
+:root[data-style="soft"] .appearance-segments button[aria-checked="true"] {
+  color: var(--strong);
+}
+
+:root[data-style="soft"] .appearance-segments button:hover,
+:root[data-style="soft"] .appearance-segments button:focus-visible {
+  background: transparent;
+}
+
+:root[data-style="soft"] .appearance-segments button:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .appearance-switch {
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+
+:root[data-style="soft"] .appearance-switch:active {
+  transform: scale(0.96);
+}
+
+:root[data-style="soft"] .appearance-switch__knob {
+  transition: transform var(--dur-base) var(--ease-settle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .appearance-card,
+  :root[data-style="soft"] .appearance-segments__thumb,
+  :root[data-style="soft"] .appearance-segments button,
+  :root[data-style="soft"] .appearance-switch,
+  :root[data-style="soft"] .appearance-switch__knob {
+    transition: none;
+  }
+}

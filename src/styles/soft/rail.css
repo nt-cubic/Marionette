@@ -1,0 +1,167 @@
+/* Soft right rail: pill view tabs + the raised quota cell (WP7). */
+
+/* ----- view tabs: sunk track, raised selected block that slides ----- */
+:root[data-style="soft"] .context-panel__tabs {
+  position: relative;
+  z-index: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 46px;
+  padding: 10px 8px;
+  border-bottom: 0;
+  background: transparent;
+}
+
+:root[data-style="soft"] .context-panel__tabs::after {
+  content: "";
+  position: absolute;
+  inset: 7px 6px;
+  z-index: 0;
+  border-radius: 999px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .context-panel__tabs::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 9px;
+  width: calc((100% - 22px) / 3);
+  z-index: 1;
+  border-radius: 999px;
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  transform: translateX(calc(var(--tab-i, 0) * (100% + 2px)));
+  transition: transform var(--dur-slow, 280ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .context-panel__tabs:has(.context-panel__tab:nth-child(2).is-on) {
+  --tab-i: 1;
+}
+
+:root[data-style="soft"] .context-panel__tabs:has(.context-panel__tab:nth-child(3).is-on) {
+  --tab-i: 2;
+}
+
+:root[data-style="soft"] .context-panel__tab {
+  position: relative;
+  z-index: 2;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    color var(--dur-fast, 120ms) var(--ease-standard, ease),
+    transform 70ms var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .context-panel__tab:hover {
+  color: var(--text);
+}
+
+:root[data-style="soft"] .context-panel__tab:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .context-panel__tab.is-on {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .context-panel__tab:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ----- rail chrome ----- */
+:root[data-style="soft"] .context-panel .rail-sec {
+  border-bottom-color: var(--line, var(--border));
+  padding-bottom: 10px;
+}
+
+:root[data-style="soft"] .context-panel .rail-sh {
+  height: 28px;
+  padding: 0 14px;
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .context-panel .rail-ib {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-ctl);
+  transition:
+    background var(--dur-fast, 120ms) var(--ease-standard, ease),
+    transform 70ms var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .context-panel .rail-ib:hover {
+  background: var(--sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .context-panel .rail-ib:active {
+  transform: scale(0.94);
+}
+
+/* ----- quota cells ----- */
+:root[data-style="soft"] .context-panel .quota-dial {
+  border-radius: var(--radius-card);
+  transition:
+    background var(--dur-fast, 120ms) var(--ease-standard, ease),
+    transform 70ms var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .context-panel .quota-dial:hover {
+  background: var(--raised-flat);
+}
+
+:root[data-style="soft"] .context-panel .quota-dial:active {
+  transform: translateY(1px);
+}
+
+:root[data-style="soft"] .context-panel .quota-dial.is-on {
+  background: var(--raised-flat);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .context-panel .quota-dial.is-primary {
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .context-panel .quota-dial.is-primary:hover {
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+}
+
+:root[data-style="soft"] .context-panel .quota-dial.is-primary:active {
+  box-shadow: var(--sh-sunk);
+}
+
+/* Only Soft makes the rings float; classic keeps its flat track. */
+:root[data-style="soft"] .context-panel .quota-dial__ring.rg > svg {
+  filter:
+    drop-shadow(0 2px 2px var(--ring-sh1))
+    drop-shadow(0 5px 7px var(--ring-sh2));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .context-panel__tabs::before,
+  :root[data-style="soft"] .context-panel__tab,
+  :root[data-style="soft"] .context-panel .rail-ib,
+  :root[data-style="soft"] .context-panel .quota-dial {
+    transition: none;
+  }
+}

@@ -1402,13 +1402,13 @@
    shade stronger. Centre = tightest % (or the balance). Under it: name, next reset.
    A picked dial shows a 2px accent underline and lays its windows out as bars below. */
 .context-panel .quota-dials {
-  padding: 4px 8px 2px;
+  padding: 2px 10px 6px;
 }
 
 .context-panel .quota-dials__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
-  gap: 2px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
 }
 
 /* "Show more" under the grid: the shared clip pulls up -2px and fades over the row above,
@@ -1429,26 +1429,42 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
+  gap: 4px;
   min-width: 0;
-  padding: 8px 4px 6px;
+  padding: 10px 2px 8px;
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-card, 6px);
   background: transparent;
   color: var(--text);
   font: inherit;
   cursor: pointer;
   box-shadow: inset 0 -2px 0 transparent;
-  transition: background var(--dur-fast, 120ms) var(--ease-standard, ease);
+  transition:
+    background var(--dur-fast, 120ms) var(--ease-standard, ease),
+    transform 70ms var(--ease-press, ease);
 }
 
 .context-panel .quota-dial:hover {
   background: var(--panel-soft);
 }
 
+.context-panel .quota-dial:active {
+  transform: translateY(1px);
+}
+
 .context-panel .quota-dial.is-on {
   background: color-mix(in srgb, var(--accent) 6%, transparent);
   box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* The current billing source is the first cell, not a separate big card. */
+.context-panel .quota-dial.is-primary {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.context-panel .quota-dial.is-primary .quota-dial__name {
+  color: var(--text-strong);
+  font-weight: 600;
 }
 
 .context-panel .quota-dial:focus-visible {
@@ -1460,9 +1476,8 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
-  margin-bottom: 4px;
+  width: 56px;
+  height: 56px;
 }
 
 .context-panel .quota-dial__svg {
@@ -1472,66 +1487,72 @@
 
 .context-panel .quota-dial__track {
   fill: none;
-  stroke: color-mix(in srgb, var(--accent) 10%, var(--panel-soft));
-  stroke-width: 3.5;
+  stroke: var(--line, var(--border));
+  stroke-width: 4;
+}
+
+.context-panel .quota-dial__track.is-inner {
+  stroke-width: 3;
 }
 
 .context-panel .quota-dial__track.is-balance {
-  stroke: color-mix(in srgb, var(--text-faint) 30%, var(--panel-soft));
-  stroke-width: 1.5;
+  stroke: var(--line, var(--border));
+  stroke-width: 4;
 }
 
 .context-panel .quota-dial__arc {
   fill: none;
-  stroke: color-mix(in srgb, var(--accent) 55%, var(--panel-soft));
-  stroke-width: 3.5;
+  stroke: var(--accent);
+  stroke-width: 4;
   stroke-linecap: round;
-  transition: stroke-dasharray 400ms var(--ease-out, ease-out);
+  transition: stroke-dasharray var(--dur-slow, 280ms) var(--ease-out, ease-out);
 }
 
-.context-panel .quota-dial__arc.is-tight {
-  stroke: var(--accent);
+.context-panel .quota-dial__arc.is-inner {
+  stroke-width: 3;
+  stroke-opacity: 0.45;
 }
 
 .context-panel .quota-dial__arc.is-warn {
-  stroke: var(--tone-warn);
+  stroke: var(--q-warn, var(--tone-warn));
 }
 
 .context-panel .quota-dial__arc.is-hot {
-  stroke: var(--tone-hot);
+  stroke: var(--q-full);
 }
 
 .context-panel .quota-dial__value {
   position: relative;
-  max-width: 30px;
-  overflow: hidden;
   color: var(--text-strong);
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  text-overflow: clip;
+  letter-spacing: -0.01em;
+  line-height: 1;
   white-space: nowrap;
 }
 
+.context-panel .quota-dial__value.is-long {
+  font-size: 11.5px;
+}
+
 .context-panel .quota-dial.is-warn .quota-dial__value {
-  color: var(--tone-warn);
+  color: var(--q-warn);
 }
 
 .context-panel .quota-dial.is-hot .quota-dial__value {
-  color: var(--tone-hot);
+  color: var(--q-full);
 }
 
 .context-panel .quota-dial__name {
-  /* 长来源名（Google Antigravity）换行到两行内显示完整，别省略成 "Google Ant…"。 */
   max-width: 100%;
   overflow: hidden;
   color: var(--text);
   font-size: 11.5px;
-  line-height: 1.25;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow-wrap: anywhere;
+  font-weight: 500;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .context-panel .quota-dial.is-on .quota-dial__name {
@@ -1542,7 +1563,17 @@
 .context-panel .quota-dial__reset {
   color: var(--text-faint);
   font-size: 10.5px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.context-panel .quota-dial__reset.is-warn {
+  color: var(--q-warn);
+}
+
+.context-panel .quota-dial__reset.is-full {
+  color: var(--q-full);
 }
 
 .context-panel .quota-dials__detail {

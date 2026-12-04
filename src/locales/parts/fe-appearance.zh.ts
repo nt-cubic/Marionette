@@ -1,0 +1,18 @@
+export const zh = {
+  "appearance.title": "外观",
+  "appearance.menuAria": "外观设置",
+  "appearance.style": "风格",
+  "appearance.scheme": "明暗",
+  "appearance.styleAria": "界面风格",
+  "appearance.schemeAria": "界面明暗",
+  "appearance.styleRelaxed": "松弛",
+  "appearance.styleCompact": "紧凑",
+  "appearance.styleClassic": "经典",
+  "appearance.schemeLight": "白天",
+  "appearance.schemeDark": "夜间",
+  "appearance.schemeSystem": "跟随系统",
+  "appearance.compactWhenMaximized": "最大化时自动用紧凑布局",
+  "appearance.compactToggleAria": "最大化时自动用紧凑布局",
+  "palette.openAppearance": "外观…",
+  "palette.openAppearanceHint": "风格、明暗与紧凑布局",
+} as const;

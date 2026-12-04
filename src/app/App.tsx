@@ -397,7 +397,7 @@ import { showToast, dismissToast } from "../lib/toast";
 import { copyText } from "../lib/clipboard";
 import { exportSessionMarkdown } from "../lib/exportTranscript";
 import { requestOpenEngine, requestOpenProxy, requestOpenTelegram } from "../lib/shellActions";
-import { useAppearance } from "../lib/appearance";
+import { useAppearance, type Scheme, type Style } from "../lib/appearance";
 
 const LEFT_PANEL_MIN = 180;
 const LEFT_PANEL_MAX = 420;
@@ -764,6 +764,7 @@ function AppMain() {
   const [leftCollapsed, setLeftCollapsed] = useState(IS_DETACHED_WINDOW);
   /** Ctrl+K palette: jump to any dialog / project, or run a shell action. */
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
   /** 首次启动引导：Ctrl K「开始使用」可随时重开；首次无会话时自动弹一次。 */
   const [gettingStartedOpen, setGettingStartedOpen] = useState(false);
   const [diagnosticOpen, setDiagnosticOpen] = useState(false);
@@ -796,7 +797,7 @@ function AppMain() {
   const [projectPath, setProjectPath] = useState("");
   const [projectError, setProjectError] = useState("");
   const [projectAdding, setProjectAdding] = useState(false);
-  const { theme, scheme, setScheme } = useAppearance();
+  const { theme, scheme, style, setStyle, setScheme, compactWhenMaximized, setCompactWhenMaximized } = useAppearance();
   const [webReplyWidthPercent, setWebReplyWidthPercent] = useState(() => {
     const savedPercent = Number(window.localStorage.getItem("marionette-web-reply-width-percent"));
     if (Number.isFinite(savedPercent) && savedPercent >= 25 && savedPercent <= 100) return savedPercent;
@@ -11005,6 +11006,16 @@ function AppMain() {
       document.documentElement.dataset.theme = next === "light" ? "white" : "dim";
       setScheme(next);
     })),
+    onAppearanceOpenChange: useLatestCallback((open: boolean) => setAppearanceOpen(open)),
+    onAppearanceStyleChange: useLatestCallback((next: Style) => withViewTransition(() => {
+      document.documentElement.dataset.style = next === "classic" ? "classic" : "soft";
+      setStyle(next);
+    })),
+    onAppearanceSchemeChange: useLatestCallback((next: Scheme) => withViewTransition(() => {
+      const resolved = next === "light" ? "white" : next === "dark" ? "dim" : window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dim" : "white";
+      document.documentElement.dataset.theme = resolved;
+      setScheme(next);
+    })),
     onAddProject: useLatestCallback(() => {
       setProjectDialogOpen(true);
       setProjectError("");
@@ -11686,6 +11697,14 @@ function AppMain() {
             onCollapse={shelfStable.onCollapse}
             onExpand={shelfStable.onExpand}
             onToggleTheme={shelfStable.onToggleTheme}
+            appearanceOpen={appearanceOpen}
+            onAppearanceOpenChange={shelfStable.onAppearanceOpenChange}
+            appearanceStyle={style}
+            onAppearanceStyleChange={shelfStable.onAppearanceStyleChange}
+            appearanceScheme={scheme}
+            onAppearanceSchemeChange={shelfStable.onAppearanceSchemeChange}
+            appearanceCompactWhenMaximized={compactWhenMaximized}
+            onAppearanceCompactWhenMaximizedChange={setCompactWhenMaximized}
             onAddProject={shelfStable.onAddProject}
             onNewSession={shelfStable.onNewSession}
             onProjectSelect={shelfStable.onProjectSelect}
@@ -12070,6 +12089,13 @@ function AppMain() {
                 label: rightCollapsed ? t("v2dialogs.expandRight") : t("v2dialogs.collapseRight"),
                 group: "workspace",
                 run: () => setRightCollapsed((value) => !value),
+              },
+              {
+                id: "appearance",
+                label: t("palette.openAppearance"),
+                hint: t("palette.openAppearanceHint"),
+                group: "settings",
+                run: () => setAppearanceOpen(true),
               },
               {
                 id: "theme",

@@ -1,0 +1,217 @@
+/* Soft theme: left sidebar (WP5). Canvas boards A / P.
+ * Only selectors under :root[data-style="soft"]; classic is untouched. */
+
+/* Let the panel paint show through the lists and titlebar. */
+:root[data-style="soft"] .project-tree .sidebar-title.titlebar-row,
+:root[data-style="soft"] .project-tree .project-tree__body.project-tree__body,
+:root[data-style="soft"] .project-tree .project-list,
+:root[data-style="soft"] .project-tree .chat-list,
+:root[data-style="soft"] .project-tree .memo-list,
+:root[data-style="soft"] .project-tree .shelf-status.shelf-status,
+:root[data-style="soft"] .project-tree .chat-section.chat-section,
+:root[data-style="soft"] .project-tree .shelf-group.shelf-group {
+  background: transparent;
+}
+
+/* Search: flush sunk field in the titlebar, 32px, control radius. */
+:root[data-style="soft"] .project-tree .sidebar-search--titlebar.sidebar-search--titlebar {
+  height: 32px;
+  margin: 7px 10px 0;
+  padding: 0 10px;
+  gap: 8px;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  transition: box-shadow var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search--titlebar.sidebar-search--titlebar > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search--titlebar.sidebar-search--titlebar input {
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search--titlebar.sidebar-search--titlebar input::placeholder {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search .shelf-search__hint.shelf-search__hint {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search--titlebar.sidebar-search--titlebar:focus-within {
+  box-shadow: var(--sh-sunk), inset 0 0 0 1px var(--accent);
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search--titlebar:focus-within > svg {
+  color: var(--accent);
+}
+
+/* Section headers: quiet 11px caps with a 22px plus. */
+:root[data-style="soft"] .project-tree .shelf-group.shelf-group,
+:root[data-style="soft"] .project-tree .chat-section__header.chat-section__header {
+  height: 26px;
+  padding: 0 16px;
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__label,
+:root[data-style="soft"] .project-tree .chat-section__title.chat-section__title {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add,
+:root[data-style="soft"] .project-tree .chat-section__new.chat-section__new {
+  border-radius: var(--radius-ctl);
+  color: var(--text-faint);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out), color var(--dur-fast, 120ms) var(--ease-out, ease-out), transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add:hover,
+:root[data-style="soft"] .project-tree .chat-section__new.chat-section__new:hover {
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add:active,
+:root[data-style="soft"] .project-tree .chat-section__new.chat-section__new:active {
+  transform: scale(.94);
+}
+
+/* Rows: rounded, inset by the same 6px the canvas uses. */
+:root[data-style="soft"] .project-tree .project-row.project-row {
+  margin: 0 6px;
+  border-radius: var(--radius-ctl);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .project-tree .session-row.session-row,
+:root[data-style="soft"] .project-tree .chat-row.chat-row {
+  width: auto;
+  margin: 0 6px;
+  border-radius: var(--radius-ctl);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out), box-shadow var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+/* Hover tint on rows that are not the selected one. */
+:root[data-style="soft"] .project-tree .project-row.project-row:not(.is-active):hover,
+:root[data-style="soft"] .project-tree .session-row.session-row:not(.is-active):hover,
+:root[data-style="soft"] .project-tree .chat-row.chat-row:not(.is-active):hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+/* Selected conversation: raised tile, hairline-free, like the canvas. */
+:root[data-style="soft"] .project-tree .session-row.session-row.is-active,
+:root[data-style="soft"] .project-tree .chat-row.chat-row.is-active {
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  color: var(--text-strong);
+}
+
+/* Running conversation: raised tile plus the canvas diagonal hatch. */
+:root[data-style="soft"] .project-tree .session-row.session-row.is-running,
+:root[data-style="soft"] .project-tree .session-row.session-row.is-starting,
+:root[data-style="soft"] .project-tree .chat-row.chat-row.is-running {
+  background-color: var(--raised);
+  background-image: repeating-linear-gradient(135deg, var(--hatch) 0 1px, transparent 1px 6px);
+  box-shadow: var(--sh-raise);
+  border-radius: var(--radius-ctl);
+  color: var(--text-strong);
+}
+
+/* Press a row: darker than hover. */
+:root[data-style="soft"] .project-tree .session-row.session-row:active,
+:root[data-style="soft"] .project-tree .chat-row.chat-row:active {
+  background-color: color-mix(in srgb, var(--text) 12%, var(--sunk));
+}
+
+/* Bottom block entries: same rounded hover language. */
+:root[data-style="soft"] .project-tree .shelf-memo-entry.shelf-memo-entry {
+  border-radius: var(--radius-ctl);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry.shelf-memo-entry:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry.shelf-memo-entry:active {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+:root[data-style="soft"] .project-tree .shelf-clip__more.shelf-clip__more {
+  border-radius: var(--radius-ctl);
+}
+
+:root[data-style="soft"] .project-tree .shelf-clip__more.shelf-clip__more:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+/* Footer: 34px bar, icon buttons sink on hover and press in. */
+:root[data-style="soft"] .sidebar-bottom.sidebar-bottom {
+  border-top-color: var(--line);
+  background: transparent;
+}
+
+:root[data-style="soft"] .sidebar-bottom .engine-entry.engine-entry {
+  border-radius: var(--radius-ctl);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .sidebar-bottom .engine-entry.engine-entry:hover {
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button {
+  border-radius: var(--radius-ctl);
+  transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out), color var(--dur-fast, 120ms) var(--ease-out, ease-out), transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button:hover {
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button:active {
+  transform: scale(.94);
+}
+
+/* Small row actions still need a press, without changing their hover colors. */
+:root[data-style="soft"] .project-tree .session-row__action,
+:root[data-style="soft"] .project-tree .chat-row__action,
+:root[data-style="soft"] .project-tree .project-row__action {
+  transition: transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .project-tree .session-row__action:active,
+:root[data-style="soft"] .project-tree .chat-row__action:active,
+:root[data-style="soft"] .project-tree .project-row__action:active {
+  transform: scale(.94);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add,
+  :root[data-style="soft"] .project-tree .chat-section__new.chat-section__new,
+  :root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button,
+  :root[data-style="soft"] .project-tree .session-row__action,
+  :root[data-style="soft"] .project-tree .chat-row__action,
+  :root[data-style="soft"] .project-tree .project-row__action {
+    transition: none;
+  }
+
+  :root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add:active,
+  :root[data-style="soft"] .project-tree .chat-section__new.chat-section__new:active,
+  :root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button:active,
+  :root[data-style="soft"] .project-tree .session-row__action:active,
+  :root[data-style="soft"] .project-tree .chat-row__action:active,
+  :root[data-style="soft"] .project-tree .project-row__action:active {
+    transform: none;
+  }
+}

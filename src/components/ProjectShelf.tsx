@@ -6,7 +6,8 @@ import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Dow
 import type { AgentConfig, Project, ProxyConfig, ProxyTestResult, Session } from "../lib/types";
 import { t, useLocale, useT, type DictKey } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
-import { themeToggleTitle, type ThemeMode } from "../lib/theme";
+import { type ThemeMode } from "../lib/theme";
+import type { Scheme, Style } from "../lib/appearance";
 import { collapsedShelfSessions, pinStamp, sortSessionsNewestFirst } from "../lib/sessionOrder";
 import {
   DEFAULT_SESSION_QUIET_MS,
@@ -43,6 +44,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { MODEL_SETTINGS_EVENT } from "../lib/modelSettings";
 import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
+import { AppearanceMenu } from "./AppearanceMenu";
 import { StaffRoster, type StaffRosterItem } from "./StaffRoster";
 import type { DropEdge } from "../lib/splitWorkspace";
 import { OPEN_ENGINE_EVENT, OPEN_PROXY_EVENT, OPEN_TELEGRAM_EVENT } from "../lib/shellActions";
@@ -299,6 +301,14 @@ type ProjectShelfProps = {
   onCollapse: () => void;
   onExpand: () => void;
   onToggleTheme: () => void;
+  appearanceOpen: boolean;
+  onAppearanceOpenChange: (open: boolean) => void;
+  appearanceStyle: Style;
+  onAppearanceStyleChange: (style: Style) => void;
+  appearanceScheme: Scheme;
+  onAppearanceSchemeChange: (scheme: Scheme) => void;
+  appearanceCompactWhenMaximized: boolean;
+  onAppearanceCompactWhenMaximizedChange: (value: boolean) => void;
   /** Desktop attention (taskbar flash + sound) for agent events and stalls. */
   desktopNotifyEnabled?: boolean;
   onToggleDesktopNotify?: () => void;
@@ -489,7 +499,14 @@ export function ProjectShelf({
   onAddProject,
   onNewSession,
   theme,
-  onToggleTheme,
+  appearanceOpen,
+  onAppearanceOpenChange,
+  appearanceStyle,
+  onAppearanceStyleChange,
+  appearanceScheme,
+  onAppearanceSchemeChange,
+  appearanceCompactWhenMaximized,
+  onAppearanceCompactWhenMaximizedChange,
   desktopNotifyEnabled = true,
   onToggleDesktopNotify,
   onDeleteSession,
@@ -1308,9 +1325,12 @@ export function ProjectShelf({
     <button
       className="pill-action pill-action--icon pill-action--sm sidebar-footer__button"
       type="button"
-      title={themeToggleTitle(theme)}
-      aria-label={themeToggleTitle(theme)}
-      onClick={onToggleTheme}
+      title={t("appearance.title")}
+      aria-label={t("appearance.title")}
+      aria-haspopup="dialog"
+      aria-expanded={appearanceOpen}
+      data-appearance-trigger=""
+      onClick={() => onAppearanceOpenChange(!appearanceOpen)}
     >
       {theme === "dim" ? <CloudMoon size={13} /> : <SunMedium size={13} />}
     </button>
@@ -2871,6 +2891,17 @@ export function ProjectShelf({
           <div className="shelf-peek__meta shelf-peek__hint">{t("shelf.peekHint")}</div>
         </div>
       )}
+    {appearanceOpen && (
+      <AppearanceMenu
+        style={appearanceStyle}
+        scheme={appearanceScheme}
+        compactWhenMaximized={appearanceCompactWhenMaximized}
+        onStyleChange={onAppearanceStyleChange}
+        onSchemeChange={onAppearanceSchemeChange}
+        onCompactWhenMaximizedChange={onAppearanceCompactWhenMaximizedChange}
+        onClose={() => onAppearanceOpenChange(false)}
+      />
+    )}
     {besideMenu && onOpenBeside && (
       <SplitBesideMenu
         x={besideMenu.x}

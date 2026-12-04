@@ -13,3 +13,10 @@
 @import "./computer-dialog.css";
 @import "./project-actions.css";
 @import "./soft/tokens.css";
+@import "./soft/appearance.css";
+@import "./soft/rail.css";
+@import "./soft/shelf.css";
+@import "./soft/shell.css";
+@import "./soft/council.css";
+@import "./soft/memo.css";
+@import "./soft/overlays.css";
