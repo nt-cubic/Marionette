@@ -79,5 +79,4 @@ export const en = {
   "browser.viewportZoomOut": "Zoom out",
   "browser.viewportZoomReset": "100%",
   "palette.newBrowserTab": "New browser tab",
-  "dock.pageBrowser": "Browser",
 };

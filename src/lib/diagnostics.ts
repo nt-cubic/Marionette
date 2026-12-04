@@ -12,7 +12,6 @@ export type DiagnosticUiState = {
   capturedAt: string;
   surfaceKind: "main" | "detached";
   page: string;
-  dockMode: "floating" | "docked-hidden" | "docked-expanded";
   splitPanes: number;
   openTabs: number;
   leftCollapsed: boolean;
@@ -81,7 +80,6 @@ export type DiagnosticUiState = {
 type BuildDiagnosticUiStateInput = {
   surfaceKind: "main" | "detached";
   page: string;
-  dockMode: DiagnosticUiState["dockMode"];
   splitPanes: number;
   openTabs: number;
   leftCollapsed: boolean;
@@ -146,7 +144,6 @@ export function buildDiagnosticUiState(
     capturedAt: new Date().toISOString(),
     surfaceKind: input.surfaceKind,
     page: input.page,
-    dockMode: input.dockMode,
     splitPanes: input.splitPanes,
     openTabs: input.openTabs,
     leftCollapsed: input.leftCollapsed,

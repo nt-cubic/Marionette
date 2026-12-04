@@ -40,211 +40,31 @@ Marionette 是一个 Windows 本地多 Agent CLI 图形壳（Tauri 2 + React + A
 规范：`docs/guides/ui-language.md` —— **改任何用户可见界面前先读它**。技能 `.grok/skills/marionette-ui`（`/marionette-ui`）。
 对话流（You / Reply / composer）就是设计系统：`--radius` 3px、1px 边、无阴影、You 卡 3px 通高左边条、芯片 22px `--radius-sm`、卡距 6px。收纳盒 8px 卡只属于收纳盒页。不要用通用设计库另起一套。
 
-## 贴边停靠 edge dock（2026-10-24 落地，阶段 0–3）
+## Memo Box and detached surfaces (edge docking removed, 2026-12-03)
 
-设计稿 `docs/plans/plan-edge-dock.md`（含与实现的偏差记录），行为描述在 `docs/CURRENT.md`。改这块前先记四条红线：
+Edge docking is removed. The title bar no longer has a dock button; the app does not snap to
+screen edges, park a sliver, retract on pointer exit, or render dock-specific chrome/pages.
+There is no `dockMode`, `DockChrome`, dock footer portal, or dock drop router. Keep the
+unrelated close behavior in `src/lib/windowBehavior.ts`: the Ctrl K toggle mirrors
+`autoHideOnClose` into Rust `window_support.rs`, and closing the main window either exits or
+stays resident in the tray. The legacy `marionette-dock-prefs` key is read only once to migrate
+that one preference.
 
-- **停靠期间绝不 `hide()` / `destroy()` / `setFocus()`**（tao 0.35 paint assert 红线的延伸）。
-  窗口只是**停在屏外留 6 逻辑 px**（真实客户区，画成淡轨 + 中间一根把手；DOM mouseenter 即弹出信号）；弹出/收回全是
-  `setPosition` 9 步 ~160ms 滑动；聚焦只来自用户点击或单实例交接（交接聚焦 4px sliver 会
-  由 dockMode 的 onFocusChanged 转成 expand，不会出现「亮一条 4px」）。全部几何用**物理像素**，且**按客户区定位**：tao 给无边框窗留了 ~8px 不可见边框（`calculate_insets_for_dpi`，左/右/下），
-  `outerPosition`/`setPosition` 是外框坐标——按外框停靠时客户区整个落在屏外（看不见、鼠标也进不去，2026-10-24 实锤），
-  `dockMode.ts` 的 `measureInsets()` 量出 inner/outer 差值后再算位置与尺寸
-  （Tauri `Monitor.workArea` 是物理的；混合 DPI 下 Logical 会错）。**但 `setSize` 是 inner size**
-  （tao `set_inner_size`）：给尺寸加 insets 会让停靠窗宽出 16px、右缘戳出屏幕（2026-10-24 实锤，
-  表现为额度卡最右一列被屏幕切掉），所以 `clientSize()` 只返回 `width × workArea.height`；
-  浮动窗恢复也用 `innerSize()`，别用 `outerSize()`。
-- **吸附入口**：floating 时监听 `onMoved`，移动停稳 160ms 后判断窗口外缘离屏幕左右边 ≤20 逻辑 px
-  → 亮 `dock-snap-left/right` 提示 → 再停 220ms 调用 `enterDock(edge, { expanded: true })`（保持展开，
-  让用户看见吸附结果）；把展开的窄条拖离边缘 >48 逻辑 px、停 160ms 会 `undock({ keepPosition: true })`
-  （QQ 式拖出，窗口留在松手处，不弹回贴边前的位置）。
-  `setPosition`/滑入滑出自己触发的 onMoved 用 `suppressAutoDockUntil` 屏蔽（floating 吸附路径）；
-  窄条拖出**不用时间窗**，而是 `DockChrome` 在 `startDragging()` 前调 `beginDockBarDrag()` 置一个
-  positive 标志，只有该标志在时才判 `considerDockOut`（否则 expand/retract 的半程位置会被当成拖出）。
-  **窄条标题栏不要用 Tauri 的 `data-tauri-drag-region`**：它的注入脚本只在 mousedown 目标本身带属性时
-  才拖，且双击会 `toggle_maximize`——400px 窄条会被最大化。`DockChrome` 自己在 `.dock-bar` 上
-  `startDragging()`（跳过 button/input），并 `stopPropagation()` 挡住注入脚本。
-  footer 不再放贴边/常驻后台/退出按钮，退出只在窄条 ⋯ 与 Ctrl K 面板；窄条右上角也不放用量图标
-  （用量与项目收进 ⋯）。
-- **底栏（输入框下面那一栏）**：贴边时左右侧栏都是整页覆盖层，所以两侧栏把各自 footer 子树
-  **portal** 到 body 级的 `#dock-footer`（`src/lib/dockFooter.ts` 的 `useDocked` / `dockFooterHost`）：
-  ProjectShelf 出模型共享入口 + 设置齿轮（打开 Ctrl K）+ 主题/通知/Telegram（语言与代理收进 Ctrl K），ContextPanel 出检查更新；它们的 popover
-  也必须一起 portal（`DockedLayer`），否则 `translateX(100%)` 的 rail 会连 `position: fixed` 的浮层
-  一起藏掉。`.dock-mode .app-shell` 预留 40px，整页 bottom 也收 40px。
-- **贴边浮层必须逃出 `.dock-chrome` 的层叠上下文（2026-11-03 修）**：整页覆盖层在 70/75，
-  而 `.dock-chrome` 自己是 `position:fixed; z-index:40` —— **形成独立层叠上下文**，里面的
-  `.dock-menu`/对话框再写多高都出不了 40，表现为「点了 ⋯ 没反应 / Add project 看不见」。
-  现在窄条的两个菜单（⋯ 与 新建对话）走 `DockChrome.tsx` 的 `DockMenuLayer`：`createPortal`
-  到 `<body>`、`position:fixed` 由锚点 rect 现算（左右按 `align` 对齐并夹进视口 8px、高度取
-  剩余空间），`z-index:10040`；portal 之后面板不在锚点里，**外部点击守卫必须把
-  `morePanelRef`/`newPanelRef` 一起算进去**。对话框走 9950–9970 一段（权限 9950 / 通用
-  `.project-dialog-backdrop` 9960 / confirm 9970），顺序记在 `src/styles/base-chrome.css`
-  的 z-index 表里。新加贴边浮层的照这个形状做，**别把 `z-index` 往 `.dock-chrome` 里面加**。
-- **关闭路径**（2026-10-31 定稿）：× 的行为由用户在 Ctrl K 面板选择（dock prefs 的
-  `autoHideOnClose`，Rust AtomicBool 镜像；**默认 false = 直接退出**）。退出 → `shutdown_and_exit`；
-  「后台常驻」→ **Rust 在 CloseRequested 里直接 hide 主窗**（`main.as_ref().hide()` webview 级先行，
-  配对 TrySuspend 补丁；二次启动交接唤回）——**前端不参与关闭路径**（无 marionette-main-close 交接、
-  无 ack/看门狗，那条链已删；前端冻死也拦不住关窗）。贴边与关闭解耦：只走标题栏专属按钮
-  （`WindowControls` 最小化左侧的 `window-controls__btn--dock`，调 `enterDock()`）和拖到边缘吸附。
-  detached 壳照旧隐藏复用。**prefs 的 `mode:"dock"` 是活窗态，不跨启动**——启动时 normalize 回
-  "off"，别把上次会话的停靠当成本次的。
-- **能力命名**：capability 是 `core:window:allow-set-skip-taskbar`（不是 `allow-skip-taskbar`，
-  ACL 校验在 build script 里直接报错）。`monitors_work_areas` 命令**不存在**——Tauri 2.8
-  `Monitor.workArea` 自带工作区，显示器信息全走 JS API（`availableMonitors`/`currentMonitor`），
-  Rust 侧只有 `dock_support.rs` 的 `set_background_mode` / `quit_app` / `fullscreen_active`
-  （`SHQueryUserNotificationState`，D3D 全屏/演示模式抑制弹出）。
-- **收纳盒**（`memos.rs` → `~/.marionette/memos/`）：`index.json`（原子写、读失败 fail-open 成
-  空表、500 条上限）+ `files/`（内容哈希命名，重拖同内容 = 同一条目；文件夹整树复制不去重）。
-  收纳盒 → Composer 拖拽是**页内 HTML5 DnD**（自定义 type `application/x-marionette-memo` +
-  `text/plain`=绝对路径）；Composer 的 HTML5 drop 守卫只为该自定义 type 放行（Tauri 运行时），
-  OS 级文件拖放仍走 tao 的 `onDragDropEvent`（物理像素，除以 devicePixelRatio）。
-- **收纳盒交互梳理（2026-10-26，karakeep 式「收集→整理成对话」）**：
-  1. **memo 页激活时整窗接住 OS 拖放**（普通窗口伪标签页 / 贴边整页两个挂载点，`MemoBox` 的
-     onDragDropEvent）——**不做 rect 命中测试**：旧实现只认页面矩形，拖到侧栏/标签行 = 无声
-     no-op，本机 `~/.marionette/memos/` 从未被创建过（一次都没落过盘）；`enter` 无 paths 不武装
-     （页内 memo 行拖拽保持纯 HTML5 链路）。贴边态 `DockDropRouter` 在 `page==="memo"` 时**整体
-     让路**（memo 页监听拥有整窗），否则路由器标题带分支会与页面监听**双保存**。
-  2. **「开新对话」一律建 `origin:"memo"` 的 Chat 会话**（材料清单照旧预填输入框）：
-     `create_chat_session` 命令新增可选 `origin` 参数，**白名单只认 `"memo"`**（其余回落
-     `"user"`）；`storage::create_chat_session` 签名同步加 `Option<&str>`，另三个调用点传
-     `None`。侧栏在「聊天」下方渲染「收纳盒」分组（`ProjectShelf` 的 `memoSessions` prop +
-     两栏共用的 `renderChatRow`，**非空才显示**；状态过滤/搜索/未读计数已并入；分组拆分在
-     `lib/sessionGroups.ts::splitShelfChatSessions`，命令面板用 chat+memo 合并列表）。
-     「整理成文档」开着项目仍建进项目，没开项目落收纳盒组。memo 会话在运行时**就是普通 Chat
-     会话**（spawn cwd/prefs/标签全走 CHAT_PROJECT_ID 原路径）——别给它开新特判分支。
-  3. **10-22 悬浮球方案的 inbox 幽灵项目过滤**：rootPath 指向 `~/.marionette/inbox` 的项目
-     条目（那代「收集箱会话」的家）用 `lib/sessionGroups.ts::withoutGhostProjects` 在两个
-     `listProjects` 加载口过滤；本机数据已清（projects.json 条目 + inbox 整树删除，旧收集箱里
-     唯一一条真实材料已迁进 memos/index.json）。
-  4. 回归：`npx tsx scripts/verify-memo-box.mts`。
-  5. **呈现（2026-10-26）**：单列帖子流，不是 40px 文件行。顶上 `memo-box__compose`（写下 /
-     粘贴链接，Ctrl+Enter 保存，裸 URL 走既有 `memo_save_text`）；卡片
-     `.memo-box__card--text/image/link/file`，按 `groupMemosByDay` 插「今天 / 昨天 / N月N日」。
-     点文字卡原地展开全文（6 行 clamp），点链接/图片/文件走 `openExternal`。
-     图片卡按横竖比完整显示（`memoImageOrient`：横图铺满宽、竖图触到更高上限后收窄，
-     `object-fit: contain`，禁止定高 `cover` 裁切）。收/找/用通道
-     （整窗拖入、页内拖到输入框、多选开新对话/整理成文档）不动。
-- **2026-10-25 用户反馈批（六件）**：
-  1. **拖文件到收起态把手也展开**：OLE 拖拽期间鼠标事件被抑制，sliver 的 mouseenter 不触发——
-     `initDockMode` 另听 `getCurrentWebview().onDragDropEvent`（enter/over → `expand()` 并置
-     pointerInside；leave → 复位 + `scheduleRetract`，否则指针标志残留会导致永远不自动收回）。
-  2. **侧边栏常驻**：prefs 新增 `pinned`（⋯ 菜单切换，`toggleDockPinned`）。只抑制
-     `scheduleRetract` 的**自动**收回；手动路径（close→retract、拖出、解除贴边）不受影响。
-  3. **新建对话 = 目的地菜单**（DockChrome；`.dock-menu--left` 左对齐变体，基础 `.dock-menu`
-     是 right:0 会溢出左缘）：聊天（默认文件夹，`handleCreateChatSession`）/ 各项目
-     （`createSessionForProject`，建好即打开并切项目）/ 全部对话。App 传 `projects={shelfProjects}` +
-     `onNewChatIn`。菜单状态与 ⋯ 合并成 `openMenu: "more" | "new" | null`。
-  4. **贴边 composer 工具栏收成单入口**：`<Composer docked>` 只渲染 hub（滑杆图标 + 当前模型名；
-     menu 状态新增 `"hub"`），hub 行 `setMenu("mode"/"permission"/"model"/"agent")` 复用原有菜单
-     与提交链路；芯片本体在 `.composer.is-compact` 下 `display:none`（stream-cards.css），但**锚点必须保留在流里**（菜单挂在
-     锚点内，夹边 effect 靠锚点几何定位）。always-approve 无子菜单，hub 行内直切
-     （`toggleAlwaysApprove` 抽出与浮窗芯片共用，冷会话只落盘偏好）。＋ 附文件与发送钮不进 hub。
-     **普通窗口 / 分屏过窄也走同一套**：composer 自身宽度 ≤580px 加 `is-compact`（贴边始终加），≥640px 才卸；量的是这一格 footer，不是整窗。
-  5. **窄条宽度可拖（320–560）**：`DockResizeGrip`（DockChrome.tsx 导出；App 只在 docked-expanded
-     且无整页时渲染，`position:fixed` 贴内缘全高）。换算**相对活的客户区**：右贴
-     `新宽 = 当前宽 − clientX`、左贴 `新宽 = clientX`——每次 apply 后内缘正好落在指针下，下一个
-     事件的 clientX 从 ~0 重新起算，无累计漂移；`applyDockWidth` 先同步改 `dockWidthPhys` 再走
-     **promise 链串行** setSize+setPosition（两步不能与下一次交错），松手 `persistDockWidth` 落
-     prefs（拖动中不写 localStorage）。WIDTH_MAX 由 480 放宽到 560。停靠窗 `setResizable(false)`
-     不挡程序化 setSize；onMoved 在 docked-expanded 且无 `dockBarDrag` 时早退，宽度拖拽不会被
-     误判成拖出贴边。
-  6. **进行中列表退场时机（2026-10-26 改）**：~~waiting 安静 60s（`DOCK_DONE_GRACE_MS`）退场~~——用户反馈
-     「对话一完成就消失」观感不对。现在完成（waiting）的行**一直留着，直到真正挂起**：2 小时自动挂起 /
-     行内 ⏸ / 进程退出把状态翻成 `exited`（`canPark` 为 false）才从 `dockActiveSessions` 消失。
-     `DOCK_DONE_GRACE_MS` 常量已删；15s tick 只用于保鲜「5m」新鲜度标签。
-  7. **窄条分区接住拖放（2026-10-26，`DockDropRouter.tsx` + `lib/dockDrop.ts`）**：dock 态 App 级
-     onDragDropEvent 路由接管整条窄条的 OS 拖放——**上半条（chrome 带）→ 收纳盒**、**下半条对话区 →
-     composer 附件**（DOM 事件 `marionette:dock-drop-paths` 转交，composer 的原生落点 effect 在
-     `docked` 时关闭）；拖动中双层 `dock-drop-veil` 虚线提示、悬停侧点亮（仿 composer 落点提示）。
-     收纳盒整页开着时标题栏以下归该页自己的落点 UI，其它整页/无对话在开时全条 → 收纳盒。
-     `enter` 无 paths 不武装——tao 对页内 HTML5 memo 拖拽也发 enter/over，那些必须留给纯 HTML5 链路。
-  8. **文字/链接拖入（2026-10-26，vendor wry 补丁 + `lib/dragText.ts`）**：浏览器选区/链接这类
-     **无 CF_HDROP 的 OLE 拖拽**在 stock wry 里被静默吞掉（DragEnter 读不到文件就 return，一个事件
-     都不发），WebView2 的 HTML5 外部拖放又被 wry 关死——两头堵，前端怎么监听都收不到。
-     `src-tauri/vendor/wry`（`[patch.crates-io]`，补丁说明 `vendor/wry/MARIONETTE-PATCH.md`）让
-     DragEnter 在无文件时改读 `CF_UNICODETEXT`，经进程级钩子（`wry::marionette_drag::set_text_drag_hook`）
-     交给 `src-tauri/src/drag_text.rs`，按 HWND 路由成对应窗口的 `marionette-drag-text` 事件
-     （payload `{kind: enter|over|drop|leave, text, x, y}`，物理像素，与 onDragDropEvent 同坐标系）。
-     **文件拖放的 paths 事件流一字不动**；钩子未注册时行为与 stock 完全一致。
-     前端消费（`lib/dragText.ts::onDragText`）：收纳盒页激活 → 整窗收成文字/链接 memo（裸 URL 由
-     Rust 端自动转 link 条目）；dock 窄条分区同文件路由（memo 带 → 收纳盒、chat 区 → DOM 事件
-     `marionette:dock-drop-text` → composer 插入光标处）；浮动窗口 composer 输入框 rect 命中 → 插入
-     文字；收起窄条上方悬停 → 展开（与文件拖放同款）。**页内 HTML5 拖拽（memo 行）也会从 WebView2
-     转发到 OLE 目标且带 CF_UNICODETEXT**——App 挂载 `installPageDragSourceTracker()`（window 级
-     dragstart/dragend/drop 标记本页是拖拽源，**别用布尔第三参的 capture 形式**，node EventTarget
-     的 removeEventListener 不认），所有 drag-text 监听在 `isPageDragSource()` 时让路，保证 memo →
-     composer 仍是纯 HTML5 链路。升级 wry 前先看补丁文件。
+Memo Box remains a normal pane pseudo-tab. Users can drag it to a pane edge, drag it outside to
+tear it off, or click the dedicated pop-out button. Detached memo/document windows use
+`detachedWindow.ts` surface shells, keep merge-back, and are reused rather than destroyed.
+Closing a secondary window only hides it to avoid the tao WebView teardown panic.
 
-前端结构：`src/lib/dockMode.ts`（状态机 + 窗口编排 + prefs）、`src/components/DockChrome.tsx`
-（窄条顶部铬：标题栏/操作/额度计量卡/进行中列表，高度量进 `--dock-chrome-top`；无标签行；全部对话/用量/收纳盒是带「返回」的整页）、`src/lib/dockFooter.ts` + `src/components/MemoBox.tsx`
-（底栏 portal / 收纳盒页面）、`src/styles/dock.css`
-（`.dock-mode` 变体：单列网格、左右栏转覆盖层 `dock-drawer-open`/`dock-context-open`、
-标签行隐藏、body min-width 放开）。分屏在 dock 态禁用（提示解除贴边），整页在收回时自动关。
-**普通窗口的收纳盒是标签页不是全屏覆盖**（2026-10-25 改）：入口仍在左侧栏「聊天」栏目正上方
-（`ProjectShelf.tsx` 的 `.shelf-memo-entry`），点开后 `SessionTabs` 尾部出现一枚 `is-memo`
-伪标签（标签存在于 `PaneLeaf.tabIds`，`memoActive` 从聚焦窗格的 `activeTabId` 派生；
-`SessionTabs` 的 `memoTab` prop），单格中栏只切换对话流那一列（`App.tsx` 的
-`.memo-tab-page` 覆盖 `renderConversation`，标题栏仍是正常标签栏，
-无 composer 行；左右侧栏照常可见）。选中收纳盒时对话标签去掉 `is-active`（当前会话 id 仍记着，点回去即切回）；选中任一对话标签只取消收纳盒选中（标签保留），× 或 Esc 才关标签；
-只有真实多格才进入每格独立标签栏；收纳盒标签只出现在拥有它的那个窗格里。
-`MemoBox` 组件不再有 `showClose`
-（标题与关闭都在挂载点的铬里：贴边窄条的返回 / 普通窗口的标签 ×）。
-聊天内容上方不放收纳盒或「能力与上下文」工具栏，分屏也不重复添加入口。
-`.center-workspace` 与 `.session-pane__body` 都是「对话 1fr | composer auto」两行；
-分屏时 `.center-workspace` 只有 SplitWorkspace，行改成 `1fr`。贴边入口仍由 DockChrome 提供。
-**贴边 composer（2026-10-26 改）**：默认内容撑高（`.dock-mode .composer` auto + min/max，
-textarea `field-sizing: content` 跟着正文长、上限 min(28vh,190px)，底边正好压在 footer 上沿）；
-**顶边拖拽把手在贴边态保留**——拖动即钉住高度（`.is-dock-fixed`：field 回到浮窗式
-`minmax(36px,1fr)` 填满 + textarea 内部滚动，clamp 84–min(340,52vh)），**双击把手恢复自动高度**。
-钉住值存独立 key `marionette-dock-composer-height`（无 key = 自动），浮窗自己的
-`marionette-composer-height` 互不干扰；拖拽 effect 里 **没实际移动的 mouseup 不落值**（别把
-自动态一碰就冻住）。展开按钮（`composer-expand`）在 dock 态仍隐藏。
-**Composer 下拉夹边**：`Composer.tsx` 的 menu 布局 effect 会在打开后测量每个 `.composer-menu`，按视口
-8px 边距改写 `left/right`（400px 窄条里右对齐的模型菜单原先向左溢出，被 WebView 裁到只剩一条）。
-**窄格 / 窄窗底栏**：分屏或撕窗把某一格 composer 压到 ≤580px 时，走与贴边相同的 hub（`.composer.is-compact`）；
-≥640px 摊开芯片。阈值带 60px 回差，拖分屏条不会在边界闪。
+The Memo Box page keeps the single-column card feed, compose/search/type filters, pinning,
+tags, multi-select, save-to-memo, and memo-to-composer drag behavior. `memos.rs` stores entries
+under `~/.marionette/memos/` with `index.json` plus content-hashed files; the index is
+fail-open and capped at 500 entries. Memo-origin chats remain ordinary Chat sessions grouped in
+the shelf under Memo Box.
 
-**2026-10-25 反馈批二（侧栏状态过滤 + 挂起豁免）**：
-1. **状态过滤不再「看起来像数据丢了」**（`ProjectShelf.tsx`）：点「运行中/等你/已完成/出错」chip 后，
-   旧实现把无匹配对话的项目整行删掉 + 计数归零只解显示不解状态（`statusFilter` 留在 state 里，下次
-   任一对话再进该状态会**静默重挂**过滤——实测「发消息后列表自己回来了」就是自动解除，用户以为见了鬼）。
-   现在：纯状态过滤**保留全部项目行**、无匹配的置灰（`.project-group.is-filtered-out`，不列会话、
-   不显 "No sessions"）；过滤激活时常驻 `shelf-filter-note` 提示条（标签 + 匹配数 + × 清除）；计数
-   归零 `setStatusFilter(null)` 彻底清掉；**点项目/对话/聊天行即清状态过滤**（query 搜索词不动，
-   搜索仍只留命中项——那是明确的收窄意图）。
-2. **2 小时自动挂起不再无条件豁免当前对话**（`App.tsx` 挂起巡检）：旧规则「当前对话永不挂起」在
-   窗口藏后台几小时后 = 对话永远停在「等你」+ 养着一个活 agent 进程（本次反馈的直接来源；另有
-   lazy warm 在点开对话时把状态置回 waiting，等你还以为它是几小时前的残留）。现在豁免只在
-   `document.visibilityState === "visible"` 时生效——藏后台/最小化到期照挂，下次发消息自动接上；
-   贴边窄条窗口没有 hide、仍是 visible，照旧豁免。**子代理仍在跑、ACP 后台命令、定时发送**
-   的会话一律不自动挂起（Grok `spawn_subagent` 会立刻把工具卡标成 completed，子进程其实还在
-   父进程里，必须按「Subagent started in background」桩识别）。
-
-**对话轨迹（clean view）**：永远折叠，**没有** SessionView 右上角的全局眼睛开关（旧
-`marionette-details-visible` 忽略）。连续 thought/tool 从**第一步**起就是一张组卡（稳定 `act-起点` key，
-单步也分组）。运行时**上方实时轨迹面板**（`LiveActivityTimeline` → `ActivityTimeline`，
-thought / tool / command / search 等泳道与时间条），**下方默认关闭的 tally 详情折叠**。
-**时间图必须在 details 外面**，不能再用 live 步骤列表代替，也不能等 open 才渲染。
-500ms 时钟局限在图表子组件，第一条未结束 thought 也随时钟增长；工具间 settle 保留尾段图表。
-运行段结束（后续发言 / idle）移除实时图和思考预览，留下折叠 tally；整轮结束清掉详情和步骤开合状态，
-保证手动展开过的卡也自动折好。历史卡手动展开仍显示时间图（**同一套占位 + 60s 标尺**，不是短轴断点）
-和按类型分组；子步骤用 `renderEvent(..., true)` 禁掉工具/thought 卡片正文自动展开。
-按用户后续要求，轨迹图与 tally 之间另有 `LiveThoughtPreview`：固定四行（72px 正文）显示最新
-非空 thought；切工具时保留并标「最近思考」，下一段 thought 原地替换，新段空 chunk 不清空旧文字。
-预览不驱动 details 开合，不给它按 thought id 加 key，也不随短 think 改高度；长文内部滚动，
-尊重用户滚离底部。运行段结束随实时图一起移除。不要恢复旧的自动展开整张 thought 卡或 200px 槽。
-`tailActivityFoldKey` 只找列表尾（跳过 delivery），`summarizeActivity` 的 title 永远是 tally。
-时间轴有 60s 起步标尺（`turnActivity.ts` 的 `LIVE_AXIS_FLOOR_MS`）：开跑先在
-固定标尺上**从左往右长**，长满后才切回「轴=已流逝时间」的相对压缩——否则第一条 think 一睁眼
-就是 100% 宽（它是唯一 open 段时 0→now 恒铺满轴）。10s 会在几个工具之后就把当前 think
-贴到右缘（看起来像从右边长）。**实时图和点开后的冻结图都走这把标尺**（`ActivityTimeline` 默认
-`axisFloorMs=LIVE_AXIS_FLOOR_MS`），14s 的回合点开后轴仍是 0s–1m，不会把 14s 拉满整条轨道；
-轴右端标签/aria 跟着 total 走，别再用回 `durationMs`。条用占位（本步开始 → 下一步开始 /
-现在或 Reply 的 `untilMs`），不要用工具的 `completedAt` 墙钟——Grok write/search 经常 0–1ms，
-诚实时长会让工具泳道全是小点、只有 think 在涨，点开后再退回短轴断点。尾段 thought 经常没有
-`endedAt`（turn/complete 只盖最后一张 Reply），要把后面 Reply 的 `createdAt` 当 `untilMs`
-收尾，否则组标题会只剩工具那几秒。实时最后一帧与冻结图的 span 起止必须一致。
-回归：`npx tsx scripts/verify-activity-cluster.mts`。
+The narrow-pane composer hub is unrelated to edge docking and stays. At <=580px the chips
+collapse into the compact hub; at >=640px they expand again. Keep the 60px hysteresis so a
+split sash does not flicker. The text-drag wry patch and `installPageDragSourceTracker()` stay:
+they serve Memo Box and Composer drops, not edge docking.
 
 ## 问答卡能力（2026-11-22，per-agent 通道）
 
@@ -387,7 +207,7 @@ PR #6 的 localStorage 台账,验收后 squash 合入并按产品定案补齐）
   定案:**右栏不再放 Token 总览卡**——订阅配额/会话统计仍在右栏,跨会话分析
   只走独立页）：Ctrl K「Token 用量分析」→ **普通窗口开 `is-usage` 伪标签页**
   （`usageOpen`/`usageActive`,council 同款:选中对话互斥、Esc/×/Ctrl+W 关、
-  开它关其它整页）;**贴边走 DockPage `usage` 整页、detached 弹窗兜底**
+  开它关其它整页）; detached 弹窗兜底
   （`UsageAnalysisDialog` 包 `UsageAnalysisBody`,两种形态共用本体）。
   面板内容学 codeg token-usage-page(表面仍走 ui-language):英雄卡大数字+环比芯片+
   缓存命中环（分母=新鲜输入+缓存写+缓存读,排除输出）→ 连通统计条（轮次/活跃天/
@@ -590,11 +410,10 @@ magpie 120–160MB——前两个是「运行时入场费」，调不掉，能�
    `set_visible(false)` 追加 `TrySuspend`（隐藏时释放 ~150-250MB renderer 内存）、
    `set_visible(true)` 与 `focus()` 解除。**红线：tauri 的 `window.hide()/show()` 只走
    tao 层、不碰 wry 的 set_visible**——所以每条隐藏/唤醒路径都必须**成对**补 webview 级
-   调用：前端 `getCurrentWebview().hide()/show()`（dockMode 兜底 hide、detachedWindow
+   调用：前端 `getCurrentWebview().hide()/show()`(兜底 hide、detachedWindow
    的 `withDetachedWebview`、App 的 merge-back show），Rust `win.as_ref().show()`
    （shell_integration 二次启动交接）。**漏掉 show 半边 = 唤醒后白屏窗口**，新增加
    show 路径时先想到这条。capabilities 已加 `core:webview:allow-webview-show/hide`。
-   贴边窄条**永不触发挂起**（窗口停在屏外是 visible，DOM mouseenter 靠它活着）。
    创建时统一 `MemoryUsageLevel=Low`（逃生门 env `MARIONETTE_WEBVIEW_MEM=NORMAL`）。
 3. **dist 瘦身**（19MB → ~11MB）：`MdShikiCode.tsx` 从全量 `import("shiki")`（317 门
    语言 12.2MB）换成**精选 36 门语法表 + `createJavaScriptRegexEngine`**（oniguruma
@@ -949,8 +768,7 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
   不要在 MdLink 里写死调用方。
 - **Document 是分屏树里的窗格标签（2026-11-18 改）**：`document:<绝对路径>` 进
   `PaneLeaf.tabIds`，与会话标签同树同拖拽；点开默认落在聚焦窗格内切标签。DocCompareLayout
-  不再是正常入口，也不要把它重新塞回 Document 页。贴边态开文档 = DockPage "doc"
-  整页，Esc/返回归 dock chrome。
+  不再是正常入口，也不要把它重新塞回 Document 页。文档标签可拖出主窗口成独立小窗，也可从独立小窗合并回主窗。
 - **草稿跟随文档路径，不跟随组件实例**：切标签或暂时回对话会卸载 DocPage，内存草稿
   由 DocPage.tsx 的 path cache 恢复；保存成功/明确放弃/关闭标签才删。关闭有未保存
   内容的标签必须走 App 级确认，不能从公共 tab X 绕过。
@@ -1047,7 +865,6 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
 Browser / Document / Memo 不再有独立布局组件（`SurfaceWorkspace` 已删）：三者是
 分屏树里的窗格标签（`"browser"` / `"document:<路径>"` / `"memo"` 进 `PaneLeaf.tabIds`），
 点开默认在聚焦窗格内切标签，可拖拽分屏/上下分/跨窗格移动，与会话标签同一套管线。
-Dock 仍用整页浏览器，detached 会话窗不进入。改这块先记红线：
 
 - **状态模型**：surface 的存在性与 `memoActive` / `browserActive` / `activeDocPath` 全部**从树派生**
   （聚焦窗格的 activeTabId 经 `splitTabKind` 判别），**不要重新引入平行的布尔
@@ -1101,7 +918,7 @@ Dock 仍用整页浏览器，detached 会话窗不进入。改这块先记红线
 
 浏览器工具栏十字准星 → 页内拾取（悬停高亮/点击拾取、框选拖拽）→ 批注抽屉
 （`.browser-page__picker`，截图缩略 + 逐条批注）→「发给对话」**预填 composer**（不自动
-发送）+ 元素/区域截图走附件管线。普通窗口右侧 Composer 已同屏；Dock 发送成功后回窄条。
+发送）+ 元素/区域截图走附件管线。普通窗口右侧 Composer 已同屏；发送成功后只清批注草稿。
 改前先记六条：
 
 - **模块**：`browser/pick.rs`（表达式构建器，probe.rs 同款：全 serde_json 禁拼接）+
@@ -1130,8 +947,7 @@ Dock 仍用整页浏览器，detached 会话窗不进入。改这块先记红线
   拾取状态提升到 App，BrowserPage 卸载只停 picker、不丢草稿。document nav 清 payload；
   SPA URL 变化只移 epoch + 停 picker，title 变化只更新标题。`browser_pick_clear` 在
   发送/清空后同时清 Rust 和页面元素表。截图由 Rust 落到 clipboard 目录，前端只留
-  小缩略图 + path；`sendBrowserPicksToChat` 成功后才清草稿，失败保留。普通窗口不关
-  `browserActive`（右栏直接看草稿）；只有 dock 的 `dockPage:"browser"` 回 null。
+  小缩略图 + path；`sendBrowserPicksToChat` 成功后才清草稿，失败保留。普通窗口不关 `browserActive`（右栏直接看草稿）。
 - **提示词安全**：页面文字、selector、区域元素全部标为不可信数据；URL 先剥离
   user/password、secret query/hash、JWT/高熵 path segment。混批按页面分组；单批上限
   24，前端、页面脚本、Rust ring 三处一致。

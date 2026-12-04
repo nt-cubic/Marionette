@@ -31,21 +31,45 @@ function engineQuotaRows(
   const nativeSlots = new Set(
     nativeRateWindows.filter((w) => w.percentage != null).map((w) => quotaSlotKey(w.id)),
   );
+  const accountsByProvider = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const account = entry.user?.trim();
+    if (!account) continue;
+    const accounts = accountsByProvider.get(entry.provider) ?? new Set<string>();
+    accounts.add(account.toLowerCase());
+    accountsByProvider.set(entry.provider, accounts);
+  }
+  const scopedAccount = (entry: EngineQuotaEntry) => {
+    const account = entry.user?.trim();
+    return account && (accountsByProvider.get(entry.provider)?.size ?? 0) > 1 ? account : null;
+  };
+  const rowId = (entry: EngineQuotaEntry, window: string) => {
+    const account = scopedAccount(entry);
+    return account
+      ? `engine:${entry.provider}:${account.replace(/[^a-zA-Z0-9@._-]+/g, "_").toLowerCase()}:${window}`
+      : `engine:${entry.provider}:${window}`;
+  };
   const rows: UsageWindow[] = [];
   for (const entry of entries) {
     const own = entry.provider === ownFamily;
+    const account = scopedAccount(entry);
+    // A native probe describes the CLI's current login, not every other
+    // account in the family. Keep account-scoped engine rows visible so Plus
+    // and Team can coexist instead of one native slot hiding both.
+    const nativeCanCover = own && account == null;
     if (entry.windows.length === 0) {
       // Balance-only entry: always shown for other families; for the own
       // family only when the native probe hasn't reported the subscription
       // at all (native percentage rows describe the same account).
-      if (entry.balance && (!own || nativeRateWindows.length === 0)) {
+      if (entry.balance && (!nativeCanCover || nativeRateWindows.length === 0)) {
         rows.push({
-          id: `engine:${entry.provider}:balance`,
+          id: rowId(entry, "balance"),
           label: entry.name || entry.provider,
           percentage: null,
           detail: t("usage.balance", { balance: entry.balance }),
           kind: "provider",
           sourceAliases: entry.aliases,
+          sourceAccount: scopedAccount(entry),
         });
       }
       continue;
@@ -53,7 +77,7 @@ function engineQuotaRows(
     // Antigravity 的原生行来自一份完整 /usage（一次报齐全部族窗口），而它的
     // id 形状（antigravity-<族>-<周期>）与引擎槽位对不上号——按槽补位会留出
     // 重复的周窗口。原生行存在就整行让位；codex/claude 等仍按槽补位。
-    const ownCovered = own && entry.provider === "antigravity" && nativeRateWindows.length > 0;
+    const ownCovered = nativeCanCover && entry.provider === "antigravity" && nativeRateWindows.length > 0;
     const seenSlots = new Set<string>();
     for (const w of entry.windows) {
       if (w.used == null && w.remaining == null && w.resetsAt == null) continue;
@@ -64,17 +88,18 @@ function engineQuotaRows(
       const seenKey = w.name.includes(" · ") ? w.name : slot;
       if (seenSlots.has(seenKey)) continue;
       seenSlots.add(seenKey);
-      if (own && (ownCovered || nativeSlots.has(slot))) continue;
+      if (nativeCanCover && (ownCovered || nativeSlots.has(slot))) continue;
       const parts: string[] = [];
       if (w.remaining != null) parts.push(t("usage.remainingPercent", { n: Math.round(w.remaining) }));
       if (w.resetsAt) parts.push(t("usage.resetsAt", { time: formatQuotaReset(w.resetsAt) }));
       rows.push({
-        id: `engine:${entry.provider}:${w.name}`,
+        id: rowId(entry, w.name),
         label: `${entry.name || entry.provider} · ${w.name}`,
         percentage: w.used != null ? Math.max(0, Math.min(100, w.used)) : null,
         detail: parts.join(" · ") || null,
         kind: "provider",
         sourceAliases: entry.aliases,
+        sourceAccount: scopedAccount(entry),
       });
     }
   }

@@ -3726,7 +3726,8 @@ pub fn model_library_scan() -> serde_json::Value {
     // （那份只为菜单合并而设，只产出 ChatGPT 一家）。四族在 Rust 引擎里都有对话桥
     // （gemini = Antigravity 的 Code Assist 桥，2026-11-26 补齐），没有「暂不支持」的族。
     let signed_in = crate::engine::signed_in_families();
-    serde_json::json!({ "sources": discovery.sources.into_iter().map(|s|s.view).collect::<Vec<_>>(), "warnings": discovery.warnings, "paths": discovery.paths, "aliases": aliases, "accounts": discovery.accounts, "signedIn": signed_in })
+    let family_accounts = crate::engine::subscription_family_accounts();
+    serde_json::json!({ "sources": discovery.sources.into_iter().map(|s|s.view).collect::<Vec<_>>(), "warnings": discovery.warnings, "paths": discovery.paths, "aliases": aliases, "accounts": discovery.accounts, "signedIn": signed_in, "familyAccounts": family_accounts })
 }
 
 #[tauri::command(async)]

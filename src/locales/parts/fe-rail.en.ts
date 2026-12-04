@@ -2,6 +2,7 @@ import type { zh } from "./fe-rail.zh";
 
 /** English mirror of the fe-rail fragment. */
 export const en = {
+  "rail.quotaMore": "Open Model Share",
   "rail.addTask": "Add task",
   "rail.addTaskPlaceholder": "New task…",
   "rail.taskMore": "More actions",

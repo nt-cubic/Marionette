@@ -188,7 +188,7 @@
  * top hairline separates it from the chat list; the entry spans the same
  * width as the chat section above.
  */
-.sidebar-dock {
+.sidebar-bottom {
   flex-shrink: 0;
   margin-top: auto;
   padding: 8px 0 0;
@@ -197,7 +197,7 @@
 
 /* Entry spans the rail like the chat section; icons inset 8px so the first
    glyph centres on the entry's icon (10px padding + half the 13px glyph). */
-.sidebar-dock .sidebar-footer {
+.sidebar-bottom .sidebar-footer {
   margin-top: 0;
   padding: 6px 8px;
   border-top: 0;
@@ -1303,6 +1303,15 @@
 .model-library-dialog__agent { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 7px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--panel); color: var(--text-muted); font-size: 11.5px; white-space: nowrap; }
 .model-library-dialog__agent::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--agent-ink, var(--accent)); }
 .model-library-dialog__endpoint { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font-size: 11px; font-family: var(--font-mono, ui-monospace, monospace); }
+.model-library-dialog__accounts { display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: var(--radius-sm); overflow: hidden; }
+.model-library-dialog__account { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; }
+.model-library-dialog__account + .model-library-dialog__account { border-top: 1px solid var(--hairline); }
+.model-library-dialog__account.is-default { background: color-mix(in srgb, var(--accent) 4%, transparent); }
+.model-library-dialog__account-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.model-library-dialog__account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong); font-size: 12.5px; font-weight: 500; }
+.model-library-dialog__account-tag { flex: none; padding: 0 5px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); color: var(--text-faint); font-size: 10px; line-height: 16px; }
+.model-library-dialog__account-tag.is-warn { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 35%, var(--hairline)); }
+.model-library-dialog__account-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font-size: 11px; }
 
 /* 剩余额度：窗口型一窗口一行，最紧的 4px，其它 2px 浅灰 */
 .model-library-dialog__quota { display: flex; flex-direction: column; gap: 2px; padding: 8px 0 2px; border-top: 1px solid var(--hairline); }

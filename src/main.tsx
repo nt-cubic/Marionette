@@ -14,7 +14,7 @@ import {
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/motion.css";
-import "./styles/dock.css";
+import "./styles/memo.css";
 import "./styles/usage-panel.css";
 import "./styles/rail.css";
 import "./styles/v2/shelf.css";
@@ -25,7 +25,6 @@ import "./styles/cheap-text.css";
 import "./styles/v2/chrome.css";
 import "./styles/v2/memo.css";
 import "./styles/v2/council.css";
-import "./styles/v2/dock.css";
 import "./styles/v2/usage.css";
 import "./styles/usage-v2/base.css";
 import "./styles/usage-v2/hero.css";

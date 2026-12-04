@@ -1,19 +1,20 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowRightToLine, Minus, Square, X } from "lucide-react";
+import { Minus, Square, X } from "lucide-react";
 import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import { isTauriRuntime } from "../lib/api";
-import { enterDock } from "../lib/dockMode";
 import { useT } from "../lib/i18n";
 
 type WindowControlsProps = {
   className?: string;
+  /** Secondary surfaces stay mounted; their close control hides the window. */
+  onClose?: () => void;
 };
 
 /**
  * Frameless chrome buttons. Must NOT sit under a parent with
  * `data-tauri-drag-region` — drag steals mousedown and clicks never fire.
  */
-export function WindowControls({ className = "" }: WindowControlsProps) {
+export function WindowControls({ className = "", onClose }: WindowControlsProps) {
   const t = useT();
   const [maximized, setMaximized] = useState(false);
 
@@ -48,18 +49,6 @@ export function WindowControls({ className = "" }: WindowControlsProps) {
     event.stopPropagation();
   }, []);
 
-  /**
-   * 贴边专属按钮（2026-10-31）：× 不再承担贴边（后台模式点 × = 隐藏驻留），
-   * 进贴边只走这个按钮和拖到屏幕边缘吸附。dock 态下整组 window-controls
-   * 被 dock.css 藏起，不会出现「已贴边还能再贴」。
-   */
-  const dockToEdge = useCallback((event: MouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!isTauriRuntime()) return;
-    void enterDock();
-  }, []);
-
   const minimize = useCallback((event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -88,13 +77,17 @@ export function WindowControls({ className = "" }: WindowControlsProps) {
   const close = useCallback((event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
+    if (onClose) {
+      onClose();
+      return;
+    }
     if (!isTauriRuntime()) return;
     try {
       void getCurrentWindow().close();
     } catch (error) {
       console.error("window.close failed", error);
     }
-  }, []);
+  }, [onClose]);
 
   if (!isTauriRuntime()) return null;
 
@@ -106,16 +99,6 @@ export function WindowControls({ className = "" }: WindowControlsProps) {
       onMouseDown={guard}
       onPointerDown={guard}
     >
-      <button
-        className="window-controls__btn window-controls__btn--dock"
-        type="button"
-        title={t("v2chrome.dockToEdge")}
-        aria-label={t("v2chrome.dockToEdge")}
-        onMouseDown={guard}
-        onClick={dockToEdge}
-      >
-        <ArrowRightToLine size={14} strokeWidth={1.5} />
-      </button>
       <button
         className="window-controls__btn"
         type="button"

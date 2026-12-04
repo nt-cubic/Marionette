@@ -7,7 +7,6 @@ export const en = {
   "v2composer.expand": "Expand input",
   "v2composer.collapse": "Collapse input",
   "v2composer.resize": "Drag to resize",
-  "v2composer.resizeDock": "Drag to resize · double-click to reset",
   "v2composer.attach": "Add files or context",
   "v2composer.dropHint": "Drop to insert file path",
   "v2composer.chooseModel": "Choose model",
@@ -27,4 +26,7 @@ export const en = {
   "v2composer.busy": "Agent is busy",
   "v2composer.signIn": "Sign in",
   "v2composer.stoppingForUpdate": "Stopping {agent} so the binary can be replaced…",
+  "v2composer.resetMinutes": "resets in {n} min",
+  "v2composer.resetHours": "resets in {n} h",
+  "v2composer.resetDays": "resets in {n} d",
 } satisfies Record<keyof typeof zh, string>;

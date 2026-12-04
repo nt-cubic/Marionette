@@ -1,7 +1,7 @@
 /**
- * Memo inbox page (edge dock stage 3, docs/plans/plan-edge-dock.md §4 / §4.1).
+ * Memo inbox page.
  *
- * Mounted either as the dock strip's full page or as the floating window's
+ * Mounted as a pane tab or in a detached memo window.
  * titlebar tab page — the mount's chrome owns title and close, Esc still
  * closes.
  *
@@ -174,7 +174,7 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
     return () => window.removeEventListener("keydown", onKey);
   }, [embedded, onClose]);
 
-  // Explorer drag-in. Standalone / dock memo pages own the whole window; the
+  // Explorer drag-in. Standalone memo pages own the whole window; the pane
   // embedded workspace mount is rect-scoped so a drop over the Agent chat
   // still belongs to Composer. Armed only by enter with OS paths: tao also
   // pings for in-page row drags, which must stay on the pure HTML5 channel.
@@ -488,7 +488,7 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
       ref={rootRef}
       className={"memo-box" + (embedded ? " is-embedded" : "") + (dropActive ? " is-drop-active" : "") + (selecting ? " is-selecting" : "")}
       role="region"
-      aria-label={t("dock.pageMemo")}
+      aria-label={t("session.memoBox")}
       tabIndex={-1}
       onPaste={onPaste}
       onDragEnter={onSeenImageDragEnter}
@@ -496,7 +496,7 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
       onDragLeave={onSeenImageDragLeave}
       onDrop={onSeenImageDrop}
     >
-      {/* Title / close live in the mount's chrome (dock strip title bar or the
+      {/* Title and close live in the mounting tab or detached window chrome.
           titlebar tab); Esc and the strip's 返回 still close. */}
       <div className="memo-box__compose">
         <textarea

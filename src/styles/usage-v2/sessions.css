@@ -478,7 +478,7 @@
   color: var(--text-faint);
 }
 
-/* -- Narrow pane (dock / split): drop the context ring and two numeric columns
+/* -- Narrow pane (split): drop the context ring and two numeric columns
    so the session list never overflows; the detail opener stays reachable. -- */
 @container uv2 (max-width: 560px) {
   .uv2-sessions__row {

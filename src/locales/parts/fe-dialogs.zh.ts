@@ -2,6 +2,12 @@
  *  Plural-capable keys carry _one/_other mirrors so the en fragment's
  *  `satisfies Record<keyof typeof zh, string>` keeps passing. */
 export const zh = {
+  "models.accountHeading": "本机登录账号",
+  "models.accountUnknown": "已登录账号",
+  "models.accountDefault": "引擎默认",
+  "models.accountExpired": "访问令牌已过期",
+  "models.accountProject": "项目 {project}",
+  "models.accountPinHint": "开启订阅共享后，Codex 模型菜单会按账号列出可选模型；选择只把请求固定到该账号，不改 auth.json，也不会刷新或复制令牌。",
   "creds.kindApi": "API",
   "creds.kindLogin": "登录",
   "creds.kindExternalApi": "外部 API",

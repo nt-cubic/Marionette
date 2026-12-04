@@ -1,5 +1,5 @@
 /**
- * Memo inbox client (edge dock stage 3, docs/plans/plan-edge-dock.md §4).
+ * Memo inbox client and pure display helpers.
  *
  * Deterministic local storage behind five Rust commands — files are COPIED
  * into ~/.marionette/memos (content-hash dedup), text/links land in the

@@ -56,7 +56,7 @@ export async function takeLaunchOpenPath(): Promise<string | null> {
 export const OPEN_PATH_EVENT = "marionette-open-path";
 
 /**
- * Real exit (edge dock stage 0): engine kill + agent stop + exit(0) on the
+ * Real exit: engine kill, stop agents, then exit(0).
  * Rust side — the only legitimate quit path while close-to-background is on.
  */
 export function quitApp(): Promise<void> {
@@ -1637,6 +1637,8 @@ export type EngineQuotaEntry = {
   provider: string;
   name: string;
   user?: string | null;
+  /** Subscription tier reported by the account/quota endpoint, when known. */
+  plan?: string | null;
   windows: EngineQuotaWindow[];
   /** Key balance when the vendor reports money instead of windows. */
   balance?: string | null;

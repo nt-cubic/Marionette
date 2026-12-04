@@ -41,7 +41,7 @@ type DocPageProps = {
   compareAvailable?: boolean;
   compareActive?: boolean;
   onToggleCompare?: () => void;
-  /** Esc closes the page — false in the dock full-page mount (chrome owns Esc). */
+  /** Whether Esc closes the page. */
   escToClose?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
 };

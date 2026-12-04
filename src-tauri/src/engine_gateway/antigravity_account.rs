@@ -147,6 +147,22 @@ pub(crate) fn signed_in() -> bool {
     read_credential().is_some()
 }
 
+pub(crate) fn subscription_accounts() -> Vec<super::SubscriptionAccount> {
+    let Some(credential) = read_credential() else {
+        return Vec::new();
+    };
+    vec![super::SubscriptionAccount {
+        email: String::new(),
+        display_name: String::new(),
+        plan: String::new(),
+        organization: String::new(),
+        project: credential.project_id,
+        account_ref: String::new(),
+        is_default: true,
+        expired: false,
+    }]
+}
+
 static ACCESS_TOKEN: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 
 /// access token：内存缓存 45 分钟，过期用 refresh_token 现换

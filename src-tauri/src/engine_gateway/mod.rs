@@ -54,6 +54,24 @@ pub mod zcode_account;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// One locally signed-in subscription identity for the model-sharing settings.
+///
+/// This is deliberately display-only: callers never receive access tokens,
+/// refresh tokens, account secrets or auth headers. `account_ref` is the pin
+/// accepted by that family's router (currently Codex `#<account>` rows).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SubscriptionAccount {
+    pub email: String,
+    pub display_name: String,
+    pub plan: String,
+    pub organization: String,
+    pub project: String,
+    pub account_ref: String,
+    pub is_default: bool,
+    pub expired: bool,
+}
+
 /// 引擎自己的版本串（`/v1/models` 之外的自我标识，语义同 magpie 的 tag）。
 pub const ENGINE_VERSION: &str = concat!("rust-", env!("CARGO_PKG_VERSION"));
 

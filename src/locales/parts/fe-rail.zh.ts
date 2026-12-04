@@ -1,5 +1,6 @@
 /** 右栏 v2（任务 / 额度 / 改动文件 / 跨 agent 共享）文案。 */
 export const zh = {
+  "rail.quotaMore": "打开模型共享",
   "rail.addTask": "添加任务",
   "rail.addTaskPlaceholder": "新任务…",
   "rail.taskMore": "更多操作",

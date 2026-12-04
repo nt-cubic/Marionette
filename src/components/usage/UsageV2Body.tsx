@@ -1,5 +1,5 @@
 /**
- * Token usage page - the body shared by the pseudo tab, the dock page and the
+ * Token usage page body shared by the pseudo tab and standalone dialog.
  * detached dialog.
  *
  * Information hierarchy (T3 transplant):

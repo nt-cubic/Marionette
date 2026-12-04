@@ -1,7 +1,8 @@
-import { RefreshCw } from "lucide-react";
+import { MoreHorizontal, RefreshCw } from "lucide-react";
 import { memo, useState } from "react";
 import { agentInkStyle } from "../lib/agentInk";
 import { useT } from "../lib/i18n";
+import { openModelSettings } from "../lib/modelSettings";
 import {
   buildQuotaView,
   compactReset,
@@ -327,6 +328,15 @@ export const QuotaSection = memo(function QuotaSection({
             onClick={onRefresh}
           >
             <RefreshCw size={12} strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            className="rail-ib"
+            title={t("rail.quotaMore")}
+            aria-label={t("rail.quotaMore")}
+            onClick={openModelSettings}
+          >
+            <MoreHorizontal size={13} strokeWidth={1.5} />
           </button>
         </span>
       </div>

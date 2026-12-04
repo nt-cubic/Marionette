@@ -50,8 +50,8 @@
 | [`research/research-acp-cross-use-matrix.md`](./research/research-acp-cross-use-matrix.md) | **调研（2026-10-20）**：其余 ACP agent 的跨用桥可接性矩阵（只调研不改代码） |
 | [`research/research-agent-memory-locations.md`](./research/research-agent-memory-locations.md) | **调研（2026-10-23）**：各家 coding agent 的记忆存储位置全网调查——`memory.rs` 跨 agent 记忆导入的依据 |
 | [`research/research-content-filter.md`](./research/research-content-filter.md) | 归因报告：content_filter 不是 marionette 中转引入的（抓包逐字段对照 + 直连反例 + 时间线） |
-| [`research/research-edge-dock.md`](./research/research-edge-dock.md) | **调研（2026-10-23）**：QQ 式贴边停靠的技术选型——sliver 触发条 vs 钩子/轮询/AppBar 路线对比、现有代码盘点（余额/会话恢复/升级/拖放皆现成）、memo 收纳盒两案，含外部参考全集 |
-| [`research/research-codeg.md`](./research/research-codeg.md) | **调研（2026-10-25）**：同类产品 Codeg 全量分析（克隆在 `D:\Myself\Workspace\References\codeg`）——可抄功能（活动胶囊/steer 队列/富内容渲染/MCP·Skills 分发/收菜任务/@委托/微信 iLink 通道…）、坑清单（进程管理/编码/Windows/流式 UI/适配器漂移…带 commit 证据）、ZCode 同桥情报（`ZCODE_ACP_RUNTIME` 等）、行动优先级 |
+| [`archive/research-edge-dock.md`](./archive/research-edge-dock.md) | Historical research only. Edge docking has been removed. |
+| [`research/research-codeg.md`](./research/research-codeg.md) | **调研（2026-10-25）**：同类产品 Codeg 全量分析（克隆在 `D:\Projects\codeg`）——可抄功能（活动胶囊/steer 队列/富内容渲染/MCP·Skills 分发/收菜任务/@委托/微信 iLink 通道…）、坑清单（进程管理/编码/Windows/流式 UI/适配器漂移…带 commit 证据）、ZCode 同桥情报（`ZCODE_ACP_RUNTIME` 等）、行动优先级 |
 | [`research/research-browse-ux.md`](./research/research-browse-ux.md) | **调研（2026-11-17）**：anomalyco/browse 用户体验对标——后台 Agent 标签、ON/RUN/WAIT、页内 handoff、标签归属/清理、失败 nextStep 与 Marionette 元素批注/细粒度授权/Composer 一体化的差异；含 P0–P2 体验路线和不照搬清单 |
 | [`research/research-council-convergence-hallucination.md`](./research/research-council-convergence-hallucination.md) | **调研（2026-11-02）**：圆桌的收敛与幻觉治理——现状审计（辩论确实已实现、star 拓扑、已有防护清单）+ 两个断点（`Rebuttal` 死通道、`PlanStep` 无来源字段）+ 文献结论（轮次收益止于 2 轮、收敛到一致≠正确、共识放大幻觉、LLM 引用捏造率 78–90%） |
 | [`research/research-context-transparency.md`](./research/research-context-transparency.md) | **调研（2026-11-06）**：上下文透明化——dsh-context 级洞察的通用化路径。四层采集架构（ACP 在线/ingest 盖戳/原生日志提取器/密度估算）、per-agent 数据源矩阵（grok 本机库最富：系统提示词+工具定义+官方成本 ticks 全落盘；claude/codex/dsh/opencode 各有四桶用量；本机实证）、ACP usage_update 已 stable、现状缺口与 P0–P3 分阶段落地 |
@@ -68,7 +68,7 @@
 |---|---|
 | [`plans/plan-project-library.md`](./plans/plan-project-library.md) | **方案（2026-12-04）**：项目库（左栏只放装载的项目，在跑的临时出现，14 天迁移）+ 标签栏按项目分组（Edge 式凹陷分组、可折叠、不给项目配色）；施工包 PL1–PL5，与 Soft 主题方案 WP5/WP17 的文件冲突说明。画布见 Soft 画布 `W · 项目库 ①②`。 |
 | [plans/plan-github-maintenance.md](./plans/plan-github-maintenance.md) | **路线图（草案，2026-11-18）**：GitHub Issue / PR 自动 triage、隔离复现、draft PR 修复和 PR 维护循环；明确只读起步、外部文本数据化、不自动 merge/release。 |
-| [`plans/plan-edge-dock.md`](./plans/plan-edge-dock.md) | 贴边停靠设计稿（阶段 0–3 已落地，现行行为以 `CURRENT.md`「贴边停靠」与 `AGENTS.md` 红线为准；文内记了与实现的偏差）。**悬浮球计划已废弃并入本计划**（原件 [`archive/plan-orb-assistant.md`](./archive/plan-orb-assistant.md)） |
+| [`archive/plan-edge-dock.md`](./archive/plan-edge-dock.md) | Historical design only. The current product has no edge-dock mode. |
 | [`plans/plan-codeg-borrow.md`](./plans/plan-codeg-borrow.md) | **路线图（2026-10-25）**：从 Codeg 借什么、什么不借——对照现状（代理层/跨 agent handoff/12 parser/registry 安装/Ctrl K 搜索已对齐）分 P0 速赢→P1 对话流骨架→P2 数据与能力分发→P3 协作与远程→P4 按需，含明确不做清单、依赖关系与工程纪律 |
 | [`plans/plan-t3code-adoption.md`](./plans/plan-t3code-adoption.md) | **Roadmap (2026-11-27, second-pass annex)** - Phase 0-5 engineering work plus P1 slices for diagnostic triage, question attachments, large-paste folding, session references, onboarding, browser/diff usability, a T3-style Usage redesign with overrides, prompt links, F6 focus, SnapShots, tool search, text generation, and project actions |
 | [`plans/plan-t3-subagent-orchestration.md`](./plans/plan-t3-subagent-orchestration.md) | **Implementation plan (2026-11-30)**: T3-aligned cross-harness subagent orchestration - native-first routing, provider/model targets, worktrees, bounded batched results, source-specific budgets, UX/quota comparison, and staged acceptance |
@@ -94,7 +94,7 @@
 | 位置 | 性质 |
 |---|---|
 | [`council/`](./council/architecture.md) | 圆桌（Council）专题：architecture（现行架构）、architecture-audit、formation、implementation-plan、testing、user-guide |
-| [`design/`](./design/ui-v2) | 设计画布：edge-dock.html + ui-v2 各页 HTML 画布（画布引用见 `guides/ui-language.md`） |
+| [`design/`](./design/ui-v2) | ui-v2 HTML design canvases. The retired edge-dock canvas lives in `archive/`. |
 | [`releases/`](./releases/v0.8.0.md) | 发布说明（v0.7.0 起） |
 | `archive/` | 历史归档（2026-07 前后的策划、路线图、规格与调研）。**不是**待办清单 |
 

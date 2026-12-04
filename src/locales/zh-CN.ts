@@ -13,7 +13,7 @@ import { zh as zhFeShelf } from "./parts/fe-shelf.zh";
 import { zh as zhFeDialogs } from "./parts/fe-dialogs.zh";
 import { zh as zhFeSession } from "./parts/fe-session.zh";
 import { zh as zhFeContext } from "./parts/fe-context.zh";
-import { zh as zhFeDockmemo } from "./parts/fe-dockmemo.zh";
+import { zh as zhFeMemo } from "./parts/fe-memo.zh";
 import { zh as zhFeDoctab } from "./parts/fe-doctab.zh";
 import { zh as zhFeBrowser } from "./parts/fe-browser.zh";
 import { zh as zhFeComputer } from "./parts/fe-computer.zh";
@@ -35,7 +35,6 @@ import { zh as zhFeV2Dialogs } from "./parts/fe-v2dialogs.zh";
 import { zh as zhFeV2Chrome } from "./parts/fe-v2chrome.zh";
 import { zh as zhFeV2Memo } from "./parts/fe-v2memo.zh";
 import { zh as zhFeV2Council } from "./parts/fe-v2council.zh";
-import { zh as zhFeV2Dock } from "./parts/fe-v2dock.zh";
 import { zh as zhFeV2Usage } from "./parts/fe-v2usage.zh";
 import { zh as zhFeV2Pages } from "./parts/fe-v2pages.zh";
 import { zh as zhFeUv2Shell } from "./parts/fe-uv2shell.zh";
@@ -64,7 +63,7 @@ export const zh = {
   ...zhFeDialogs,
   ...zhFeSession,
   ...zhFeContext,
-  ...zhFeDockmemo,
+  ...zhFeMemo,
   ...zhFeDoctab,
   ...zhFeBrowser,
   ...zhFeComputer,
@@ -87,7 +86,6 @@ export const zh = {
   ...zhFeV2Chrome,
   ...zhFeV2Memo,
   ...zhFeV2Council,
-  ...zhFeV2Dock,
   ...zhFeV2Usage,
   ...zhFeV2Pages,
   ...zhFeUv2Shell,

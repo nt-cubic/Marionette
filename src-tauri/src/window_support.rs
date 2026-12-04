@@ -1,10 +1,8 @@
-//! Edge-dock support (docs/plans/plan-edge-dock.md).
+//! Window residence and explicit quit support.
 //!
-//! 2026-10-31 定稿：贴边与关闭解耦——贴边走标题栏专属按钮 + 拖拽吸附，
-//! × 的行为由用户在 Ctrl K 面板选择（默认直接退出；「后台常驻」= × 隐藏
-//! 窗口、引擎/会话继续跑，二次启动交接唤回）。曾经「× 顺手贴边 + 前端交接
-//! + 2s 看门狗」的链路已移除——后台常驻由 Rust 在 CloseRequested 里直接
-//! hide（webview 级先行，配对 TrySuspend 补丁），前端冻死也拦不住关窗。
+//! The Ctrl K close setting chooses whether the main window exits or hides
+//! to the tray. Rust owns the CloseRequested branch so a frozen frontend cannot
+//! block hiding; every webview-level hide/show stays paired for TrySuspend.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -56,7 +54,7 @@ fn tray_show(app: &AppHandle) {
         Ok(item) => item,
         Err(error) => {
             crate::debug_log::append(
-                "dock",
+                "window",
                 "warn",
                 "",
                 "tray menu item build failed",
@@ -75,7 +73,7 @@ fn tray_show(app: &AppHandle) {
         Ok(item) => item,
         Err(error) => {
             crate::debug_log::append(
-                "dock",
+                "window",
                 "warn",
                 "",
                 "tray menu item build failed",
@@ -88,7 +86,7 @@ fn tray_show(app: &AppHandle) {
         Ok(menu) => menu,
         Err(error) => {
             crate::debug_log::append(
-                "dock",
+                "window",
                 "warn",
                 "",
                 "tray menu build failed",
@@ -130,7 +128,7 @@ fn tray_show(app: &AppHandle) {
         }
         Err(error) => {
             crate::debug_log::append(
-                "dock",
+                "window",
                 "warn",
                 "",
                 "tray icon build failed",
@@ -149,7 +147,7 @@ fn tray_hide() {
     *guard = None;
 }
 
-/// 前端把 Ctrl K 面板里的选择（dock prefs 的 autoHideOnClose）镜像过来；
+/// Mirror the close-path preference from the frontend.
 /// 标志随进程重置，启动时同步一次。开着后台常驻 → 右下角托盘驻留（点击
 /// 唤回 / 右键 退出）；关掉常驻 → 托盘移除。
 #[tauri::command]
@@ -161,7 +159,7 @@ pub fn set_background_mode(app: AppHandle, enabled: bool) {
         tray_hide();
     }
     crate::debug_log::append(
-        "dock",
+        "window",
         "info",
         "",
         "background mode toggled",
@@ -173,33 +171,8 @@ pub fn set_background_mode(app: AppHandle, enabled: bool) {
     );
 }
 
-/// Real exit from the UI (⋯ 退出 / Ctrl K 面板): engine kill + agent stop + exit(0).
+/// Real exit from the UI: engine kill, stop agents, then exit.
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
     crate::shutdown_and_exit(&app);
-}
-
-/// True while a fullscreen D3D app or a presentation mode owns the screen —
-/// the dock sliver must not slide its strip over those (plan §1 全屏抑制).
-/// Query failures read as "not fullscreen" (fail open for expansion).
-#[tauri::command]
-pub fn fullscreen_active() -> bool {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Shell::{
-            SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_BUSY,
-            QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-        };
-        let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
-        // S_OK == 0; any failure means "unknown", treat as not fullscreen.
-        if unsafe { SHQueryUserNotificationState(&mut state) } != 0 {
-            return false;
-        }
-        matches!(
-            state,
-            QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_BUSY
-        )
-    }
-    #[cfg(not(windows))]
-    false
 }

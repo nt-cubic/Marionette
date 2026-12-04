@@ -62,7 +62,6 @@ export type AskQuestionAnswer = {
 type AskQuestionCardProps = {
   prompt: AskQuestionPrompt;
   busy?: boolean;
-  variant?: "dock" | "stream";
   /**
    * `followUp` is the one explicit message carrying attachment paths. It must
    * be sent only after the answer itself was accepted - the card cannot know
@@ -115,7 +114,6 @@ function questionCanProceed(
 export function AskQuestionCard({
   prompt,
   busy = false,
-  variant = "stream",
   onSubmit,
   onDecline,
 }: AskQuestionCardProps) {
@@ -300,11 +298,7 @@ export function AskQuestionCard({
 
   return (
     <section
-      className={
-        variant === "stream"
-          ? "ask-card ask-card--in-stream"
-          : "ask-card ask-card--composer-slot"
-      }
+      className="ask-card ask-card--in-stream"
       role="region"
       aria-label={t("ask.needed")}
       aria-labelledby="ask-card-title"

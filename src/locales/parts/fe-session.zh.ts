@@ -16,6 +16,8 @@ export const zh = {
   "session.taskDone": "任务已完成",
   "session.openRight": "在右侧打开",
   "session.memoBox": "收纳盒",
+  "session.openInWindow": "在独立窗口中打开",
+  "session.mergeBack": "合并回主窗口",
   "session.releaseToMergeBack": "松开以合并回主窗口",
   "session.dragToMerge": "拖到主窗口上方合并",
   "session.releaseToNewWindow": "松开以打开新窗口",

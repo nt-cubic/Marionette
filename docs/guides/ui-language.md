@@ -17,7 +17,6 @@
 | `ModelShareV2.html` | 模型共享 |
 | `CouncilV2.html` | 圆桌运行页 |
 | `MemoV2.html` | 收纳盒 |
-| `DockV2.html` | 贴边窄条 |
 | `DiffTab.html` | 改动标签页 |
 
 > **2026-12-04 修订**：第 4、7 条、「侧栏」「右栏 · 额度」两节和新增的「信息克制」一节，是 Soft 主题方案（`docs/plans/plan-soft-theme.md` WP7b / WP13 / WP17）定下的新方向，**三种风格都适用**；产品代码会在那几个包落地时跟上。改界面时按这里的新写法做，不要照着旧界面抄。

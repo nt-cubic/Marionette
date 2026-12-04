@@ -144,6 +144,43 @@ console.log("own-family fallback when native probe has nothing");
 }
 
 // ── 2. 原生行在场：同槽位原生赢，引擎让位 ────────────────────────────────
+// 1b. Multiple accounts under one provider keep separate rows and groups.
+console.log("multiple subscription accounts stay separate");
+{
+  const plus: EngineQuotaEntry = {
+    provider: "codex",
+    name: "Codex",
+    user: "plus@example.test",
+    plan: "plus",
+    windows: [{ name: "5 hours", used: 40, remaining: 60 }],
+  };
+  const team: EngineQuotaEntry = {
+    provider: "codex",
+    name: "Codex",
+    user: "team@example.test",
+    plan: "team",
+    windows: [{ name: "5 hours", used: 12, remaining: 88 }],
+  };
+  const snap = snapshotFor("codex", {}, [plus, team]);
+  const ids = snap.windows.map((w) => w.id);
+  const view = buildQuotaView({ windows: snap.windows, agentLabel: "Codex", agentId: "codex" });
+  const groups = view.primary ? [view.primary.group, ...view.others] : view.others;
+  ok("each account gets its own engine row id", new Set(ids).size === ids.length);
+  ok(
+    "account groups keep both emails",
+    ['plus@example.test', 'team@example.test'].every((email) =>
+      groups.some((group) => group.name.includes(email)),
+    ),
+  );
+  const withNative = snapshotFor(
+    "codex",
+    { "five-hour": { id: "five-hour", label: "5-hour limit", percentage: 42, detail: null, kind: "rate_limit" } },
+    [plus, team],
+  );
+  const scopedEngineRows = withNative.windows.filter((window) => window.id.includes("@"));
+  ok("native account slot does not hide other engine accounts", scopedEngineRows.length === 2);
+}
+
 console.log("native rows claim their slots");
 {
   const snap = snapshotFor(

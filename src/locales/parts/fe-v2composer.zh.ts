@@ -6,7 +6,6 @@ export const zh = {
   "v2composer.expand": "放大输入框",
   "v2composer.collapse": "还原输入框",
   "v2composer.resize": "拖动调整高度",
-  "v2composer.resizeDock": "拖动调整高度 · 双击还原",
   "v2composer.attach": "添加文件或上下文",
   "v2composer.dropHint": "松开以插入文件路径",
   "v2composer.chooseModel": "选择模型",
@@ -26,4 +25,7 @@ export const zh = {
   "v2composer.busy": "Agent 正忙",
   "v2composer.signIn": "登录",
   "v2composer.stoppingForUpdate": "正在停止 {agent} 以便替换程序…",
+  "v2composer.resetMinutes": "{n} 分钟后重置",
+  "v2composer.resetHours": "{n} 小时后重置",
+  "v2composer.resetDays": "{n} 天后重置",
 } as const;

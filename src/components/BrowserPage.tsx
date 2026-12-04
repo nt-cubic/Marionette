@@ -73,7 +73,7 @@ type BrowserPageProps = {
   visible: boolean;
   /** Esc only belongs to browser chrome when embedded beside a chat pane. */
   embedded?: boolean;
-  /** Esc: leave the page (tabs stay open; the dock mount maps it to 返回). */
+  /** Esc: leave the page while keeping its tabs open. */
   onExit?: () => void;
   /** 批注抽屉的「发给对话」：成功后才允许 drawer 丢弃草稿。 */
   onSendToChat?: (prompt: string, imagePaths: string[]) => Promise<boolean>;
@@ -620,14 +620,13 @@ export function BrowserPage({
   );
 
   // Which Ctrl F is this? The browser surface owns the key when it is the
-  // focused pane (or the dock's full-page browser), not when a session pane
-  // beside it holds focus. The native page itself keeps the key: keyboard
+  // focused pane, not when a session pane beside it holds focus. The native
+  // page itself keeps the key: keyboard
   // events inside the child WebView2 do not reach this webview (manual gap).
   const browserOwnsFind = useCallback(() => {
     if (!visible) return false;
     const root = rootRef.current;
     if (!root) return false;
-    if (root.closest(".browser-dock-page")) return true;
     const activeEl = document.activeElement;
     if (activeEl && root.contains(activeEl)) return true;
     const pane = root.closest(".session-pane");

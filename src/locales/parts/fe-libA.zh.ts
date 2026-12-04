@@ -25,6 +25,8 @@ export const zh = {
   "errors.archivedHint": "Codex 把这条会话归档了。在终端运行 `codex unarchive <session-id>` 后再重连，或开一个新会话。",
   "errors.limitTitle": "额度用尽",
   "errors.limitHint": "等重置窗口过了再试，或换一个模型 / 账号。",
+  "errors.openCodeFreeLimitTitle": "OpenCode 免费额度已用完",
+  "errors.openCodeFreeLimitHint": "等待额度恢复，或切换到其它模型 / API 提供方。",
   "errors.networkTitle": "网络",
   "errors.networkHint": "检查网络、代理与服务商状态后再试。",
   "errors.permissionTitle": "权限被拒绝",

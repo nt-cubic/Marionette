@@ -13,7 +13,7 @@ import { en as enFeShelf } from "./parts/fe-shelf.en";
 import { en as enFeDialogs } from "./parts/fe-dialogs.en";
 import { en as enFeSession } from "./parts/fe-session.en";
 import { en as enFeContext } from "./parts/fe-context.en";
-import { en as enFeDockmemo } from "./parts/fe-dockmemo.en";
+import { en as enFeMemo } from "./parts/fe-memo.en";
 import { en as enFeDoctab } from "./parts/fe-doctab.en";
 import { en as enFeBrowser } from "./parts/fe-browser.en";
 import { en as enFeComputer } from "./parts/fe-computer.en";
@@ -35,7 +35,6 @@ import { en as enFeV2Dialogs } from "./parts/fe-v2dialogs.en";
 import { en as enFeV2Chrome } from "./parts/fe-v2chrome.en";
 import { en as enFeV2Memo } from "./parts/fe-v2memo.en";
 import { en as enFeV2Council } from "./parts/fe-v2council.en";
-import { en as enFeV2Dock } from "./parts/fe-v2dock.en";
 import { en as enFeV2Usage } from "./parts/fe-v2usage.en";
 import { en as enFeV2Pages } from "./parts/fe-v2pages.en";
 import { en as enFeUv2Shell } from "./parts/fe-uv2shell.en";
@@ -64,7 +63,7 @@ export const en = {
   ...enFeDialogs,
   ...enFeSession,
   ...enFeContext,
-  ...enFeDockmemo,
+  ...enFeMemo,
   ...enFeDoctab,
   ...enFeBrowser,
   ...enFeComputer,
@@ -87,7 +86,6 @@ export const en = {
   ...enFeV2Chrome,
   ...enFeV2Memo,
   ...enFeV2Council,
-  ...enFeV2Dock,
   ...enFeV2Usage,
   ...enFeV2Pages,
   ...enFeUv2Shell,

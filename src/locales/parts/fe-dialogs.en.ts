@@ -2,6 +2,12 @@ import type { zh } from "./fe-dialogs.zh";
 
 /** English mirror of the fe-dialogs fragment. */
 export const en = {
+  "models.accountHeading": "Accounts on this computer",
+  "models.accountUnknown": "Signed-in account",
+  "models.accountDefault": "Engine default",
+  "models.accountExpired": "Access token expired",
+  "models.accountProject": "Project {project}",
+  "models.accountPinHint": "With subscription sharing on, the Codex model menu lists choices for each account. Selecting one pins requests to that account; it does not change auth.json or refresh/copy tokens.",
   "creds.kindApi": "API",
   "creds.kindLogin": "Login",
   "creds.kindExternalApi": "External API",

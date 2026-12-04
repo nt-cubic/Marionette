@@ -275,6 +275,9 @@ fn seam() -> Option<Seam> {
 pub(crate) struct Account {
     /// claudeAiOauth.subscriptionType（"pro"/"max"/…，展示用）。
     plan: String,
+    email: String,
+    display_name: String,
+    organization: String,
     /// accessToken 的 expiresAt（unix 秒；ms→s）。不做硬拦截——CLI 会
     /// 自己刷新，文件里过期不等于账号不可用（Go 也只看非空，
     /// provider/account.go:488-504）。
@@ -365,12 +368,62 @@ fn account_of(oauth: &Value) -> Option<Account> {
             .and_then(|s| s.as_str())
             .unwrap_or("")
             .to_string(),
+        email: String::new(),
+        display_name: String::new(),
+        organization: String::new(),
         exp,
     })
 }
-
-/// 凭据发现（每次现读、只读）：`~/.claude/.credentials.json` 优先，没有再
+/// Read one non-empty string field from Claude's display-only profile block.
 /// 看 logins.json 的 claude 条目（取 expiresAt 更晚的）。发现不到 = None。
+fn profile_value(raw: &Value, key: &str) -> String {
+    raw.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Claude Code stores the human identity outside the OAuth credential in
+/// `~/.claude.json`. Only the metadata object is read; the rest of that file is
+/// never copied into the UI or logs.
+fn apply_profile(account: &mut Account) {
+    #[cfg(not(test))]
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+    else {
+        return;
+    };
+    #[cfg(not(test))]
+    let path = home.join(".claude.json");
+    #[cfg(test)]
+    let Some(path) = seam().and_then(|s| s.home.parent().map(|parent| parent.join(".claude.json"))) else {
+        return;
+    };
+    let Some(profile) = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|raw| raw.get("oauthAccount").cloned())
+        .filter(|value| value.is_object())
+    else {
+        return;
+    };
+    let email = profile_value(&profile, "emailAddress");
+    let display = profile_value(&profile, "displayName");
+    let organization = profile_value(&profile, "organizationName");
+    if !email.is_empty() {
+        account.email = email;
+    }
+    if !display.is_empty() {
+        account.display_name = display;
+    }
+    if !organization.is_empty() {
+        account.organization = organization;
+    }
+}
+
 pub(crate) fn discover() -> Option<Account> {
     let mut found: Vec<Account> = Vec::new();
     if let Some(dir) = claude_config_dir() {
@@ -394,7 +447,10 @@ pub(crate) fn discover() -> Option<Account> {
                 let Some(auth) = entry.get("auth").filter(|a| a.is_object()) else {
                     continue;
                 };
-                if let Some(a) = oauth_of(auth).and_then(account_of) {
+                if let Some(mut a) = oauth_of(auth).and_then(account_of) {
+                    if let Some(user) = entry.get("user").and_then(Value::as_str) {
+                        a.email = user.trim().to_string();
+                    }
                     found.push(a);
                 }
             }
@@ -412,7 +468,26 @@ pub(crate) fn discover() -> Option<Account> {
             best = Some(a);
         }
     }
+    if let Some(account) = best.as_mut() {
+        apply_profile(account);
+    }
     best
+}
+
+pub(crate) fn subscription_accounts() -> Vec<super::SubscriptionAccount> {
+    let Some(account) = discover() else {
+        return Vec::new();
+    };
+    vec![super::SubscriptionAccount {
+        email: account.email,
+        display_name: account.display_name,
+        plan: account.plan,
+        organization: account.organization,
+        project: String::new(),
+        account_ref: String::new(),
+        is_default: true,
+        expired: false,
+    }]
 }
 
 // =====================================================================
@@ -4365,6 +4440,29 @@ if (mode === "usage") {
         let account = discover().expect("login discovered");
         assert_eq!(account.plan, "pro");
         assert!(account.exp.is_some());
+    }
+
+    #[test]
+    fn profile_metadata_identifies_the_signed_in_account() {
+        let (_gateway, w) = world(None, false);
+        write_credentials(&w, "team_standard");
+        std::fs::write(
+            w.dir.join(".claude.json"),
+            serde_json::to_vec(&json!({
+                "oauthAccount": {
+                    "displayName": "NT",
+                    "emailAddress": "person@example.test",
+                    "organizationName": "Example Inc."
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let account = subscription_accounts().pop().expect("identity");
+        assert_eq!(account.display_name, "NT");
+        assert_eq!(account.email, "person@example.test");
+        assert_eq!(account.organization, "Example Inc.");
+        assert_eq!(account.plan, "team_standard");
     }
 
     #[test]

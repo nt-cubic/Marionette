@@ -610,7 +610,7 @@
   }
 }
 
-/* Keep the 180-column day chart inside a narrow dock pane. */
+/* Keep the 180-column day chart inside a narrow pane. */
 @container uv2 (max-width: 620px) {
   .uv2-trend__chart {
     gap: 3px;

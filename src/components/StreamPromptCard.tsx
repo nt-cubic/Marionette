@@ -59,7 +59,6 @@ export function StreamPromptCard({
               permissionOptions: live.permissionOptions ?? event.options,
               title: live.title || event.title,
             }}
-            variant="stream"
             busy={handlers?.planBusy}
             onAnswer={(decision, feedback) => {
               void handlers?.onPlanAnswer?.(decision, feedback);
@@ -88,7 +87,6 @@ export function StreamPromptCard({
       {pending && live ? (
         <AskQuestionCard
           prompt={live}
-          variant="stream"
           busy={handlers?.askBusy}
           onSubmit={(answers, followUp) => handlers?.onAskSubmit?.(answers, followUp)}
           onDecline={() => handlers?.onAskDecline?.()}

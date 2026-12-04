@@ -26,7 +26,7 @@ mod delegation;
 mod delegation_routing;
 mod desktop_notify;
 mod diagnostics;
-mod dock_support;
+mod window_support;
 mod doctor;
 mod drag_text;
 mod dsh_bridge;
@@ -519,7 +519,7 @@ fn main() {
                     // Rust 直接 hide（webview 级先行，配对 TrySuspend 补丁；二次
                     // 启动交接负责唤回）——不再经前端交接，前端冻死也拦不住关窗，
                     // 也就不需要交接看门狗。贴边与关闭解耦（专属按钮 + 拖拽吸附）。
-                    let background = dock_support::background_mode_enabled();
+                    let background = window_support::background_mode_enabled();
                     if (is_main || visible <= 1) && !background {
                         shutdown_and_exit(window.app_handle());
                     } else if is_main {
@@ -905,9 +905,8 @@ fn main() {
             computer::computer_snapshot_window,
             computer::computer_share,
             computer::computer_revoke_all,
-            dock_support::set_background_mode,
-            dock_support::quit_app,
-            dock_support::fullscreen_active,
+            window_support::set_background_mode,
+            window_support::quit_app,
             commands::load_transcript_window,
             commands::append_transcript_events,
             memos::memo_list,

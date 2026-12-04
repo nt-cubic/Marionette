@@ -82,7 +82,11 @@ export function meterTone(window: UsageWindow): UsageTone {
 export function usageSource(window: UsageWindow, agentLabel: string): { key: string; name: string } {
   if (window.id.startsWith("engine:")) {
     const name = window.label.split(" · ")[0] || window.label;
-    return { key: window.id.split(":")[1] ?? name, name };
+    const provider = window.id.split(":")[1] ?? name;
+    const account = window.sourceAccount?.trim();
+    return account
+      ? { key: `${provider}\0${account.toLowerCase()}`, name: `${name} \u00b7 ${account}` }
+      : { key: provider, name };
   }
   if (window.kind === "rate_limit") return { key: "agent", name: agentLabel || t("context.currentAgent") };
   const name = window.label.split(" · ")[0] || window.label;
@@ -270,7 +274,7 @@ function ownGroup(groups: UsageGroup[], ownFamily?: string): UsageGroup | null {
   const agent = groups.find((g) => g.key === "agent");
   if (agent) return agent;
   if (ownFamily) {
-    const family = groups.find((g) => g.key === ownFamily);
+    const family = groups.find((g) => g.key === ownFamily || g.key.startsWith(`${ownFamily}\0`));
     if (family) return family;
   }
   // OpenCode & co. report their provider's balance/limits under the provider's name.

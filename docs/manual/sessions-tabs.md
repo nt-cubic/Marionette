@@ -9,7 +9,6 @@
 |---|---|---|
 | 标签行 | `src/components/SessionTabs.tsx` | 会话标签 + 伪标签（memo/council/usage/doc） |
 | 伪标签状态族 | App.tsx 的 `memoOpen/memoActive`、`councilOpen/councilActive`、`usageOpen/usageActive`、`activeDocPath` | 同一语义族：Open=标签存在、Active=选中；**开一个关其它整页**；Esc/×/Ctrl+W 关 |
-| 分屏 | SplitWorkspace reducer | session-only，surface 退出后原树恢复；dock 态禁用（提示解除贴边） |
 | 撕窗（detached） | detached 相关 lib + merge-back | 关闭走隐藏复用（不 destroy——paint-assert 红线）；TrySuspend 成对 |
 | 会话分组 | `src/lib/sessionGroups.ts`（`splitShelfChatSessions`/`withoutGhostProjects`） | 侧栏 chat+memo 分组；命令面板用合并列表 |
 | 恢复 | `uiRestore` | 文档列表/Memo 标签/Browser URL 顺序/活动 tab/绑定会话 |
