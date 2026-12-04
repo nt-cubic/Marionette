@@ -397,7 +397,7 @@ import { showToast, dismissToast } from "../lib/toast";
 import { copyText } from "../lib/clipboard";
 import { exportSessionMarkdown } from "../lib/exportTranscript";
 import { requestOpenEngine, requestOpenProxy, requestOpenTelegram } from "../lib/shellActions";
-import { nextTheme, parseStoredTheme, themeColorScheme, type ThemeMode } from "../lib/theme";
+import { useAppearance } from "../lib/appearance";
 
 const LEFT_PANEL_MIN = 180;
 const LEFT_PANEL_MAX = 420;
@@ -796,12 +796,7 @@ function AppMain() {
   const [projectPath, setProjectPath] = useState("");
   const [projectError, setProjectError] = useState("");
   const [projectAdding, setProjectAdding] = useState(false);
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    const stored =
-      window.localStorage.getItem("marionette-theme") ??
-      window.localStorage.getItem("agentshell-theme");
-    return parseStoredTheme(stored);
-  });
+  const { theme, scheme, setScheme } = useAppearance();
   const [webReplyWidthPercent, setWebReplyWidthPercent] = useState(() => {
     const savedPercent = Number(window.localStorage.getItem("marionette-web-reply-width-percent"));
     if (Number.isFinite(savedPercent) && savedPercent >= 25 && savedPercent <= 100) return savedPercent;
@@ -5611,12 +5606,6 @@ function AppMain() {
   );
   const refreshUsageAfterTurnRef = useRef(refreshUsageAfterTurn);
   refreshUsageAfterTurnRef.current = refreshUsageAfterTurn;
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = themeColorScheme(theme);
-    window.localStorage.setItem("marionette-theme", theme);
-  }, [theme]);
 
   // Global scrollbar auto-hide: `.is-scrolling` class on scroll + idle timeout.
   useEffect(() => initScrollbarAutoHide(), []);
@@ -11011,10 +11000,10 @@ function AppMain() {
     onCollapse: useLatestCallback(() => setLeftCollapsed(true)),
     onExpand: useLatestCallback(() => setLeftCollapsed(false)),
     onToggleTheme: useLatestCallback(() => withViewTransition(() => {
-      const next = nextTheme(theme);
+      const next = scheme === "system" ? (theme === "white" ? "dark" : "light") : scheme === "light" ? "dark" : "light";
       // Paint the new palette inside the transition, not a frame later in the effect.
-      document.documentElement.dataset.theme = next;
-      setTheme(next);
+      document.documentElement.dataset.theme = next === "light" ? "white" : "dim";
+      setScheme(next);
     })),
     onAddProject: useLatestCallback(() => {
       setProjectDialogOpen(true);
@@ -12088,9 +12077,9 @@ function AppMain() {
                 group: "settings",
                 run: () =>
                   withViewTransition(() => {
-                    const next = nextTheme(theme);
-                    document.documentElement.dataset.theme = next;
-                    setTheme(next);
+                    const next = scheme === "system" ? (theme === "white" ? "dark" : "light") : scheme === "light" ? "dark" : "light";
+                    document.documentElement.dataset.theme = next === "light" ? "white" : "dim";
+                    setScheme(next);
                   }),
               },
               {

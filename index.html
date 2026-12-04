@@ -6,16 +6,41 @@
     <link rel="icon" type="image/png" href="/src/marionette-logo.png" />
     <title>Marionette</title>
     <script>
-      // 首屏防闪主题预载。退役主题映射（dark→dim / light→white）以
-      // src/lib/theme.ts 的 RETIRED_THEMES 为准——两处必须保持同步。
+      // 首屏防闪外观预载。迁移、明暗解析和属性计算镜像 src/lib/appearance.ts
+      // 的 migrateStored / resolveAttrs——两处必须保持同步。
       try {
-        var t = localStorage.getItem("marionette-theme") || localStorage.getItem("agentshell-theme");
-        // Only 浅夜 / 纯白 remain; retired dark / light map onto them.
-        if (t === "light") t = "white";
-        else if (t === "dark") t = "dim";
-        else if (t !== "white" && t !== "dim") t = "dim";
-        document.documentElement.setAttribute("data-theme", t);
-        document.documentElement.style.colorScheme = t === "white" ? "light" : "dark";
+        var style = localStorage.getItem("marionette-style");
+        var scheme;
+        if (style === "relaxed" || style === "compact" || style === "classic") {
+          scheme = localStorage.getItem("marionette-scheme");
+          if (scheme !== "light" && scheme !== "dark" && scheme !== "system") scheme = "system";
+        } else {
+          var old = localStorage.getItem("marionette-theme") || localStorage.getItem("agentshell-theme");
+          if (old) {
+            style = "classic";
+            scheme = old === "white" || old === "light" ? "light" : "dark";
+          } else {
+            style = "relaxed";
+            scheme = "system";
+          }
+        }
+        var systemDark = false;
+        try {
+          systemDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        } catch (e) {}
+        var theme = scheme === "light" ? "white" : scheme === "dark" ? "dim" : systemDark ? "dim" : "white";
+        var detached = false;
+        try {
+          var params = new URLSearchParams(location.search);
+          var session = params.get("detached");
+          detached = !!(session && session.trim()) || params.get("detachedSurface") != null || params.get("detachedSurfaceDoc") != null;
+        } catch (e) {}
+        var density = style !== "classic" && (style === "compact" || detached) ? "compact" : null;
+        document.documentElement.setAttribute("data-theme", theme);
+        document.documentElement.setAttribute("data-style", style === "classic" ? "classic" : "soft");
+        if (density) document.documentElement.setAttribute("data-density", density);
+        else document.documentElement.removeAttribute("data-density");
+        document.documentElement.style.colorScheme = theme === "white" ? "light" : "dark";
       } catch (e) {}
     </script>
   </head>

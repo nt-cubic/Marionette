@@ -123,3 +123,33 @@ textarea {
 button {
   color: inherit;
 }
+
+/* Classic fallbacks for the Soft variable layer (WP2). Values resolve to the
+   current classic look; Soft overrides them under [data-style="soft"]. */
+:root {
+  --radius-panel: 0px;
+  --radius-card: var(--radius);
+  --radius-ctl: var(--radius);
+  --radius-bar: 1px;
+  --sh-panel: none;
+  --sh-raise: none;
+  --sh-float: none;
+  --sh-sunk: none;
+  --sh-dark: none;
+  --soft-paint-side: var(--panel);
+  --soft-paint-center: var(--panel);
+  --soft-sh-center: none;
+  --soft-pad: 0px;
+  --soft-gap: 0px;
+  --scrim: rgba(17, 17, 19, 0.18);
+  --dlg-bg: var(--panel-raised);
+  --q-warn: #d99a00;
+  --q-full: #e5484d;
+  --ring-sh1: transparent;
+  --ring-sh2: transparent;
+}
+
+:root[data-theme="dim"] {
+  --q-warn: #f0c35a;
+  --q-full: #f2737a;
+}

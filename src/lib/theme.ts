@@ -42,3 +42,6 @@ export function themeToggleTitle(theme: ThemeMode): string {
     next: themeLabel(nextTheme(theme)),
   });
 }
+
+export { migrateStored, resolveAttrs, resolveTheme, useAppearance } from "./appearance";
+export type { Style, Scheme, Appearance, ResolvedAttrs, AppearanceApi } from "./appearance";
