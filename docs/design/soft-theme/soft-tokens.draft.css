@@ -1,10 +1,18 @@
 /* 由 docs/design/soft-theme/canvas/Main.dc.html 的 renderVals() 直接求值生成（画布 = 视觉真相）。
  * 这是草稿：变量名沿用画布，落地时 WP2 负责映射到产品 tokens（见 plan-soft-theme.md「变量映射」）。
- * 重新生成：node docs/design/soft-theme/extract-tokens.mjs canvas/Main.dc.html soft-tokens.draft.css
+ * 重新生成：node <scratch>/extract-tokens.mjs canvas/Main.dc.html soft-tokens.draft.css
  */
 
 /* Soft 宽松 · 白天 */
 :root[data-style="soft"][data-scheme="light"] {
+  --ag-claude: #9a5b43;
+  --ag-codex: #557a33;
+  --ag-zcode: #4d5c95;
+  --ag-deepseek: #3d6e8f;
+  --ag-gpt: #3f5f8a;
+  --ag-grok: #6b5b91;
+  --ag-opencode: #806836;
+  --ag-other: #6b6b73;
   --ground: #d9e0e8;
   --panel: #edf1f5;
   --raised: #f9fbfd;
@@ -50,26 +58,34 @@
 
 /* Soft 宽松 · 夜间 */
 :root[data-style="soft"][data-scheme="dark"] {
+  --ag-claude: #d29a82;
+  --ag-codex: #a8c98a;
+  --ag-zcode: #a3afe0;
+  --ag-deepseek: #8fbcd8;
+  --ag-gpt: #9bb3dc;
+  --ag-grok: #b5a6da;
+  --ag-opencode: #ccb383;
+  --ag-other: #a3adb8;
   --ground: #111720;
   --panel: #1b222d;
   --raised: #28313e;
   --raised-flat: #222a36;
   --flat: rgba(40,49,62,.55);
   --sunk: #141a23;
-  --line: #323c4a;
+  --line: #3a4453;
   --hatch: rgba(200,215,240,.08);
-  --lane: #3f4a5a;
-  --lane2: #9aa8bd;
+  --lane: #46515f;
+  --lane2: #a9b6c8;
   --strong: #f2f5fa;
-  --text: #dbe1ea;
-  --muted: #b0bac8;
-  --faint: #97a2b1;
+  --text: #d3dae3;
+  --muted: #9ea9b6;
+  --faint: #788493;
   --dark: #e9eef6;
   --on-dark: #121820;
-  --accent: #5cc8b0;
-  --green: #6fd08d;
-  --red: #f07a82;
-  --yellow: #e6c15c;
+  --accent: #67d7bd;
+  --green: #73d391;
+  --red: #ef6c73;
+  --yellow: #e7c86a;
   --sh-panel: inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 0 1px rgba(190,210,240,.06),0 2px 4px rgba(0,0,0,.3),0 16px 40px rgba(0,0,0,.4);
   --sh-raise: inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(190,210,240,.07),0 1px 2px rgba(0,0,0,.4),0 4px 12px rgba(0,0,0,.3);
   --sh-float: inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(190,210,240,.09),0 4px 10px rgba(0,0,0,.35),0 26px 60px rgba(0,0,0,.5);
@@ -95,8 +111,8 @@
   --s-sh: var(--sh-panel);
 }
 
-/* Soft 紧凑（两种明暗通用，只覆盖 frame 变量） */
-:root[data-style="soft"][data-density="compact"] {
+/* Soft 紧凑 · 白天（只多出 frame 变量） */
+:root[data-style="soft"][data-scheme="light"][data-density="compact"] {
   --pad: 0px;
   --gap: 1px;
   --pr: 0px;
