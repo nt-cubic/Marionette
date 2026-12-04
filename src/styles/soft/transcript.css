@@ -1,0 +1,200 @@
+:root[data-style="soft"] .event-list .event-card--user_message,
+:root[data-style="soft"] .event-list .event-card--assistant_message,
+:root[data-style="soft"] .event-list .event-card--turn_delivery,
+:root[data-style="soft"] .event-list .activity-group {
+  border: 1px solid var(--line);
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--raised-flat);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message {
+  border-color: var(--line);
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message::before,
+:root[data-style="soft"] .event-list .event-card--assistant_message::before,
+:root[data-style="soft"] .event-list .activity-group::before {
+  border-radius: 0;
+}
+
+:root[data-style="soft"] .event-list .event-card--turn_delivery {
+  border-left-width: 3px;
+  border-left-color: var(--text-faint);
+}
+
+:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]),
+:root[data-style="soft"] .event-list .activity-group.is-live {
+  border-color: var(--line);
+  background: var(--sunk);
+  box-shadow:
+    var(--sh-sunk),
+    inset 0 0 0 1px color-mix(in srgb, var(--agent-ink, var(--accent)) 35%, transparent);
+}
+
+:root[data-style="soft"] .activity-group > .activity-panel > .activity-panel__summary {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .activity-group:hover > .activity-panel > .activity-panel__summary {
+  opacity: 0.9;
+}
+
+:root[data-style="soft"] .activity-group > .activity-panel > .activity-panel__summary:active {
+  opacity: 0.76;
+}
+
+:root[data-style="soft"] .turn-delivery__toggle {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .turn-delivery__toggle:hover {
+  opacity: 0.9;
+}
+
+:root[data-style="soft"] .turn-delivery__toggle:active {
+  opacity: 0.76;
+}
+
+:root[data-style="soft"] .turn-delivery__undo {
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .turn-delivery__undo:active {
+  opacity: 0.7;
+}
+
+:root[data-style="soft"] .handoff-rule {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .handoff-rule__line {
+  background: var(--line);
+}
+
+:root[data-style="soft"] .handoff-rule__text b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .activity-timeline {
+  position: relative;
+  gap: 2px;
+  margin: 8px 0 2px;
+  padding: 8px 12px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--raised-flat);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .activity-timeline__lane {
+  height: 14px;
+}
+
+:root[data-style="soft"] .activity-timeline__label,
+:root[data-style="soft"] .activity-timeline__count,
+:root[data-style="soft"] .activity-timeline__axis {
+  color: var(--faint, var(--text-faint));
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-style="soft"] .activity-timeline__count {
+  text-align: right;
+  white-space: nowrap;
+}
+
+:root[data-style="soft"] .activity-timeline__track {
+  --soft-tl-grid: color-mix(in srgb, var(--line) 65%, transparent);
+  height: 8px;
+  border-radius: 4px;
+  background:
+    linear-gradient(to right, transparent calc(25% - 0.5px), var(--soft-tl-grid) calc(25% - 0.5px), var(--soft-tl-grid) calc(25% + 0.5px), transparent calc(25% + 0.5px)),
+    linear-gradient(to right, transparent calc(50% - 0.5px), var(--soft-tl-grid) calc(50% - 0.5px), var(--soft-tl-grid) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+    linear-gradient(to right, transparent calc(75% - 0.5px), var(--soft-tl-grid) calc(75% - 0.5px), var(--soft-tl-grid) calc(75% + 0.5px), transparent calc(75% + 0.5px)),
+    var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .activity-timeline__span {
+  --soft-seg: var(--lane2);
+  top: 1px;
+  bottom: 1px;
+  min-width: 6px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--soft-seg) 88%, white), var(--soft-seg));
+  box-shadow: 0 1px 1.5px color-mix(in srgb, var(--text-strong) 18%, transparent);
+}
+
+:root[data-style="soft"] .activity-timeline__span.is-tool {
+  --soft-seg: var(--lane2);
+}
+
+:root[data-style="soft"] .activity-timeline__span.is-thought {
+  --soft-seg: color-mix(in srgb, var(--agent-ink, var(--accent)) 38%, var(--lane));
+}
+
+:root[data-style="soft"] .activity-timeline__span.is-failed {
+  --soft-seg: var(--red);
+}
+
+:root[data-style="soft"] .activity-timeline__span.is-communication {
+  --soft-seg: color-mix(in srgb, var(--lane2) 62%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--lane) 70%, transparent);
+  outline-offset: -1px;
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--lane2) 52%, transparent) 0 1px,
+    transparent 1px 3px
+  );
+}
+
+:root[data-style="soft"] .activity-timeline__span.is-open {
+  --soft-seg: var(--agent-ink, var(--accent));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--soft-seg) 88%, white), var(--soft-seg));
+  box-shadow: 0 0 4px color-mix(in srgb, var(--agent-ink, var(--accent)) 40%, transparent);
+  overflow: hidden;
+}
+
+:root[data-style="soft"] .activity-timeline__span.is-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+  transform: translateX(-100%);
+  animation: soft-tl-sweep 2s ease-in-out infinite;
+}
+
+@keyframes soft-tl-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+:root[data-style="soft"] .activity-timeline__axis {
+  margin: 1px 48px 0 64px;
+  white-space: nowrap;
+}
+
+:root[data-style="soft"] .activity-timeline__axis span {
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .activity-group > .activity-panel > .activity-panel__summary,
+  :root[data-style="soft"] .turn-delivery__toggle,
+  :root[data-style="soft"] .turn-delivery__undo {
+    transition: none;
+  }
+
+  :root[data-style="soft"] .activity-timeline__span.is-open::after {
+    animation: none;
+    opacity: 0;
+  }
+}

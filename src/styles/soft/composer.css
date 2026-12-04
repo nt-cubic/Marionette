@@ -1,0 +1,202 @@
+:root[data-style="soft"] .composer {
+  width: auto;
+  margin: 0 12px 12px;
+  border: 0;
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+}
+
+:root[data-style="soft"] .composer .composer__field,
+:root[data-style="soft"] .composer:focus-within .composer__field {
+  border: 0;
+  background: transparent;
+}
+
+:root[data-style="soft"] .composer .composer__field {
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+}
+
+:root[data-style="soft"] .composer__mode-rail {
+  background: var(--agent-ink, var(--mode-chip, var(--text-faint)));
+  opacity: 1;
+}
+
+:root[data-style="soft"] .composer .composer-tool,
+:root[data-style="soft"] .composer .composer-select,
+:root[data-style="soft"] .composer .composer-compact-hub {
+  border-color: transparent;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-muted);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-press) var(--ease-press);
+}
+
+:root[data-style="soft"] .composer .composer-tool:hover,
+:root[data-style="soft"] .composer .composer-select:hover,
+:root[data-style="soft"] .composer .composer-compact-hub:hover {
+  border-color: transparent;
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .composer .composer-select[aria-expanded="true"],
+:root[data-style="soft"] .composer .composer-compact-hub[aria-expanded="true"] {
+  border-color: transparent;
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .composer .composer-tool:active,
+:root[data-style="soft"] .composer .composer-select:active,
+:root[data-style="soft"] .composer .composer-compact-hub:active {
+  transform: translateY(1px);
+}
+
+:root[data-style="soft"] .composer .composer-mode-chip:active {
+  transform: translateY(1px);
+}
+
+:root[data-style="soft"] .composer .composer-mode-chip--perm,
+:root[data-style="soft"] .composer .composer-mode-chip--perm-readonly,
+:root[data-style="soft"] .composer .composer-mode-chip--always-off {
+  --tone: var(--text-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .composer .composer-mode-chip--perm:hover,
+:root[data-style="soft"] .composer .composer-mode-chip--perm-readonly:hover,
+:root[data-style="soft"] .composer .composer-mode-chip--always-off:hover {
+  border-color: var(--line);
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .composer .composer-mode-chip--perm:active,
+:root[data-style="soft"] .composer .composer-mode-chip--perm-readonly:active,
+:root[data-style="soft"] .composer .composer-mode-chip--always-off:active {
+  transform: translateY(1px);
+}
+
+:root[data-style="soft"] .composer .composer-select__name,
+:root[data-style="soft"] .composer .composer-select__agent-label {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .composer .composer-select__effort {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .composer .composer-select__source {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .composer .composer-select__agent-version {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-style="soft"] .composer .send-button {
+  border-color: transparent;
+  border-radius: var(--radius-ctl);
+  color: var(--on-dark);
+  background: var(--dark);
+  box-shadow: var(--sh-dark);
+  transition:
+    transform var(--dur-press) var(--ease-press),
+    filter var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .composer .send-button:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--on-dark);
+  background: var(--dark);
+  filter: brightness(1.06);
+}
+
+:root[data-style="soft"] .composer .send-button.is-ready,
+:root[data-style="soft"] .composer .send-button.is-ready:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--on-dark);
+  background: var(--dark);
+}
+
+:root[data-style="soft"] .composer .send-button.is-interrupting,
+:root[data-style="soft"] .composer .send-button.is-interrupting:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--on-dark);
+  background: var(--red);
+}
+
+:root[data-style="soft"] .composer .send-button:active:not(:disabled) {
+  transform: scale(0.96);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--dark) 30%, transparent);
+}
+
+:root[data-style="soft"] .composer .composer-send-split {
+  border-radius: var(--radius-ctl);
+  box-shadow: var(--sh-dark);
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button {
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--send {
+  border-radius: var(--radius-ctl) 0 0 var(--radius-ctl);
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--options {
+  position: relative;
+  border-radius: 0 var(--radius-ctl) var(--radius-ctl) 0;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--options::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: color-mix(in srgb, var(--on-dark) 22%, transparent);
+  pointer-events: none;
+}
+
+:root[data-style="soft"][data-density="compact"] .composer {
+  margin: 0;
+  border-radius: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .composer .composer-tool,
+  :root[data-style="soft"] .composer .composer-select,
+  :root[data-style="soft"] .composer .composer-compact-hub,
+  :root[data-style="soft"] .composer .composer-mode-chip,
+  :root[data-style="soft"] .composer .composer-mode-chip--perm,
+  :root[data-style="soft"] .composer .composer-mode-chip--perm-readonly,
+  :root[data-style="soft"] .composer .composer-mode-chip--always-off,
+  :root[data-style="soft"] .composer .send-button {
+    transition: none;
+  }
+
+  :root[data-style="soft"] .composer .composer-tool:active,
+  :root[data-style="soft"] .composer .composer-select:active,
+  :root[data-style="soft"] .composer .composer-compact-hub:active,
+  :root[data-style="soft"] .composer .composer-mode-chip:active,
+  :root[data-style="soft"] .composer .composer-mode-chip--perm:active,
+  :root[data-style="soft"] .composer .composer-mode-chip--perm-readonly:active,
+  :root[data-style="soft"] .composer .composer-mode-chip--always-off:active,
+  :root[data-style="soft"] .composer .send-button:active:not(:disabled) {
+    transform: none;
+  }
+}

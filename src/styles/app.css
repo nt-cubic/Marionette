@@ -22,3 +22,7 @@
 @import "./soft/overlays.css";
 @import "./soft/guide.css";
 @import "./soft/model-settings.css";
+@import "./soft/tabgroups.css";
+@import "./soft/motion.css";
+@import "./soft/transcript.css";
+@import "./soft/composer.css";

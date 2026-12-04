@@ -343,6 +343,7 @@ import {
   popOutTab,
   resizeSplit,
   serialize,
+  setPaneCollapsedGroups,
   splitPane,
   splitTabKind,
   visibleSessionIds as visibleIdsFromTree,
@@ -11561,8 +11562,13 @@ function AppMain() {
                 active: leaf.activeTabId === BROWSER_TAB_ID,
                 count: browserTabs.length,
                 onSelect: () => selectSurfaceTabInPane(leaf.id, BROWSER_TAB_ID),
-                onClose: closeBrowserSurfaceTab,
+                onClose: () => closeBrowserSurfaceTab,
               }
+        }
+        projects={shelfProjects}
+        collapsedGroups={leaf.collapsedGroups}
+        onCollapsedGroupsChange={(keys) =>
+          commitSplit(setPaneCollapsedGroups(splitStateRef.current, leaf.id, keys))
         }
       />
     );
@@ -12278,6 +12284,14 @@ function AppMain() {
                     onClose: closeBrowserSurfaceTab,
                   }
             }
+            projects={shelfProjects}
+            collapsedGroups={focusedPane?.collapsedGroups}
+            onCollapsedGroupsChange={(keys) => {
+              if (!focusedPane) return;
+              commitSplit(
+                setPaneCollapsedGroups(splitStateRef.current, focusedPane.id, keys),
+              );
+            }}
           />
           ) : (
             <>

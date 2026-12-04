@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import type { Scheme, Style } from "../lib/appearance";
 import { useT } from "../lib/i18n";
+import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
 const STYLE_OPTIONS: Style[] = ["relaxed", "compact", "classic"];
 const SCHEME_OPTIONS: Scheme[] = ["light", "dark", "system"];
@@ -28,26 +29,33 @@ function schemeIcon(scheme: Scheme) {
 function StyleThumb({ variant }: { variant: Style }) {
   const compact = variant === "compact";
   const classic = variant === "classic";
+  const relaxed = variant === "relaxed";
   const gap = compact ? 1 : classic ? 2 : 4;
   const pad = compact ? 0 : classic ? 3 : 4;
   const radius = compact ? 0 : classic ? 3 : 4;
+  const panelRadius = compact ? 0 : classic ? 2 : 4;
   const lineStyle = (width: string): CSSProperties => ({
     display: "block",
-    height: 3,
+    height: relaxed ? 3 : 2,
     width,
     borderRadius: 1,
-    background: "var(--text-faint)",
-    opacity: 0.42,
+    background: "color-mix(in srgb, var(--text-muted) 34%, transparent)",
   });
+  const painted = relaxed
+    ? "radial-gradient(80% 90% at 0% 100%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%), radial-gradient(60% 70% at 30% 85%, color-mix(in srgb, var(--text-muted) 24%, transparent), transparent 70%), var(--panel)"
+    : "var(--panel)";
   const column: CSSProperties = {
     display: "flex",
     flexDirection: "column",
-    gap: 3,
-    padding: compact ? "4px 3px" : "6px 5px",
+    gap: compact ? 2 : 3,
+    padding: compact ? "4px 3px" : classic ? "5px 4px" : "6px 5px",
     boxSizing: "border-box",
     minWidth: 0,
-    background: "var(--panel-soft)",
-    borderRadius: radius,
+    background: painted,
+    borderRadius: panelRadius,
+    boxShadow: relaxed
+      ? "0 1px 2px color-mix(in srgb, var(--text-strong) 14%, transparent)"
+      : "none",
   };
   const center: CSSProperties = { ...column, background: "var(--panel-raised)" };
   return (
@@ -60,10 +68,14 @@ function StyleThumb({ variant }: { variant: Style }) {
         padding: pad,
         height: 62,
         boxSizing: "border-box",
-        borderRadius: 4,
+        borderRadius: radius,
         overflow: "hidden",
-        background: classic ? "var(--panel-muted)" : "var(--bg)",
-        boxShadow: "inset 0 0 0 1px var(--border)",
+        background: classic
+          ? "var(--panel-muted)"
+          : "color-mix(in srgb, var(--text-strong) 10%, var(--panel))",
+        boxShadow: relaxed
+          ? "inset 0 0 0 1px color-mix(in srgb, var(--text-strong) 8%, transparent)"
+          : "inset 0 0 0 1px var(--border)",
       }}
     >
       <span style={column}>
@@ -79,7 +91,7 @@ function StyleThumb({ variant }: { variant: Style }) {
         <span
           style={{
             display: "block",
-            height: 9,
+            height: compact ? 8 : 9,
             borderRadius: compact ? 0 : "0 2px 2px 0",
             borderLeft: "2px solid var(--accent)",
             background: "var(--panel-raised)",
@@ -114,6 +126,8 @@ export function AppearanceMenu({
 }) {
   const t = useT();
   const menuRef = useRef<HTMLDivElement>(null);
+  const segmentsRef = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(segmentsRef, scheme);
 
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
@@ -149,10 +163,8 @@ export function AppearanceMenu({
   const position: CSSProperties = rect
     ? rect.top > 380
       ? { left, bottom: Math.max(8, window.innerHeight - rect.top + 6) }
-      : { left, top: Math.min(rect.bottom + 6, window.innerHeight - 340) }
+      : { left, top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 420)) }
     : { left: 16, bottom: 52 };
-  const schemeIndex = Math.max(0, SCHEME_OPTIONS.indexOf(scheme));
-
   return createPortal(
     <div
       ref={menuRef}
@@ -227,6 +239,7 @@ export function AppearanceMenu({
       <div>
         <div className="appearance-menu__label" style={{ paddingBottom: 6, fontSize: 11, color: "var(--text-faint)" }}>{t("appearance.scheme")}</div>
         <div
+          ref={segmentsRef}
           className="appearance-segments"
           role="radiogroup"
           aria-label={t("appearance.schemeAria")}
@@ -237,7 +250,6 @@ export function AppearanceMenu({
             borderRadius: 999,
             background: "var(--panel-muted)",
             boxShadow: "var(--sh-sunk)",
-            ["--seg-index" as string]: String(schemeIndex),
           }}
         >
           <span className="appearance-segments__thumb" aria-hidden />
@@ -248,6 +260,7 @@ export function AppearanceMenu({
                 key={option}
                 type="button"
                 role="radio"
+                data-key={option}
                 aria-checked={selected}
                 aria-label={schemeLabel(t, option)}
                 onClick={() => onSchemeChange(option)}
@@ -276,7 +289,7 @@ export function AppearanceMenu({
         </div>
       </div>
 
-      <div className="appearance-menu__toggle" style={{ display: "flex", alignItems: "center", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+      <div className="appearance-menu__toggle" style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, minHeight: 30, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
         <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{t("appearance.compactWhenMaximized")}</span>
         <button
           type="button"

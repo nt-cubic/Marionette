@@ -1,0 +1,153 @@
+/* Soft motion (WP16): full-amplitude press, rebound, the sliding segmented
+ * thumb and the Ctrl K row highlight. Base classic-level motion lives in
+ * src/styles/motion.css; every rule here is scoped to the Soft style. */
+
+/* ── Menus: full Soft travel (classic gets the halved version in motion.css) */
+:root[data-style="soft"] .appearance-menu,
+:root[data-style="soft"] .split-beside-menu,
+:root[data-style="soft"] .link-menu {
+  animation: soft-motion-menu-in 140ms var(--ease-out) backwards;
+}
+
+/* ── Raised cards: lift on hover, press into the panel ───────────────────── */
+:root[data-style="soft"] .appearance-card {
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+:root[data-style="soft"] .appearance-card:hover {
+  transform: translateY(-1px);
+}
+
+:root[data-style="soft"] .appearance-card:active {
+  transform: translateY(1px);
+  box-shadow: var(--sh-sunk);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
+}
+
+:root[data-style="soft"] .appearance-card.is-selected svg {
+  animation: soft-check-in var(--dur-base) var(--ease-settle) backwards;
+}
+
+/* ── Segmented switch: one thumb, measured and translated ────────────────── */
+:root[data-style="soft"] .appearance-segments__thumb {
+  left: 0;
+  width: var(--ind-w, 0px);
+  transform: translateX(var(--ind-x, 0px));
+  transition:
+    transform var(--dur-slow) var(--ease-out),
+    width var(--dur-slow) var(--ease-out);
+}
+
+:root[data-style="soft"] .appearance-segments button {
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press) var(--ease-press);
+}
+
+:root[data-style="soft"] .appearance-segments button:active {
+  transform: scale(0.94);
+}
+
+/* ── Switch: the knob slides and squashes on press ───────────────────────── */
+:root[data-style="soft"] .appearance-switch:active {
+  transform: scale(0.96);
+}
+
+/* ── Icon buttons and chips: a deeper press than classic ─────────────────── */
+:root[data-style="soft"] .pill-action {
+  transition:
+    opacity var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform var(--dur-press) var(--ease-press);
+}
+
+:root[data-style="soft"] .pill-action:active {
+  transform: scale(0.94);
+}
+
+/* ── Send: brighten on hover, press in ───────────────────────────────────── */
+:root[data-style="soft"] .send-button {
+  transition:
+    transform var(--dur-press) var(--ease-press),
+    filter var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-press) var(--ease-press);
+}
+
+:root[data-style="soft"] .send-button:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+:root[data-style="soft"] .send-button:active:not(:disabled) {
+  transform: scale(0.96);
+  box-shadow: var(--sh-sunk);
+}
+
+/* ── Ctrl K: the active row is a block that slides between rows ──────────── */
+:root[data-style="soft"] .command-palette__list {
+  position: relative;
+}
+
+:root[data-style="soft"] .command-palette__indicator {
+  display: block;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--ind-w, 0px);
+  height: var(--ind-h, 0px);
+  transform: translate(var(--ind-x, 0px), var(--ind-y, 0px));
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 120ms var(--ease-out);
+}
+
+:root[data-style="soft"] .command-palette__group,
+:root[data-style="soft"] .command-palette__row {
+  position: relative;
+  z-index: 1;
+}
+
+/* The row itself is transparent; the block behind it carries the selected
+ * sunk surface. Hover/press still tint non-active rows. */
+:root[data-style="soft"] .command-palette__row.is-active,
+:root[data-style="soft"] .command-palette__row.is-active:hover,
+:root[data-style="soft"] .command-palette__row.is-active:active {
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .command-palette__row:active {
+  transform: none;
+}
+
+@keyframes soft-check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes soft-motion-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .appearance-segments__thumb,
+  :root[data-style="soft"] .command-palette__indicator {
+    transition: none;
+  }
+
+  :root[data-style="soft"] .appearance-card.is-selected svg {
+    animation: none;
+  }
+}

@@ -693,6 +693,7 @@ fn main() {
             commands::pick_files,
             commands::delete_project,
             commands::reorder_projects,
+            commands::set_project_shelf,
             project_actions::project_actions_list,
             project_actions::project_actions_save,
             project_actions::project_actions_run,

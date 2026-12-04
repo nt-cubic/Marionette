@@ -33,7 +33,8 @@ export async function addProject(path: string): Promise<Project> {
     name: path.split(/[\\/]/).filter(Boolean).pop() ?? "Project",
     rootPath: path,
     createdAt: now,
-    lastOpenedAt: now
+    lastOpenedAt: now,
+    shelf: "loaded"
   };
 }
 
@@ -175,6 +176,20 @@ export async function deleteProject(projectId: string): Promise<void> {
 export async function reorderProjects(orderedIds: string[]): Promise<Project[]> {
   if (!isTauriRuntime()) return mockProjects;
   return invoke<Project[]>("reorder_projects", { orderedIds });
+}
+
+/** Move a project between the left shelf and the project library. */
+export async function setProjectShelf(
+  projectId: string,
+  shelf: "loaded" | "library"
+): Promise<Project> {
+  if (!isTauriRuntime()) {
+    const project = mockProjects.find((candidate) => candidate.id === projectId);
+    if (!project) throw new Error(`Unknown project: ${projectId}`);
+    project.shelf = shelf;
+    return project;
+  }
+  return invoke<Project>("set_project_shelf", { projectId, shelf });
 }
 
 export async function listAgents(): Promise<AgentConfig[]> {

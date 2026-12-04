@@ -155,6 +155,10 @@ export const zh = {
   "perm.eyebrow": "需要你批准",
   "perm.fromSession": "来自对话：{label}",
 
+  "session.tabGroupChat": "聊天",
+  "session.tabGroupOther": "其它",
+  "session.tabGroupToggle": "折叠或展开「{name}」分组",
+
   "trace.group": "运行轨迹",
   "trace.livePanel": "实时轨迹面板",
   "trace.panel": "运行轨迹面板",

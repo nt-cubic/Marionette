@@ -4,6 +4,8 @@ export type Project = {
   rootPath: string;
   createdAt: string;
   lastOpenedAt: string;
+  /** `loaded` = shown in the left shelf, `library` = only in the project library. */
+  shelf?: "loaded" | "library";
 };
 
 /**

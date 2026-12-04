@@ -48,6 +48,11 @@ export type PaneLeaf = {
   id: string;
   tabIds: string[];
   activeTabId: string;
+  /**
+   * Project-group keys folded in this pane (PL4). Optional: snapshots written
+   * before groups existed read as `undefined` — every group expanded.
+   */
+  collapsedGroups?: string[];
 };
 
 export type SplitBranch = {
@@ -569,6 +574,29 @@ export function activateTab(
   return { root, focusedPaneId: paneId };
 }
 
+/** Persist the folded project groups for one pane (PL4). */
+export function setPaneCollapsedGroups(
+  state: SplitWorkspaceState,
+  paneId: string,
+  collapsedGroups: readonly string[],
+): SplitWorkspaceState {
+  const leaf = findPane(state, paneId);
+  if (!leaf) return state;
+  const next = [...new Set(collapsedGroups.filter(Boolean))];
+  const current = leaf.collapsedGroups ?? [];
+  if (
+    next.length === current.length &&
+    next.every((key, i) => key === current[i])
+  ) {
+    return state;
+  }
+  const root = replaceNode(state.root, paneId, {
+    ...leaf,
+    ...(next.length > 0 ? { collapsedGroups: next } : { collapsedGroups: undefined }),
+  });
+  return { ...state, root };
+}
+
 export function addTabToPane(
   state: SplitWorkspaceState,
   paneId: string,
@@ -751,7 +779,16 @@ function parseNode(raw: unknown): SplitNode | null {
   if (n.type === "leaf" && typeof n.id === "string") {
     const tabIds = Array.isArray(n.tabIds) ? n.tabIds.filter((id): id is string => typeof id === "string") : [];
     const activeTabId = typeof n.activeTabId === "string" ? n.activeTabId : "";
-    return { type: "leaf", id: n.id, tabIds, activeTabId };
+    const collapsedGroups = Array.isArray(n.collapsedGroups)
+      ? n.collapsedGroups.filter((key): key is string => typeof key === "string")
+      : undefined;
+    return {
+      type: "leaf",
+      id: n.id,
+      tabIds,
+      activeTabId,
+      ...(collapsedGroups && collapsedGroups.length > 0 ? { collapsedGroups } : {}),
+    };
   }
   if (n.type === "split" && typeof n.id === "string") {
     const a = parseNode(n.a);

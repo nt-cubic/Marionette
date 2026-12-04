@@ -155,6 +155,10 @@ export const en = {
   "perm.eyebrow": "Needs your approval",
   "perm.fromSession": "From conversation: {label}",
 
+  "session.tabGroupChat": "Chat",
+  "session.tabGroupOther": "Other",
+  "session.tabGroupToggle": "Collapse or expand the {name} group",
+
   "trace.group": "Activity trace",
   "trace.livePanel": "Live trace panel",
   "trace.panel": "Trace panel",

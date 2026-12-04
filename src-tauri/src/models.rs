@@ -8,6 +8,10 @@ pub struct Project {
     pub root_path: String,
     pub created_at: String,
     pub last_opened_at: String,
+    /// `"loaded"` (shown in the left shelf) or `"library"` (hidden); `None`
+    /// for rows written before the project-library migration.
+    #[serde(default)]
+    pub shelf: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

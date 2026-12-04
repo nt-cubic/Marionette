@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, CornerDownRight, Search } from "lucide-react
 import { t as baseT, useLocale, useT } from "../lib/i18n";
 import type { TranscriptSearchHit } from "../lib/api";
 import type { Project, Session } from "../lib/types";
+import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
 export type PaletteAction = {
   id: string;
@@ -241,6 +242,7 @@ export function CommandPalette({
 
   const flat = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const activeIndex = flat.length === 0 ? -1 : Math.min(active, flat.length - 1);
+  useSlidingIndicator(listRef, activeIndex >= 0 ? flat[activeIndex]?.key : null);
 
   useEffect(() => {
     setActive(0);
@@ -316,6 +318,7 @@ export function CommandPalette({
           <span className="command-palette__kbd">Esc</span>
         </label>
         <div ref={listRef} className="command-palette__list custom-scrollbar scrollbar-autohide" role="listbox">
+          <span className="command-palette__indicator" aria-hidden />
           {flat.length === 0 && <div className="command-palette__empty">{translate("palette.noMatches")}</div>}
           {groups.map((group) => (
             <div key={group.title} className="command-palette__group">
@@ -329,6 +332,7 @@ export function CommandPalette({
                     key={row.key}
                     id={`palette-row-${i}`}
                     data-index={i}
+                    data-key={row.key}
                     type="button"
                     role="option"
                     aria-selected={isActive}

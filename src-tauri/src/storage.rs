@@ -9,6 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Marker proving the one-time project shelf migration already ran.
+const PROJECT_SHELF_MARKER: &str = "project-shelf-v1.marker";
+const SHELF_LOADED: &str = "loaded";
+const SHELF_LIBRARY: &str = "library";
+const SHELF_RECENT_DAYS: u128 = 14;
+const MILLIS_PER_DAY: u128 = 24 * 60 * 60 * 1000;
+
 /// 窗口化转录读取结果（跨 IPC 给前端，camelCase）。
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +53,8 @@ impl StorageService {
         // Older builds incorrectly persisted Chat as a normal project. Move
         // those rows to the global chat store before the project index is read.
         service.migrate_legacy_chat_project()?;
+        // One-time upgrade: split existing projects into loaded/library.
+        service.migrate_project_shelves()?;
         Ok(service)
     }
 
@@ -87,6 +96,9 @@ impl StorageService {
             .find(|project| project.root_path == path_string)
         {
             existing.last_opened_at = now_string();
+            if existing.shelf.is_none() {
+                existing.shelf = Some(SHELF_LOADED.to_string());
+            }
             let result = existing.clone();
             self.write_projects(&projects)?;
             self.ensure_project_dirs(&path)?;
@@ -103,6 +115,7 @@ impl StorageService {
             root_path: path_string,
             created_at: now_string(),
             last_opened_at: now_string(),
+            shelf: Some(SHELF_LOADED.to_string()),
         };
         projects.push(project.clone());
         self.write_projects(&projects)?;
@@ -250,6 +263,93 @@ impl StorageService {
         next.extend(rest);
         self.write_projects(&next)?;
         Ok(next)
+    }
+
+    /// Move a project between the left shelf and the project library.
+    /// Only `projects.json` is touched; deleting nothing and moving no files.
+    pub fn set_project_shelf(&self, project_id: &str, shelf: &str) -> Result<Project, String> {
+        if shelf != SHELF_LOADED && shelf != SHELF_LIBRARY {
+            return Err(format!("Unknown project shelf: {shelf}"));
+        }
+        let mut projects = self.list_projects()?;
+        let mut updated = None;
+        for project in projects.iter_mut() {
+            if project.id == project_id {
+                project.shelf = Some(shelf.to_string());
+                updated = Some(project.clone());
+                break;
+            }
+        }
+        let project = updated.ok_or_else(|| format!("Unknown project: {project_id}"))?;
+        self.write_projects(&projects)?;
+        Ok(project)
+    }
+
+    /// One-time upgrade: projects active within the last 14 days go on the
+    /// shelf, the rest into the library; never leave the shelf empty. A marker
+    /// in the global dir makes this run once per install.
+    fn migrate_project_shelves(&self) -> Result<(), String> {
+        let marker = self.global_dir.join(PROJECT_SHELF_MARKER);
+        if marker.exists() {
+            return Ok(());
+        }
+        let mut projects = match self.list_projects() {
+            Ok(projects) => projects,
+            Err(error) => {
+                crate::debug_log::append(
+                    "storage",
+                    "warn",
+                    "",
+                    "project shelf migration skipped: projects index unreadable",
+                    Some(&error),
+                );
+                return Ok(());
+            }
+        };
+        if projects.is_empty() {
+            return self.write_shelf_marker(&marker);
+        }
+
+        let now = now_string().parse::<u128>().unwrap_or_default();
+        let cutoff = now.saturating_sub(SHELF_RECENT_DAYS * MILLIS_PER_DAY);
+        let mut loaded_any = false;
+        let mut most_recent: Option<(usize, u128)> = None;
+
+        for (index, project) in projects.iter_mut().enumerate() {
+            let activity = project_last_activity(project);
+            project.shelf = Some(if activity > 0 && activity >= cutoff {
+                loaded_any = true;
+                SHELF_LOADED.to_string()
+            } else {
+                SHELF_LIBRARY.to_string()
+            });
+            let recency = activity.max(
+                project
+                    .last_opened_at
+                    .parse::<u128>()
+                    .unwrap_or_default(),
+            );
+            if most_recent
+                .map(|(_, best)| recency > best)
+                .unwrap_or(true)
+            {
+                most_recent = Some((index, recency));
+            }
+        }
+
+        if !loaded_any {
+            if let Some((index, _)) = most_recent {
+                projects[index].shelf = Some(SHELF_LOADED.to_string());
+            }
+        }
+
+        self.write_projects(&projects)?;
+        self.write_shelf_marker(&marker)
+    }
+
+    fn write_shelf_marker(&self, marker: &Path) -> Result<(), String> {
+        fs::write(marker, b"1\n")
+            .map_err(|error| format!("Write project shelf marker failed: {error}"))
     }
 
     pub fn list_sessions(&self, project_id: &str) -> Result<Vec<Session>, String> {
@@ -1599,6 +1699,22 @@ fn session_recency_key(session: &Session) -> u128 {
     session.last_active_at.parse::<u128>().unwrap_or_default()
 }
 
+/// Newest session activity for a project (0 when it has no readable sessions).
+fn project_last_activity(project: &Project) -> u128 {
+    let file = sessions_file(Path::new(&project.root_path));
+    if !file.exists() {
+        return 0;
+    }
+    match read_json_with_recovery::<Vec<Session>>(&file, "sessions") {
+        Ok(sessions) => sessions
+            .iter()
+            .map(session_recency_key)
+            .max()
+            .unwrap_or_default(),
+        Err(_) => 0,
+    }
+}
+
 fn remove_legacy_chat_layout(root: &Path, sessions: &[Session]) {
     let marker = root.join(crate::app_paths::DIR_NAME);
     let index = marker.join("sessions").join("index.json");
@@ -1765,6 +1881,148 @@ mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].id, project.id);
         assert_eq!(restored[0].root_path, project.root_path);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn millis_ago(days: u128) -> String {
+        let now = now_string().parse::<u128>().unwrap_or_default();
+        now.saturating_sub(days * 24 * 60 * 60 * 1000).to_string()
+    }
+
+    fn write_sessions_with_activity(project_root: &Path, session_id: &str, last_active_at: &str) {
+        let dir = crate::app_paths::project_dir(project_root).join("sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let sessions = serde_json::json!([{
+            "id": session_id,
+            "projectId": "p",
+            "agentId": "opencode",
+            "label": "Session",
+            "cwd": project_root.to_string_lossy(),
+            "status": "exited",
+            "processId": null,
+            "ptyId": null,
+            "startedAt": last_active_at,
+            "lastActiveAt": last_active_at,
+            "exitedAt": last_active_at,
+            "exitCode": 0,
+            "rawLogPath": "",
+            "transcriptPath": "",
+            "handoffPath": "",
+            "viewMode": "chat"
+        }]);
+        fs::write(
+            dir.join("index.json"),
+            serde_json::to_string_pretty(&sessions).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn write_legacy_projects(
+        global_dir: &Path,
+        projects: &[(&str, &str, &Path, &str)],
+    ) {
+        let rows: Vec<serde_json::Value> = projects
+            .iter()
+            .map(|(id, name, root, last)| {
+                serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "rootPath": root.to_string_lossy(),
+                    "createdAt": last,
+                    "lastOpenedAt": last
+                })
+            })
+            .collect();
+        fs::write(
+            global_dir.join("projects.json"),
+            serde_json::to_string_pretty(&rows).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn legacy_project_json_without_shelf_reads_none() {
+        let project: Project = serde_json::from_str(
+            r#"{"id":"p1","name":"P","rootPath":"C:/tmp","createdAt":"1","lastOpenedAt":"1"}"#,
+        )
+        .unwrap();
+        assert!(project.shelf.is_none());
+    }
+
+    #[test]
+    fn project_shelf_migration_uses_14_day_activity_window() {
+        let root = test_root();
+        let global_dir = root.join("global");
+        fs::create_dir_all(&global_dir).unwrap();
+        let recent_root = root.join("recent");
+        let old_root = root.join("old");
+        fs::create_dir_all(&recent_root).unwrap();
+        fs::create_dir_all(&old_root).unwrap();
+        let recent = millis_ago(1);
+        let old = millis_ago(20);
+        write_sessions_with_activity(&recent_root, "s-recent", &recent);
+        write_sessions_with_activity(&old_root, "s-old", &old);
+        write_legacy_projects(
+            &global_dir,
+            &[
+                ("p-recent", "Recent", recent_root.as_path(), &recent),
+                ("p-old", "Old", old_root.as_path(), &old),
+            ],
+        );
+
+        let service = StorageService::from_global_dir(global_dir.clone()).unwrap();
+        let projects = service.list_projects().unwrap();
+        let by_id = |id: &str| projects.iter().find(|project| project.id == id).unwrap();
+        assert_eq!(
+            by_id("p-recent").shelf.as_deref(),
+            Some(super::SHELF_LOADED)
+        );
+        assert_eq!(by_id("p-old").shelf.as_deref(), Some(super::SHELF_LIBRARY));
+        assert!(global_dir.join(super::PROJECT_SHELF_MARKER).exists());
+
+        // One-time marker: a manual shelf change survives the next launch.
+        service
+            .set_project_shelf("p-old", super::SHELF_LOADED)
+            .unwrap();
+        let restarted = StorageService::from_global_dir(global_dir).unwrap();
+        let reloaded = restarted.list_projects().unwrap();
+        assert!(reloaded
+            .iter()
+            .all(|project| project.shelf.as_deref() == Some(super::SHELF_LOADED)));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_shelf_migration_keeps_one_project_when_all_are_old() {
+        let root = test_root();
+        let global_dir = root.join("global");
+        fs::create_dir_all(&global_dir).unwrap();
+        let older_root = root.join("older");
+        let newer_root = root.join("newer");
+        fs::create_dir_all(&older_root).unwrap();
+        fs::create_dir_all(&newer_root).unwrap();
+        let older = millis_ago(30);
+        let newer = millis_ago(20);
+        write_sessions_with_activity(&older_root, "s-older", &older);
+        write_sessions_with_activity(&newer_root, "s-newer", &newer);
+        write_legacy_projects(
+            &global_dir,
+            &[
+                ("p-older", "Older", older_root.as_path(), &older),
+                ("p-newer", "Newer", newer_root.as_path(), &newer),
+            ],
+        );
+
+        let service = StorageService::from_global_dir(global_dir).unwrap();
+        let projects = service.list_projects().unwrap();
+        let loaded: Vec<_> = projects
+            .iter()
+            .filter(|project| project.shelf.as_deref() == Some(super::SHELF_LOADED))
+            .collect();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "p-newer");
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -2159,6 +2417,7 @@ mod tests {
             root_path: workspace.to_string_lossy().to_string(),
             created_at: now_string(),
             last_opened_at: now_string(),
+            shelf: None,
         };
         fs::write(
             global_dir.join("projects.json"),

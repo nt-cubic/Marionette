@@ -1,4 +1,4 @@
-import { BarChart3, Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Plus, Search, Split, Square, UsersRound, X, FileDiff } from "lucide-react";
+import { BarChart3, Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, Folder, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Plus, Search, Split, Square, UsersRound, X, FileDiff } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -91,7 +91,15 @@ import { isCursorOverWindow, setMergeHighlight } from "../lib/detachedWindow";
 import { useT } from "../lib/i18n";
 import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
 import type { DropEdge } from "../lib/splitWorkspace";
-import type { AgentConfig, Session, SessionEvent, SessionStatus } from "../lib/types";
+import type { AgentConfig, Project, Session, SessionEvent, SessionStatus } from "../lib/types";
+import { documentSurfaceTabId } from "../lib/workspaceSurface";
+import {
+  groupForTab,
+  groupTabs,
+  nextAutoCollapseKey,
+  type TabGroup,
+  type TabLookupEntry,
+} from "../lib/tabGroups";
 import { ActivityKindGroup, ActivityPanel, ActivityTimeline, LiveActivityTimeline, LiveThoughtPreview } from "./ActivityPanel";
 import { StreamPromptCard, type StreamPromptHandlers } from "./StreamPromptCard";
 import { ClippedBody } from "./ClippedBody";
@@ -269,6 +277,9 @@ export function SessionTabs({
   onSurfaceTabDragPreview,
   onSurfaceTabDragEnd,
   onSurfaceTabPopOut,
+  projects,
+  collapsedGroups,
+  onCollapsedGroupsChange,
 }: {
   openSessions: Session[];
   session: Session;
@@ -375,6 +386,11 @@ export function SessionTabs({
   onSurfaceTabDragEnd?: (tabId: string, clientX: number, clientY: number, cancelled: boolean) => void;
   /** Open a surface tab (for example the memo box) in its own window. */
   onSurfaceTabPopOut?: (tabId: string) => void | Promise<void>;
+  /** Projects used to group tabs by owner (PL4). Absent = no grouping. */
+  projects?: Project[];
+  /** Folded project-group keys for this pane (persisted on the pane). */
+  collapsedGroups?: string[];
+  onCollapsedGroupsChange?: (keys: string[]) => void;
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const t = useT();
@@ -438,8 +454,10 @@ export function SessionTabs({
 
     const listEl = tablistRef.current;
     if (!listEl) return;
-    listEl.querySelectorAll<HTMLElement>(":scope > .editor-tab").forEach((el, i) => {
-      const s = openSessions[i];
+    listEl.querySelectorAll<HTMLElement>("[data-tab-id]").forEach((el) => {
+      const tabId = el.dataset.tabId;
+      if (!tabId) return;
+      const s = openSessions.find((item) => item.id === tabId);
       if (!s) return;
       tabMetaRef.current.set(s.id, {
         width: el.getBoundingClientRect().width,
@@ -780,6 +798,530 @@ export function SessionTabs({
     docTabs,
   ]);
 
+  const documentTabs = docTabs ?? [];
+  const groupingEnabled = !detachedMode && (projects?.length ?? 0) > 0;
+  const [localCollapsed, setLocalCollapsed] = useState<string[]>(collapsedGroups ?? []);
+  const collapsedKey = (collapsedGroups ?? []).join("|");
+  useEffect(() => {
+    if (collapsedGroups) setLocalCollapsed(collapsedGroups);
+  }, [collapsedKey]);
+
+  const surfaceTabIds = [
+    ...(memoTab ? ["memo"] : []),
+    ...(councilTab ? ["council"] : []),
+    ...(usageTab ? ["usage"] : []),
+    ...(diffTab ? ["diff"] : []),
+    ...(browserTab ? ["browser"] : []),
+  ];
+  const docTabIds = documentTabs.map((tab) => documentSurfaceTabId(tab.path));
+  const stripTabIds = [...openSessions.map((item) => item.id), ...docTabIds, ...surfaceTabIds];
+  const sessionById = new Map(openSessions.map((item) => [item.id, item]));
+  const docByTabId = new Map(
+    documentTabs.map((tab) => [documentSurfaceTabId(tab.path), tab]),
+  );
+  const lookupTab = (tabId: string): TabLookupEntry | undefined => {
+    const sessionTab = sessionById.get(tabId);
+    if (sessionTab) {
+      return {
+        kind: "session",
+        projectId: sessionTab.projectId,
+        lastActiveAt: sessionTab.lastActiveAt,
+        label: sessionTab.label,
+      };
+    }
+    const docTab = docByTabId.get(tabId);
+    if (docTab) return { kind: "document", path: docTab.path, label: docTab.title };
+    if (surfaceTabIds.includes(tabId)) return { kind: "surface" };
+    return undefined;
+  };
+  const activeStripTabId =
+    memoTab?.active
+      ? "memo"
+      : councilTab?.active
+        ? "council"
+        : usageTab?.active
+          ? "usage"
+          : diffTab?.active
+            ? "diff"
+            : documentTabs.find((tab) => tab.active)
+              ? documentSurfaceTabId(documentTabs.find((tab) => tab.active)!.path)
+              : browserTab?.active
+                ? "browser"
+                : session.id;
+  const groups = groupingEnabled
+    ? groupTabs(stripTabIds, lookupTab, {
+        activeTabId: activeStripTabId,
+        projects,
+        chatLabel: t("session.tabGroupChat"),
+        otherLabel: t("session.tabGroupOther"),
+      })
+    : [];
+  const collapsedSet = new Set(localCollapsed);
+  const lastTabByGroupRef = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!activeStripTabId) return;
+    const activeGroup = groupForTab(groups, activeStripTabId);
+    if (activeGroup) lastTabByGroupRef.current.set(activeGroup.key, activeStripTabId);
+  }, [activeStripTabId, groups]);
+
+  const updateCollapsed = (next: string[]) => {
+    setLocalCollapsed(next);
+    onCollapsedGroupsChange?.(next);
+  };
+
+  useEffect(() => {
+    if (!groupingEnabled) return;
+    const listEl = tablistRef.current;
+    if (!listEl || listEl.clientWidth <= 0) return;
+    let estimate = 0;
+    for (const group of groups) {
+      if (group.kind !== "surface") estimate += 92;
+      if (group.kind === "surface" || !collapsedSet.has(group.key)) {
+        estimate += group.tabIds.length * 104;
+      }
+    }
+    if (estimate <= listEl.clientWidth) return;
+    const next = [...localCollapsed];
+    const nextSet = new Set(next);
+    let guard = 0;
+    while (guard++ < groups.length) {
+      const key = nextAutoCollapseKey(groups, activeStripTabId, nextSet);
+      if (!key) break;
+      nextSet.add(key);
+      next.push(key);
+    }
+    if (next.length !== localCollapsed.length) updateCollapsed(next);
+  }, [groupingEnabled, groups, activeStripTabId, localCollapsed]);
+
+  const selectStripTab = (tabId: string) => {
+    const sessionTab = sessionById.get(tabId);
+    if (sessionTab) {
+      onTabSelect(sessionTab);
+      return;
+    }
+    const docTab = docByTabId.get(tabId);
+    if (docTab) {
+      docTab.onSelect();
+      return;
+    }
+    if (tabId === "memo") memoTab?.onSelect();
+    else if (tabId === "council") councilTab?.onSelect();
+    else if (tabId === "usage") usageTab?.onSelect();
+    else if (tabId === "diff") diffTab?.onSelect();
+    else if (tabId === "browser") browserTab?.onSelect();
+  };
+
+  const toggleGroup = (group: TabGroup) => {
+    if (collapsedSet.has(group.key)) {
+      updateCollapsed(localCollapsed.filter((key) => key !== group.key));
+      const target = lastTabByGroupRef.current.get(group.key) ?? group.tabIds[0];
+      if (target) selectStripTab(target);
+    } else {
+      updateCollapsed([...localCollapsed, group.key]);
+    }
+  };
+
+  const renderSessionTab = (openSession: Session) => {
+    const busy = openSession.status === "running" || openSession.status === "starting";
+    const isRenaming = renamingId === openSession.id;
+    const doneUnread = doneUnreadIds?.has(openSession.id) ?? false;
+    return (
+      <div
+        key={openSession.id}
+        data-tab-id={openSession.id}
+        className={tabClassById.get(openSession.id)}
+        role="tab"
+        style={agentInkStyle(openSession.agentId)}
+        aria-selected={openSession.id === session.id && !memoTab?.active && !councilTab?.active}
+        data-tauri-drag-region="false"
+        onContextMenu={(e) => {
+          if (detachedMode || (!onTabPopOut && (!onOpenBeside || openSessions.length <= 1))) return;
+          e.preventDefault();
+          e.stopPropagation();
+          tabDragRef.current = null;
+          clearTabDragUi();
+          setBesideMenu({ session: openSession, x: e.clientX, y: e.clientY });
+        }}
+        onMouseDown={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1 && !detachedMode) {
+            e.preventDefault();
+            onTabClose(openSession.id);
+          }
+        }}
+      >
+        {busy ? (
+          <span className={`editor-tab__pulse is-${openSession.status}`} aria-hidden />
+        ) : doneUnread ? (
+          <span
+            className="editor-tab__done"
+            title={t("session.taskDone")}
+            aria-label={t("session.taskDone")}
+          />
+        ) : null}
+        {isRenaming ? (
+          <input
+            ref={renameInputRef}
+            className="editor-tab__rename"
+            value={renameDraft}
+            aria-label="Rename tab"
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onBlur={() => commitRename()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitRename();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setRenamingId(null);
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+          />
+        ) : (
+          <button
+            className="editor-tab__select"
+            type="button"
+            title={
+              doneUnread
+                ? `${openSession.label} · ${t("session.taskDone")}`
+                : onTabPopOut && !detachedMode
+                  ? `${openSession.label} · drag out to tear off · double-click to rename`
+                  : onTabMergeBack
+                    ? `${openSession.label} · drag out to merge back · double-click to rename`
+                    : `${openSession.cwd} · double-click to rename`
+            }
+            onPointerDown={(e) => onTabPointerDown(openSession, e)}
+            onPointerMove={onTabPointerMove}
+            onPointerUp={onTabPointerUp}
+            onPointerCancel={onTabPointerCancel}
+            onDoubleClick={(e) => {
+              if (!onRenameSession) return;
+              e.preventDefault();
+              e.stopPropagation();
+              tabDragRef.current = null;
+              clearTabDragUi();
+              setRenamingId(openSession.id);
+              setRenameDraft(openSession.label);
+            }}
+          >
+            <span>{openSession.label}</span>
+          </button>
+        )}
+        {onTabMergeBack && (
+          <button
+            className="pill-action pill-action--icon pill-action--sm editor-tab__mergeback"
+            type="button"
+            title="Merge back to main window"
+            aria-label="Merge back to main window"
+            onClick={(e) => {
+              e.stopPropagation();
+              onTabMergeBack(openSession, false);
+            }}
+          >
+            <Merge size={11} />
+          </button>
+        )}
+        {!detachedMode && (
+          <button
+            className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+            type="button"
+            title={`Close ${openSession.label}`}
+            aria-label={`Close ${openSession.label}`}
+            data-tauri-drag-region="false"
+            onClick={() => onTabClose(openSession.id)}
+          >
+            <X size={12} />
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderDocTab = (tab: NonNullable<typeof docTabs>[number]) => (
+    <div
+      key={tab.path}
+      data-tab-id={documentSurfaceTabId(tab.path)}
+      className={`editor-tab is-doc${tab.active ? " is-active" : ""}${draggingTabId === `document:${tab.path}` ? " is-dragging-out" : ""}`}
+      role="tab"
+      aria-selected={tab.active}
+      data-tauri-drag-region="false"
+    >
+      <button
+        className="editor-tab__select"
+        type="button"
+        title={tab.titleHint ?? tab.title}
+        onClick={onSurfaceTabDragEnd ? undefined : tab.onSelect}
+        onPointerDown={(e) => onSurfaceTabPointerDown(`document:${tab.path}`, tab.title, tab.onSelect, e)}
+        onPointerMove={onSurfaceTabPointerMove}
+        onPointerUp={onSurfaceTabPointerUp}
+        onPointerCancel={onSurfaceTabPointerCancel}
+      >
+        <FileText size={12} />
+        <span>{tab.title}</span>
+      </button>
+      <button
+        className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+        type="button"
+        title={t("doc.close")}
+        aria-label={t("doc.close")}
+        data-tauri-drag-region="false"
+        onClick={(e) => {
+          e.stopPropagation();
+          tab.onClose();
+        }}
+      >
+        <X size={12} />
+      </button>
+    </div>
+  );
+
+  const renderMemoTab = () =>
+    memoTab && !detachedMode ? (
+      <div
+        key="memo"
+        data-tab-id="memo"
+        className={`editor-tab is-memo${memoTab.active ? " is-active" : ""}${draggingTabId === "memo" ? " is-dragging-out" : ""}`}
+        role="tab"
+        aria-selected={memoTab.active}
+        data-tauri-drag-region="false"
+      >
+        <button
+          className="editor-tab__select"
+          type="button"
+          title={t("session.memoBox")}
+          onClick={onSurfaceTabDragEnd ? undefined : memoTab.onSelect}
+          onPointerDown={(e) => onSurfaceTabPointerDown("memo", t("session.memoBox"), memoTab.onSelect, e)}
+          onPointerMove={onSurfaceTabPointerMove}
+          onPointerUp={onSurfaceTabPointerUp}
+          onPointerCancel={onSurfaceTabPointerCancel}
+        >
+          <Inbox size={12} />
+          <span>{t("session.memoBox")}</span>
+          {memoTab.count > 0 && <b className="editor-tab__memo-count">{memoTab.count}</b>}
+        </button>
+        {onSurfaceTabPopOut && (
+          <button
+            className="pill-action pill-action--icon pill-action--sm editor-tab__popout"
+            type="button"
+            title={t("session.openInWindow")}
+            aria-label={t("session.openInWindow")}
+            data-tauri-drag-region="false"
+            onClick={(e) => {
+              e.stopPropagation();
+              void onSurfaceTabPopOut("memo");
+            }}
+          >
+            <ExternalLink size={11} />
+          </button>
+        )}
+        <button
+          className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+          type="button"
+          title={`Close ${t("session.memoBox")}`}
+          aria-label={`Close ${t("session.memoBox")}`}
+          data-tauri-drag-region="false"
+          onClick={(e) => {
+            e.stopPropagation();
+            memoTab.onClose();
+          }}
+        >
+          <X size={12} />
+        </button>
+      </div>
+    ) : null;
+
+  const renderCouncilTab = () =>
+    councilTab && !detachedMode ? (
+      <div
+        key="council"
+        data-tab-id="council"
+        className={`editor-tab is-council${councilTab.active ? " is-active" : ""}`}
+        role="tab"
+        aria-selected={councilTab.active}
+        data-tauri-drag-region="false"
+      >
+        <button
+          className="editor-tab__select"
+          type="button"
+          title={t("council.shelfEntryTitle")}
+          onClick={councilTab.onSelect}
+        >
+          <UsersRound size={12} />
+          <span>{t("council.shelfEntry")}</span>
+        </button>
+        <button
+          className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+          type="button"
+          title={t("council.closeTab")}
+          aria-label={t("council.closeTab")}
+          data-tauri-drag-region="false"
+          onClick={(e) => {
+            e.stopPropagation();
+            councilTab.onClose();
+          }}
+        >
+          <X size={12} />
+        </button>
+      </div>
+    ) : null;
+
+  const renderUsageTab = () =>
+    usageTab && !detachedMode ? (
+      <div
+        key="usage"
+        data-tab-id="usage"
+        className={`editor-tab is-usage${usageTab.active ? " is-active" : ""}`}
+        role="tab"
+        aria-selected={usageTab.active}
+        data-tauri-drag-region="false"
+      >
+        <button
+          className="editor-tab__select"
+          type="button"
+          title={t("usageLedger.analysisTitle")}
+          onClick={usageTab.onSelect}
+        >
+          <BarChart3 size={12} />
+          <span>{t("usageLedger.tabTitle")}</span>
+        </button>
+        <button
+          className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+          type="button"
+          title={t("common.close")}
+          aria-label={t("common.close")}
+          data-tauri-drag-region="false"
+          onClick={(e) => {
+            e.stopPropagation();
+            usageTab.onClose();
+          }}
+        >
+          <X size={12} />
+        </button>
+      </div>
+    ) : null;
+
+  const renderDiffTab = () =>
+    diffTab && !detachedMode ? (
+      <div
+        key="diff"
+        data-tab-id="diff"
+        className={`editor-tab is-diff${diffTab.active ? " is-active" : ""}`}
+        role="tab"
+        aria-selected={diffTab.active}
+        data-tauri-drag-region="false"
+      >
+        <button
+          className="editor-tab__select"
+          type="button"
+          title={t("v2pages.diffTab")}
+          onClick={diffTab.onSelect}
+        >
+          <FileDiff size={12} />
+          <span>{t("v2pages.diffTab")}</span>
+          {diffTab.count > 0 ? <span className="editor-tab__memo-count">{diffTab.count}</span> : null}
+        </button>
+        <button
+          className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+          type="button"
+          title={t("common.close")}
+          aria-label={t("common.close")}
+          data-tauri-drag-region="false"
+          onClick={(e) => {
+            e.stopPropagation();
+            diffTab.onClose();
+          }}
+        >
+          <X size={12} />
+        </button>
+      </div>
+    ) : null;
+
+  const renderBrowserTab = () =>
+    browserTab && !detachedMode ? (
+      <div
+        key="browser"
+        data-tab-id="browser"
+        className={`editor-tab is-browser${browserTab.active ? " is-active" : ""}${draggingTabId === "browser" ? " is-dragging-out" : ""}`}
+        role="tab"
+        aria-selected={browserTab.active}
+        data-tauri-drag-region="false"
+      >
+        <button
+          className="editor-tab__select"
+          type="button"
+          title={t("browser.tabTitle")}
+          onClick={onSurfaceTabDragEnd ? undefined : browserTab.onSelect}
+          onPointerDown={(e) => onSurfaceTabPointerDown("browser", t("browser.tabTitle"), browserTab.onSelect, e)}
+          onPointerMove={onSurfaceTabPointerMove}
+          onPointerUp={onSurfaceTabPointerUp}
+          onPointerCancel={onSurfaceTabPointerCancel}
+        >
+          <Globe size={12} />
+          <span>{t("browser.tabTitle")}</span>
+          {browserTab.count > 0 && <b className="editor-tab__memo-count">{browserTab.count}</b>}
+        </button>
+        <button
+          className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+          type="button"
+          title={t("browser.closeTab")}
+          aria-label={t("browser.closeTab")}
+          data-tauri-drag-region="false"
+          onClick={(e) => {
+            e.stopPropagation();
+            browserTab.onClose();
+          }}
+        >
+          <X size={12} />
+        </button>
+      </div>
+    ) : null;
+
+  const renderStripTab = (tabId: string): ReactNode => {
+    const sessionTab = sessionById.get(tabId);
+    if (sessionTab) return renderSessionTab(sessionTab);
+    const docTab = docByTabId.get(tabId);
+    if (docTab) return renderDocTab(docTab);
+    if (tabId === "memo") return renderMemoTab();
+    if (tabId === "council") return renderCouncilTab();
+    if (tabId === "usage") return renderUsageTab();
+    if (tabId === "diff") return renderDiffTab();
+    if (tabId === "browser") return renderBrowserTab();
+    return null;
+  };
+
+  const renderGroupedTabs = (): ReactNode => {
+    if (!groupingEnabled) return stripTabIds.map(renderStripTab);
+    return groups.map((group) => {
+      if (group.kind === "surface") {
+        return group.tabIds.map(renderStripTab);
+      }
+      const collapsed = collapsedSet.has(group.key);
+      return (
+        <div
+          key={group.key}
+          className={`editor-tab-group is-${group.kind}${collapsed ? " is-collapsed" : ""}`}
+          data-group-key={group.key}
+        >
+          <button
+            type="button"
+            className="editor-tab-group__label"
+            aria-expanded={!collapsed}
+            title={t("session.tabGroupToggle", { name: group.label })}
+            onClick={() => toggleGroup(group)}
+          >
+            <Folder size={12} aria-hidden />
+            <span className="editor-tab-group__name">{group.label}</span>
+            {collapsed && <b className="editor-tab-group__count">{group.tabIds.length}</b>}
+          </button>
+          {!collapsed && group.tabIds.map(renderStripTab)}
+        </div>
+      );
+    });
+  };
+
   return (
     <>
     <div
@@ -797,338 +1339,7 @@ export function SessionTabs({
       {titlebarDragRegion && (
         <div className="titlebar-drag-layer" data-tauri-drag-region aria-hidden />
       )}
-      {openSessions.map((openSession) => {
-        const busy =
-          openSession.status === "running" || openSession.status === "starting";
-        const isRenaming = renamingId === openSession.id;
-        const doneUnread = doneUnreadIds?.has(openSession.id) ?? false;
-        return (
-            <div
-              key={openSession.id}
-              className={tabClassById.get(openSession.id)}
-              role="tab"
-              style={agentInkStyle(openSession.agentId)}
-              aria-selected={openSession.id === session.id && !memoTab?.active && !councilTab?.active}
-              data-tauri-drag-region="false"
-              onContextMenu={(e) => {
-                if (detachedMode || (!onTabPopOut && (!onOpenBeside || openSessions.length <= 1))) return;
-                e.preventDefault();
-                e.stopPropagation();
-                tabDragRef.current = null;
-                clearTabDragUi();
-                setBesideMenu({ session: openSession, x: e.clientX, y: e.clientY });
-              }}
-              onMouseDown={(e) => {
-                // Middle-click autoscroll circle would eat the aux click.
-                if (e.button === 1) e.preventDefault();
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1 && !detachedMode) {
-                  e.preventDefault();
-                  onTabClose(openSession.id);
-                }
-              }}
-            >
-              {busy ? (
-                <span
-                  className={`editor-tab__pulse is-${openSession.status}`}
-                  aria-hidden
-                />
-              ) : doneUnread ? (
-                <span
-                  className="editor-tab__done"
-                  title={t("session.taskDone")}
-                  aria-label={t("session.taskDone")}
-                />
-              ) : null}
-              {isRenaming ? (
-                <input
-                  ref={renameInputRef}
-                  className="editor-tab__rename"
-                  value={renameDraft}
-                  aria-label="Rename tab"
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onBlur={() => commitRename()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      commitRename();
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      setRenamingId(null);
-                    }
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                />
-              ) : (
-                <button
-                  className="editor-tab__select"
-                  type="button"
-                  title={
-                    doneUnread
-                      ? `${openSession.label} · ${t("session.taskDone")}`
-                      : onTabPopOut && !detachedMode
-                        ? `${openSession.label} · drag out to tear off · double-click to rename`
-                        : onTabMergeBack
-                          ? `${openSession.label} · drag out to merge back · double-click to rename`
-                          : `${openSession.cwd} · double-click to rename`
-                  }
-                  onPointerDown={(e) => onTabPointerDown(openSession, e)}
-                  onPointerMove={onTabPointerMove}
-                  onPointerUp={onTabPointerUp}
-                  onPointerCancel={onTabPointerCancel}
-                  onDoubleClick={(e) => {
-                    if (!onRenameSession) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    tabDragRef.current = null;
-                    clearTabDragUi();
-                    setRenamingId(openSession.id);
-                    setRenameDraft(openSession.label);
-                  }}
-                >
-                  <span>{openSession.label}</span>
-                </button>
-              )}
-              {onTabMergeBack && (
-                <button
-                  className="pill-action pill-action--icon pill-action--sm editor-tab__mergeback"
-                  type="button"
-                  title="Merge back to main window"
-                  aria-label="Merge back to main window"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onTabMergeBack(openSession, false);
-                  }}
-                >
-                  <Merge size={11} />
-                </button>
-              )}
-              {!detachedMode && (
-                <button className="pill-action pill-action--icon pill-action--sm editor-tab__close" type="button" title={`Close ${openSession.label}`} aria-label={`Close ${openSession.label}`} data-tauri-drag-region="false" onClick={() => onTabClose(openSession.id)}>
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-        );
-      })}
-      {memoTab && !detachedMode && (
-        <div
-          className={`editor-tab is-memo${memoTab.active ? " is-active" : ""}${draggingTabId === "memo" ? " is-dragging-out" : ""}`}
-          role="tab"
-          aria-selected={memoTab.active}
-          data-tauri-drag-region="false"
-        >
-          <button
-            className="editor-tab__select"
-            type="button"
-            title={t("session.memoBox")}
-            onClick={onSurfaceTabDragEnd ? undefined : memoTab.onSelect}
-            onPointerDown={(e) => onSurfaceTabPointerDown("memo", t("session.memoBox"), memoTab.onSelect, e)}
-            onPointerMove={onSurfaceTabPointerMove}
-            onPointerUp={onSurfaceTabPointerUp}
-            onPointerCancel={onSurfaceTabPointerCancel}
-          >
-            <Inbox size={12} />
-            <span>{t("session.memoBox")}</span>
-            {memoTab.count > 0 && <b className="editor-tab__memo-count">{memoTab.count}</b>}
-          </button>
-          {onSurfaceTabPopOut && (
-            <button
-              className="pill-action pill-action--icon pill-action--sm editor-tab__popout"
-              type="button"
-              title={t("session.openInWindow")}
-              aria-label={t("session.openInWindow")}
-              data-tauri-drag-region="false"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onSurfaceTabPopOut("memo");
-              }}
-            >
-              <ExternalLink size={11} />
-            </button>
-          )}
-          <button
-            className="pill-action pill-action--icon pill-action--sm editor-tab__close"
-            type="button"
-            title={`Close ${t("session.memoBox")}`}
-            aria-label={`Close ${t("session.memoBox")}`}
-            data-tauri-drag-region="false"
-            onClick={(e) => {
-              e.stopPropagation();
-              memoTab.onClose();
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
-      {councilTab && !detachedMode && (
-        <div
-          className={`editor-tab is-council${councilTab.active ? " is-active" : ""}`}
-          role="tab"
-          aria-selected={councilTab.active}
-          data-tauri-drag-region="false"
-        >
-          <button
-            className="editor-tab__select"
-            type="button"
-            title={t("council.shelfEntryTitle")}
-            onClick={councilTab.onSelect}
-          >
-            <UsersRound size={12} />
-            <span>{t("council.shelfEntry")}</span>
-          </button>
-          <button
-            className="pill-action pill-action--icon pill-action--sm editor-tab__close"
-            type="button"
-            title={t("council.closeTab")}
-            aria-label={t("council.closeTab")}
-            data-tauri-drag-region="false"
-            onClick={(e) => {
-              e.stopPropagation();
-              councilTab.onClose();
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
-      {usageTab && !detachedMode && (
-        <div
-          className={`editor-tab is-usage${usageTab.active ? " is-active" : ""}`}
-          role="tab"
-          aria-selected={usageTab.active}
-          data-tauri-drag-region="false"
-        >
-          <button
-            className="editor-tab__select"
-            type="button"
-            title={t("usageLedger.analysisTitle")}
-            onClick={usageTab.onSelect}
-          >
-            <BarChart3 size={12} />
-            <span>{t("usageLedger.tabTitle")}</span>
-          </button>
-          <button
-            className="pill-action pill-action--icon pill-action--sm editor-tab__close"
-            type="button"
-            title={t("common.close")}
-            aria-label={t("common.close")}
-            data-tauri-drag-region="false"
-            onClick={(e) => {
-              e.stopPropagation();
-              usageTab.onClose();
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
-      {diffTab && !detachedMode && (
-        <div
-          className={`editor-tab is-diff${diffTab.active ? " is-active" : ""}`}
-          role="tab"
-          aria-selected={diffTab.active}
-          data-tauri-drag-region="false"
-        >
-          <button
-            className="editor-tab__select"
-            type="button"
-            title={t("v2pages.diffTab")}
-            onClick={diffTab.onSelect}
-          >
-            <FileDiff size={12} />
-            <span>{t("v2pages.diffTab")}</span>
-            {diffTab.count > 0 ? <span className="editor-tab__memo-count">{diffTab.count}</span> : null}
-          </button>
-          <button
-            className="pill-action pill-action--icon pill-action--sm editor-tab__close"
-            type="button"
-            title={t("common.close")}
-            aria-label={t("common.close")}
-            data-tauri-drag-region="false"
-            onClick={(e) => {
-              e.stopPropagation();
-              diffTab.onClose();
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
-      {(docTabs ?? []).map((tab) => (
-        <div
-          key={tab.path}
-          className={`editor-tab is-doc${tab.active ? " is-active" : ""}${draggingTabId === `document:${tab.path}` ? " is-dragging-out" : ""}`}
-          role="tab"
-          aria-selected={tab.active}
-          data-tauri-drag-region="false"
-        >
-          <button
-            className="editor-tab__select"
-            type="button"
-            title={tab.titleHint ?? tab.title}
-            onClick={onSurfaceTabDragEnd ? undefined : tab.onSelect}
-            onPointerDown={(e) => onSurfaceTabPointerDown(`document:${tab.path}`, tab.title, tab.onSelect, e)}
-            onPointerMove={onSurfaceTabPointerMove}
-            onPointerUp={onSurfaceTabPointerUp}
-            onPointerCancel={onSurfaceTabPointerCancel}
-          >
-            <FileText size={12} />
-            <span>{tab.title}</span>
-          </button>
-          <button
-            className="pill-action pill-action--icon pill-action--sm editor-tab__close"
-            type="button"
-            title={t("doc.close")}
-            aria-label={t("doc.close")}
-            data-tauri-drag-region="false"
-            onClick={(e) => {
-              e.stopPropagation();
-              tab.onClose();
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      ))}
-      {browserTab && !detachedMode && (
-        <div
-          className={`editor-tab is-browser${browserTab.active ? " is-active" : ""}${draggingTabId === "browser" ? " is-dragging-out" : ""}`}
-          role="tab"
-          aria-selected={browserTab.active}
-          data-tauri-drag-region="false"
-        >
-          <button
-            className="editor-tab__select"
-            type="button"
-            title={t("browser.tabTitle")}
-            onClick={onSurfaceTabDragEnd ? undefined : browserTab.onSelect}
-            onPointerDown={(e) => onSurfaceTabPointerDown("browser", t("browser.tabTitle"), browserTab.onSelect, e)}
-            onPointerMove={onSurfaceTabPointerMove}
-            onPointerUp={onSurfaceTabPointerUp}
-            onPointerCancel={onSurfaceTabPointerCancel}
-          >
-            <Globe size={12} />
-            <span>{t("browser.tabTitle")}</span>
-            {browserTab.count > 0 && <b className="editor-tab__memo-count">{browserTab.count}</b>}
-          </button>
-          <button
-            className="pill-action pill-action--icon pill-action--sm editor-tab__close"
-            type="button"
-            title={t("browser.closeTab")}
-            aria-label={t("browser.closeTab")}
-            data-tauri-drag-region="false"
-            onClick={(e) => {
-              e.stopPropagation();
-              browserTab.onClose();
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
+      {renderGroupedTabs()}
       {!detachedMode && (
         <button className="pill-action pill-action--icon pill-action--sm editor-tab__new" type="button" title="New conversation" aria-label="New conversation" data-tauri-drag-region="false" onClick={onNewTab}>
           <Plus size={13} />

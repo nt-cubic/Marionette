@@ -1,0 +1,247 @@
+/**
+ * Project tab groups + collapsed-group persistence.
+ *
+ * Run: npx tsx scripts/verify-tab-groups.mts
+ */
+import assert from "node:assert/strict";
+import {
+  CHAT_GROUP_KEY,
+  OTHER_GROUP_KEY,
+  SURFACE_GROUP_KEY,
+  groupForTab,
+  groupTabs,
+  keyboardTabOrder,
+  nextAutoCollapseKey,
+  projectForPath,
+  type ProjectRef,
+  type TabLookupEntry,
+} from "../src/lib/tabGroups.ts";
+import {
+  deserialize,
+  serialize,
+  type SplitWorkspaceState,
+} from "../src/lib/splitWorkspace.ts";
+
+let passed = 0;
+function check(name: string, fn: () => void) {
+  fn();
+  passed += 1;
+  console.log(`  ok  ${name}`);
+}
+
+const projects: ProjectRef[] = [
+  { id: "p1", name: "Marionette", rootPath: "D:\\Projects\\Marionette" },
+  { id: "p2", name: "Apollo", rootPath: "D:\\Projects\\Apollo" },
+];
+
+const lookup = (tabId: string): TabLookupEntry | undefined => {
+  switch (tabId) {
+    case "sA":
+      return { kind: "session", projectId: "p1", lastActiveAt: 100 };
+    case "sB":
+      return { kind: "session", projectId: "p2", lastActiveAt: 300 };
+    case "sC":
+      return { kind: "session", projectId: "p1", lastActiveAt: 200 };
+    case "chat":
+      return { kind: "session", projectId: "project-chat", lastActiveAt: 50 };
+    case "doc1":
+      return { kind: "document", path: "D:\\Projects\\Marionette\\docs\\a.md" };
+    case "doc2":
+      return { kind: "document", path: "D:\\Elsewhere\\readme.md" };
+    case "memo":
+    case "browser":
+    case "council":
+    case "usage":
+      return { kind: "surface" };
+    default:
+      return undefined;
+  }
+};
+
+const allTabIds = [
+  "sB",
+  "sA",
+  "chat",
+  "sC",
+  "doc1",
+  "doc2",
+  "memo",
+  "browser",
+  "council",
+  "usage",
+];
+
+console.log("tab-groups");
+
+check("path prefix is boundary-safe and case-insensitive", () => {
+  assert.equal(projectForPath("d:\\projects\\marionette\\src\\a.ts", projects)?.id, "p1");
+  assert.equal(projectForPath("D:\\Projects\\Marionette2\\a.ts", projects), null);
+});
+
+check("active group first, then newest activity", () => {
+  const groups = groupTabs(allTabIds, lookup, {
+    activeTabId: "sA",
+    projects,
+  });
+  assert.deepEqual(
+    groups.map((group) => group.key),
+    ["project:p1", "project:p2", CHAT_GROUP_KEY, OTHER_GROUP_KEY, SURFACE_GROUP_KEY],
+  );
+});
+
+check("group order ignores the active rule when no active tab", () => {
+  const groups = groupTabs(allTabIds, lookup, { projects });
+  assert.deepEqual(
+    groups.map((group) => group.key),
+    ["project:p2", "project:p1", CHAT_GROUP_KEY, OTHER_GROUP_KEY, SURFACE_GROUP_KEY],
+  );
+});
+
+check("tab order inside a project group is preserved", () => {
+  const groups = groupTabs(allTabIds, lookup, { activeTabId: "sA", projects });
+  const p1 = groups.find((group) => group.key === "project:p1");
+  assert.deepEqual(p1?.tabIds, ["sA", "sC", "doc1"]);
+});
+
+check("chat sessions become the chat group", () => {
+  const groups = groupTabs(["chat"], lookup, { projects });
+  assert.equal(groups[0]?.key, CHAT_GROUP_KEY);
+  assert.equal(groups[0]?.kind, "chat");
+});
+
+check("documents join their project, unknown paths go to Other", () => {
+  const groups = groupTabs(["doc1", "doc2"], lookup, { projects });
+  assert.deepEqual(
+    groups.map((group) => [group.key, group.tabIds]),
+    [
+      ["project:p1", ["doc1"]],
+      [OTHER_GROUP_KEY, ["doc2"]],
+    ],
+  );
+});
+
+check("surface tabs stay ungrouped at the very end", () => {
+  const groups = groupTabs(allTabIds, lookup, { activeTabId: "sA", projects });
+  const last = groups[groups.length - 1];
+  assert.equal(last?.key, SURFACE_GROUP_KEY);
+  assert.deepEqual(last?.tabIds, ["memo", "browser", "council", "usage"]);
+});
+
+check("custom chat / other labels are honoured", () => {
+  const groups = groupTabs(["chat", "doc2"], lookup, {
+    projects,
+    chatLabel: "Chat",
+    otherLabel: "Other",
+  });
+  assert.equal(groups.find((group) => group.key === CHAT_GROUP_KEY)?.label, "Chat");
+  assert.equal(groups.find((group) => group.key === OTHER_GROUP_KEY)?.label, "Other");
+});
+
+check("groupForTab finds the owner", () => {
+  const groups = groupTabs(allTabIds, lookup, { projects });
+  assert.equal(groupForTab(groups, "doc1")?.key, "project:p1");
+  assert.equal(groupForTab(groups, "missing"), undefined);
+});
+
+check("keyboard order follows visual order and skips collapsed groups", () => {
+  const groups = groupTabs(allTabIds, lookup, { activeTabId: "sA", projects });
+  assert.deepEqual(keyboardTabOrder(groups, []), [
+    "sA",
+    "sC",
+    "doc1",
+    "sB",
+    "chat",
+    "doc2",
+    "memo",
+    "browser",
+    "council",
+    "usage",
+  ]);
+  assert.deepEqual(keyboardTabOrder(groups, ["project:p2", CHAT_GROUP_KEY]), [
+    "sA",
+    "sC",
+    "doc1",
+    "doc2",
+    "memo",
+    "browser",
+    "council",
+    "usage",
+  ]);
+});
+
+check("auto-collapse picks the least recently used non-active group", () => {
+  const groups = groupTabs(allTabIds, lookup, { activeTabId: "sA", projects });
+  assert.equal(nextAutoCollapseKey(groups, "sA", []), OTHER_GROUP_KEY);
+  assert.equal(
+    nextAutoCollapseKey(groups, "sA", [OTHER_GROUP_KEY, CHAT_GROUP_KEY]),
+    "project:p2",
+  );
+  assert.equal(
+    nextAutoCollapseKey(groups, "sA", [OTHER_GROUP_KEY, CHAT_GROUP_KEY, "project:p2"]),
+    null,
+  );
+});
+
+console.log("collapsed-group persistence");
+
+function leafState(collapsedGroups?: string[]): SplitWorkspaceState {
+  return {
+    root: {
+      type: "leaf",
+      id: "pane-1",
+      tabIds: ["s1"],
+      activeTabId: "s1",
+      ...(collapsedGroups ? { collapsedGroups } : {}),
+    },
+    focusedPaneId: "pane-1",
+  };
+}
+
+check("serialize / deserialize round-trips collapsed groups", () => {
+  const restored = deserialize(
+    serialize(leafState(["project:p1", CHAT_GROUP_KEY])),
+    new Set(["s1"]),
+  );
+  assert.equal(restored.root.type, "leaf");
+  assert.deepEqual(
+    restored.root.type === "leaf" ? restored.root.collapsedGroups : undefined,
+    ["project:p1", CHAT_GROUP_KEY],
+  );
+});
+
+check("old snapshots without the field read as all expanded", () => {
+  const old = {
+    version: 1,
+    root: { type: "leaf", id: "pane-1", tabIds: ["s1"], activeTabId: "s1" },
+    focusedPaneId: "pane-1",
+  };
+  const restored = deserialize(old, new Set(["s1"]));
+  assert.equal(restored.root.type, "leaf");
+  assert.equal(
+    restored.root.type === "leaf" ? restored.root.collapsedGroups : undefined,
+    undefined,
+  );
+});
+
+check("corrupt collapsed-group values are dropped", () => {
+  const restored = deserialize(
+    {
+      version: 1,
+      root: {
+        type: "leaf",
+        id: "pane-1",
+        tabIds: ["s1"],
+        activeTabId: "s1",
+        collapsedGroups: ["project:p1", 42, null],
+      },
+      focusedPaneId: "pane-1",
+    },
+    new Set(["s1"]),
+  );
+  assert.deepEqual(
+    restored.root.type === "leaf" ? restored.root.collapsedGroups : undefined,
+    ["project:p1"],
+  );
+});
+
+console.log(`\n${passed} checks passed.`);

@@ -2961,3 +2961,84 @@ body.is-tab-detaching .floating-trigger {
   animation: activity-pulse 1s ease-in-out infinite;
 }
 
+/* PL4: one sunk strip per project. Skin differences live in soft/tabgroups.css;
+ * this block is structural and applies to every style. */
+.editor-tab-group {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  margin-right: 4px;
+  padding: 0 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+}
+
+.editor-tab-group > .editor-tab {
+  flex: 1 1 auto;
+  min-width: 88px;
+  border-radius: 0;
+}
+
+.editor-tab-group__label {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  min-width: 0;
+  max-width: 180px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    background-color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+.editor-tab-group__label svg {
+  flex: 0 0 auto;
+  opacity: 0.8;
+}
+
+.editor-tab-group__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.editor-tab-group__label:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.editor-tab-group__label:active {
+  transform: scale(0.97);
+}
+
+.editor-tab-group__count {
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-tab-group.is-collapsed {
+  padding-right: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor-tab-group__label,
+  .editor-tab-group__label:active {
+    transition: none;
+    transform: none;
+  }
+}
+

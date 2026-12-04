@@ -227,6 +227,22 @@ pub fn reorder_projects(
     storage.reorder_projects(&ordered_ids)
 }
 
+/// Move a project to the left shelf (`loaded`) or the project library
+/// (`library`). Only the project index is written; sessions stay on disk.
+#[tauri::command(async)]
+pub fn set_project_shelf(
+    project_id: String,
+    shelf: String,
+    state: State<'_, AppState>,
+) -> Result<Project, String> {
+    let _trace = crate::debug_log::CmdTrace::new("set_project_shelf");
+    let storage = state
+        .storage
+        .lock()
+        .map_err(|_| "Storage lock poisoned".to_string())?;
+    storage.set_project_shelf(&project_id, &shelf)
+}
+
 #[tauri::command]
 pub fn list_agents() -> Vec<AgentConfig> {
     let _trace = crate::debug_log::CmdTrace::new("list_agents");

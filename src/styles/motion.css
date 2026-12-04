@@ -21,6 +21,8 @@
   --dur-fast: 120ms;
   --dur-base: 180ms;
   --dur-slow: 280ms;
+  --dur-press: 70ms;
+  --ease-press: cubic-bezier(0.3, 0, 0.5, 1);
 
   --shimmer-base: color-mix(in srgb, var(--accent) 62%, var(--text-muted));
   --shimmer-hi: color-mix(in srgb, var(--accent) 35%, var(--text-strong));
@@ -230,6 +232,40 @@
 }
 
 /* ------------------------------------------------------------------
+ * Press and overlay open: the two motions classic keeps, at half the
+ * Soft amplitude. Soft re-declares them with the full travel in soft/motion.css.
+ * ------------------------------------------------------------------ */
+
+.appearance-card,
+.appearance-segments button,
+.command-palette__row,
+.split-beside-menu button {
+  transition:
+    transform var(--dur-press) var(--ease-press),
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.appearance-card:active,
+.appearance-segments button:active,
+.command-palette__row:active,
+.split-beside-menu button:active {
+  transform: scale(0.99);
+}
+
+.pill-action:active {
+  transform: scale(0.96);
+}
+
+.command-palette,
+.composer-menu,
+.link-menu,
+.split-beside-menu,
+.proxy-popover {
+  animation: m-menu-half 140ms var(--ease-out) backwards;
+}
+
+/* ------------------------------------------------------------------
  * Keyframes
  * ------------------------------------------------------------------ */
 
@@ -270,6 +306,13 @@
   from {
     opacity: 0;
     transform: translateY(3px) scale(0.98);
+  }
+}
+
+@keyframes m-menu-half {
+  from {
+    opacity: 0;
+    transform: translateY(2px) scale(0.99);
   }
 }
 

@@ -1,0 +1,75 @@
+/* PL4 project tab groups — Soft-only skin. Structural rules live in
+ * controls.css so classic keeps its colours/radii while getting the same
+ * grouping layout. */
+
+:root[data-style="soft"] .editor-tab-group {
+  height: 30px;
+  box-sizing: border-box;
+  margin-right: 8px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .editor-tab-group__label {
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-press) var(--ease-press);
+}
+
+:root[data-style="soft"] .editor-tab-group__label:hover {
+  color: var(--text);
+  background: var(--raised-flat);
+}
+
+:root[data-style="soft"] .editor-tab-group__label:active {
+  transform: scale(0.96);
+}
+
+:root[data-style="soft"] .editor-tab-group__count {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab {
+  align-self: center;
+  height: 26px;
+  max-height: 26px;
+  border-radius: var(--radius-ctl);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active):not(.is-done):hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab.is-active {
+  color: var(--text-strong);
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab:active {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .editor-tab-group__label,
+  :root[data-style="soft"] .editor-tab-group > .editor-tab {
+    transition: none;
+  }
+  :root[data-style="soft"] .editor-tab-group__label:active,
+  :root[data-style="soft"] .editor-tab-group > .editor-tab:active {
+    transform: none;
+  }
+}
