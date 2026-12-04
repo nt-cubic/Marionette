@@ -214,6 +214,7 @@ Agent 身份色（`--agent-*`）两种明暗都沿用经典的值：白天用 `[
   - `.app-shell` 的 padding 设为 `--soft-pad`，背景设为 `--bg`（也就是 `--art`）。
   - grid 的 gap 设为 `--soft-gap`。
   - 三块面板加 `--radius-panel`；两侧画 `--soft-paint-side`，中间画 `--soft-paint-center`，都用 `background-attachment: fixed`。中间面板的阴影用 `--soft-sh-center`，两侧用 `--sh-panel`。
+  - **晕染必须铺满面板到底**：渐变图层尺寸跟视口走（`fixed` + `background-size: 100vw 100vh`），不准写死像素尺寸和偏移。画布曾按松弛版的 8px 外边距写死偏移，紧凑版（外边距 0）左栏底部就露出一条没晕染的浅色白条（2026-12-04 修）。验收：松弛、紧凑、最大化三种状态下，左右栏底部和 footer 下方都没有颜色断层。
   - 去掉 `.app-shell` 的 1px 内描边。
   - **标题栏是难点**：画布里没有横跨全窗的标题栏，标签行在中间面板的顶部，窗口按钮在右侧面板的顶部。可选做法：
     - (a) Soft 下标题栏那一行透明，各列的面板从第 1 行延伸到第 2 行，标题栏的内容盖在各自面板的顶部。

@@ -65,15 +65,15 @@ a{color:#1f8a76}a:hover{color:#166b5c}
 .sl.on{background:var(--raised);box-shadow:var(--sh-raise)}.sl-bar{position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 2px 2px 0;background:var(--accent)}
 .hmg i{min-width:0}
 .mr.on2{background:var(--sunk);box-shadow:var(--sh-sunk)}
-.pc{border-radius:var(--prc,var(--pr,10px));background:var(--c-bg,var(--panel));background-size:1440px 900px;background-repeat:no-repeat;background-position:-264px -8px;box-shadow:var(--c-sh,var(--sh-panel));z-index:2}
-.ps{border-radius:var(--prr,var(--pr,10px));background:var(--s-bg,var(--panel));background-size:1440px 900px;background-repeat:no-repeat;background-position:-1140px -8px;box-shadow:var(--s-sh,var(--sh-panel));z-index:1}
+.pc{border-radius:var(--prc,var(--pr,10px));background:var(--c-bg,var(--panel));background-size:1440px 900px;background-repeat:no-repeat;background-position:calc(-1 * (var(--pad,8px) + 248px + var(--gap,8px))) calc(-1 * var(--pad,8px));box-shadow:var(--c-sh,var(--sh-panel));z-index:2}
+.ps{border-radius:var(--prr,var(--pr,10px));background:var(--s-bg,var(--panel));background-size:1440px 900px;background-repeat:no-repeat;background-position:calc(var(--pad,8px) + 292px - 1440px) calc(-1 * var(--pad,8px));box-shadow:var(--s-sh,var(--sh-panel));z-index:1}
 @keyframes nine{0%,100%{opacity:.25}50%{opacity:1}}
 @media (prefers-reduced-motion: reduce){.nine i{animation:none;opacity:.6}}
 </style>
 </helmet>
 <div style="position:relative;width:1440px;height:900px;box-sizing:border-box;padding:var(--pad,8px);display:grid;grid-template-columns:248px minmax(0,1fr) 292px;gap:var(--gap,8px);background:var(--art,var(--ground));font-family:Inter,'Microsoft YaHei',system-ui,sans-serif;font-size:13px;line-height:1.45;color:var(--text);{{vars}}">
 
-<div class="pn" style="background:var(--s-bg,var(--sb-bg));box-shadow:var(--s-sh,var(--sb-sh-panel));z-index:1;border-radius:var(--prl,var(--pr,10px));background-size:1440px 900px;background-repeat:no-repeat;background-position:-8px -8px">
+<div class="pn" style="background:var(--s-bg,var(--sb-bg));box-shadow:var(--s-sh,var(--sb-sh-panel));z-index:1;border-radius:var(--prl,var(--pr,10px));background-size:1440px 900px;background-repeat:no-repeat;background-position:calc(-1 * var(--pad,8px)) calc(-1 * var(--pad,8px))">
 <label style="display:flex;align-items:center;gap:8px;height:32px;margin:7px 10px 0;padding:0 10px;border-radius:4px;background:var(--sb-sunk);box-shadow:var(--sb-sh-sunk);color:var(--sb-muted)">
 <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="M10.5 10.5L14 14"></path></svg>
 <input aria-label="搜索对话" placeholder="搜索对话…" style="flex:1;min-width:0;border:0;background:transparent;color:var(--sb-text);font:inherit;font-size:12.5px;outline:none">
