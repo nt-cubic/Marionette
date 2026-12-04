@@ -172,11 +172,6 @@
   pointer-events: none;
 }
 
-:root[data-style="soft"][data-density="compact"] .composer {
-  margin: 0;
-  border-radius: 0;
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root[data-style="soft"] .composer .composer-tool,
   :root[data-style="soft"] .composer .composer-select,
@@ -199,4 +194,220 @@
   :root[data-style="soft"] .composer .send-button:active:not(:disabled) {
     transform: none;
   }
+}
+
+/* ── Fidelity pass (2026-12-04): composer after the canvas ───────────────────
+   93px tall: padding 12 10 8 16 (rail included), a 21px input row, 22px gap,
+   a 30px toolbar — 28px tools, a 22px outlined mode chip, 26px plain selects,
+   a 30px dark send split (32 + divider + 20). */
+:root[data-style="soft"] .composer .composer__field.composer__field {
+  grid-template-rows: minmax(21px, 1fr) auto;
+  padding: 12px 10px 8px 16px;
+  gap: 22px;
+}
+
+:root[data-style="soft"] .composer .composer__input-row,
+:root[data-style="soft"] .composer .composer__input-row textarea {
+  min-height: 21px;
+}
+
+:root[data-style="soft"] .composer .composer__input-row textarea {
+  font-size: 13px;
+  line-height: 21px;
+}
+
+:root[data-style="soft"] .composer .composer-expand {
+  width: 24px;
+  height: 24px;
+  margin-top: -3px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .composer .composer__toolbar.composer__toolbar {
+  min-height: 30px;
+  height: 30px;
+  gap: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .composer .composer__controls,
+:root[data-style="soft"] .composer .composer__actions {
+  gap: 2px;
+}
+
+:root[data-style="soft"] .composer .composer-tool.composer-tool {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .composer .composer__controls .composer-mode-chip.composer-mode-chip.composer-mode-chip {
+  height: 22px;
+  margin-left: 4px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .composer .composer-select.composer-select {
+  height: 26px;
+  padding: 0 8px;
+  gap: 6px;
+  border: 0;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .composer .composer-select--effort.composer-select--effort {
+  padding: 0 6px;
+}
+
+:root[data-style="soft"] .composer .composer-select__name,
+:root[data-style="soft"] .composer .composer-select__agent-label {
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .composer .composer-select__effort {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .composer .composer-select__agent-version {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .composer .session-info-ring {
+  width: 28px;
+  height: 28px;
+}
+
+:root[data-style="soft"] .composer .composer-menu-anchor--send {
+  margin-left: 2px;
+}
+
+:root[data-style="soft"] .composer .composer-send-split.composer-send-split {
+  height: 30px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button.send-button {
+  height: 30px;
+  border: 0;
+  border-radius: 0;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--send.send-button--send {
+  width: 32px;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--options.send-button--options {
+  width: 21px;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--options::before {
+  top: 7px;
+  bottom: 7px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* Stop while running stays the dark button (canvas never turns it red). */
+:root[data-style="soft"] .composer .send-button.is-interrupting,
+:root[data-style="soft"] .composer .send-button.is-interrupting:hover:not(:disabled) {
+  background: var(--dark);
+}
+
+:root[data-style="soft"] .composer .composer-mode-chip .composer-mode-chip__label {
+  color: inherit;
+}
+
+/* Canvas spacing on the right cluster: 2px between model and effort, 4px before send. */
+:root[data-style="soft"] .composer .composer-menu-anchor--model {
+  display: inline-flex;
+  gap: 2px;
+}
+
+:root[data-style="soft"] .composer .composer-menu-anchor--send {
+  margin-left: 2px;
+}
+
+:root[data-style="soft"] .composer .composer-send-split {
+  width: 53px;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--send.send-button--send {
+  flex: none;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--options.send-button--options {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+/* Send split follows the draft state (user call, 2026-12-04), day and night:
+   empty draft -> muted, reads as not pressable; text -> accent green;
+   running with an empty draft (stop) -> red. */
+:root[data-style="soft"] .composer .composer-send-split.composer-send-split {
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button.send-button,
+:root[data-style="soft"] .composer .composer-send-split .send-button.send-button:hover:not(:disabled) {
+  color: var(--text-faint);
+  background: var(--sunk);
+  box-shadow: none;
+  filter: none;
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button.send-button.is-ready,
+:root[data-style="soft"] .composer .composer-send-split .send-button.send-button.is-ready:hover:not(:disabled) {
+  color: #fff;
+  background: var(--accent);
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button.send-button.is-interrupting,
+:root[data-style="soft"] .composer .composer-send-split .send-button.send-button.is-interrupting:hover:not(:disabled) {
+  color: #fff;
+  background: var(--red);
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button.is-ready:hover:not(:disabled),
+:root[data-style="soft"] .composer .composer-send-split .send-button.is-interrupting:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+:root[data-style="soft"] .composer .composer-send-split:has(.is-ready),
+:root[data-style="soft"] .composer .composer-send-split:has(.is-interrupting) {
+  box-shadow: 0 1px 2px rgba(20, 30, 45, 0.18);
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--options::before {
+  background: color-mix(in srgb, var(--text-faint) 35%, transparent);
+}
+
+:root[data-style="soft"] .composer .composer-send-split .send-button--options.is-ready::before,
+:root[data-style="soft"] .composer .composer-send-split .send-button--options.is-interrupting::before {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Night accent / red are light tints: dark glyphs keep the contrast. */
+:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button.send-button.is-ready,
+:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button.send-button.is-interrupting {
+  color: #0f151d;
+}
+
+:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button--options.is-ready::before,
+:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button--options.is-interrupting::before {
+  background: rgba(15, 21, 29, 0.25);
 }

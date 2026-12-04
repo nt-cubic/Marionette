@@ -1,5 +1,6 @@
 /* Styles were split into base-chrome / controls / transcript / stream-cards / dialogs / composer-popovers. This file re-imports them in the original order; rendering is identical. */
 
+@import "./fonts.css";
 @import "./base-chrome.css";
 @import "./controls.css";
 @import "./transcript.css";

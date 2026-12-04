@@ -3,6 +3,8 @@ import { Minus, Square, X } from "lucide-react";
 import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import { isTauriRuntime } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { previewScene } from "../lib/mockScene";
+import { SoftClose, SoftWinMax, SoftWinMin, SoftWinRestore, useSoftStyle } from "./soft/softIcons";
 
 type WindowControlsProps = {
   className?: string;
@@ -16,6 +18,7 @@ type WindowControlsProps = {
  */
 export function WindowControls({ className = "", onClose }: WindowControlsProps) {
   const t = useT();
+  const soft = useSoftStyle();
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -89,7 +92,8 @@ export function WindowControls({ className = "", onClose }: WindowControlsProps)
     }
   }, [onClose]);
 
-  if (!isTauriRuntime()) return null;
+  // Browser preview: only the reference scene draws them (canvas comparison).
+  if (!isTauriRuntime() && previewScene() !== "ref") return null;
 
   return (
     <div
@@ -107,7 +111,7 @@ export function WindowControls({ className = "", onClose }: WindowControlsProps)
         onMouseDown={guard}
         onClick={minimize}
       >
-        <Minus size={14} strokeWidth={1.5} />
+        {soft ? <SoftWinMin size={13} /> : <Minus size={14} strokeWidth={1.5} />}
       </button>
       <button
         className="window-controls__btn"
@@ -117,7 +121,11 @@ export function WindowControls({ className = "", onClose }: WindowControlsProps)
         onMouseDown={guard}
         onClick={toggleMax}
       >
-        <Square size={14} strokeWidth={1.5} />
+        {soft ? (
+          maximized ? <SoftWinRestore size={13} /> : <SoftWinMax size={13} />
+        ) : (
+          <Square size={14} strokeWidth={1.5} />
+        )}
       </button>
       <button
         className="window-controls__btn window-controls__btn--close"
@@ -127,7 +135,7 @@ export function WindowControls({ className = "", onClose }: WindowControlsProps)
         onMouseDown={guard}
         onClick={close}
       >
-        <X size={14} strokeWidth={1.5} />
+        {soft ? <SoftClose size={13} /> : <X size={14} strokeWidth={1.5} />}
       </button>
     </div>
   );

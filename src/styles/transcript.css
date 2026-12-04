@@ -4304,3 +4304,9 @@
   outline-offset: 2px;
   border-radius: 10px;
 }
+
+/* Interior ticks and their grid are a Soft feature; Classic keeps 0s … end. */
+.activity-timeline__grid,
+.activity-timeline__axis .is-mid {
+  display: none;
+}

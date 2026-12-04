@@ -270,8 +270,8 @@
 }
 
 :root[data-style="soft"] .project-tree .staff-row__name strong {
-  font-size: 15px;
-  font-weight: 400;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 :root[data-style="soft"] .project-tree .staff-row:hover,
@@ -314,7 +314,9 @@
 }
 
 :root[data-style="soft"] .project-tree .shelf-clip__more--faint {
+  margin-top: 1px;
   color: var(--text-faint);
+  font-weight: 400;
 }
 
 :root[data-style="soft"] .project-tree .shelf-library-hint {
@@ -359,4 +361,546 @@
   :root[data-style="soft"] .project-tree .shelf-library-entry:active {
     transform: none;
   }
+}
+
+/* ── Fidelity pass (2026-12-04): metrics copied from the canvas source
+   docs/design/soft-theme/canvas/Main.dc.html (.row = 30px high, 12.5px text,
+   0 10px padding inside a 6px side margin, 9px gaps; section heads 26px;
+   session rows indent to 28px with a 7px dot). Soft only. ── */
+:root[data-style="soft"] .project-tree.project-tree {
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* Rows: one shape for projects, sessions, chats, library, Memo Box, Roundtable. */
+:root[data-style="soft"] .project-tree .project-row.project-row,
+:root[data-style="soft"] .project-tree .session-row.session-row:not(.session-row--empty) {
+  position: relative;
+  min-height: 30px;
+  height: 30px;
+  margin: 0 6px;
+  padding: 0 10px;
+  gap: 0;
+  border-radius: 4px;
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .project-tree .project-list.project-list {
+  gap: 8px;
+}
+
+:root[data-style="soft"] .project-tree .project-group.project-group,
+:root[data-style="soft"] .project-tree .project-sessions.project-sessions {
+  gap: 1px;
+}
+
+/* Project row: chevron 12px at the row's text edge, name 600 strong.
+   The drag grip stays usable but floats over the left margin. */
+:root[data-style="soft"] .project-tree .project-row .project-row__grip {
+  position: absolute;
+  left: -6px;
+  top: 0;
+  width: 12px;
+  height: 30px;
+  opacity: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-row:hover .project-row__grip,
+:root[data-style="soft"] .project-tree .project-row:focus-within .project-row__grip {
+  opacity: .55;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__toggle.project-row__toggle {
+  flex: none;
+  width: 12px;
+  height: 30px;
+  margin: 0 9px 0 0;
+  padding: 0;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__toggle svg {
+  width: 12px;
+  height: 12px;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__select.project-row__select {
+  height: 30px;
+  padding: 0;
+  gap: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__content {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+/* Session rows: dot at 28px, 9px to the title. */
+:root[data-style="soft"] .project-tree .session-row.session-row:not(.session-row--empty) {
+  padding: 0 10px 0 0;
+}
+
+:root[data-style="soft"] .project-tree .session-row .session-row__select.session-row__select {
+  height: 30px;
+  padding: 0 0 0 28px;
+  gap: 9px;
+}
+
+:root[data-style="soft"] .project-tree .session-row .session-row__dot.session-row__dot {
+  width: 7px;
+  height: 7px;
+  margin: 0;
+}
+
+:root[data-style="soft"] .project-tree .session-row .session-row__content {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+:root[data-style="soft"] .project-tree .session-row.is-selected .session-row__content,
+:root[data-style="soft"] .project-tree .session-row.is-active .session-row__content {
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .project-tree .session-row .session-row__time,
+:root[data-style="soft"] .project-tree .session-row .session-row__recency {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+/* Section heads (员工 / 项目 / 聊天): 26px, 11px 600 faint, text edge at 16px. */
+:root[data-style="soft"] .project-tree .shelf-group.shelf-group,
+:root[data-style="soft"] .project-tree .chat-section__header.chat-section__header {
+  height: 26px;
+  margin: 0 6px;
+  padding: 0 10px;
+  border: 0;
+}
+
+:root[data-style="soft"] .project-tree .shelf-group__label.shelf-group__label,
+:root[data-style="soft"] .project-tree .chat-section__title.chat-section__title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .project-tree .project-tree__body.project-tree__body {
+  padding-top: 12px;
+  gap: 1px;
+}
+
+:root[data-style="soft"] .project-tree .staff-roster.staff-roster {
+  margin: 0;
+}
+
+:root[data-style="soft"] .project-tree .shelf-divider.shelf-divider {
+  height: 1px;
+  margin: 8px 16px;
+  background: var(--line);
+}
+
+/* Library row: 26px, muted, 4px above. */
+:root[data-style="soft"] .project-tree .shelf-library-entry.shelf-library-entry {
+  height: 26px;
+  margin: 4px 6px 0;
+  padding: 0 10px;
+  gap: 9px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-entry svg {
+  width: 13px;
+  height: 13px;
+}
+
+:root[data-style="soft"] .project-tree__body > .shelf-library-entry {
+  margin-bottom: 21px;
+}
+
+:root[data-style="soft"] .project-tree__body > .shelf-library-entry::after {
+  left: 10px;
+  right: 10px;
+  bottom: -11px;
+}
+
+/* Memo Box / Roundtable: plain rows, 15px muted icons. */
+:root[data-style="soft"] .project-tree .shelf-memo-entry.shelf-memo-entry {
+  height: 30px;
+  margin: 0 6px;
+  padding: 0 10px;
+  gap: 9px;
+  border: 0;
+  border-radius: 4px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry .shelf-memo-entry__label {
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-faint);
+}
+
+/* Chats: head 26px, 10px above; no rules around it. */
+:root[data-style="soft"] .project-tree .chat-section.chat-section {
+  margin-top: 10px;
+  border: 0;
+}
+
+/* Footer: 28px icon buttons, 6/10/8 padding, one hairline above. */
+:root[data-style="soft"] .project-tree .sidebar-bottom.sidebar-bottom {
+  align-items: center;
+  margin-top: auto;
+  padding: 6px 10px 8px;
+  gap: 2px;
+  border-top: 1px solid var(--line);
+}
+
+:root[data-style="soft"] .project-tree .sidebar-bottom .engine-entry.engine-entry,
+:root[data-style="soft"] .project-tree .sidebar-bottom .pill-action.pill-action {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-bottom .sidebar-footer.sidebar-footer {
+  margin-left: auto;
+  gap: 2px;
+}
+
+:root[data-style="soft"] .project-tree .session-row .session-row__select.session-row__select {
+  grid-template-columns: 7px minmax(0, 1fr) auto;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__select.project-row__select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__content strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .project-tree .shelf-library-entry.shelf-library-entry {
+  margin-bottom: 21px;
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry.shelf-memo-entry {
+  width: auto;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-bottom .engine-entry.engine-entry {
+  height: 28px;
+  min-height: 28px;
+}
+
+:root[data-style="soft"] .project-tree .project-row.project-row {
+  grid-template-columns: 12px minmax(0, 1fr);
+  column-gap: 9px;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__toggle.project-row__toggle {
+  margin: 0;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-bottom .sidebar-footer.sidebar-footer {
+  height: 28px;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-bottom .sidebar-footer.sidebar-footer {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Search sits 7px under the panel top like the board; body runs to the footer. */
+:root[data-style="soft"] .project-tree .sidebar-title.sidebar-title {
+  height: auto;
+  min-height: 0;
+  align-items: flex-start;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search.sidebar-search {
+  margin: 7px 10px 0;
+}
+
+:root[data-style="soft"] .project-tree .project-tree__body.project-tree__body {
+  padding-bottom: 0;
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry + .shelf-memo-entry {
+  border-top: 0;
+}
+
+:root[data-style="soft"] .project-tree .shelf-memo-entry.shelf-memo-entry + .shelf-memo-entry.shelf-memo-entry {
+  border-top: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-tree__body.project-tree__body {
+  padding-top: 17px;
+}
+
+/* Text runs (canvas: rows 12.5px, sb-muted = --text-faint, Ctrl K in JetBrains Mono). */
+:root[data-style="soft"] .project-tree .session-row__content strong.session-row__content,
+:root[data-style="soft"] .project-tree .session-row .session-row__content strong {
+  font-size: 12.5px;
+  font-weight: inherit;
+  color: inherit;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search .shelf-search__hint.shelf-search__hint {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  color: var(--text-faint);
+}
+
+/* Canvas row text is --text (sb-text); strong is reserved for headings elsewhere. */
+:root[data-style="soft"] .project-tree .project-row .project-row__content strong,
+:root[data-style="soft"] .project-tree .session-row.session-row.is-active,
+:root[data-style="soft"] .project-tree .session-row.session-row.is-running,
+:root[data-style="soft"] .project-tree .session-row.is-active .session-row__content,
+:root[data-style="soft"] .project-tree .session-row.is-running .session-row__content,
+:root[data-style="soft"] .project-tree .chat-row.is-active .chat-row__content strong {
+  color: var(--text);
+}
+
+/* The status filter strip is not part of the Soft rail (canvas has none). */
+:root[data-style="soft"] .project-tree .shelf-status {
+  display: none;
+}
+
+/* Chat rows = session rows: 30px, 28px indent, 7px dot, 9px gap, age at the right. */
+:root[data-style="soft"] .project-tree .chat-list {
+  --chat-row-h: 30px;
+}
+
+:root[data-style="soft"] .project-tree .chat-row .chat-row__select.chat-row__select,
+:root[data-style="soft"] .project-tree .chat-row .chat-row__rename.chat-row__rename {
+  gap: 9px;
+  min-height: 30px;
+  padding: 0 10px 0 28px;
+}
+
+:root[data-style="soft"] .project-tree .chat-row.chat-row .chat-row__dot {
+  width: 7px;
+  height: 7px;
+  margin: 0;
+}
+
+:root[data-style="soft"] .project-tree .chat-row .chat-row__recency {
+  display: inline;
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-style="soft"] .project-tree .chat-row:hover .chat-row__recency,
+:root[data-style="soft"] .project-tree .chat-row:focus-within .chat-row__recency,
+:root[data-style="soft"] .project-tree .chat-row.is-more-open .chat-row__recency {
+  visibility: hidden;
+}
+
+/* 更多: 26px, text at the session indent. */
+:root[data-style="soft"] .project-tree .chat-section > .shelf-clip__more {
+  height: 26px;
+  margin: 1px 6px 0;
+  padding: 0 10px 0 28px;
+  font-size: 11px;
+  color: var(--text-faint);
+  justify-content: flex-start;
+}
+
+/* Section-head buttons (+ / 项目库) appear on hover, like the canvas .hd .ib. */
+:root[data-style="soft"] .project-tree .shelf-group .shelf-group__actions,
+:root[data-style="soft"] .project-tree .chat-section__header .chat-section__new {
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .project-tree .shelf-group:hover .shelf-group__actions,
+:root[data-style="soft"] .project-tree .shelf-group:focus-within .shelf-group__actions,
+:root[data-style="soft"] .project-tree .chat-section__header:hover .chat-section__new,
+:root[data-style="soft"] .project-tree .chat-section__header:focus-within .chat-section__new {
+  opacity: 1;
+}
+
+/* The open project is not marked in the Soft rail (no tint, no accent edge). */
+:root[data-style="soft"] .project-tree .project-row.project-row.is-active {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Every conversation dot carries its agent ink (canvas), parked ones included. */
+:root[data-style="soft"] .project-tree .session-row.is-exited .session-row__dot,
+:root[data-style="soft"] .project-tree .chat-row.is-exited .chat-row__dot {
+  background: var(--agent-ink, var(--text-faint));
+}
+
+/* Vertical rhythm, measured against the canvas column (flex column, 1px gap):
+   head 26 · 1 · staff 34 · 1 · divider(8) · head · 1 · project blocks 8px apart,
+   rows inside a block touch, 项目库 4px below, divider(10), 收纳盒/圆桌 1px apart. */
+:root[data-style="soft"] .project-tree .staff-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+:root[data-style="soft"] .project-tree .staff-row.staff-row {
+  padding-left: 10px;
+  gap: 10px;
+}
+
+:root[data-style="soft"] .project-tree .staff-row__avatar svg {
+  width: 15px;
+  height: 15px;
+}
+
+:root[data-style="soft"] .project-tree .project-group.project-group,
+:root[data-style="soft"] .project-tree .project-sessions.project-sessions {
+  gap: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-tree__body > .shelf-library-entry.shelf-library-entry {
+  margin-top: 5px;
+  margin-bottom: 23px;
+}
+
+:root[data-style="soft"] .project-tree .chat-section.chat-section {
+  margin-top: 11px;
+}
+
+:root[data-style="soft"] .project-tree .chat-list.chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 1px;
+}
+
+/* Canvas rows have no border; a transparent 1px edge pushed every label down 1px. */
+:root[data-style="soft"] .project-tree .project-row.project-row,
+:root[data-style="soft"] .project-tree .session-row.session-row,
+:root[data-style="soft"] .project-tree .chat-row.chat-row {
+  border: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__toggle.project-row__toggle,
+:root[data-style="soft"] .project-tree .project-row .project-row__grip.project-row__grip {
+  height: 30px;
+  min-height: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-tree__body > .shelf-library-entry.shelf-library-entry {
+  margin-top: 4px;
+  margin-bottom: 22px;
+}
+
+:root[data-style="soft"] .project-tree .chat-section.chat-section {
+  margin-top: 10px;
+}
+
+/* Waiting / error / done tail dot (canvas .wt: 6px, flush right). The hidden age
+   collapses so the dot sits at the row end; hovering swaps in the age. */
+:root[data-style="soft"] .project-tree .session-row__time .shelf-row-status,
+:root[data-style="soft"] .project-tree .chat-row .shelf-row-status {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0;
+  vertical-align: middle;
+}
+
+:root[data-style="soft"] .project-tree .session-row:not(:hover):not(:focus-within):not(.is-more-open) .session-row__recency {
+  display: none;
+}
+
+/* Rows span the full rail (no reserved scrollbar lane, like the canvas). */
+:root[data-style="soft"] .project-tree .project-list.project-list,
+:root[data-style="soft"] .project-tree .chat-list.chat-list {
+  scrollbar-gutter: auto;
+}
+
+/* Footer icons: sb-muted, full strength. */
+:root[data-style="soft"] .project-tree .sidebar-footer .sidebar-footer__button.sidebar-footer__button {
+  color: var(--text-faint);
+  opacity: 1;
+}
+
+:root[data-style="soft"] .project-tree .project-row.project-row {
+  width: auto;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__select.project-row__select {
+  height: 30px;
+  min-height: 0;
+}
+
+:root[data-style="soft"] .project-tree .staff-row.staff-row {
+  border: 0;
+}
+
+/* 聊天 head: 11px chevron pulled 2px left, label 5px after it (canvas -2 / -4 offsets). */
+:root[data-style="soft"] .project-tree .chat-section__header .chat-section__title {
+  gap: 5px;
+}
+
+:root[data-style="soft"] .project-tree .chat-section__header .chat-section__chev {
+  margin-left: -2px;
+}
+
+:root[data-style="soft"] .project-tree .chat-row .chat-row__recency {
+  font-variant-numeric: normal;
+}
+
+/* Icon metrics from the canvas: 15px glyphs, 1.5 stroke on a 16 grid, square caps. */
+:root[data-style="soft"] .project-tree .sidebar-search.sidebar-search > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .project-tree .sidebar-search.sidebar-search input {
+  height: 20px;
+  line-height: 20px;
+}
+
+:root[data-style="soft"] .project-tree .sidebar-footer .sidebar-footer__button svg,
+:root[data-style="soft"] .project-tree .sidebar-bottom .engine-entry__icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* lucide chevrons (24 grid, stroke 2) drawn to match the canvas 16-grid 1.5 stroke. */
+:root[data-style="soft"] .project-tree .project-row__chev,
+:root[data-style="soft"] .project-tree .chat-section__chev {
+  stroke-width: 2.25;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+}
+
+:root[data-style="soft"] .project-tree__body > .shelf-library-entry.shelf-library-entry svg {
+  color: var(--text-faint);
+}
+
+/* Model sharing on = canvas sb-green. */
+:root[data-style="soft"] .project-tree .sidebar-bottom .engine-entry.engine-entry.is-on .engine-entry__icon {
+  color: var(--green);
+}
+
+/* Placeholder: the canvas leaves it at the engine default (#757575 on light). */
+:root[data-style="soft"][data-theme="white"] .project-tree .sidebar-search input::placeholder {
+  color: #757575;
+  opacity: 1;
 }

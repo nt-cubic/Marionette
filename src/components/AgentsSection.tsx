@@ -6,6 +6,17 @@ import {
   type BackgroundTaskRow,
 } from "../lib/backgroundTasks";
 import { useT } from "../lib/i18n";
+import { agentInkStyle } from "../lib/agentInk";
+import { useSoftStyle } from "./soft/softIcons";
+
+/** `42s`, `3m`, `2h` — the rail's one-glance age. */
+function shortAge(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h`;
+}
 
 type AgentsSectionProps = {
   tasks?: BackgroundTaskRow[];
@@ -28,6 +39,7 @@ export const AgentsSection = memo(function AgentsSection({
   onStopTask,
 }: AgentsSectionProps) {
   const t = useT();
+  const soft = useSoftStyle();
   if (tasks.length === 0) return null;
   const summary = summarizeBackgroundTasks(tasks);
 
@@ -53,12 +65,25 @@ export const AgentsSection = memo(function AgentsSection({
                 title={tip}
                 onClick={() => onOpenTask?.(row)}
               >
-                <Bot className="rail-agent__icon" size={13} strokeWidth={1.5} aria-hidden />
-                <span className="rail-agent__copy">
-                  <span className="rail-agent__title">{row.title}</span>
-                  {row.detail && <span className="rail-agent__detail">{row.detail}</span>}
-                </span>
-                <span className="rail-agent__state">{label}</span>
+                {soft && row.goal ? (
+                  // Soft (canvas): agent-ink bar, goal + age, then the worker line.
+                  <span className="rail-agent__card" style={agentInkStyle(row.agentId)}>
+                    <span className="rail-agent__head">
+                      <span className="rail-agent__title">{row.goal}</span>
+                      <span className="rail-agent__age">{shortAge(Date.now() - row.startedAtMs)}</span>
+                    </span>
+                    {row.detail && <span className="rail-agent__detail">{row.detail}</span>}
+                  </span>
+                ) : (
+                  <>
+                    <Bot className="rail-agent__icon" size={13} strokeWidth={1.5} aria-hidden />
+                    <span className="rail-agent__copy">
+                      <span className="rail-agent__title">{row.title}</span>
+                      {row.detail && <span className="rail-agent__detail">{row.detail}</span>}
+                    </span>
+                    <span className="rail-agent__state">{label}</span>
+                  </>
+                )}
               </button>
               {canStop && onStopTask && (
                 <button

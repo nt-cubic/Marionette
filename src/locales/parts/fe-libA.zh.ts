@@ -69,7 +69,7 @@ export const zh = {
   "tasks.permissionApprovalTitle": "等待权限审批",
   "tasks.askTitle": "Agent 有问题要问",
   "tasks.planApprovalTitle": "计划等你批准",
-  "tasks.runningCount": "{count} 运行中",
+  "tasks.runningCount": "{count} 个在跑",
   "tasks.queuedCount": "{count} 排队",
   "tasks.attentionCount": "{count} 需要你",
   "asks.timedOut": "已超时",

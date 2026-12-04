@@ -1,4 +1,5 @@
 import { MoreHorizontal, RefreshCw } from "lucide-react";
+import { useSoftStyle } from "./soft/softIcons";
 import { memo, useState } from "react";
 import { useT } from "../lib/i18n";
 import { openModelSettings } from "../lib/modelSettings";
@@ -193,6 +194,18 @@ function Dial({ group }: { group: UsageGroup }) {
   );
 }
 
+/** Soft cell: a reset inside the next 24h reads as a countdown, "1:42". */
+function softCountdown(hint: string | null, now: Date = new Date()): string | null {
+  const m = hint ? /^(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})$/.exec(hint) : null;
+  if (!m) return null;
+  const at = new Date(now.getFullYear(), Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4]));
+  if (at.getTime() < now.getTime() - 180 * 86_400_000) at.setFullYear(at.getFullYear() + 1);
+  const ms = at.getTime() - now.getTime();
+  if (ms <= 0 || ms > 86_400_000) return null;
+  const minutes = Math.ceil(ms / 60_000);
+  return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
 function DialStatus({
   group,
   primary,
@@ -203,7 +216,18 @@ function DialStatus({
   tight: UsageWindow | null;
 }) {
   const t = useT();
+  const soft = useSoftStyle();
   const tone = dialTone(group);
+  // Soft: the ring colour already says "nearly full" / "full"; the cell only
+  // carries the billing source's reset time.
+  if (soft) {
+    if (!primary) return null;
+    const hint = resetHint(tight);
+    const left = softCountdown(hint);
+    if (left) return <span className="quota-dial__reset">{t("rail.resetIn", { when: left })}</span>;
+    const when = compactReset(hint);
+    return when ? <span className="quota-dial__reset">{t("rail.resetAt", { when })}</span> : null;
+  }
   if (tone === "hot") {
     const when = compactReset(resetHint(tight));
     return when ? <span className="quota-dial__reset is-full">{t("rail.quotaRecover", { when })}</span> : null;
@@ -230,6 +254,7 @@ function QuotaGrid({
   agentLabel: string;
 }) {
   const t = useT();
+  const soft = useSoftStyle();
   const [picked, setPicked] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const preview = primary ? DIAL_PREVIEW - 1 : DIAL_PREVIEW;
@@ -238,8 +263,12 @@ function QuotaGrid({
   // Fold on "exhausted", not on the red band: 92% used still has credit left, and a source
   // that vanishes the moment it turns red is exactly the warning the user came to see.
   const rank = (g: UsageGroup) => (g.peak == null ? 1 : isExhausted(g.peak) ? 0 : pctLevel(g.peak) === "warn" ? 2 : 1);
-  const ordered = groups.map((g, i) => ({ g, i })).sort((a, b) => rank(b.g) - rank(a.g) || a.i - b.i).map((x) => x.g);
-  const usable = ordered.filter((g) => rank(g) > 0);
+  // Soft (canvas): sources keep their own order and an exhausted one stays in
+  // place with its recovery date while the grid has room; only overflow folds.
+  const ordered = soft
+    ? groups
+    : groups.map((g, i) => ({ g, i })).sort((a, b) => rank(b.g) - rank(a.g) || a.i - b.i).map((x) => x.g);
+  const usable = soft ? ordered : ordered.filter((g) => rank(g) > 0);
   const shown = expanded ? ordered : usable.slice(0, preview);
   const hidden = ordered.length - shown.length;
   const all = [...(primary ? [primary.group] : []), ...groups];
@@ -261,7 +290,9 @@ function QuotaGrid({
         onClick={() => setPicked(on ? null : group.key)}
       >
         <Dial group={group} />
-        <span className="quota-dial__name">{dialLabel(group, isPrimary ? primary : null, t, agentLabel)}</span>
+        <span className="quota-dial__name">
+          {soft ? group.name : dialLabel(group, isPrimary ? primary : null, t, agentLabel)}
+        </span>
         <DialStatus group={group} primary={isPrimary ? primary : null} tight={tight} />
       </button>
     );

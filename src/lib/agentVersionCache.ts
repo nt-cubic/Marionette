@@ -116,7 +116,14 @@ export async function refreshAgentVersions(options?: {
   /** Skip network entirely — local `--version` only. */
   localOnly?: boolean;
 }): Promise<Record<string, AgentVersionInfo>> {
-  if (!isTauriRuntime()) return snapshot();
+  if (!isTauriRuntime()) {
+    // Browser preview: the reference scene carries canned versions.
+    if (Object.keys(state.byId).length === 0) {
+      const list = await agentVersions(false);
+      if (list.length > 0) mergeList(list);
+    }
+    return snapshot();
+  }
 
   const forceRegistry = options?.forceRegistry === true;
   const localOnly = options?.localOnly === true;

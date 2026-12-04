@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, FolderOpen, Merge, UsersRound, X } from "luc
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, memo, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
 import { agents, projects, sessions } from "../lib/mockData";
+import { previewScene, sceneAgents, sceneGreetingCapabilities, scenePlanBySession, sceneProjects, sceneSessions, SCENE_SESSION_GREET_ID } from "../lib/mockScene";
 import {
   collapseIntermediateAssistantAsThought,
   extractAcpSessionTitle,
@@ -402,10 +403,13 @@ import { useAppearance, type Scheme, type Style } from "../lib/appearance";
 
 const LEFT_PANEL_MIN = 180;
 const LEFT_PANEL_MAX = 420;
-const LEFT_PANEL_DEFAULT = 224;
+/** Soft (relaxed / compact) opens wider rails, matching the design canvas (248 / 292). */
+const SOFT_STYLE_ON_LOAD =
+  typeof document !== "undefined" && document.documentElement.getAttribute("data-style") === "soft";
+const LEFT_PANEL_DEFAULT = SOFT_STYLE_ON_LOAD ? 248 : 224;
 const RIGHT_PANEL_MIN = 220;
 const RIGHT_PANEL_MAX = 480;
-const RIGHT_PANEL_DEFAULT = 270;
+const RIGHT_PANEL_DEFAULT = SOFT_STYLE_ON_LOAD ? 292 : 270;
 const LAYOUT_STORAGE_KEY = "marionette-layout";
 
 /** Popped-out dialog windows load `?detached=<sessionId>`. */
@@ -491,6 +495,7 @@ function showQuotaLimitToast(
  */
 function asIdleOnLoad(session: Session): Session {
   if (isTauriRuntime()) return session;
+  if (previewScene() === "ref") return session;
   if (session.status !== "starting" && session.status !== "running" && session.status !== "waiting") {
     return session;
   }
@@ -679,10 +684,18 @@ function AppMain() {
   const [startupUiRestore] = useState<UiRestoreSnapshot | null>(() => loadUiRestore());
   const startupSurface = startupUiRestore?.surface;
   const surfaceRestoreAppliedRef = useRef(false);
-  const [availableProjects, setAvailableProjects] = useState<Project[]>(projects);
-  const [availableAgents, setAvailableAgents] = useState(agents);
-  const [availableSessions, setAvailableSessions] = useState<Session[]>(sessions);
-  const [currentProjectId, setCurrentProjectId] = useState(projects[0]?.id ?? "");
+  const [availableProjects, setAvailableProjects] = useState<Project[]>(() =>
+    previewScene() === "ref" ? sceneProjects : projects,
+  );
+  const [availableAgents, setAvailableAgents] = useState(() =>
+    previewScene() === "ref" ? sceneAgents : agents,
+  );
+  const [availableSessions, setAvailableSessions] = useState<Session[]>(() =>
+    previewScene() === "ref" ? sceneSessions : sessions,
+  );
+  const [currentProjectId, setCurrentProjectId] = useState(
+    (previewScene() === "ref" ? sceneProjects : projects)[0]?.id ?? "",
+  );
   const [currentSessionId, setCurrentSessionId] = useState("");
   const staffSessionReadyRef = useRef<(sessionId: string) => void>(() => undefined);
   const staffController = useStaffController({
@@ -744,7 +757,11 @@ function AppMain() {
   const tabDropPreviewRef = useRef<DropKind | null>(null);
   const dropPanesRef = useRef<HitTestInput["panes"]>([]);
   const [dropPanes, setDropPanes] = useState<HitTestInput["panes"]>([]);
-  const [capsById, setCapsById] = useState<Record<string, CapabilitySnapshot | null>>({});
+  const [capsById, setCapsById] = useState<Record<string, CapabilitySnapshot | null>>(() =>
+    previewScene() === "ref"
+      ? { [SCENE_SESSION_GREET_ID]: sceneGreetingCapabilities }
+      : ({} as Record<string, CapabilitySnapshot | null>),
+  );
   const capsByIdRef = useRef(capsById);
   capsByIdRef.current = capsById;
   /** Project opened via Explorer "在此处打开" / --open-path — pinned at shelf top. */
@@ -906,6 +923,7 @@ function AppMain() {
   // browser harness. Revert before commit.
   const [sessionCapabilities, setSessionCapabilities] = useState<CapabilitySnapshot | null>(() => {
     if (isTauriRuntime()) return null;
+    if (previewScene() === "ref") return sceneGreetingCapabilities;
     const providers = ["DeepSeek", "Local", "OpenCode", "xAI", "Z.AI", "ChatGPT", "GLM"];
     const models = [] as import("../lib/types").ModelDef[];
     for (const p of providers) {
@@ -932,7 +950,19 @@ function AppMain() {
   });
   const [eventsTick, setEventsTick] = useState<Record<string, number>>({});
   /** Per-session usage from ACP `usage_update` + opportunistic rate-limit text. */
-  const [sessionUsageById, setSessionUsageById] = useState<Record<string, SessionUsageState>>({});
+  const [sessionUsageById, setSessionUsageById] = useState<Record<string, SessionUsageState>>((): Record<string, SessionUsageState> =>
+    previewScene() === "ref"
+      ? {
+          // The canvas ring shows the live chat a quarter full.
+          [SCENE_SESSION_GREET_ID]: {
+            ...emptySessionUsage(),
+            contextUsed: 48_000,
+            contextSize: 200_000,
+            contextSizeSource: "usage",
+          },
+        }
+      : {},
+  );
   // Turn/complete reads the last context reading for the usage ledger; state is stale in that closure.
   const sessionUsageByIdRef = useRef(sessionUsageById);
   sessionUsageByIdRef.current = sessionUsageById;
@@ -956,7 +986,9 @@ function AppMain() {
    * Per-session ACP `plan` update (full-replace). Session-scoped only —
    * not persisted; restart clears it (honest: live turn state).
    */
-  const [planBySessionId, setPlanBySessionId] = useState<Record<string, PlanEntry[]>>({});
+  const [planBySessionId, setPlanBySessionId] = useState<Record<string, PlanEntry[]>>(() =>
+    previewScene() === "ref" ? scenePlanBySession : {},
+  );
   /** Project-level todos (`.marionette/todos.json`). */
   const [todoItems, setTodoItems] = useState<TodoItem[]>([]);
   /** Active model id from Composer (`provider/model` for OpenCode). */
@@ -4607,7 +4639,7 @@ function AppMain() {
   }, [pushDebug]);
 
   const loadSessionTranscript = useCallback(async (sessionId: string) => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime() && previewScene() !== "ref") return;
     if (transcriptLoadedRef.current.has(sessionId)) return;
     transcriptLoadedRef.current.add(sessionId);
     // 尾部优先：只装载末尾 TRANSCRIPT_TAIL_EVENTS 行。曾经整个 JSONL 一次性
@@ -6510,6 +6542,26 @@ function AppMain() {
     setUsageActive(true);
     setCouncilActive(false);
     setDiffTabActive(false);
+  }, []);
+  // Browser preview only (?scene=ref&ppage=…): open one board on load so the
+  // design boards can be compared page by page.
+  useEffect(() => {
+    if (previewScene() !== "ref") return;
+    const page = new URLSearchParams(window.location.search).get("ppage");
+    if (!page) return;
+    const timer = window.setTimeout(() => {
+      if (page === "usage") openUsageTab();
+      else if (page === "council") {
+        leaveWorkspaceSurface();
+        setCouncilOpen(true);
+        setCouncilActive(true);
+      } else if (page === "memo") activateMemoSurface();
+      else if (page === "settings") openModelSettings();
+      else if (page === "guide") setGettingStartedOpen(true);
+      else if (page === "palette") setPaletteOpen(true);
+    }, 400);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   /** 打开「改动」伪标签页并选中某个文件；与其它整页互斥。 */
   const openDiffTab = useCallback((path?: string | null) => {

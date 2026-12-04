@@ -9,6 +9,15 @@
       // 首屏防闪外观预载。迁移、明暗解析和属性计算镜像 src/lib/appearance.ts
       // 的 migrateStored / resolveAttrs——两处必须保持同步。
       try {
+        // 浏览器预览专用：?pstyle=relaxed|compact|classic&pscheme=light|dark 写入外观偏好，
+        // 供对照设计稿截图；Tauri 里不读。
+        try {
+          if (!window.__TAURI_INTERNALS__) {
+            var pq = new URLSearchParams(location.search);
+            if (pq.get("pstyle")) localStorage.setItem("marionette-style", pq.get("pstyle"));
+            if (pq.get("pscheme")) localStorage.setItem("marionette-scheme", pq.get("pscheme"));
+          }
+        } catch (e) {}
         var style = localStorage.getItem("marionette-style");
         var scheme;
         if (style === "relaxed" || style === "compact" || style === "classic") {

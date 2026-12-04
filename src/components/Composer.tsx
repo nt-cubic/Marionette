@@ -1,4 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
+import { agentInkStyle } from "../lib/agentInk";
+import { previewScene } from "../lib/mockScene";
+import { useSoftStyle } from "./soft/softIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square } from "lucide-react";
 import {
@@ -390,9 +393,18 @@ function ModelMenuName({ label, hint, selected }: { label: string; hint?: string
  * Closed model chip as spans (text nodes in a flex chip never ellipsize):
  * the source shrinks first, the model name holds, effort trails quietly.
  */
-function ModelChipLabel({ text, effort }: { text: string; effort: string | null }) {
+function ModelChipLabel({
+  text,
+  effort,
+  hideSource = false,
+}: {
+  text: string;
+  effort: string | null;
+  /** Soft: a native model needs no source; the agent chip beside it says it. */
+  hideSource?: boolean;
+}) {
   const cut = text.indexOf(" · ");
-  const source = cut > 0 ? text.slice(0, cut) : "";
+  const source = cut > 0 && !hideSource ? text.slice(0, cut) : "";
   const name = cut > 0 ? text.slice(cut + 3) : text;
   return (
     <>
@@ -409,9 +421,12 @@ function displayModeSafe(caps: CapabilitySnapshot): string | null {
 
 
 
-const COMPOSER_HEIGHT_MIN = 100;
+const SOFT_ON_LOAD =
+  typeof document !== "undefined" && document.documentElement.getAttribute("data-style") === "soft";
+/** Soft's composer is the canvas's 93px (one input line + toolbar). */
+const COMPOSER_HEIGHT_MIN = SOFT_ON_LOAD ? 93 : 100;
 const COMPOSER_HEIGHT_MAX = 480;
-const COMPOSER_HEIGHT_DEFAULT = 112;
+const COMPOSER_HEIGHT_DEFAULT = SOFT_ON_LOAD ? 93 : 112;
 const COMPOSER_HEIGHT_KEY = "marionette-composer-height";
 /** Collapse the chip row into one hub when the composer itself is narrow. */
 const COMPACT_TOOLBAR_ENTER_PX = 580;
@@ -661,6 +676,7 @@ export function Composer({
   getSessionInfo = null,
 }: ComposerProps) {
   const t = useT();
+  const softStyle = useSoftStyle();
   /**
    * Offline-first controls: the last catalog this agent advertised, with this
    * dialog's saved model/mode/effort overlaid. Computed once per mount (App
@@ -1884,7 +1900,8 @@ export function Composer({
   // refresh (local `--version` always, registry on a TTL). Opening the menu
   // no longer re-probes from scratch.
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    // Browser preview still subscribes: the reference scene has canned versions.
+    if (!isTauriRuntime() && previewScene() !== "ref") return;
     setAgentVersionInfo(getCachedAgentVersions());
     const unsub = subscribeAgentVersions(setAgentVersionInfo);
     void refreshAgentVersions();
@@ -3325,7 +3342,11 @@ export function Composer({
         .filter(Boolean)
         .join(" ")}
       data-mode-tone={tone}
-      style={{ height: composerHeight + attachmentsExtra }}
+      style={{
+        height: composerHeight + attachmentsExtra,
+        // Soft: the rail is the agent's ink (canvas), not the mode tone.
+        ...(softStyle ? agentInkStyle(agent.id) : null),
+      }}
       aria-label="Composer"
       onPointerDown={activateEmpty}
     >
@@ -3970,6 +3991,7 @@ export function Composer({
                   onClick={() => setMenu(menu === "model" ? null : "model")}
                 >
                     <ModelChipLabel
+                      hideSource={softStyle && !bridgeChipLabel}
                       text={bridgeChipLabel ?? displayModelLabel ?? t("v2composer.chooseModel")}
                       effort={null}
                     />

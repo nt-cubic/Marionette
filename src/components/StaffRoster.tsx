@@ -1,5 +1,6 @@
 import { Pause, Play, Plus, UserRound } from "lucide-react";
 import { useT } from "../lib/i18n";
+import { SoftPerson, useSoftStyle } from "./soft/softIcons";
 import type { StaffDisplayState } from "../lib/staffStatus";
 import { staffRowClock } from "../lib/staffUi";
 
@@ -59,6 +60,7 @@ export function StaffRoster({
   onTogglePause,
 }: StaffRosterProps) {
   const t = useT();
+  const soft = useSoftStyle();
   const hasPausableWork = staff.some(
     (member) =>
       member.paused ||
@@ -135,7 +137,7 @@ export function StaffRoster({
               onClick={() => onSelect(member)}
             >
               <span className="staff-row__avatar" aria-hidden>
-                <UserRound size={13} />
+                {soft ? <SoftPerson /> : <UserRound size={13} />}
               </span>
               <span className="staff-row__content">
                 <span className="staff-row__name">

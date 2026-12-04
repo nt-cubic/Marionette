@@ -73,3 +73,92 @@
     transform: none;
   }
 }
+
+/* ── Fidelity pass (2026-12-04): tabs after the canvas ───────────────────────
+   Tabs size to their text (12.5px, 0 10px), every tab carries its agent dot,
+   the active one adds a 10px close; inactive closes wait under the hover. */
+:root[data-style="soft"] .editor-tabs__tablist.editor-tabs__tablist {
+  gap: 8px;
+}
+
+:root[data-style="soft"] .editor-tab-group.editor-tab-group {
+  margin-right: 0;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab {
+  position: relative;
+  flex: none;
+  width: auto;
+  min-width: 0;
+  max-width: 220px;
+  gap: 8px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab.is-active {
+  padding-right: 6px;
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab .editor-tab__select {
+  font: inherit;
+  color: inherit;
+}
+
+:root[data-style="soft"] .editor-tab .editor-tab__dot,
+:root[data-style="soft"] .editor-tab .editor-tab__pulse.editor-tab__pulse {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--agent-ink, var(--text-faint));
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab .editor-tab__close.editor-tab__close {
+  width: 12px;
+  height: 26px;
+  min-width: 0;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab .editor-tab__close svg {
+  width: 10px;
+  height: 10px;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active) .editor-tab__close.editor-tab__close {
+  position: absolute;
+  right: 0;
+  margin: 0;
+  opacity: 0;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active):hover .editor-tab__close.editor-tab__close {
+  opacity: 1;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab-group__label {
+  align-self: center;
+}
+
+/* Groups keep their width; the row folds groups instead of squeezing them. */
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group {
+  flex: none;
+}
+
+/* Canvas .rz: 7px dot flush to an 8px gap, the 10px close glyph 10px after the
+   title and 6px before the edge. */
+:root[data-style="soft"] .editor-tab .editor-tab__pulse.editor-tab__pulse {
+  width: 7px;
+  height: 7px;
+  margin: 0;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab.is-active .editor-tab__close.editor-tab__close {
+  margin: 0 -1px 0 1px;
+}

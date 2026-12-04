@@ -20,12 +20,13 @@ import { MarkdownBody } from "./MarkdownBody";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
+import { useSoftStyle } from "./soft/softIcons";
 
 function DiffBadge({ diff }: { diff: { add: number; del: number } }) {
   return (
     <span className="event-card__tool-diff">
-      <span className="event-card__tool-diff-add">+{diff.add}</span>
-      <span className="event-card__tool-diff-del">−{diff.del}</span>
+      <span className={`event-card__tool-diff-add${diff.add === 0 ? " is-zero" : ""}`}>+{diff.add}</span>
+      <span className={`event-card__tool-diff-del${diff.del === 0 ? " is-zero" : ""}`}>−{diff.del}</span>
     </span>
   );
 }
@@ -39,6 +40,8 @@ function FoldSummary({
   liveIcon?: ReactNode;
   cwd?: string | null;
 }) {
+  const soft = useSoftStyle();
+  const elapsed = summary.elapsed || (soft ? summary.liveElapsed : "");
   return (
     <summary className="activity-panel__summary" title={summary.title}>
       <span className="activity-panel__title">{clipTeaser(summary.title, 96)}</span>
@@ -47,8 +50,8 @@ function FoldSummary({
           <span className="activity-panel__preview">{summary.preview}</span>
         </span>
       ) : null}
-      {summary.elapsed ? (
-        <span className="activity-panel__elapsed">{summary.elapsed}</span>
+      {elapsed ? (
+        <span className="activity-panel__elapsed">{elapsed}</span>
       ) : null}
       {summary.diff ? <DiffBadge diff={summary.diff} /> : null}
       {summary.failed ? <span className="activity-panel__failed">{summary.failed} failed</span> : null}
@@ -227,6 +230,16 @@ export function ActivityKindGroup({
   );
 }
 
+const TICK_STEPS_MS = [5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000, 3_600_000];
+
+/** Interior axis ticks: the smallest round step that leaves at most four, none crowding the end label. */
+function axisTicks(totalMs: number): number[] {
+  const step = TICK_STEPS_MS.find((ms) => totalMs / ms <= 4.5) ?? TICK_STEPS_MS[TICK_STEPS_MS.length - 1]!;
+  const out: number[] = [];
+  for (let at = step; at < totalMs - step / 2; at += step) out.push(at);
+  return out;
+}
+
 /**
  * Run timeline: one communication lane when measured, then one lane per kind
  * (tally order), all on the shared time axis. Native title tooltips keep it
@@ -243,6 +256,7 @@ export function ActivityTimeline({
 }) {
   const t = useT();
   const total = liveAxisMs(data.durationMs, axisFloorMs);
+  const ticks = axisTicks(total);
   const communication = data.communication ?? [];
   const communicationMs = communication.reduce(
     (sum: number, span: ActivityCommunicationSpan) => sum + Math.max(0, span.end - span.start),
@@ -316,8 +330,18 @@ export function ActivityTimeline({
           </div>
         );
       })}
+      <div className="activity-timeline__grid" aria-hidden>
+        {ticks.map((ms) => (
+          <i key={ms} style={{ left: `${(ms / total) * 100}%` }} />
+        ))}
+      </div>
       <div className="activity-timeline__axis">
         <span>0s</span>
+        {ticks.map((ms) => (
+          <span key={ms} className="is-mid" style={{ left: `${(ms / total) * 100}%` }}>
+            {formatSpanDuration(ms)}
+          </span>
+        ))}
         <span>{formatSpanDuration(total)}</span>
       </div>
     </div>

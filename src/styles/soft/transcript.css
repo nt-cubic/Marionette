@@ -198,3 +198,520 @@
     opacity: 0;
   }
 }
+
+/* ── Fidelity pass (2026-12-04): process card after the canvas ──────────────
+   Folded: a 32px flat strip (flat ink, 1px line, 3px agent rail), 12px tally.
+   Live / open: a sunk card, padding 12 16, gap 10 — tally row first, then the
+   trace box, then the thought. */
+:root[data-style="soft"] .event-list .activity-group.activity-group {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--flat, var(--raised-flat));
+}
+
+:root[data-style="soft"] .event-list .activity-group > .activity-panel {
+  order: -1;
+}
+
+:root[data-style="soft"] .event-list .activity-group > .activity-panel > .activity-panel__summary {
+  height: 30px;
+  gap: 9px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .event-list .activity-group.is-live,
+:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]) {
+  gap: 10px;
+  padding: 12px 16px;
+  border: 0;
+}
+
+:root[data-style="soft"] .event-list .activity-group.is-live > .activity-panel > .activity-panel__summary,
+:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]) > .activity-panel > .activity-panel__summary {
+  height: auto;
+  padding: 0;
+  gap: 8px;
+}
+
+/* The rotating outline light is a Classic flourish; the canvas card is still. */
+:root[data-style="soft"] .event-list .activity-group.is-live::after {
+  content: none;
+}
+
+/* Chevron (canvas 11px, 1.5 stroke) instead of the ▸ glyph. */
+:root[data-style="soft"] .activity-panel__summary::before,
+:root[data-style="soft"] .activity-kind .activity-panel__summary::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  background: currentColor;
+  color: var(--text-faint);
+  -webkit-mask: var(--soft-chevron) center / 11px 11px no-repeat;
+  mask: var(--soft-chevron) center / 11px 11px no-repeat;
+  transition: transform var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] {
+  --soft-chevron: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.5%22%3E%3Cpath d=%22M6 4l4 4-4 4%22/%3E%3C/svg%3E");
+}
+
+:root[data-style="soft"] .activity-panel[open] > .activity-panel__summary::before,
+:root[data-style="soft"] .activity-kind[open] > .activity-panel__summary::before,
+:root[data-style="soft"] .activity-group.is-live > .activity-panel > .activity-panel__summary::before {
+  content: "";
+  transform: rotate(90deg);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .event-list .activity-group .activity-panel__title.activity-panel__title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .event-list .activity-group.is-live > .activity-panel .activity-panel__title.activity-panel__title,
+:root[data-style="soft"] .event-list .activity-group > .activity-panel[open] > .activity-panel__summary .activity-panel__title {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .event-list .activity-panel__elapsed {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: normal;
+}
+
+:root[data-style="soft"] .activity-panel__summary .event-card__tool-diff {
+  display: inline-flex;
+  gap: 8px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .activity-panel__summary .event-card__tool-diff-add {
+  color: var(--green);
+}
+
+:root[data-style="soft"] .activity-panel__summary .event-card__tool-diff-del {
+  color: var(--red);
+}
+
+:root[data-style="soft"] .activity-panel__summary .event-card__tool-diff .is-zero {
+  display: none;
+}
+
+:root[data-style="soft"] .activity-group.is-live > .activity-panel > .activity-panel__summary > :last-child {
+  margin-left: auto;
+}
+
+/* Trace: no heading, the box itself is the frame. */
+:root[data-style="soft"] .event-list .activity-trace {
+  padding: 0;
+}
+
+:root[data-style="soft"] .event-list .activity-trace__heading {
+  display: none;
+}
+
+:root[data-style="soft"] .event-list .activity-timeline.activity-timeline {
+  gap: 2px;
+  margin: 0;
+  padding: 8px 12px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__lane {
+  position: relative;
+  grid-template-columns: 58px minmax(0, 1fr) 24px;
+  gap: 0 8px;
+  height: 14px;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__label {
+  color: var(--text-muted);
+  font-weight: 400;
+  line-height: normal;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__count {
+  color: var(--text-faint);
+  font-weight: 400;
+  line-height: normal;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__track.activity-timeline__track {
+  height: 8px;
+  overflow: visible;
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__span.activity-timeline__span {
+  top: 1px;
+  bottom: 1px;
+  box-shadow: 0 1px 1.5px var(--ring-sh2, rgba(30, 50, 80, 0.14));
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__span.is-open {
+  box-shadow: 0 0 4px color-mix(in srgb, var(--agent-ink, var(--accent)) 40%, transparent);
+}
+
+/* Grid lines sit under the lanes at the tick positions (canvas .tl-grid). */
+:root[data-style="soft"] .activity-timeline .activity-timeline__grid {
+  display: block;
+  position: absolute;
+  left: calc(12px + 66px);
+  right: calc(12px + 32px);
+  top: 8px;
+  bottom: calc(6px + 16px);
+  pointer-events: none;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--line) 65%, transparent);
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__axis.activity-timeline__axis {
+  position: relative;
+  display: block;
+  height: 12px;
+  top: 1px;
+  margin: 2px 32px 0 66px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: normal;
+  font-variant-numeric: normal;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__axis span {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__axis .is-mid {
+  display: inline;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__axis span:first-child {
+  left: 0;
+  transform: none;
+}
+
+:root[data-style="soft"] .activity-timeline .activity-timeline__axis span:last-child {
+  left: 100%;
+  transform: translateX(-100%);
+}
+
+/* Thought preview: muted label, 12.5/1.55 body in text ink, 58px window. */
+:root[data-style="soft"] .event-list .activity-thought.activity-thought {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+:root[data-style="soft"] .event-list .activity-thought__heading {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: normal;
+}
+
+:root[data-style="soft"] .event-list .activity-thought__body .clipped-body__content {
+  height: 58px;
+}
+
+:root[data-style="soft"] .event-list .activity-thought__body .md-body {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* ── Fidelity pass (2026-12-04): You / Reply cards after the canvas .card ────
+   Column inset 18px, cards 11 14 11 16 inside a 1px line, head 12px (label 600,
+   time 11 faint) 4px above a 13/1.45 body in strong ink. */
+:root[data-style="soft"] .session-view .event-list.event-list {
+  margin-top: -2px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message.event-card--user_message,
+:root[data-style="soft"] .event-list .event-card--assistant_message.event-card--assistant_message {
+  padding: 11px 14px 11px 16px;
+  line-height: 1.45;
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message .event-card__type-row,
+:root[data-style="soft"] .event-list .event-card--assistant_message .event-card__type-row {
+  min-height: 0;
+  height: auto;
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message .event-card__type {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .event-list .event-card--assistant_message .event-card__who {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message .event-card__timestamp,
+:root[data-style="soft"] .event-list .event-card--assistant_message .event-card__timestamp {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message .md-body,
+:root[data-style="soft"] .event-list .event-card--assistant_message .md-body {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+:root[data-style="soft"] .event-list .event-card--user_message .md-body__p,
+:root[data-style="soft"] .event-list .event-card--assistant_message .md-body__p {
+  margin: 0;
+  color: inherit;
+}
+
+/* Inline code (canvas .ic): JetBrains Mono 11.5, sunk chip, no outline. */
+:root[data-style="soft"] .md-body :not(pre) > code {
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--sunk);
+  box-shadow: none;
+  color: var(--text-strong);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11.5px;
+}
+
+/* Folded process strip is 32px tall including its 1px edges. */
+:root[data-style="soft"] .event-list .activity-group:not(.is-live):not(:has(> .activity-panel[open])) {
+  min-height: 32px;
+  justify-content: center;
+}
+
+/* ── Fidelity pass (2026-12-04): delivery strip, reply footer, handoff ───────
+   Delivery: a 34px flat strip — chevron, 12.5/600 headline, mono +N, faint
+   file name, a plain muted 撤销 at the far end. */
+:root[data-style="soft"] .event-list .event-card--turn_delivery.event-card--turn_delivery {
+  padding: 0 14px 0 12px;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__bar.turn-delivery__bar {
+  min-height: 0;
+  height: 32px;
+  gap: 9px;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__toggle {
+  gap: 9px;
+  font-size: 12.5px;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__fold,
+:root[data-style="soft"] .event-list .turn-delivery__fold svg {
+  width: 11px;
+  height: 11px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__headline {
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__totals {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__totals .turn-delivery__stat {
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__ratio {
+  display: none;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__peek {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__undo.turn-delivery__undo {
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__undo svg {
+  display: none;
+}
+
+:root[data-style="soft"] .event-list .turn-delivery__undo:hover {
+  color: var(--text-strong);
+}
+
+/* Reply footer: "Standard · glm-5.3 · high" | mono "12.4s · 1.8K tok". */
+:root[data-style="soft"] .event-card__meta--soft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .meta-soft__sep {
+  width: 1px;
+  height: 10px;
+  background: var(--line);
+}
+
+:root[data-style="soft"] .meta-soft__stats {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+}
+
+/* Handoff: ● From → ● 交接给 To · 带上摘要和 N 处改动, 24px tall. */
+:root[data-style="soft"] .handoff-rule--soft.handoff-rule--soft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+:root[data-style="soft"] .handoff-rule--soft .handoff-rule__line {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+:root[data-style="soft"] .handoff-rule--soft .handoff-rule__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .handoff-rule--soft .handoff-rule__arrow {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+:root[data-style="soft"] .handoff-rule--soft .handoff-rule__target {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The canvas trace lists the four work lanes only; the latency lane stays a
+   Classic detail. Reply footer sits 9px under the body, one 24px row. */
+:root[data-style="soft"] .activity-timeline .activity-timeline__lane.is-communication {
+  display: none;
+}
+
+:root[data-style="soft"] .event-list .event-card--assistant_message .event-card__footer {
+  min-height: 24px;
+  margin: 9px 0 0;
+  gap: 8px;
+}
+
+:root[data-style="soft"] .event-list .event-card--assistant_message .event-card__footer .pill-action--icon {
+  width: 24px;
+  height: 24px;
+}
+
+:root[data-style="soft"] .event-list .activity-group.is-live > .activity-panel > .activity-panel__summary.activity-panel__summary {
+  min-height: 0;
+}
+
+:root[data-style="soft"] .event-list .activity-thought__body .md-body.md-body {
+  margin: 0;
+}
+
+/* Live process card is sunk (canvas .sk + a 35% agent ring); the trace box
+   inside it floats back up on raised-flat. */
+:root[data-style="soft"] .event-list .activity-group.activity-group.is-live {
+  background: var(--sunk);
+  box-shadow:
+    var(--sh-sunk),
+    inset 0 0 0 1px color-mix(in srgb, var(--agent-ink, var(--accent)) 35%, transparent);
+}
+
+:root[data-style="soft"] .event-list .activity-group .activity-timeline.activity-timeline {
+  background: var(--raised-flat);
+}
+
+
+/* The message outline rail is quiet until the pointer is over the
+   conversation (the canvas column has no resting chrome on its right edge). */
+:root[data-style="soft"] .session-view .message-outline {
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .session-view:hover .message-outline,
+:root[data-style="soft"] .session-view .message-outline:focus-within {
+  opacity: 1;
+}
+
+/* A card scrolled past the top used to leave a 1–5px sliver (rail + edge)
+   under the tab row. The list's top 6px — the canvas gap above the first
+   card — fades out instead, so nothing reads as a stray line. */
+:root[data-style="soft"] .session-view .event-list {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 6px);
+}
+
+:root[data-style="soft"] .session-view .event-list.event-list {
+  margin-top: -8px;
+  padding-top: 6px;
+}
+
+:root[data-style="soft"] .turn-delivery__headline {
+  font-variant-numeric: normal;
+}
+
+/* Canvas body line-height is 1.45: the tally row is 17.4px, the thought label 15.95px. */
+:root[data-style="soft"] .event-list .activity-group .activity-panel__summary,
+:root[data-style="soft"] .event-list .activity-thought__heading.activity-thought__heading {
+  line-height: 1.45;
+}

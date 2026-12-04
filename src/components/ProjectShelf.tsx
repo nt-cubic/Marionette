@@ -50,11 +50,14 @@ import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { StaffRoster, type StaffRosterItem } from "./StaffRoster";
 import { ProjectLibraryDialog } from "./ProjectLibraryDialog";
+import { SoftBell, SoftBellOff, SoftCouncil, SoftLibrary, SoftMemo, SoftMoon, SoftNetwork, SoftSearch, SoftSend, SoftSettings, SoftSun, useSoftStyle } from "./soft/softIcons";
 import type { DropEdge } from "../lib/splitWorkspace";
 import { OPEN_ENGINE_EVENT, OPEN_PROXY_EVENT, OPEN_TELEGRAM_EVENT } from "../lib/shellActions";
 
 /** Visible sessions per project before "Show more". Chat/memo lists use the same count as a scroll window. */
 const SESSION_LIST_PREVIEW = 5;
+/** Soft shows three loose chats before 更多 (canvas rail). */
+const SOFT_CHAT_PREVIEW = 3;
 const EMPTY_DONE_UNREAD: ReadonlySet<string> = new Set();
 const LIBRARY_HINT_DISMISSED_KEY = "marionette-project-library-hint-dismissed";
 
@@ -593,6 +596,7 @@ export function ProjectShelf({
 }: ProjectShelfProps) {
   const unreadDone = doneUnreadIds ?? EMPTY_DONE_UNREAD;
   const t = useT();
+  const soft = useSoftStyle();
   const locale = useLocale();
   /** Minute clock so an expired snooze surfaces without any other re-render. */
   const [presentationNow, setPresentationNow] = useState(() => Date.now());
@@ -1472,7 +1476,7 @@ export function ProjectShelf({
       data-appearance-trigger=""
       onClick={() => onAppearanceOpenChange(!appearanceOpen)}
     >
-      {theme === "dim" ? <CloudMoon size={13} /> : <SunMedium size={13} />}
+      {soft ? (theme === "dim" ? <SoftMoon /> : <SoftSun />) : theme === "dim" ? <CloudMoon size={13} /> : <SunMedium size={13} />}
     </button>
   );
 
@@ -1489,7 +1493,7 @@ export function ProjectShelf({
       aria-pressed={desktopNotifyEnabled}
       onClick={onToggleDesktopNotify}
     >
-      {desktopNotifyEnabled ? <Bell size={13} /> : <BellOff size={13} />}
+      {soft ? (desktopNotifyEnabled ? <SoftBell /> : <SoftBellOff />) : desktopNotifyEnabled ? <Bell size={13} /> : <BellOff size={13} />}
     </button>
   ) : null;
 
@@ -1586,7 +1590,7 @@ export function ProjectShelf({
         }
       }}
     >
-      <Network size={14} aria-hidden className="engine-entry__icon" />
+      {soft ? <SoftNetwork className="engine-entry__icon" /> : <Network size={14} aria-hidden className="engine-entry__icon" />}
       <span className="engine-entry__label">{t("shelf.modelShare")}</span>
       <span className="engine-entry__dot" aria-hidden />
     </button>
@@ -1620,7 +1624,7 @@ export function ProjectShelf({
         setTgOpen((open) => !open);
       }}
     >
-      <Send size={13} />
+      {soft ? <SoftSend /> : <Send size={13} />}
     </button>
   );
 
@@ -1636,7 +1640,7 @@ export function ProjectShelf({
             aria-label={t("shelf.openCommands")}
             onClick={onOpenPalette}
           >
-            <Settings size={13} />
+            {soft ? <SoftSettings /> : <Settings size={13} />}
           </button>
         )}
         {themeButton}
@@ -1665,7 +1669,7 @@ export function ProjectShelf({
   const chatRows =
     searching || chatsExpanded
       ? sortedChatSessions
-      : sortedChatSessions.slice(0, SESSION_LIST_PREVIEW);
+      : sortedChatSessions.slice(0, soft ? SOFT_CHAT_PREVIEW : SESSION_LIST_PREVIEW);
   const hiddenChatCount = Math.max(0, sortedChatSessions.length - chatRows.length);
   const visibleMemoSessions = useMemo(() => {
     const visible = memoSessions.filter((session) => !isHiddenByPresentation(session));
@@ -1888,6 +1892,7 @@ export function ProjectShelf({
                 title={t(chatStatus.labelKey)}
               />
             )}
+            <span className="chat-row__recency">{shelfRecency(session.lastActiveAt, Date.now())}</span>
           </button>
         )}
         {renderRowActions(session, "chat-row")}
@@ -1925,7 +1930,7 @@ export function ProjectShelf({
         {/* Full-bleed drag layer behind the field; input sits above so typing still works. */}
         <div className="titlebar-drag-layer" data-tauri-drag-region />
         <label className="sidebar-search sidebar-search--input sidebar-search--titlebar">
-          <Search size={14} aria-hidden />
+          {soft ? <SoftSearch /> : <Search size={14} aria-hidden />}
           <input
             type="search"
             value={query}
@@ -2472,7 +2477,7 @@ export function ProjectShelf({
         aria-expanded={libraryOpen}
         onClick={() => setLibraryOpen(true)}
       >
-        <Library size={13} aria-hidden />
+        {soft ? <SoftLibrary size={13} /> : <Library size={13} aria-hidden />}
         <span>{t("shelf.projectLibrary")}</span>
       </button>
 
@@ -2483,13 +2488,13 @@ export function ProjectShelf({
           onClick={onOpenMemo}
           aria-label={`${t("shelf.memoBox")} ${memoCount}`}
         >
-          <Archive size={13} aria-hidden />
+          {soft ? <SoftMemo /> : <Archive size={13} aria-hidden />}
           <span className="shelf-memo-entry__label">{t("shelf.memoBox")}</span>
         </button>
       )}
       {onOpenCouncil && (
         <button className="shelf-memo-entry" type="button" onClick={onOpenCouncil} title={t("council.shelfEntryTitle")}>
-          <UsersRound size={13} aria-hidden />
+          {soft ? <SoftCouncil /> : <UsersRound size={13} aria-hidden />}
           {t("council.shelfEntry")}
         </button>
       )}

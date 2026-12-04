@@ -88,7 +88,8 @@ import { useVirtualWindow } from "../lib/useVirtualWindow";
 import { useLatestCallback } from "../lib/useLatestCallback";
 import { observeSubagent, type SubagentObservationState } from "../lib/subagentObservation";
 import { isCursorOverWindow, setMergeHighlight } from "../lib/detachedWindow";
-import { useT } from "../lib/i18n";
+import { useLocale, useT } from "../lib/i18n";
+import { useSoftStyle } from "./soft/softIcons";
 import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
 import type { DropEdge } from "../lib/splitWorkspace";
 import type { AgentConfig, Project, Session, SessionEvent, SessionStatus } from "../lib/types";
@@ -394,6 +395,7 @@ export function SessionTabs({
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const t = useT();
+  const softTabs = useSoftStyle();
   const [renameDraft, setRenameDraft] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
   const tablistRef = useRef<HTMLDivElement>(null);
@@ -871,8 +873,14 @@ export function SessionTabs({
 
   useEffect(() => {
     if (!groupingEnabled) return;
+    // A restored fold list arrives as a prop after mount; wait until the local
+    // copy has caught up, or this run folds on the stale list and overwrites it.
+    if (collapsedGroups && collapsedKey !== localCollapsed.join("|")) return;
     const listEl = tablistRef.current;
     if (!listEl || listEl.clientWidth <= 0) return;
+    // The effect re-runs after each fold, so groups fold one at a time, least
+    // recently used first, only until the row fits. Soft groups never shrink,
+    // so the real row is measured; Classic squeezes tabs, so it estimates.
     let estimate = 0;
     for (const group of groups) {
       if (group.kind !== "surface") estimate += 92;
@@ -880,18 +888,15 @@ export function SessionTabs({
         estimate += group.tabIds.length * 104;
       }
     }
-    if (estimate <= listEl.clientWidth) return;
+    const overflowing = softTabs
+      ? listEl.scrollWidth > listEl.clientWidth + 1
+      : estimate > listEl.clientWidth;
+    if (!overflowing) return;
     const next = [...localCollapsed];
-    const nextSet = new Set(next);
-    let guard = 0;
-    while (guard++ < groups.length) {
-      const key = nextAutoCollapseKey(groups, activeStripTabId, nextSet);
-      if (!key) break;
-      nextSet.add(key);
-      next.push(key);
-    }
+    const key = nextAutoCollapseKey(groups, activeStripTabId, new Set(next));
+    if (key) next.push(key);
     if (next.length !== localCollapsed.length) updateCollapsed(next);
-  }, [groupingEnabled, groups, activeStripTabId, localCollapsed]);
+  }, [groupingEnabled, groups, activeStripTabId, localCollapsed, softTabs, collapsedKey]);
 
   const selectStripTab = (tabId: string) => {
     const sessionTab = sessionById.get(tabId);
@@ -960,6 +965,8 @@ export function SessionTabs({
             title={t("session.taskDone")}
             aria-label={t("session.taskDone")}
           />
+        ) : softTabs ? (
+          <span className="editor-tab__dot" aria-hidden />
         ) : null}
         {isRenaming ? (
           <input
@@ -2714,6 +2721,10 @@ function CleanPlaceholder({
   const [editDraft, setEditDraft] = useState("");
   const [editBusy, setEditBusy] = useState(false);
   const t = useT();
+  // Soft names the user's card in the UI language (canvas "你"); Classic keeps "You".
+  const softStyle = useSoftStyle();
+  const uiLocale = useLocale();
+  const youLabel = softStyle && uiLocale.startsWith("zh") ? "你" : "You";
   /** User-toggled tool cards only — never store force-open (running) keys here. */
   const [expandedToolKeys, setExpandedToolKeys] = useState<Set<string>>(() => new Set());
   /** Delivery cards the user undid this session — survives virtual remounts. */
@@ -3907,7 +3918,7 @@ function CleanPlaceholder({
             ) : event.type === "tool_call" ? (
               toolKindVerb(toolKind ?? "other")
             ) : event.type === "user_message" ? (
-              event.synthetic === "delegate_goal" ? t("session.delegateGoal") : "You"
+              event.synthetic === "delegate_goal" ? t("session.delegateGoal") : youLabel
             ) : event.type === "assistant_message" ? (
               isAssistantNotice(event.text) ? "Notification" : "Reply"
             ) : event.type === "notice" ? (
@@ -3951,6 +3962,46 @@ function CleanPlaceholder({
 
           // Handoff is a hairline divider with one line of text (ui-language v2);
           // the dot is the one place an agent dot is allowed.
+          if (event.type === "handoff_prepared" && softStyle) {
+            // Soft (canvas): ● From → ● 交接给 To · 带上摘要和 N 处改动.
+            const at = displayEvents.indexOf(event);
+            let fromAgent: string | undefined;
+            const changed = new Set<string>();
+            for (let j = at - 1; j >= 0; j -= 1) {
+              const prev = displayEvents[j]!;
+              if (!fromAgent && prev.type === "assistant_message" && prev.agentId) fromAgent = prev.agentId;
+              if (prev.type === "file_change") changed.add(prev.path);
+            }
+            return (
+              <div
+                className="handoff-rule handoff-rule--soft"
+                key={`handoff-${event.createdAt}-${index}`}
+                role="separator"
+                title={event.handoffPath}
+              >
+                <span className="handoff-rule__line" aria-hidden />
+                {fromAgent && fromAgent !== event.targetAgentId && (
+                  <>
+                    <i className="handoff-rule__dot" style={agentInkStyle(fromAgent)} aria-hidden />
+                    <span>{agentDisplayName(fromAgent)}</span>
+                    <svg className="handoff-rule__arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+                      <path d="M3 8h10M9 4l4 4-4 4" />
+                    </svg>
+                  </>
+                )}
+                <i className="handoff-rule__dot" style={agentInkStyle(event.targetAgentId)} aria-hidden />
+                <b className="handoff-rule__target">
+                  {t("session.handoffSoftTarget", { agent: agentDisplayName(event.targetAgentId) })}
+                </b>
+                <span>
+                  {changed.size > 0
+                    ? t("session.handoffSoftCarry", { count: changed.size })
+                    : t("session.handoffSoftCarryNone")}
+                </span>
+                <span className="handoff-rule__line" aria-hidden />
+              </div>
+            );
+          }
           if (event.type === "handoff_prepared") {
             return (
               <div
@@ -4453,7 +4504,36 @@ function CleanPlaceholder({
                 {/* Reply footer: meta tags + one-click full-text copy */}
                 {event.type === "assistant_message" && (
                   <div className="event-card__footer">
-                    {event.agentId ? (
+                    {event.agentId && softStyle ? (
+                      <div className="event-card__meta event-card__meta--soft">
+                        {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel].some(Boolean) && (
+                          <span className="meta-soft__route">
+                            {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        )}
+                        {(replyDurationMs != null || replyTokens != null) && (
+                          <>
+                            <span className="meta-soft__sep" aria-hidden />
+                            <span className="meta-soft__stats">
+                              {[
+                                replyDurationMs != null
+                                  ? replyDurationMs < 60_000
+                                    ? `${(replyDurationMs / 1000).toFixed(1)}s`
+                                    : formatStepDuration(replyDurationMs)
+                                  : null,
+                                replyTokens != null
+                                  ? t("session.replyTokens", { tokens: formatTokenCount(replyTokens) })
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    ) : event.agentId ? (
                       <div className="event-card__meta">
                         {event.modeLabel && (
                           <>
@@ -4534,13 +4614,27 @@ function CleanPlaceholder({
               ? activityTimeline(unit.items, undefined, untilMs, startedAtMs)
               : null;
             const liveIcon = <NineDotSpinner compact />;
+            // The rail takes the ink of the agent that did the work: the
+            // reply that closes this run, else the session's agent.
+            let runAgentId = session.agentId;
+            const lastItem = unit.items[unit.items.length - 1];
+            if (lastItem && visibleEvents[lastItem.index] === lastItem.event) {
+              for (let j = lastItem.index + 1; j < visibleEvents.length; j += 1) {
+                const next = visibleEvents[j]!;
+                if (next.type === "assistant_message") {
+                  if (next.agentId) runAgentId = next.agentId;
+                  break;
+                }
+                if (next.type === "user_message") break;
+              }
+            }
             return (
               <ActivityPanel
                 key={unit.key}
                 summary={summarizeActivity(unit.items, { liveEvent, untilMs, startedAtMs })}
                 open={open}
                 live={live}
-                agentId={session.agentId}
+                agentId={runAgentId}
                 liveIcon={liveIcon}
                 cwd={session.cwd}
                 trace={live ? (

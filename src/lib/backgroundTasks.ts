@@ -52,6 +52,9 @@ export type BackgroundTaskRow = {
   title: string;
   /** 次行：prompt 摘要 / 退出码 / 排队说明。 */
   detail?: string;
+  /** agent-delegate rows: the bare goal and the worker agent (Soft card). */
+  goal?: string;
+  agentId?: string;
   startedAtMs: number;
   /** 是否由当前对话发起（决定点击行为是切标签还是切会话）。 */
   fromCurrent?: boolean;
@@ -350,6 +353,8 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
       // 点击优先开 worker 会话（看它干活）；还没建 worker 时回父会话。
       sessionId: task.workerSessionId || task.parentSessionId,
       title: t("tasks.agentDelegateTitle", { agent: task.agentId, title: clip(task.title, 48) }),
+      goal: clip(task.title, 48),
+      agentId: task.agentId,
       detail:
         attention.category === "waiting_retry"
           ? t("tasks.agentDelegateRetry", { count: retryInMin ?? 0 })

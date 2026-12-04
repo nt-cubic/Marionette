@@ -279,3 +279,19 @@
     transform: none;
   }
 }
+
+/* Canvas window buttons: three 28px icon buttons centred in the 46px row,
+   8px in from the right edge, 13px glyphs, 4px radius. */
+:root[data-style="soft"] .workspace-titlebar .window-controls.window-controls {
+  align-items: center;
+  padding-right: 8px;
+  box-sizing: border-box;
+}
+
+:root[data-style="soft"] .workspace-titlebar .window-controls__btn.window-controls__btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+}

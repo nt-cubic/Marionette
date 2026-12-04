@@ -85,6 +85,7 @@ export const zh = {
   "rail.memoryEditNamed": "编辑记忆 {name}",
   "rail.memoryDelete": "删除",
   "rail.memoryDeleteNamed": "删除记忆 {name}",
+  "rail.resetIn": "{when} 后重置",
   "rail.resetAt": "{when} 重置",
   "rail.showMore": "显示更多",
   "rail.showLess": "收起",

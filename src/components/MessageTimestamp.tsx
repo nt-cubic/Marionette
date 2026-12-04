@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useSoftStyle } from "./soft/softIcons";
 
 type MessageTimestampProps = {
   createdAt: string;
@@ -15,7 +16,7 @@ type MessageTimestampProps = {
  *  - Prev years  → full date  ("Jul 15, 2024")
  *  - Hover       → tooltip    ("2025/7/26 14:34:23")
  */
-function formatTime(iso: string): { display: string; tooltip: string } {
+function formatTime(iso: string, hour12 = true): { display: string; tooltip: string } {
   const date = new Date(iso);
   const now = new Date();
   const tooltip = date.toLocaleString();
@@ -27,7 +28,7 @@ function formatTime(iso: string): { display: string; tooltip: string } {
         display: date.toLocaleTimeString(undefined, {
           hour: "numeric",
           minute: "2-digit",
-          hour12: true,
+          hour12,
         }),
         tooltip,
       };
@@ -76,7 +77,9 @@ function formatTime(iso: string): { display: string; tooltip: string } {
 }
 
 export function MessageTimestamp({ createdAt }: MessageTimestampProps) {
-  const { display, tooltip } = useMemo(() => formatTime(createdAt), [createdAt]);
+  // Soft reads the clock as 24h "12:30" (design canvas); Classic keeps "2:34 PM".
+  const soft = useSoftStyle();
+  const { display, tooltip } = useMemo(() => formatTime(createdAt, !soft), [createdAt, soft]);
 
   return (
     <time className="event-card__timestamp" dateTime={createdAt} title={tooltip}>

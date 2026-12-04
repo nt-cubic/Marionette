@@ -165,3 +165,325 @@
     transition: none;
   }
 }
+
+/* ── Fidelity pass (2026-12-04): rail body after the canvas ──────────────────
+   Sections: 8px 0 10px under a 1px line (the first one opens 4px down with no
+   line). Rows 26px, 0 14px, 12px text; header meta is faint 400. */
+:root[data-style="soft"] .context-panel .context-panel__view > .rail-sec {
+  padding: 8px 0 10px;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+
+:root[data-style="soft"] .context-panel .context-panel__view > .rail-sec:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-sh__meta {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .context-panel .rail-ln.rail-ln {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 14px;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+/* Tasks: ✓ green on a struck faint line, ◐ accent on a strong 500 line,
+   ○ faint, ⋯ muted with the age at the far end. */
+:root[data-style="soft"] .context-panel .rail-task__mark {
+  width: 12px;
+  flex: none;
+  text-align: center;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .context-panel .rail-task.is-done {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .context-panel .rail-task.is-done .rail-task__mark {
+  color: var(--green);
+}
+
+:root[data-style="soft"] .context-panel .rail-task.is-doing {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .context-panel .rail-task.is-doing .rail-task__mark {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .context-panel .rail-task.is-todo .rail-task__mark {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .context-panel .rail-bg.rail-bg {
+  position: relative;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .context-panel .rail-bg__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+:root[data-style="soft"] .context-panel .rail-bg__state {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-style="soft"] .context-panel .rail-bg > .rail-ib,
+:root[data-style="soft"] .context-panel .rail-agent-row > .rail-agent__stop {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  margin: 0;
+  opacity: 0;
+  transform: translateY(-50%);
+  background: var(--raised);
+}
+
+:root[data-style="soft"] .context-panel .rail-bg:hover > .rail-ib,
+:root[data-style="soft"] .context-panel .rail-agent-row:hover > .rail-agent__stop {
+  opacity: 1;
+}
+
+/* Subagent: a 3px agent-ink bar, goal + age, the worker line under it. */
+:root[data-style="soft"] .context-panel .rail-ln.rail-agent-row {
+  position: relative;
+  height: auto;
+  min-height: 0;
+  margin: 2px 14px 0;
+  padding: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__main {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  font: inherit;
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0 4px 11px;
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__head {
+  display: flex;
+  align-items: baseline;
+  color: var(--text-strong);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__card .rail-agent__title {
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__age {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__card .rail-agent__detail {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+/* Quota grid: three columns, 4px apart, 2px 10px 6px around. */
+:root[data-style="soft"] .context-panel .quota-dials__grid.quota-dials__grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px 10px 6px;
+}
+
+:root[data-style="soft"] .context-panel .quota-dial.quota-dial {
+  gap: 4px;
+  padding: 10px 2px 8px;
+}
+
+:root[data-style="soft"] .context-panel .quota-dial__name {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-style="soft"] .context-panel .quota-dial.is-primary .quota-dial__name {
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .context-panel .quota-dial__reset {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+/* Changed files: mono 11px status letter, path, faint delta at the far end. */
+:root[data-style="soft"] .context-panel .rail-file__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+:root[data-style="soft"] .context-panel .rail-file__badge {
+  width: 10px;
+  flex: none;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .context-panel .rail-file__badge.is-modified {
+  color: var(--yellow);
+}
+
+:root[data-style="soft"] .context-panel .rail-file__badge.is-added {
+  color: var(--green);
+}
+
+:root[data-style="soft"] .context-panel .rail-file__delta {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-style="soft"] .context-panel .rail-file__delta .rail-plus,
+:root[data-style="soft"] .context-panel .rail-file__delta .rail-minus {
+  color: inherit;
+}
+
+:root[data-style="soft"] .context-panel .rail-file.rail-file {
+  position: relative;
+}
+
+:root[data-style="soft"] .context-panel .rail-file__actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  display: flex;
+  opacity: 0;
+  transform: translateY(-50%);
+  background: var(--raised);
+}
+
+:root[data-style="soft"] .context-panel .rail-file:hover .rail-file__actions {
+  opacity: 1;
+}
+
+/* The ring carries the tone; the number stays in strong ink (canvas). */
+:root[data-style="soft"] .context-panel .quota-dial__value.quota-dial__value {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .context-panel .quota-dials.quota-dials {
+  padding: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-list.rail-agents {
+  margin: 0;
+  padding: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-agent__head {
+  align-items: flex-start;
+}
+
+:root[data-style="soft"] .context-panel .quota-dial__name.quota-dial__name {
+  line-height: 1.45;
+}
+
+/* View tabs after the canvas pill track: a 32px sunk capsule 10px in, 3px
+   inner padding, 48px segments 2px apart, the raised block sliding under. */
+:root[data-style="soft"] .context-panel__tabs.context-panel__tabs {
+  display: flex;
+  gap: 2px;
+  width: max-content;
+  height: 32px;
+  margin: 7px 0 7px 10px;
+  padding: 3px;
+}
+
+:root[data-style="soft"] .context-panel__tabs.context-panel__tabs::after {
+  inset: 0;
+}
+
+:root[data-style="soft"] .context-panel__tabs.context-panel__tabs::before {
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: 48px;
+  transform: translateX(calc(var(--tab-i, 0) * 50px));
+}
+
+:root[data-style="soft"] .context-panel__tabs .context-panel__tab.context-panel__tab {
+  width: 48px;
+  padding: 0;
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .workspace-grid:not(.is-right-collapsed) .context-panel__tabs.context-panel__tabs {
+  width: max-content;
+}
+
+:root[data-style="soft"] .context-panel__tabs .context-panel__tab.context-panel__tab {
+  flex: none;
+}
+
+:root[data-style="soft"] .context-panel .quota-dial__reset {
+  font-variant-numeric: normal;
+}

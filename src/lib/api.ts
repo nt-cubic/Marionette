@@ -3,6 +3,7 @@ import { previewFamilyModels } from "./mockData";
 import { t } from "./i18n";
 import { normalizeCredentialScan } from "./credentialScan";
 import { agents as mockAgents, projects as mockProjects, sessions as mockSessions, memoryStore as mockMemoryStore } from "./mockData";
+import { previewScene, sceneAgents, sceneChatSessions, sceneChangedFiles, sceneChiefTasks, sceneGreetingCapabilities, sceneProjects, sceneQuotaEntries, sceneSessions, sceneStaffSnapshot, sceneTerminals, sceneTranscriptPage, SCENE_SESSION_GREET_ID } from "./mockScene";
 import type { AgentConfig, AgentCommandStatus, CapabilitySnapshot, PluginProbe, Project, ProjectDiscoveryReport, ProviderInfo, ProxyConfig, ProxyTestResult, Session, SessionLabelSource, UniversalPlugin, UniversalSkill, UniversalPluginSpec } from "./types";
 
 export function isTauriRuntime() {
@@ -16,7 +17,7 @@ export async function setUiLocale(lang: string): Promise<void> {
 }
 
 export async function listProjects(): Promise<Project[]> {
-  if (!isTauriRuntime()) return mockProjects;
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneProjects : mockProjects;
   try {
     return await invoke<Project[]>("list_projects");
   } catch {
@@ -110,7 +111,7 @@ export async function openHere(path: string, agentId: string): Promise<OpenHereR
 
 /** List chat sessions (sessions under the virtual chat project). */
 export async function listChatSessions(): Promise<Session[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneChatSessions : [];
   try {
     return await invoke<Session[]>("list_sessions", { projectId: CHAT_PROJECT_ID });
   } catch {
@@ -193,7 +194,7 @@ export async function setProjectShelf(
 }
 
 export async function listAgents(): Promise<AgentConfig[]> {
-  if (!isTauriRuntime()) return mockAgents;
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneAgents : mockAgents;
   try {
     return await invoke<AgentConfig[]>("list_agents");
   } catch {
@@ -227,7 +228,11 @@ export async function listAgentCommands(): Promise<AgentCommandStatus[]> {
 export async function agentVersions(
   checkRegistry: boolean
 ): Promise<import("./types").AgentVersionInfo[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref"
+      ? [{ id: "claude-code", package: null, installed: "0.114.0", latest: "0.114.0", updateAvailable: false, note: null }]
+      : [];
+  }
   try {
     return await invoke<import("./types").AgentVersionInfo[]>("agent_versions", { checkRegistry });
   } catch {
@@ -375,7 +380,10 @@ export async function discoverRecentProjects(): Promise<ProjectDiscoveryReport> 
 }
 
 export async function listSessions(projectId: string): Promise<Session[]> {
-  if (!isTauriRuntime()) return mockSessions.filter((session) => session.projectId === projectId);
+  if (!isTauriRuntime()) {
+    const source = previewScene() === "ref" ? sceneSessions : mockSessions;
+    return source.filter((session) => session.projectId === projectId);
+  }
   try {
     return await invoke<Session[]>("list_sessions", { projectId });
   } catch {
@@ -621,7 +629,11 @@ export interface TranscriptPage {
 
 /** 尾部优先加载：`tail` 行（默认见 App 的 TRANSCRIPT_TAIL_EVENTS）。 */
 export async function loadTranscriptPage(sessionId: string, tail?: number): Promise<TranscriptPage> {
-  if (!isTauriRuntime()) return { events: [], totalLines: 0, firstLine: 0 };
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref"
+      ? sceneTranscriptPage(sessionId)
+      : { events: [], totalLines: 0, firstLine: 0 };
+  }
   try {
     return await invoke<TranscriptPage>("load_transcript", { sessionId, tail: tail ?? null });
   } catch {
@@ -635,7 +647,10 @@ export async function loadTranscriptWindow(
   firstLine: number,
   count: number,
 ): Promise<TranscriptPage> {
-  if (!isTauriRuntime()) return { events: [], totalLines: 0, firstLine };
+  if (!isTauriRuntime()) {
+    if (previewScene() === "ref") return { ...sceneTranscriptPage(sessionId), firstLine };
+    return { events: [], totalLines: 0, firstLine };
+  }
   try {
     return await invoke<TranscriptPage>("load_transcript_window", { sessionId, firstLine, count });
   } catch {
@@ -653,7 +668,9 @@ export async function loadTranscriptPageStrict(
 }
 
 export async function loadTranscript(sessionId: string): Promise<unknown[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref" ? sceneTranscriptPage(sessionId).events : [];
+  }
   try {
     const page = await invoke<TranscriptPage>("load_transcript", { sessionId, tail: null });
     return page.events;
@@ -666,7 +683,9 @@ export async function loadTranscript(sessionId: string): Promise<unknown[]> {
  * 全量加载，失败抛错。导出用这条——吞掉错误会交出只有标题的空 md 还显示成功。
  */
 export async function loadTranscriptFull(sessionId: string): Promise<unknown[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref" ? sceneTranscriptPage(sessionId).events : [];
+  }
   const page = await invoke<TranscriptPage>("load_transcript", { sessionId, tail: null });
   return page.events;
 }
@@ -865,7 +884,7 @@ export type AcpTerminalRow = {
 };
 
 export async function listAcpTerminals(): Promise<AcpTerminalRow[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneTerminals : [];
   try {
     return await invoke<AcpTerminalRow[]>("list_acp_terminals");
   } catch {
@@ -897,7 +916,11 @@ export async function killAcpTerminal(terminalId: string): Promise<void> {
 // ─── ACP Capability API ─────────────────────────────────────────────────────
 
 export async function getSessionCapabilities(sessionId: string): Promise<CapabilitySnapshot | null> {
-  if (!isTauriRuntime()) return null;
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref" && sessionId === SCENE_SESSION_GREET_ID
+      ? sceneGreetingCapabilities
+      : null;
+  }
   try {
     return await invoke<CapabilitySnapshot | null>("get_session_capabilities", { sessionId });
   } catch {
@@ -1044,6 +1067,7 @@ export async function generateHandoff(params: {
 
 export async function getChangedFiles(projectId: string): Promise<import("./types").ChangedFile[]> {
   if (!isTauriRuntime()) {
+    if (previewScene() === "ref") return sceneChangedFiles;
     const { changedFiles } = await import("./mockData");
     return changedFiles;
   }
@@ -1702,7 +1726,11 @@ export async function engineFamilyModels(): Promise<EngineFamilyModels> {
 export type EngineQuotaResult = { entries: EngineQuotaEntry[]; stale: boolean };
 
 export async function engineQuota(force = false): Promise<EngineQuotaResult> {
-  if (!isTauriRuntime()) return { entries: [], stale: false };
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref"
+      ? { entries: sceneQuotaEntries, stale: false }
+      : { entries: [], stale: false };
+  }
   try {
     const res = await invoke<Partial<EngineQuotaResult>>("engine_quota", { force });
     return {
@@ -2397,7 +2425,7 @@ export async function delegationRollbackTask(taskId: string): Promise<{
 }
 
 export async function chiefTasksListAll(): Promise<ChiefTask[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneChiefTasks : [];
   const value = await invoke<{ tasks?: ChiefTask[] }>("chief_tasks_list_all");
   return Array.isArray(value?.tasks) ? value.tasks : [];
 }
@@ -2476,7 +2504,9 @@ export async function chiefTaskSend(
 }
 
 export async function chiefStaffList(): Promise<StaffRegistrySnapshot> {
-  if (!isTauriRuntime()) return { paused: false, staff: [] };
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref" ? sceneStaffSnapshot : { paused: false, staff: [] };
+  }
   const value = await invoke<StaffRegistrySnapshot>("chief_staff_list");
   return {
     paused: Boolean(value?.paused),

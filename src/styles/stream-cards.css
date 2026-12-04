@@ -1327,7 +1327,6 @@
   --composer-row-gap: 6px;
 }
 
-:root[data-style="soft"][data-density="compact"] .composer__field,
 .composer.is-compact .composer__field {
   --composer-row-gap: 6px;
 }

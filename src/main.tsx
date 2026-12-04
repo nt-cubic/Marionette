@@ -11,6 +11,7 @@ import {
   chiefProbeStop,
   isTauriRuntime,
 } from "./lib/api";
+import { seedSceneUiRestore } from "./lib/mockScene";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/motion.css";
@@ -114,6 +115,7 @@ class RootErrorBoundary extends React.Component<
 }
 
 installDiagnosticCapture();
+seedSceneUiRestore();
 
 // tauri 2.11.5 注入的 `unregisterListener` 对「条目已不存在」直接读
 // `listeners[eventId].handlerId` 抛 TypeError——任何一次重复 unlisten /

@@ -133,8 +133,8 @@
   --soft-pad: 0px;
   --soft-gap: 1px;
   --radius-panel: 0px;
-  --soft-paint-side: var(--panel);
-  --soft-paint-center: var(--panel);
+  /* The canvas keeps the painted panels when the frame goes (frame=none only drops
+     pad / gap / radius); the center shadow would bleed over its 1px neighbours. */
   --soft-sh-center: none;
 }
 
@@ -163,4 +163,9 @@
   --on-dark: #121820;
   --ground: #111720;
   --hatch: rgba(200,215,240,.08);
+}
+
+/* Same face stack as the design boards: Inter for Latin, Microsoft YaHei for CJK. */
+:root[data-style="soft"] {
+  font-family: Inter, "Microsoft YaHei", system-ui, sans-serif;
 }

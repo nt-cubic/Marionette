@@ -87,6 +87,7 @@ export const en = {
   "rail.memoryEditNamed": "Edit memory {name}",
   "rail.memoryDelete": "Delete",
   "rail.memoryDeleteNamed": "Delete memory {name}",
+  "rail.resetIn": "resets in {when}",
   "rail.resetAt": "resets {when}",
   "rail.showMore": "Show more",
   "rail.showLess": "Show less",

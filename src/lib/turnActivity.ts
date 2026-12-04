@@ -258,6 +258,8 @@ export type ActivitySummary = {
   preview: string;
   /** Wall time of a finished run (`3m 33s`); empty while live or untimed. */
   elapsed?: string;
+  /** Wall time so far of a live run; only the Soft summary row shows it. */
+  liveElapsed?: string;
   /** Tool calls in the run that ended `failed` — shown in red, never only as color. */
   failed?: number;
   diff: { add: number; del: number } | null;
@@ -525,11 +527,14 @@ export function summarizeActivity(
 ): ActivitySummary {
   const live = opts?.liveEvent;
   const tally = formatActivityTally(items);
+  const liveSpan = live ? activityTimeline(items, undefined, opts?.untilMs, opts?.startedAtMs) : null;
+  const liveElapsed = liveSpan && liveSpan.durationMs >= 1000 ? formatSpanDuration(liveSpan.durationMs) : "";
   if (live?.type === "thought") {
     // The live thought is already represented in the chart above the tally.
     return {
       title: tally || "Thought",
       preview: "",
+      liveElapsed,
       diff: sumDiffStats(items),
       images: summaryImages(items),
     };
@@ -540,6 +545,7 @@ export function summarizeActivity(
     return {
       title: tally || verb,
       preview: main ? `${verb} ${main}` : verb,
+      liveElapsed,
       diff: sumDiffStats(items),
       images: summaryImages(items),
     };
