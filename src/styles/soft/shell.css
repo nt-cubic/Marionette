@@ -31,6 +31,8 @@
 }
 
 :root[data-style="soft"] .center-workspace {
+  /* Above the rails (canvas .pc z-index 2), so its drop shadow falls on them. */
+  z-index: 2;
   background: var(--soft-paint-center);
   box-shadow: var(--soft-sh-center);
   border: 0;

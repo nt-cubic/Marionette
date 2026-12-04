@@ -133,9 +133,9 @@
   --soft-pad: 0px;
   --soft-gap: 1px;
   --radius-panel: 0px;
-  /* The canvas keeps the painted panels when the frame goes (frame=none only drops
-     pad / gap / radius); the center shadow would bleed over its 1px neighbours. */
-  --soft-sh-center: none;
+  /* The canvas keeps the painted panels and the center's drop shadow when the frame
+     goes (frame=none only drops pad / gap / radius): the shadow falls on the rails,
+     which is what makes them read as pressed down. */
 }
 
 /* Draft-named aliases (WP2 follow-up). Component packages read these names

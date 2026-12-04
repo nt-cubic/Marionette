@@ -365,7 +365,7 @@
 :root[data-style="soft"] .composer .composer-send-split .send-button.send-button,
 :root[data-style="soft"] .composer .composer-send-split .send-button.send-button:hover:not(:disabled) {
   color: var(--text-faint);
-  background: var(--sunk);
+  background: transparent;
   box-shadow: none;
   filter: none;
 }
@@ -378,8 +378,8 @@
 
 :root[data-style="soft"] .composer .composer-send-split .send-button.send-button.is-interrupting,
 :root[data-style="soft"] .composer .composer-send-split .send-button.send-button.is-interrupting:hover:not(:disabled) {
-  color: #fff;
-  background: var(--red);
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
 }
 
 :root[data-style="soft"] .composer .composer-send-split .send-button.is-ready:hover:not(:disabled),
@@ -387,8 +387,7 @@
   filter: brightness(1.07);
 }
 
-:root[data-style="soft"] .composer .composer-send-split:has(.is-ready),
-:root[data-style="soft"] .composer .composer-send-split:has(.is-interrupting) {
+:root[data-style="soft"] .composer .composer-send-split:has(.is-ready) {
   box-shadow: 0 1px 2px rgba(20, 30, 45, 0.18);
 }
 
@@ -396,18 +395,19 @@
   background: color-mix(in srgb, var(--text-faint) 35%, transparent);
 }
 
-:root[data-style="soft"] .composer .composer-send-split .send-button--options.is-ready::before,
-:root[data-style="soft"] .composer .composer-send-split .send-button--options.is-interrupting::before {
+:root[data-style="soft"] .composer .composer-send-split .send-button--options.is-ready::before {
   background: rgba(255, 255, 255, 0.28);
 }
 
+:root[data-style="soft"] .composer .composer-send-split .send-button--options.is-interrupting::before {
+  background: color-mix(in srgb, var(--red) 30%, transparent);
+}
+
 /* Night accent / red are light tints: dark glyphs keep the contrast. */
-:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button.send-button.is-ready,
-:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button.send-button.is-interrupting {
+:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button.send-button.is-ready {
   color: #0f151d;
 }
 
-:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button--options.is-ready::before,
-:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button--options.is-interrupting::before {
+:root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button--options.is-ready::before {
   background: rgba(15, 21, 29, 0.25);
 }

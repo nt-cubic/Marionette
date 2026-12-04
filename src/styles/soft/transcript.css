@@ -715,3 +715,8 @@
 :root[data-style="soft"] .event-list .activity-thought__heading.activity-thought__heading {
   line-height: 1.45;
 }
+
+/* The canvas has no rule between the transcript and the composer. */
+:root[data-style="soft"] .session-view.session-view {
+  border-bottom: 0;
+}
