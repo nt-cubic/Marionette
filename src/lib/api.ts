@@ -3,7 +3,7 @@ import { previewFamilyModels } from "./mockData";
 import { t } from "./i18n";
 import { normalizeCredentialScan } from "./credentialScan";
 import { agents as mockAgents, projects as mockProjects, sessions as mockSessions, memoryStore as mockMemoryStore } from "./mockData";
-import { previewScene, sceneAgents, sceneChatSessions, sceneChangedFiles, sceneChiefTasks, sceneGreetingCapabilities, sceneProjects, sceneQuotaEntries, sceneSessions, sceneStaffSnapshot, sceneTerminals, sceneTranscriptPage, SCENE_SESSION_GREET_ID, SCENE_SESSION_STAFF_ID } from "./mockScene";
+import { previewScene, sceneAgents, sceneChatSessions, sceneChangedFiles, sceneChiefTasks, sceneGreetingCapabilities, sceneProjects, sceneQuotaEntries, sceneSessions, sceneStaffSnapshot, sceneTerminals, sceneTranscriptPage, SCENE_SESSION_GREET_ID, SCENE_SESSION_STAFF_ID, sceneBridgeModels } from "./mockScene";
 import { previewModelSettingsFamilyModels, previewModelSettingsQuotas } from "./scene/modelSettingsScene";
 import type { AgentConfig, AgentCommandStatus, CapabilitySnapshot, PluginProbe, Project, ProjectDiscoveryReport, ProviderInfo, ProxyConfig, ProxyTestResult, Session, SessionLabelSource, UniversalPlugin, UniversalSkill, UniversalPluginSpec } from "./types";
 
@@ -1595,7 +1595,7 @@ export async function engineModelImages(): Promise<Record<string, boolean>> {
 }
 
 export async function bridgeListModels(agentId: string): Promise<BridgeModelsResult> {
-  if (!isTauriRuntime()) return { models: [], note: null };
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneBridgeModels : { models: [], note: null };
   try {
     return await invoke<BridgeModelsResult>("bridge_list_models", { agentId });
   } catch {

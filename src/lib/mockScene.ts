@@ -1,6 +1,6 @@
 import { agents as baseAgents } from "./mockData";
 import type { AgentConfig, CapabilitySnapshot, ChangedFile, Project, Session, SessionEvent } from "./types";
-import type { AcpTerminalRow, ChiefTask, EngineQuotaEntry, StaffProfile, StaffRegistrySnapshot } from "./api";
+import type { AcpTerminalRow, BridgeModelsResult, ChiefTask, EngineQuotaEntry, StaffProfile, StaffRegistrySnapshot } from "./api";
 import type { PlanEntry } from "./acpPlan";
 
 const MINUTE = 60_000;
@@ -1032,3 +1032,17 @@ export function seedSceneUiRestore(): void {
     // localStorage may be unavailable in the preview sandbox.
   }
 }
+
+/** Shared models the engine offers every agent (model picker in the preview). */
+export const sceneBridgeModels: BridgeModelsResult = {
+  models: [
+    ["deepseek/deepseek-v4.1-pro", "DeepSeek V4.1 Pro", "deepseek"],
+    ["deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek"],
+    ["codex/gpt-6.2", "gpt-6.2", "codex"],
+    ["grok/grok-5", "Grok 5", "grok"],
+    ["zhipu/glm-5.3", "GLM-5.3", "zhipu"],
+    ["moonshot/kimi-k3", "Kimi K3", "moonshot"],
+  ].map(([modelId, label, preset]) => ({ entryId: "engine", modelId: modelId!, label: label!, preset: preset! })),
+  sources: [{ entryId: "engine", preset: "engine", label: "Marionette", fromScan: false }],
+  note: null,
+};

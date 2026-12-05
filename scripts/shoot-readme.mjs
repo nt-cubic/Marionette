@@ -60,6 +60,12 @@ const SHOTS = [
     steps: [`document.querySelector('.composer-select--model').click()`],
   },
   {
+    // The agent picker open over a running conversation: switching mid-chat.
+    name: "handoff",
+    q: "pstyle=relaxed&pscheme=light",
+    steps: [`document.querySelector('.composer-select--agent').click()`],
+  },
+  {
     name: "memo",
     q: "pstyle=relaxed&pscheme=light",
     steps: [clickText(".project-tree button", "收纳盒", "Memo Box")],

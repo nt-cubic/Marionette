@@ -34,7 +34,7 @@
   });
 
   // Design switcher: density x scheme -------------------------------------------
-  var state = { density: "relaxed", scheme: "light" };
+  var state = { density: "relaxed", scheme: "dark" };
   var switchImgs = document.querySelectorAll("[data-switch] img");
   function paintSwitch() {
     var key = state.density + "-" + state.scheme;
@@ -71,38 +71,31 @@
     update();
   }
 
-  // Sticky scene stage: the step nearest the middle owns the picture -----------
-  var steps = Array.prototype.slice.call(document.querySelectorAll("[data-step]"));
-  var stickyImgs = document.querySelectorAll("[data-sticky] img");
-  function activate(key) {
-    steps.forEach(function (s) { s.classList.toggle("is-on", s.getAttribute("data-step") === key); });
-    stickyImgs.forEach(function (img) { img.classList.toggle("is-on", img.getAttribute("data-key") === key); });
-  }
-  if ("IntersectionObserver" in window && steps.length) {
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (entry.isIntersecting) activate(entry.target.getAttribute("data-step"));
-      });
-    }, { rootMargin: "-45% 0px -45% 0px" });
-    steps.forEach(function (s) { io.observe(s); });
-    activate(steps[0].getAttribute("data-step"));
-  }
+  // Team tabs: one picture and one line per tab -------------------------------
+  var teamTabs = document.querySelectorAll("[data-team]");
+  teamTabs.forEach(function (tab) {
+    tab.addEventListener("click", function () {
+      var key = tab.getAttribute("data-team");
+      teamTabs.forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); });
+      document.querySelectorAll("[data-cap]").forEach(function (c) { c.classList.toggle("is-on", c.getAttribute("data-cap") === key); });
+      document.querySelectorAll("[data-team-stage] img").forEach(function (img) { img.classList.toggle("is-on", img.getAttribute("data-key") === key); });
+    });
+  });
 
-  // Subtraction: strike the chores out once the list is well inside the screen.
-  var minus = document.querySelector(".minus__list");
-  if (minus) {
-    if (reduce || !("IntersectionObserver" in window)) {
-      minus.classList.add("is-struck");
-    } else {
-      var mo = new IntersectionObserver(function (entries) {
-        if (entries[0].isIntersecting) { minus.classList.add("is-struck"); mo.disconnect(); }
-      }, { rootMargin: "0px 0px -30% 0px" });
-      mo.observe(minus);
-    }
+  // Run `fn` once when `el` is well inside the screen (at once without motion).
+  function once(el, cls) {
+    if (!el) return;
+    if (reduce || !("IntersectionObserver" in window)) { el.classList.add(cls); return; }
+    var o = new IntersectionObserver(function (entries) {
+      if (entries[0].isIntersecting) { el.classList.add(cls); o.disconnect(); }
+    }, { rootMargin: "0px 0px -30% 0px" });
+    o.observe(el);
   }
+  once(document.querySelector(".minus__list"), "is-struck");
+  once(document.querySelector("[data-size]"), "is-grown");
 
   // Reveal on scroll ---------------------------------------------------------------
-  var revealables = document.querySelectorAll(".pitch, .claim, .minus h2, .minus__end, .section-head, .principles li, .switcher, .flist > div, .get");
+  var revealables = document.querySelectorAll(".chapter h2, .chapter > .lead, .minus__end, .size, .shot--wide, .flist > div");
   if ("IntersectionObserver" in window && !reduce) {
     revealables.forEach(function (el) { el.classList.add("reveal"); });
     var ro = new IntersectionObserver(function (entries) {
