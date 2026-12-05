@@ -248,3 +248,94 @@
 :root[data-style="soft"] .editor-tabs__tablist.editor-tabs__tablist::-webkit-scrollbar {
   display: none;
 }
+
+/* ── Split panes (2026-12-05) ────────────────────────────────────────────────
+   Split view keeps one surface: no focus ring, no grey splitter bar, no strip
+   underline. Panes are parted by a hairline that inks on hover / drag; the
+   focused pane reads by its strip — other panes' strips dim and their active
+   tab lies flat until the pane is used. */
+:root[data-style="soft"] .center-workspace .session-pane.is-focused {
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .center-workspace .session-pane__tabs {
+  flex-basis: 40px;
+  align-items: center;
+  border-bottom: 0;
+}
+
+:root[data-style="soft"] .center-workspace .session-pane__tabs .editor-tabs__tablist {
+  padding: 0 8px 0 12px;
+}
+
+:root[data-style="soft"] .center-workspace .session-pane:not(.is-focused) .session-pane__tabs {
+  opacity: 0.62;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .center-workspace .session-pane:not(.is-focused) .session-pane__tabs:hover {
+  opacity: 1;
+}
+
+:root[data-style="soft"] .center-workspace .session-pane:not(.is-focused) .editor-tab-group > .editor-tab.is-active {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter {
+  flex-basis: 9px;
+  background: transparent;
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter::before {
+  background: var(--line);
+  border-radius: 1px;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter--vertical::before {
+  top: 12px;
+  bottom: 12px;
+  left: 4px;
+  width: 1px;
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter--horizontal::before {
+  left: 12px;
+  right: 12px;
+  top: 4px;
+  height: 1px;
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter:hover,
+:root[data-style="soft"] .center-workspace .pane-splitter:focus-visible,
+:root[data-style="soft"] .center-workspace .pane-splitter.is-dragging {
+  background: transparent;
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter:hover::before,
+:root[data-style="soft"] .center-workspace .pane-splitter:focus-visible::before,
+:root[data-style="soft"] .center-workspace .pane-splitter.is-dragging::before {
+  background: var(--text-muted);
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter--vertical:hover::before,
+:root[data-style="soft"] .center-workspace .pane-splitter--vertical:focus-visible::before,
+:root[data-style="soft"] .center-workspace .pane-splitter--vertical.is-dragging::before {
+  left: 3px;
+  width: 3px;
+}
+
+:root[data-style="soft"] .center-workspace .pane-splitter--horizontal:hover::before,
+:root[data-style="soft"] .center-workspace .pane-splitter--horizontal:focus-visible::before,
+:root[data-style="soft"] .center-workspace .pane-splitter--horizontal.is-dragging::before {
+  top: 3px;
+  height: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .center-workspace .session-pane__tabs,
+  :root[data-style="soft"] .center-workspace .pane-splitter::before {
+    transition: none;
+  }
+}

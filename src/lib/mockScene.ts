@@ -673,6 +673,14 @@ export function sceneTranscriptPage(sessionId: string): { events: unknown[]; tot
   return { events, totalLines: events.length, firstLine: 0 };
 }
 
+function sceneSplit(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get("psplit") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function seedSceneUiRestore(): void {
   if (previewScene() !== "ref") return;
   try {
@@ -683,17 +691,53 @@ export function seedSceneUiRestore(): void {
         projectId: SCENE_PROJECT_DEMO_ID,
         openSessionIds: sceneOpenSessionIds,
         // The canvas keeps the Marionette group folded (2 tabs behind its label).
-        splitLayout: {
-          version: 1,
-          focusedPaneId: "pane-1",
-          root: {
-            type: "leaf",
-            id: "pane-1",
-            tabIds: sceneOpenSessionIds,
-            activeTabId: SCENE_SESSION_GREET_ID,
-            collapsedGroups: [`project:${SCENE_PROJECT_MARIONETTE_ID}`],
-          },
-        },
+        splitLayout: sceneSplit()
+          ? {
+              // `&psplit=1`: three panes (left | right-top / right-bottom) for split chrome work.
+              version: 1,
+              focusedPaneId: "pane-1",
+              root: {
+                type: "split",
+                id: "split-root",
+                axis: "vertical",
+                ratio: 0.5,
+                a: {
+                  type: "leaf",
+                  id: "pane-1",
+                  tabIds: [SCENE_SESSION_GREET_ID, SCENE_SESSION_README_ID],
+                  activeTabId: SCENE_SESSION_GREET_ID,
+                },
+                b: {
+                  type: "split",
+                  id: "split-right",
+                  axis: "horizontal",
+                  ratio: 0.5,
+                  a: {
+                    type: "leaf",
+                    id: "pane-2",
+                    tabIds: [SCENE_SESSION_VITEST_ID, SCENE_SESSION_TRAY_ID],
+                    activeTabId: SCENE_SESSION_VITEST_ID,
+                  },
+                  b: {
+                    type: "leaf",
+                    id: "pane-3",
+                    tabIds: [SCENE_SESSION_DEVLOG_ID, SCENE_SESSION_WEEKLY_ID],
+                    activeTabId: SCENE_SESSION_WEEKLY_ID,
+                  },
+                },
+              },
+            }
+          : {
+              version: 1,
+              focusedPaneId: "pane-1",
+              root: {
+                type: "leaf",
+                id: "pane-1",
+                tabIds: sceneOpenSessionIds,
+                activeTabId: SCENE_SESSION_GREET_ID,
+                collapsedGroups: [`project:${SCENE_PROJECT_MARIONETTE_ID}`],
+              },
+            },
         updatedAt: Date.now(),
       }),
     );
