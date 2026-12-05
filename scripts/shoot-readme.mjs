@@ -7,7 +7,7 @@
 // Drives headless Edge over CDP (no Playwright dependency): fixed 1440x900
 // viewport at 2x, one WebP per shot (q90, ~200 KB). Each shot runs in a fresh
 // Edge profile, so seeded state and appearance prefs never leak between shots.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -182,7 +182,9 @@ async function shoot(shot) {
     console.log("shot", file);
     ws.close();
   } finally {
-    edge.kill();
+    // edge.kill() ends only the launcher; its renderers and GPU process
+    // outlive it (a full run left ~1000 msedge.exe behind). Kill the tree.
+    spawnSync("taskkill", ["/pid", String(edge.pid), "/T", "/F"], { stdio: "ignore" });
     await sleep(600);
     try { rmSync(profile, { recursive: true, force: true }); } catch {}
   }
