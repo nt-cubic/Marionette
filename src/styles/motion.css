@@ -103,17 +103,24 @@
 .event-card.is-thought-live .event-card__type,
 .activity-panel.is-live > .activity-panel__summary .activity-panel__title,
 .activity-kind.is-live > .activity-panel__summary .activity-panel__title {
-  color: transparent;
-  background-image: linear-gradient(
+  /* A mask sweep, not background-clip:text: WebView2's GPU raster sometimes
+     paints a clipped-text gradient as a solid box, which showed as a blank
+     light patch where the live title should be. */
+  -webkit-mask-image: linear-gradient(
     100deg,
-    var(--shimmer-base) 0 38%,
-    var(--shimmer-hi) 50%,
-    var(--shimmer-base) 62% 100%
+    #000 0 38%,
+    rgba(0, 0, 0, 0.45) 50%,
+    #000 62% 100%
   );
-  background-size: 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: m-shimmer 2.4s linear infinite;
+  mask-image: linear-gradient(
+    100deg,
+    #000 0 38%,
+    rgba(0, 0, 0, 0.45) 50%,
+    #000 62% 100%
+  );
+  -webkit-mask-size: 300% 100%;
+  mask-size: 300% 100%;
+  animation: m-shimmer-mask 2.4s linear infinite;
 }
 
 /* ------------------------------------------------------------------
@@ -329,6 +336,18 @@
   }
 }
 
+@keyframes m-shimmer-mask {
+  0% {
+    -webkit-mask-position: 100% 0;
+    mask-position: 100% 0;
+  }
+  70%,
+  100% {
+    -webkit-mask-position: 0 0;
+    mask-position: 0 0;
+  }
+}
+
 @keyframes m-shimmer {
   0% {
     background-position: 100% 0;
@@ -373,5 +392,7 @@
   .activity-kind.is-live > .activity-panel__summary .activity-panel__title {
     color: var(--accent);
     background: none;
+    -webkit-mask-image: none;
+    mask-image: none;
   }
 }
