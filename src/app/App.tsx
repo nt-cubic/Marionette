@@ -412,6 +412,12 @@ const SOFT_STYLE_ON_LOAD =
   typeof document !== "undefined" && document.documentElement.getAttribute("data-style") === "soft";
 const LEFT_PANEL_DEFAULT = SOFT_STYLE_ON_LOAD ? 248 : 224;
 const RIGHT_PANEL_MIN = 220;
+/** Soft puts the 当前/共享/图片 tabs and the three window buttons in the rail's
+ *  top row; narrower than this the tabs slid under the minimize button. */
+const RIGHT_PANEL_MIN_SOFT = 280;
+function rightPanelMin(): number {
+  return document.documentElement.getAttribute("data-style") === "soft" ? RIGHT_PANEL_MIN_SOFT : RIGHT_PANEL_MIN;
+}
 const RIGHT_PANEL_MAX = 480;
 const RIGHT_PANEL_DEFAULT = SOFT_STYLE_ON_LOAD ? 292 : 270;
 const LAYOUT_STORAGE_KEY = "marionette-layout";
@@ -5786,7 +5792,7 @@ function AppMain() {
         } else {
           rightWidthRef.current = clamp(
             window.innerWidth - event.clientX,
-            RIGHT_PANEL_MIN,
+            rightPanelMin(),
             RIGHT_PANEL_MAX
           );
         }
@@ -11773,7 +11779,7 @@ function AppMain() {
         style={
           {
             "--left-panel-width": `${leftWidth}px`,
-            "--right-panel-width": `${rightWidth}px`,
+            "--right-panel-width": `${style === "classic" ? rightWidth : Math.max(rightWidth, RIGHT_PANEL_MIN_SOFT)}px`,
           } as CSSProperties
         }
       >
