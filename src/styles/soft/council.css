@@ -16,6 +16,16 @@
   padding: 0 14px;
   border-bottom: 1px solid var(--line);
   background: transparent;
+  /* 画布里没有这条自绘铬（标题在正文首行），隐藏内容但保留占位对齐。 */
+  visibility: hidden;
+}
+
+:root[data-style="soft"] .council-setup__title {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-strong);
 }
 
 :root[data-style="soft"] .council-setup__chrome h2 {
@@ -53,13 +63,25 @@
 }
 
 :root[data-style="soft"] .council-setup__grid {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   gap: 24px;
 }
 
 :root[data-style="soft"] .council-kicker {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-kicker--paper {
+  height: auto;
+  margin-bottom: 0;
+}
+
+:root[data-style="soft"] .council-seats__head .council-kicker {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
 }
 
 :root[data-style="soft"] .council-sub {
@@ -68,8 +90,8 @@
 
 /* 议题卡：raised-flat + 1px line，左侧 3px accent 条。 */
 :root[data-style="soft"] .council-brief__paper {
-  gap: 10px;
-  padding: 14px 16px 12px 18px;
+  gap: 13px;
+  padding: 19px 16px 12px 18px;
   border: 1px solid var(--line);
   border-radius: 0 var(--radius-card) var(--radius-card) 0;
   background: var(--raised-flat);
@@ -85,6 +107,7 @@
 }
 
 :root[data-style="soft"] .council-brief__title {
+  margin-bottom: -2px;
   padding: 0;
   border-bottom: 0;
   font-size: 15px;
@@ -102,9 +125,20 @@
   color: var(--text);
 }
 
+:root[data-style="soft"] .council-brief__title--text,
+:root[data-style="soft"] .council-brief__task--text {
+  padding: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+:root[data-style="soft"] .council-brief__task--text {
+  min-height: 0;
+}
+
 :root[data-style="soft"] .council-brief__bar {
   gap: 8px 12px;
-  padding-top: 10px;
+  padding-top: 7px;
   border-top: 1px solid var(--line);
 }
 
@@ -164,11 +198,12 @@
 }
 
 :root[data-style="soft"] .council-stepper__btn {
-  width: 24px;
+  width: 21px;
   height: 26px;
   border: 0;
   border-radius: var(--radius-ctl);
   color: var(--text-muted);
+  font-size: 13px;
   transition:
     color var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
@@ -185,10 +220,14 @@
   transform: scale(.92);
 }
 
+:root[data-style="soft"] .council-steppers {
+  margin-left: auto;
+}
+
 :root[data-style="soft"] .council-stepper__val {
-  padding: 0 9px;
+  padding: 0 6px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 /* 执行器下拉 / 路径：软边小控件。 */
@@ -209,8 +248,113 @@
 
 /* ── 席位（召集） ── */
 
+:root[data-style="soft"] .council-seats {
+  gap: 8px;
+}
+
+:root[data-style="soft"] .council-seats__head {
+  min-height: 26px;
+  margin-bottom: 8px;
+}
+
 :root[data-style="soft"] .council-seats__meta {
+  margin-left: auto;
+  font-size: 11px;
   color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-seats__aichip.council-seats__aichip {
+  gap: 6px;
+  height: 26px;
+  margin-left: 8px;
+  padding: 0 9px;
+  color: var(--text);
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .council-members {
+  gap: 8px;
+}
+
+/* 召集：椭圆桌 + 席位圆点（画布 K）。 */
+:root[data-style="soft"] .council-seats__table {
+  width: 200px;
+  height: 96px;
+  margin: 4px auto 10px;
+}
+
+:root[data-style="soft"] .council-seats__table .council-mark--lg {
+  width: 200px;
+  height: 96px;
+}
+
+:root[data-style="soft"] .council-seats__table .council-mark__table {
+  fill: var(--sunk);
+  stroke: none;
+}
+
+:root[data-style="soft"] .council-seats__table .council-mark__well {
+  display: none;
+}
+
+/* 召集：只读演示席位卡（预览里把 demo 文案渲染成文本，便于和画布对齐）。 */
+:root[data-style="soft"] .council-member.council-member--scene {
+  gap: 0;
+  padding: 9px 12px 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .council-member__scene-head {
+  line-height: 1.3;
+}
+
+:root[data-style="soft"] .council-member.council-member--scene::before {
+  border-radius: 6px 0 0 6px;
+}
+
+:root[data-style="soft"] .council-member__scene-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.35;
+}
+
+:root[data-style="soft"] .council-member__scene-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-member__scene-chair {
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-muted);
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-style="soft"] .council-member__scene-tier {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-member__scene-model {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-style="soft"] .council-member.is-scene-hidden {
+  display: none;
 }
 
 :root[data-style="soft"] .council-chip {
@@ -357,6 +501,10 @@
 
 :root[data-style="soft"] .council-member--add {
   min-height: 36px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 12.5px;
   border: 0;
   border-radius: var(--radius-card);
   box-shadow: inset 0 0 0 1px var(--line);
@@ -501,12 +649,21 @@
 }
 
 :root[data-style="soft"] .council-setup__summary {
+  font-size: 11px;
   color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-btn--lg {
+  height: 32px;
+  padding: 0 16px;
+  font-size: 13px;
 }
 
 /* ── 进行中：头部 ── */
 
 :root[data-style="soft"] .council-run__head {
+  /* 画布里标题在顶部 tab 条（46px）之下，这里让出同一高度。 */
+  margin-top: 46px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
@@ -527,21 +684,46 @@
   gap: 14px;
 }
 
+:root[data-style="soft"] .council-run__head-row > .council-back {
+  display: none;
+}
+
+:root[data-style="soft"] .council-run__title {
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0;
+}
+
 :root[data-style="soft"] .council-run__title strong {
   font-size: 16px;
   font-weight: 600;
+}
+
+:root[data-style="soft"] .council-run__title .council-badge {
+  display: none;
+}
+
+:root[data-style="soft"] .council-run__requests {
+  flex-basis: 100%;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
 }
 
 :root[data-style="soft"] .council-run__controls {
   gap: 8px;
 }
 
+:root[data-style="soft"] .council-run__controls .council-btn svg {
+  display: none;
+}
+
 /* ── 进行中：阶段步进 ──
    画布用「对勾 + 胶囊」，现有 DOM 只有圆点；只换皮，结构差异见交付说明。 */
 :root[data-style="soft"] .council-rail {
   gap: 0;
-  margin: 8px 0 0;
-  padding: 8px 0 0;
+  margin: 4px 0 0;
+  padding: 6px 0 0;
   border-top: 1px solid var(--line);
 }
 
@@ -562,8 +744,26 @@
   padding: 0 9px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-rail__step.is-done .council-rail__label::before,
+:root[data-style="soft"] .council-rail__step.is-current .council-rail__label::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  margin-right: 5px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1;
+}
+
+:root[data-style="soft"] .council-rail__step.is-done .council-rail__label::before {
+  content: "✓";
+  width: 11px;
+  margin-right: 6px;
+  color: var(--text-strong);
 }
 
 :root[data-style="soft"] .council-rail__step.is-done .council-rail__label {
@@ -597,33 +797,148 @@
   display: none;
 }
 
-/* ── 进行中：席位与预算 ── */
+/* ── 进行中：两栏（左发言流 / 右席位） ── */
 
-:root[data-style="soft"] .council-run__members {
-  display: block;
+:root[data-style="soft"] .council-run > .council-frame--wide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 250px;
+  column-gap: 20px;
+  align-items: start;
+  padding: 0 24px 16px;
   border-top: 1px solid var(--line);
 }
 
-:root[data-style="soft"] .council-member-chip {
-  padding: 10px 12px 10px 14px;
+:root[data-style="soft"] .council-run > .council-frame--wide > * {
+  margin-top: 0;
+}
+
+:root[data-style="soft"] .council-run > .council-frame--wide > .council-timeline {
+  grid-column: 1;
+  grid-row: 1 / span 60;
+  padding-top: 13px;
+}
+
+:root[data-style="soft"] .council-run > .council-frame--wide > .council-run__members {
+  grid-column: 2;
+  grid-row: 1;
+  padding-top: 16px;
+}
+
+:root[data-style="soft"] .council-run > .council-frame--wide > .council-warn,
+:root[data-style="soft"] .council-run > .council-frame--wide > .council-plan,
+:root[data-style="soft"] .council-run > .council-frame--wide > .council-tasks,
+:root[data-style="soft"] .council-run > .council-frame--wide > .council-attention {
+  grid-column: 1 / -1;
+}
+
+:root[data-style="soft"] .council-run__members {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  border-top: 0;
+}
+
+:root[data-style="soft"] .council-run__members .council-budget {
+  display: none;
+}
+
+/* 右侧圆桌示意 + 轮次。 */
+:root[data-style="soft"] .council-run__table {
+  position: relative;
+  width: 210px;
+  height: 100px;
+  margin: 0 auto 12px;
+}
+
+:root[data-style="soft"] .council-run__table .council-mark--lg {
+  width: 210px;
+  height: 100px;
+}
+
+:root[data-style="soft"] .council-run__table .council-mark__table {
+  fill: var(--sunk);
+  stroke: none;
+}
+
+:root[data-style="soft"] .council-run__table .council-mark__well {
+  display: none;
+}
+
+:root[data-style="soft"] .council-run__round {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+:root[data-style="soft"] .council-run__members .council-member-chip {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  gap: 0 8px;
+  padding: 4px 10px 4px 30px;
   border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
+  border-radius: 6px;
   background: transparent;
 }
 
-:root[data-style="soft"] .council-member-chip::before {
-  width: 3px;
+:root[data-style="soft"] .council-run__members .council-member-chip::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  bottom: auto;
+  left: 12px;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
   background: var(--agent-ink, var(--accent));
+  pointer-events: none;
 }
 
-:root[data-style="soft"] .council-member-chip.is-chair {
-  background: color-mix(in srgb, var(--agent-ink, var(--accent)) 6%, var(--panel));
+:root[data-style="soft"] .council-run__members .council-member-chip.is-chair {
+  background: transparent;
 }
 
-:root[data-style="soft"] .council-member-chip.is-working {
+:root[data-style="soft"] .council-run__members .council-member-chip.is-working {
   border-color: transparent;
-  background: color-mix(in srgb, var(--agent-ink, var(--accent)) 8%, var(--raised-flat));
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .council-run__members .council-member-chip__name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .council-run__members .council-member-chip__model {
+  flex-basis: 100%;
+  width: auto;
+  max-width: none;
+  margin-top: -2px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-run__members .council-member-chip__status {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .council-run__members .council-member-chip.is-working .council-member-chip__status {
+  color: var(--text-strong);
+  font-weight: 400;
 }
 
 :root[data-style="soft"] .council-member-chip__chair,
@@ -632,11 +947,6 @@
   border-radius: var(--radius-ctl);
   background: var(--panel-soft);
   color: var(--text-muted);
-}
-
-:root[data-style="soft"] .council-member-chip__name {
-  font-weight: 600;
-  color: var(--text-strong);
 }
 
 :root[data-style="soft"] .council-budget {
@@ -666,9 +976,10 @@
 
 :root[data-style="soft"] .council-tgroup__title {
   gap: 10px;
-  height: 26px;
-  font-size: 11.5px;
+  height: auto;
+  font-size: 11px;
   font-weight: 400;
+  line-height: 1.45;
   color: var(--text-faint);
 }
 
@@ -693,7 +1004,8 @@
   background: var(--agent-ink, var(--accent));
 }
 
-:root[data-style="soft"] .council-msg.is-arriving {
+:root[data-style="soft"] .council-msg.is-arriving,
+:root[data-style="soft"] .council-msg.is-live {
   background: var(--raised);
   border-color: transparent;
   box-shadow: var(--sh-raise);
@@ -717,17 +1029,13 @@
 }
 
 :root[data-style="soft"] .council-msg__model {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 10.5px;
   color: var(--text-faint);
 }
 
 :root[data-style="soft"] .council-msg__kind {
-  height: 18px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius-ctl);
-  background: var(--panel-soft);
-  color: var(--text-muted);
+  display: none;
 }
 
 :root[data-style="soft"] .council-msg__time {
@@ -735,10 +1043,25 @@
   color: var(--text-faint);
 }
 
-:root[data-style="soft"] .council-msg__body {
+:root[data-style="soft"] .council-msg__body,
+:root[data-style="soft"] .council-msg__body .md-body,
+:root[data-style="soft"] .council-msg__body .md-body__p {
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--text);
+}
+
+:root[data-style="soft"] .council-msg__body .md-body__p {
+  margin: 0;
+}
+
+:root[data-style="soft"] .council-msg__reply {
+  margin-top: 7px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 :root[data-style="soft"] .council-plan,

@@ -63,6 +63,9 @@ import {
 } from "../lib/memos";
 import { showToast } from "../lib/toast";
 import { useT, type DictKey } from "../lib/i18n";
+import { previewScene } from "../lib/mockScene";
+import { sceneMemoAge, sceneMemoSelectedIds } from "../lib/scene/memoScene";
+import { useSoftStyle } from "./soft/softIcons";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 const FILTERS: ReadonlyArray<{ id: MemoKind | "all"; label: DictKey }> = [
@@ -72,6 +75,8 @@ const FILTERS: ReadonlyArray<{ id: MemoKind | "all"; label: DictKey }> = [
   { id: "image", label: "memo.kindImage" },
   { id: "file", label: "memo.kindFile" },
 ];
+
+const SOFT_FILTER_ORDER: ReadonlyArray<MemoKind | "all"> = ["all", "text", "link", "image", "file"];
 
 const KIND_LABELS: Record<MemoKind, DictKey> = {
   link: "memo.kindLink",
@@ -114,6 +119,7 @@ type Props = {
 
 export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision = 0, hideUseActions = false }: Props) {
   const t = useT();
+  const soft = useSoftStyle();
   const [entries, setEntries] = useState<MemoEntry[]>([]);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<MemoKind | "all">("all");
@@ -122,7 +128,9 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
   const [dropActive, setDropActive] = useState(false);
   const htmlDropDepth = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() =>
+    soft && previewScene() === "ref" ? new Set(sceneMemoSelectedIds) : new Set(),
+  );
   const [draft, setDraft] = useState("");
   const [openTextId, setOpenTextId] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -480,8 +488,12 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
     })();
   };
 
-  const visibleVocabulary = tagsExpanded ? vocabulary : vocabulary.slice(0, TAG_FILTER_LIMIT);
+  const displayVocabulary = soft ? [...vocabulary].reverse() : vocabulary;
+  const visibleVocabulary = tagsExpanded ? displayVocabulary : displayVocabulary.slice(0, TAG_FILTER_LIMIT);
   const hiddenTagCount = Math.max(0, vocabulary.length - TAG_FILTER_LIMIT);
+  const orderedFilters = soft
+    ? [...FILTERS].sort((a, b) => SOFT_FILTER_ORDER.indexOf(a.id) - SOFT_FILTER_ORDER.indexOf(b.id))
+    : FILTERS;
 
   return (
     <div
@@ -542,47 +554,97 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
           {busy && <span className="memo-box__busy">{t("memo.saving")}</span>}
         </label>
       </div>
-      {entries.length > 0 && (
-        <div className="memo-box__filters">
-          {FILTERS.filter((chip) => chip.id === "all" || (counts.get(chip.id) ?? 0) > 0).map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              className={filter === chip.id ? "memo-box__chip is-on" : "memo-box__chip"}
-              onClick={() => setFilter(chip.id)}
-            >
-              {t(chip.label)}
-              <b>{counts.get(chip.id) ?? 0}</b>
-            </button>
-          ))}
-        </div>
-      )}
-      {vocabulary.length > 0 && (
-        <div className="memo-box__filters memo-box__tagfilter">
-          {visibleVocabulary.map(({ tag, count }) => (
-            <button
-              key={tag}
-              type="button"
-              className={activeTags.includes(tag) ? "memo-box__chip is-on" : "memo-box__chip"}
-              aria-pressed={activeTags.includes(tag)}
-              onClick={() => toggleTagFilter(tag)}
-            >
-              #{tag}
-              <b>{count}</b>
-            </button>
-          ))}
-          {hiddenTagCount > 0 && (
-            <button
-              type="button"
-              className="memo-box__chip memo-box__chip--more"
-              aria-label={t("memo.moreTags")}
-              title={t("memo.moreTags")}
-              onClick={() => setTagsExpanded((v) => !v)}
-            >
-              {tagsExpanded ? `−${hiddenTagCount}` : `+${hiddenTagCount}`}
-            </button>
+      {soft ? (
+        <div className="memo-box__filterrow">
+          {entries.length > 0 && (
+            <div className="memo-box__filters">
+              {orderedFilters.filter((chip) => chip.id === "all" || (counts.get(chip.id) ?? 0) > 0).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className={filter === chip.id ? "memo-box__chip is-on" : "memo-box__chip"}
+                  onClick={() => setFilter(chip.id)}
+                >
+                  {t(chip.label)}
+                  <b>{counts.get(chip.id) ?? 0}</b>
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="memo-box__filterrow-spacer" />
+          {vocabulary.length > 0 && (
+            <div className="memo-box__filters memo-box__tagfilter">
+              {visibleVocabulary.map(({ tag, count }) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={activeTags.includes(tag) ? "memo-box__chip is-on" : "memo-box__chip"}
+                  aria-pressed={activeTags.includes(tag)}
+                  onClick={() => toggleTagFilter(tag)}
+                >
+                  {`#${tag}`}
+                  <b>{count}</b>
+                </button>
+              ))}
+              {hiddenTagCount > 0 && (
+                <button
+                  type="button"
+                  className="memo-box__chip memo-box__chip--more"
+                  aria-label={t("memo.moreTags")}
+                  title={t("memo.moreTags")}
+                  onClick={() => setTagsExpanded((v) => !v)}
+                >
+                  {tagsExpanded ? `−${hiddenTagCount}` : `+${hiddenTagCount}`}
+                </button>
+              )}
+            </div>
           )}
         </div>
+      ) : (
+        <>
+          {entries.length > 0 && (
+            <div className="memo-box__filters">
+              {orderedFilters.filter((chip) => chip.id === "all" || (counts.get(chip.id) ?? 0) > 0).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className={filter === chip.id ? "memo-box__chip is-on" : "memo-box__chip"}
+                  onClick={() => setFilter(chip.id)}
+                >
+                  {t(chip.label)}
+                  <b>{counts.get(chip.id) ?? 0}</b>
+                </button>
+              ))}
+            </div>
+          )}
+          {vocabulary.length > 0 && (
+            <div className="memo-box__filters memo-box__tagfilter">
+              {visibleVocabulary.map(({ tag, count }) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={activeTags.includes(tag) ? "memo-box__chip is-on" : "memo-box__chip"}
+                  aria-pressed={activeTags.includes(tag)}
+                  onClick={() => toggleTagFilter(tag)}
+                >
+                  {`#${tag}`}
+                  <b>{count}</b>
+                </button>
+              ))}
+              {hiddenTagCount > 0 && (
+                <button
+                  type="button"
+                  className="memo-box__chip memo-box__chip--more"
+                  aria-label={t("memo.moreTags")}
+                  title={t("memo.moreTags")}
+                  onClick={() => setTagsExpanded((v) => !v)}
+                >
+                  {tagsExpanded ? `−${hiddenTagCount}` : `+${hiddenTagCount}`}
+                </button>
+              )}
+            </div>
+          )}
+        </>
       )}
       <div className="memo-box__list custom-scrollbar">
         {entries.length === 0 ? (
@@ -653,8 +715,13 @@ export function MemoBox({ onClose, onChanged, onUse, embedded = false, revision 
           </div>
           <span className="memo-box__spacer" />
           <div className="memo-box__sel-actions">
-            <button type="button" className="memo-box__act memo-box__act--ghost" onClick={exitSelect}>
-              {t("v2memo.cancelSelect")}
+            <button
+              type="button"
+              className="memo-box__act memo-box__act--ghost"
+              aria-label={t("v2memo.cancelSelect")}
+              onClick={exitSelect}
+            >
+              {soft ? <X size={12} aria-hidden /> : t("v2memo.cancelSelect")}
             </button>
             {!hideUseActions && (
               <>
@@ -699,6 +766,7 @@ function applyShotOrient(img: HTMLImageElement) {
 
 function MemoCard({ entry, selecting, picked, textOpen, onClick, onToggle, onDelete, onPatch, onTagClick, activeTags }: CardProps) {
   const t = useT();
+  const soft = useSoftStyle();
   const [imageBroken, setImageBroken] = useState(false);
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(entry.title);
@@ -732,6 +800,10 @@ function MemoCard({ entry, selecting, picked, textOpen, onClick, onToggle, onDel
 
   const host = entry.kind === "link" ? memoLinkHost(entry.content) : "";
   const url = entry.kind === "link" ? (entry.content ?? "") : "";
+  const softHost =
+    entry.kind === "link" && soft
+      ? (entry.content ?? "").replace(/^https?:\/\//i, "").replace(/^www\./i, "")
+      : host;
 
   useEffect(() => {
     if (!actionsOpen) return;
@@ -900,6 +972,23 @@ function MemoCard({ entry, selecting, picked, textOpen, onClick, onToggle, onDel
             </button>
           </div>
         </div>
+      ) : soft && previewScene() === "ref" && entry.kind === "image" ? (
+        <>
+          <div className="memo-box__shot-wrap memo-box__shot-wrap--scene">
+            <span className="memo-box__shot-label">{entry.title}</span>
+          </div>
+          <CardFoot
+            entry={entry}
+            tagsOpen={tagsOpen}
+            actionsOpen={actionsOpen}
+            onToggleActions={toggleActions}
+            onDeleteRequest={requestDelete}
+            onPatch={onPatch}
+            onToggleTags={toggleTags}
+            onTagClick={onTagClick}
+            activeTags={activeTags}
+          />
+        </>
       ) : entry.kind === "image" && entry.path && !imageBroken ? (
         <>
           <div className="memo-box__shot-wrap">
@@ -948,27 +1037,52 @@ function MemoCard({ entry, selecting, picked, textOpen, onClick, onToggle, onDel
           />
         </>
       ) : entry.kind === "link" ? (
-        <>
-          <div className="memo-box__link-kicker">
-            <span className="memo-box__icon" aria-hidden>
-              {kindIcon("link")}
-            </span>
-            <span className="memo-box__link-host">{host || t("memo.kindLink")}</span>
-          </div>
-          {!titleIsGenerated && entry.title && <span className="memo-box__title">{entry.title}</span>}
-          {url && <span className="memo-box__url">{url}</span>}
-          <CardFoot
-            entry={entry}
-            tagsOpen={tagsOpen}
-            actionsOpen={actionsOpen}
-            onToggleActions={toggleActions}
-            onDeleteRequest={requestDelete}
-            onPatch={onPatch}
-            onToggleTags={toggleTags}
-            onTagClick={onTagClick}
-            activeTags={activeTags}
-          />
-        </>
+        soft ? (
+          <>
+            <div className="memo-box__link-kicker">
+              <span className="memo-box__icon" aria-hidden>
+                {kindIcon("link")}
+              </span>
+              <span className="memo-box__body">
+                {!titleIsGenerated && entry.title && <span className="memo-box__title">{entry.title}</span>}
+                <span className="memo-box__link-host">{softHost || t("memo.kindLink")}</span>
+              </span>
+            </div>
+            <CardFoot
+              entry={entry}
+              tagsOpen={tagsOpen}
+              actionsOpen={actionsOpen}
+              onToggleActions={toggleActions}
+              onDeleteRequest={requestDelete}
+              onPatch={onPatch}
+              onToggleTags={toggleTags}
+              onTagClick={onTagClick}
+              activeTags={activeTags}
+            />
+          </>
+        ) : (
+          <>
+            <div className="memo-box__link-kicker">
+              <span className="memo-box__icon" aria-hidden>
+                {kindIcon("link")}
+              </span>
+              <span className="memo-box__link-host">{host || t("memo.kindLink")}</span>
+            </div>
+            {!titleIsGenerated && entry.title && <span className="memo-box__title">{entry.title}</span>}
+            {url && <span className="memo-box__url">{url}</span>}
+            <CardFoot
+              entry={entry}
+              tagsOpen={tagsOpen}
+              actionsOpen={actionsOpen}
+              onToggleActions={toggleActions}
+              onDeleteRequest={requestDelete}
+              onPatch={onPatch}
+              onToggleTags={toggleTags}
+              onTagClick={onTagClick}
+              activeTags={activeTags}
+            />
+          </>
+        )
       ) : (
         <>
           <div className="memo-box__file">
@@ -977,7 +1091,11 @@ function MemoCard({ entry, selecting, picked, textOpen, onClick, onToggle, onDel
             </span>
             <span className="memo-box__body">
               <span className="memo-box__title">{entry.title}</span>
-              {fileMeta(entry, t("memo.kindFile")) && <span className="memo-box__meta">{fileMeta(entry, t("memo.kindFile"))}</span>}
+              {(soft ? formatMemoSize(entry.size) : fileMeta(entry, t("memo.kindFile"))) && (
+                <span className="memo-box__meta">
+                  {soft ? formatMemoSize(entry.size) : fileMeta(entry, t("memo.kindFile"))}
+                </span>
+              )}
             </span>
           </div>
           <CardFoot
@@ -999,7 +1117,7 @@ function MemoCard({ entry, selecting, picked, textOpen, onClick, onToggle, onDel
           {tags.map((tag) => (
             <span key={tag} className={activeTags.includes(tag) ? "memo-box__tag is-on" : "memo-box__tag"}>
               <button type="button" className="memo-box__tag-label" onClick={() => onTagClick(tag)}>
-                #{tag}
+                {`#${tag}`}
               </button>
               <button
                 type="button"
@@ -1067,8 +1185,13 @@ function CardFoot({
   activeTags: readonly string[];
 }) {
   const t = useT();
+  const soft = useSoftStyle();
   const pinned = entry.pinned === true;
   const tags = entry.tags ?? [];
+  const age =
+    soft && previewScene() === "ref"
+      ? sceneMemoAge(entry.id) ?? formatMemoAge(entry.createdAt)
+      : formatMemoAge(entry.createdAt);
   return (
     <div className="memo-box__foot">
       {entry.kind !== "file" && <span className="memo-box__meta">{t(KIND_LABELS[entry.kind])}</span>}
@@ -1084,7 +1207,7 @@ function CardFoot({
                 onTagClick(tag);
               }}
             >
-              #{tag}
+              {`#${tag}`}
             </button>
           ))}
           {tags.length > 4 && <span className="memo-box__tag-more">+{tags.length - 4}</span>}
@@ -1104,7 +1227,7 @@ function CardFoot({
         <span aria-hidden>＋</span>
         {t("memo.tagsAction")}
       </button>
-      <span className="memo-box__age">{formatMemoAge(entry.createdAt)}</span>
+      <span className="memo-box__age">{age}</span>
       <button
         type="button"
         className={actionsOpen ? "memo-box__cardact is-on" : "memo-box__cardact"}

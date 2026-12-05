@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, CornerDownRight, Search } from "lucide-react";
 import { t as baseT, useLocale, useT } from "../lib/i18n";
 import type { TranscriptSearchHit } from "../lib/api";
+import { previewScene } from "../lib/mockScene";
 import type { Project, Session } from "../lib/types";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
@@ -107,7 +108,14 @@ export function CommandPalette({
   onOpenBodyHit,
   sessionLabelById,
 }: CommandPaletteProps) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => {
+    if (previewScene() !== "ref" || typeof window === "undefined") return "";
+    try {
+      return new URLSearchParams(window.location.search).get("pquery") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [active, setActive] = useState(0);
   const [showAllActions, setShowAllActions] = useState(false);
   const [bodyHits, setBodyHits] = useState<TranscriptSearchHit[]>([]);

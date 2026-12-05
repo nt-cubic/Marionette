@@ -10,6 +10,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "./api";
 import { t } from "./i18n";
+import { previewScene } from "./mockScene";
+import { sceneMemoEntries } from "./scene/memoScene";
 
 export type MemoKind = "file" | "text" | "image" | "link";
 
@@ -46,7 +48,7 @@ export function memoDefaultTitle(content: string, maxChars = 80): string {
 export const MEMO_DRAG_TYPE = "application/x-marionette-memo";
 
 export async function memoList(): Promise<MemoEntry[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneMemoEntries() : [];
   try {
     return await invoke<MemoEntry[]>("memo_list");
   } catch {

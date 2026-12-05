@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Check, ChevronRight } from "lucide-react";
 import { SUBSCRIPTION_FAMILIES, useModelLibrary } from "../lib/modelLibrary";
+import { previewScene } from "../lib/mockScene";
 import { t as translate, useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
 import type { AgentConfig } from "../lib/types";
@@ -52,6 +53,7 @@ export function GettingStartedGuide({ agents, hasSessions, open, onClose, onCrea
   const [direction, setDirection] = useState<Direction>("forward");
   const [agentId, setAgentId] = useState(() => agents.find(agent => agent.enabled)?.id ?? "");
   const [modelChoice, setModelChoice] = useState<ModelChoice>("subscription");
+  const previewStepApplied = useRef(false);
 
   const enabledAgents = useMemo(() => agents.filter(agent => agent.enabled), [agents]);
   const logged = useMemo(() => new Set(signedIn), [signedIn]);
@@ -63,6 +65,8 @@ export function GettingStartedGuide({ agents, hasSessions, open, onClose, onCrea
   const signedFamily = SUBSCRIPTION_FAMILIES.find(family => logged.has(family));
 
   const pages = useMemo<PageId[]>(() => {
+    // 设计预览固定三步，方便逐屏对照 canvas 的 ①/②/③。
+    if (previewScene() === "ref") return ["agent", "model", "ready"];
     // 没有任何 agent 也没有任何来源：只能给三条路，不再假装有「准备好了」。
     if (enabledAgents.length === 0 && !available) return ["model"];
     const next: PageId[] = [];
@@ -79,6 +83,16 @@ export function GettingStartedGuide({ agents, hasSessions, open, onClose, onCrea
   useEffect(() => {
     setIndex(current => Math.min(current, pages.length - 1));
   }, [pages.length]);
+
+  // 设计对照用：?pgstep=agent|model|ready 直接打开对应步骤（仅浏览器预览）。
+  useEffect(() => {
+    if (previewStepApplied.current || previewScene() !== "ref") return;
+    previewStepApplied.current = true;
+    const requested = new URLSearchParams(window.location.search).get("pgstep") as PageId | null;
+    if (!requested) return;
+    const target = pages.indexOf(requested);
+    if (target >= 0) setIndex(target);
+  }, [pages]);
 
   const visible = open || (!hasSessions && !dismissed);
   if (!visible) return null;
@@ -185,9 +199,9 @@ export function GettingStartedGuide({ agents, hasSessions, open, onClose, onCrea
         <div className="getting-started__footer">
           {safeIndex > 0 ? <button type="button" className="getting-started__back" onClick={() => goTo(safeIndex - 1, "back")}>{i18n("guide.back")}</button> : <span />}
           <span className="getting-started__footer-spacer" />
-          {page === "agent" && <button type="button" className="getting-started__primary" onClick={() => goTo(safeIndex + 1, "forward")}>{i18n("guide.next")} <ChevronRight size={13} aria-hidden /></button>}
-          {page === "model" && available && <button type="button" className="getting-started__primary" onClick={() => modelChoice === "api" && sourceCount === 0 ? setSourceOpen(true) : goTo(safeIndex + 1, "forward")}>{modelChoice === "api" && sourceCount === 0 ? i18n("guide.addSource") : i18n("guide.next")} <ChevronRight size={13} aria-hidden /></button>}
-          {page === "ready" && <button type="button" className="getting-started__primary" onClick={startChat}>{i18n("guide.startChat")} <ChevronRight size={13} aria-hidden /></button>}
+          {page === "agent" && <button type="button" className="getting-started__primary" onClick={() => goTo(safeIndex + 1, "forward")}>{i18n("guide.next")} <ArrowRight size={13} aria-hidden /></button>}
+          {page === "model" && available && <button type="button" className="getting-started__primary" onClick={() => modelChoice === "api" && sourceCount === 0 ? setSourceOpen(true) : goTo(safeIndex + 1, "forward")}>{modelChoice === "api" && sourceCount === 0 ? i18n("guide.addSource") : i18n("guide.next")} <ArrowRight size={13} aria-hidden /></button>}
+          {page === "ready" && <button type="button" className="getting-started__primary" onClick={startChat}>{i18n("guide.startChat")} <ArrowRight size={13} aria-hidden /></button>}
         </div>
       </div>
       {settingsOpen && <ModelSettingsDialog agents={agents} onClose={() => setSettingsOpen(false)} />}

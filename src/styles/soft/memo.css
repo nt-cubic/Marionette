@@ -23,7 +23,7 @@
   gap: 10px;
   min-height: 0;
   width: min(600px, calc(100% - 24px));
-  margin: 12px auto 0;
+  margin: 18px auto 0;
   padding: 12px 14px;
   border: 0;
   border-bottom: 0;
@@ -41,12 +41,13 @@
 
 :root[data-style="soft"] .memo-box__compose textarea {
   width: 100%;
-  min-height: 28px;
+  height: 19px;
+  min-height: 0;
   padding: 0;
   background: transparent;
   color: var(--text);
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.45;
 }
 
 :root[data-style="soft"] .memo-box__compose textarea::placeholder {
@@ -54,10 +55,7 @@
 }
 
 :root[data-style="soft"] .memo-box__compose-bar {
-  justify-content: flex-end;
-  gap: 10px;
-  color: var(--text-faint);
-  font-size: 11px;
+  display: none;
 }
 
 :root[data-style="soft"] .memo-box__compose-hint {
@@ -95,9 +93,9 @@
   box-shadow: none;
 }
 
-/* --- search: a quiet sunk field ----------------------------------------- */
+/* --- search: the canvas board has no search row ------------------------- */
 :root[data-style="soft"] .memo-box__head {
-  padding: 8px 8px 0;
+  display: none;
 }
 
 :root[data-style="soft"] .memo-box__search {
@@ -130,12 +128,25 @@
   font-size: 11px;
 }
 
+/* --- filters: kind pills left, tag chips right on one row -------------- */
+:root[data-style="soft"] .memo-box__filterrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(600px, 100%);
+  margin: 16px auto 0;
+}
+
+:root[data-style="soft"] .memo-box__filterrow-spacer {
+  flex: 1 1 auto;
+}
+
 /* --- kind filters: one pill track with a raised selected segment -------- */
 :root[data-style="soft"] .memo-box__filters:not(.memo-box__tagfilter) {
   display: flex;
   width: fit-content;
   max-width: calc(100% - 16px);
-  margin: 8px auto 0;
+  margin: 0;
   padding: 3px;
   gap: 2px;
   border-radius: 999px;
@@ -175,6 +186,10 @@
   color: var(--text-strong);
 }
 
+:root[data-style="soft"] .memo-box__filterrow .memo-box__chip b {
+  display: none;
+}
+
 :root[data-style="soft"] .memo-box__chip b {
   color: var(--text-faint);
   font-weight: 400;
@@ -189,10 +204,10 @@
 :root[data-style="soft"] .memo-box__filters.memo-box__tagfilter {
   width: auto;
   max-width: none;
-  margin: 6px 0 0;
+  margin: 0;
   padding: 0 2px;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
@@ -234,13 +249,17 @@
 
 /* --- day headers: quiet labels, no rule under them ---------------------- */
 :root[data-style="soft"] .memo-box__day {
-  height: 24px;
-  margin: 0;
-  padding: 0 10px 3px;
+  height: 27px;
+  margin: 0 0 10px;
+  padding: 0 10px 3px 0;
   align-items: flex-end;
   color: var(--text-faint);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .memo-box__group--pinned .memo-box__day svg {
+  display: none;
 }
 
 :root[data-style="soft"] .memo-box__day::after {
@@ -253,7 +272,8 @@
 
 /* --- list / feed -------------------------------------------------------- */
 :root[data-style="soft"] .memo-box__list {
-  padding: 2px 8px 14px;
+  width: min(660px, 100%);
+  padding: 12px 30px 20px;
 }
 
 :root[data-style="soft"] .memo-box__feed {
@@ -274,7 +294,7 @@
 /* --- cards: raised-flat + 1px line, 6px radius -------------------------- */
 :root[data-style="soft"] .memo-box__card {
   gap: 8px;
-  padding: 12px 14px 12px 30px;
+  padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--raised-flat);
@@ -308,7 +328,18 @@
 
 :root[data-style="soft"] .memo-box__card--image {
   gap: 8px;
-  padding: 12px 14px 12px 30px;
+  padding: 12px 14px;
+}
+
+:root[data-style="soft"] .memo-box__shot-wrap--scene {
+  display: grid;
+  place-items: center;
+  height: 150px;
+}
+
+:root[data-style="soft"] .memo-box__shot-label {
+  color: var(--text-faint);
+  font-size: 11px;
 }
 
 :root[data-style="soft"] .memo-box__shot-wrap {
@@ -325,7 +356,7 @@
 
 :root[data-style="soft"] .memo-box__check {
   top: 14px;
-  left: 10px;
+  left: -26px;
   width: 13px;
   height: 13px;
   padding: 0;
@@ -357,7 +388,7 @@
 
 :root[data-style="soft"] .memo-box__note {
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.55;
 }
 
@@ -365,13 +396,33 @@
 :root[data-style="soft"] .memo-box__card--link .memo-box__title,
 :root[data-style="soft"] .memo-box__card--text .memo-box__title {
   color: var(--text-strong);
+  font-size: 12.5px;
   font-weight: 500;
 }
 
+:root[data-style="soft"] .memo-box__card:not(.memo-box__card--image) :is(
+  .memo-box__note,
+  .memo-box__title,
+  .memo-box__url,
+  .memo-box__link-kicker,
+  .memo-box__file
+) {
+  padding-right: 0;
+}
+
+:root[data-style="soft"] .memo-box__link-kicker,
+:root[data-style="soft"] .memo-box__file {
+  gap: 12px;
+}
+
 :root[data-style="soft"] .memo-box__link-host {
-  color: var(--text-strong);
-  font-size: 13px;
-  font-weight: 500;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-family: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 :root[data-style="soft"] .memo-box__url {
@@ -380,10 +431,17 @@
 }
 
 :root[data-style="soft"] .memo-box__icon {
+  width: 36px;
+  height: 36px;
   border-radius: 6px;
   background: var(--sunk);
   box-shadow: var(--sh-sunk);
   color: var(--text-faint);
+}
+
+:root[data-style="soft"] .memo-box__icon svg {
+  width: 16px;
+  height: 16px;
 }
 
 :root[data-style="soft"] .memo-box__meta,
@@ -444,6 +502,41 @@
 :root[data-style="soft"] .memo-box__tag-more {
   color: var(--text-faint);
   font-size: 10.5px;
+}
+
+/* The canvas cards stay quiet: kind label, add-tag and actions appear on
+   hover only, never in the resting board. */
+:root[data-style="soft"] .memo-box__foot {
+  gap: 8px;
+}
+
+:root[data-style="soft"] .memo-box__foot .memo-box__meta {
+  display: none;
+}
+
+:root[data-style="soft"] .memo-box__tag--add {
+  display: none;
+}
+
+:root[data-style="soft"] .memo-box__card:hover .memo-box__tag--add {
+  display: inline-flex;
+}
+
+:root[data-style="soft"] .memo-box__cardedit {
+  display: none;
+}
+
+:root[data-style="soft"] .memo-box__card:hover .memo-box__cardedit {
+  display: grid;
+}
+
+:root[data-style="soft"] .memo-box__foot > .memo-box__cardact {
+  display: none;
+}
+
+:root[data-style="soft"] .memo-box__card:hover .memo-box__foot > .memo-box__cardact,
+:root[data-style="soft"] .memo-box__foot > .memo-box__cardact.is-on {
+  display: grid;
 }
 
 /* --- card actions: icon buttons on the raised language ----------------- */
@@ -518,16 +611,50 @@
   width: fit-content;
   max-width: calc(100% - 16px);
   height: auto;
-  min-height: 44px;
-  margin: 8px auto 10px;
+  min-height: 38px;
+  margin: 8px auto 18px;
   padding: 5px 8px;
-  gap: 8px;
+  gap: 4px;
   border: 0;
   border-radius: var(--radius-card);
   background: var(--raised);
   box-shadow: var(--sh-float);
   color: var(--text);
   font-size: 12.5px;
+}
+
+:root[data-style="soft"] .memo-box__sel-summary > span:first-child {
+  padding: 0 10px;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .memo-box__sel-hint,
+:root[data-style="soft"] .memo-box__selbar > .memo-box__spacer {
+  display: none;
+}
+
+:root[data-style="soft"] .memo-box__sel-actions {
+  gap: 4px;
+}
+
+:root[data-style="soft"] .memo-box__sel-actions .memo-box__act.is-primary {
+  order: -1;
+}
+
+:root[data-style="soft"] .memo-box__selbar .memo-box__act--ghost {
+  order: 2;
+  width: 28px;
+  padding: 0;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .memo-box__selbar .memo-box__act:not(.is-primary) {
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .memo-box__selbar .memo-box__act--ghost:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text);
 }
 
 :root[data-style="soft"] .memo-box__selbar b {
@@ -571,7 +698,7 @@
   background: var(--dark);
   box-shadow: var(--sh-dark);
   color: var(--on-dark);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 :root[data-style="soft"] .memo-box__act.is-primary:hover:not(:disabled) {
@@ -588,7 +715,7 @@
 
 :root[data-style="soft"] .memo-box__act--ghost {
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-strong);
 }
 
 :root[data-style="soft"] .memo-box__act--ghost:hover:not(:disabled) {
@@ -641,4 +768,9 @@
   :root[data-style="soft"] .memo-box__act:active {
     transform: none;
   }
+}
+
+/* The memo page sits under the tab row (the center keeps 46px for it), not over it. */
+:root[data-style="soft"] .center-workspace > .memo-tab-page {
+  top: 46px;
 }

@@ -1,0 +1,133 @@
+/* Ctrl K command palette — Soft theme.
+ * Matched to docs/design/soft-theme/canvas/Main.dc.html (overlay=palette).
+ * Loaded after soft/overlays.css and soft/motion.css, so it may override them.
+ */
+
+/* Dialog: 600px wide, 92px from the top, no border. */
+:root[data-style="soft"] .command-palette-backdrop {
+  padding-top: 92px;
+}
+
+:root[data-style="soft"] .command-palette.command-palette {
+  width: min(600px, 92vw);
+  max-height: min(417px, 76vh);
+  border: 0;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+}
+
+/* Search row: 50px tall, 16px padding, 14px query. */
+:root[data-style="soft"] .command-palette__search {
+  height: 50px;
+  padding: 0 16px;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .command-palette__search svg {
+  width: 16px;
+  height: 16px;
+}
+
+:root[data-style="soft"] .command-palette__search input {
+  font-size: 14px;
+  color: var(--text-strong);
+}
+
+/* Kbd chips (header Esc and footer keys). */
+:root[data-style="soft"] .command-palette__kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--raised);
+  box-shadow: none;
+  color: var(--text-faint);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  line-height: 14.5px;
+}
+
+/* List: 6px side/top padding, 8px bottom; groups have no separators. */
+:root[data-style="soft"] .command-palette__list {
+  padding: 7px 6px 8px;
+}
+
+:root[data-style="soft"] .command-palette__group + .command-palette__group {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+:root[data-style="soft"] .command-palette__label {
+  display: flex;
+  align-items: flex-end;
+  height: 27px;
+  padding: 0 10px 3px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+/* Rows: 34px tall, 10px padding, 10px gap, 13px type. */
+:root[data-style="soft"] .command-palette__row {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  gap: 10px;
+  border-radius: var(--radius-ctl);
+  font-size: 13px;
+}
+
+:root[data-style="soft"] .command-palette__glyph svg {
+  width: 14px;
+  height: 14px;
+}
+
+:root[data-style="soft"] .command-palette__meta {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .command-palette__hint {
+  color: var(--text-faint);
+  font-family: Inter, "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 11px;
+}
+
+/* Sliding active block: canvas uses the panel tone over the raised dialog. */
+:root[data-style="soft"] .command-palette__indicator {
+  background: var(--panel);
+  box-shadow: var(--sh-sunk);
+}
+
+/* Footer: 32px bar, 16px padding, 16px gaps, kbd chips. */
+:root[data-style="soft"] .command-palette__foot {
+  height: 32px;
+  padding: 0 16px;
+  gap: 16px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .command-palette__foot b {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--raised);
+  box-shadow: none;
+  color: var(--text-faint);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 14.5px;
+}

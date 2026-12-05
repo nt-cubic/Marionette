@@ -1,7 +1,30 @@
 /* Soft theme — first-run guide (WP13). Canvas boards M ① / M ② / M ③. */
 
 :root[data-style="soft"] .project-dialog.getting-started {
+  position: absolute;
+  top: 170px;
+  left: 50%;
+  width: 520px;
+  margin-left: -260px;
+  border: 0;
   border-radius: 12px;
+  background: var(--panel-raised);
+}
+
+:root[data-style="soft"] .getting-started__agent-name {
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .getting-started__heading p {
+  line-height: 1.4;
+}
+
+:root[data-style="soft"] .getting-started__more {
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .getting-started__model-hint {
+  font-size: 11px;
 }
 
 :root[data-style="soft"] .getting-started__dot { background: var(--line); }
@@ -65,3 +88,4 @@
   background: var(--dark);
   filter: brightness(1.06);
 }
+

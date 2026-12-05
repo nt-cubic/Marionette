@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ChevronLeft, CircleStop, Crown, Minus, Pause, Play, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { ChevronLeft, CircleStop, Crown, Minus, Pause, Play, Plus, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
 import { MarkdownBody } from "./MarkdownBody";
 import {
   COUNCIL_EVENT,
@@ -47,6 +47,7 @@ import {
   type CouncilMessageKind,
   type CouncilMode,
   type CouncilModelInfo,
+  type MemberRuntimeStatus,
   type MemberSpec,
   type MemberTier,
   type PendingApproval,
@@ -64,6 +65,9 @@ import {
 } from "../lib/councilTemplates";
 import { isTauriRuntime, listAgents } from "../lib/api";
 import { agentInkStyle } from "../lib/agentInk";
+import { previewScene } from "../lib/mockScene";
+import { SCENE_COUNCIL_RUN_ID, sceneCouncilRunDetail, sceneCouncilSetup } from "../lib/scene/councilScene";
+import { useSoftStyle } from "./soft/softIcons";
 import { t as tr, useT } from "../lib/i18n";
 import { showToast } from "../lib/toast";
 import { taskStatusLabel, type AgentLite } from "../lib/council";
@@ -151,6 +155,14 @@ function pickUnusedModel(models: CouncilModelInfo[], taken: Iterable<string>): s
   return models.find((m) => !used.has(m.id))?.id ?? models[0]?.id ?? "";
 }
 
+/** Soft 圆桌右侧席位状态(画布 L:等待 / 发言中 / 已质询)。 */
+function softMemberStatus(status: MemberRuntimeStatus | undefined): string {
+  if (status === "working") return "发言中";
+  if (status === "done") return "已质询";
+  if (!status || status === "idle") return "等待";
+  return "失败";
+}
+
 /** 空态/页头的圆桌示意:椭圆桌面 + 绕桌席位。 */
 function TableMark({ seats = 3, size = "lg" }: { seats?: number; size?: "lg" | "sm" }) {
   const w = size === "sm" ? 72 : 240;
@@ -212,10 +224,12 @@ function FlowHint({ variant = "inline" }: { variant?: "inline" | "hero" }) {
 
 function PhaseRail(props: { phase: RunPhase; pausedFrom?: RunPhase | null; mode: CouncilMode }) {
   const { phase, pausedFrom, mode } = props;
+  const soft = useSoftStyle();
   const rail = councilRail(mode);
+  const steps = soft && mode === "council_only" ? rail.filter((step) => step !== "completed") : rail;
   return (
     <ol className="council-rail" aria-label={phaseLabel(phase)}>
-      {rail.map((step) => {
+      {steps.map((step) => {
         const status = councilRailStatus(phase, pausedFrom, step, rail);
         return (
           <li
@@ -244,6 +258,7 @@ function Stepper(props: {
 }) {
   const { label, value, min, max, step = 1, display, onChange } = props;
   const t = useT();
+  const soft = useSoftStyle();
   const clamp = (n: number) => Math.max(min, Math.min(max, n));
   return (
     <div className="council-stepper">
@@ -256,7 +271,7 @@ function Stepper(props: {
           disabled={value <= min}
           aria-label={t("council.setup.stepperDec")}
         >
-          <Minus size={12} />
+          {soft ? "−" : <Minus size={12} />}
         </button>
         <span className="council-stepper__val">{display}</span>
         <button
@@ -266,7 +281,7 @@ function Stepper(props: {
           disabled={value >= max}
           aria-label={t("council.setup.stepperInc")}
         >
-          <Plus size={12} />
+          {soft ? "+" : <Plus size={12} />}
         </button>
       </div>
     </div>
@@ -296,9 +311,20 @@ type View = { kind: "list" } | { kind: "setup"; prefill?: string } | { kind: "ru
 
 export function CouncilPage({ onClose }: CouncilPageProps) {
   const t = useT();
-  const [view, setView] = useState<View>({ kind: "list" });
+  // 浏览器预览：?ppage=council 直接落到「召集」，&pcouncil=run（或
+  // ppage=councilRun）落到「进行中」。App.tsx 只认 ppage=council，
+  // councilRun 由这里读 URL 打开。
+  const initial = useMemo<{ view: View; detail: RunDetail | null }>(() => {
+    if (previewScene() !== "ref") return { view: { kind: "list" }, detail: null };
+    const params = new URLSearchParams(window.location.search);
+    const run = params.get("pcouncil") === "run" || params.get("ppage") === "councilRun";
+    if (run) return { view: { kind: "run", runId: SCENE_COUNCIL_RUN_ID }, detail: sceneCouncilRunDetail() };
+    if (params.get("ppage") === "council") return { view: { kind: "setup" }, detail: null };
+    return { view: { kind: "list" }, detail: null };
+  }, []);
+  const [view, setView] = useState<View>(initial.view);
   const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [detail, setDetail] = useState<RunDetail | null>(null);
+  const [detail, setDetail] = useState<RunDetail | null>(initial.detail);
   const detailRef = useRef<RunDetail | null>(null);
   detailRef.current = detail;
 
@@ -476,13 +502,17 @@ function CouncilListView(props: {
 
 function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreated: (runId: string) => void }) {
   const { prefill, onBack, onCreated } = props;
-  const [title, setTitle] = useState("");
-  const [task, setTask] = useState(prefill ?? "");
-  const [mode, setMode] = useState<CouncilMode>("council_only");
-  const [drafts, setDrafts] = useState<MemberDraft[]>(defaultDrafts());
-  const [rounds, setRounds] = useState(2);
-  const [maxConcurrent, setMaxConcurrent] = useState(4);
-  const [maxRequests, setMaxRequests] = useState(60);
+  const soft = useSoftStyle();
+  const demo = useMemo(() => (previewScene() === "ref" ? sceneCouncilSetup() : null), []);
+  const [title, setTitle] = useState(demo?.title ?? "");
+  const [task, setTask] = useState(demo?.task ?? prefill ?? "");
+  const [mode, setMode] = useState<CouncilMode>(demo?.mode ?? "council_only");
+  const [drafts, setDrafts] = useState<MemberDraft[]>(() =>
+    demo ? demo.members.map((m, i) => ({ ...m, key: `scene-${i}` })) : defaultDrafts(),
+  );
+  const [rounds, setRounds] = useState(demo?.rounds ?? 2);
+  const [maxConcurrent, setMaxConcurrent] = useState(demo?.maxConcurrent ?? 4);
+  const [maxRequests, setMaxRequests] = useState(demo?.maxRequests ?? 60);
   const [models, setModels] = useState<CouncilModelInfo[]>([]);
   const [engineReady, setEngineReady] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -755,28 +785,39 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
 
           <div className="council-setup__grid">
             <section className="council-brief" aria-label={t("council.setup.section.topic")}>
-              <h3 className="council-kicker">{t("council.setup.section.topic")}</h3>
+              {soft && <h2 className="council-setup__title">{t("council.setup.title")}</h2>}
+              {!soft && <h3 className="council-kicker">{t("council.setup.section.topic")}</h3>}
               <div className="council-brief__paper">
-                <input
-                  className="council-brief__title"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={t("council.setup.titlePlaceholder")}
-                  aria-label={t("council.setup.titleAria")}
-                />
-                <textarea
-                  ref={taskRef}
-                  className="council-brief__task"
-                  value={task}
-                  onChange={(e) => setTask(e.target.value)}
-                  placeholder={t("council.setup.taskPlaceholder")}
-                  aria-label={t("council.setup.taskAria")}
-                  aria-required
-                  rows={4}
-                />
+                {soft && <div className="council-kicker council-kicker--paper">{t("council.setup.section.topic")}</div>}
+                {soft && demo ? (
+                  <>
+                    <div className="council-brief__title council-brief__title--text">{title}</div>
+                    <div className="council-brief__task council-brief__task--text">{task}</div>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      className="council-brief__title"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder={t("council.setup.titlePlaceholder")}
+                      aria-label={t("council.setup.titleAria")}
+                    />
+                    <textarea
+                      ref={taskRef}
+                      className="council-brief__task"
+                      value={task}
+                      onChange={(e) => setTask(e.target.value)}
+                      placeholder={t("council.setup.taskPlaceholder")}
+                      aria-label={t("council.setup.taskAria")}
+                      aria-required
+                      rows={4}
+                    />
+                  </>
+                )}
                 <div className="council-brief__bar">
                   <div className="council-seg" role="radiogroup" aria-label={t("council.setup.modeLabel")}>
-                    {MODE_OPTIONS.map((opt) => (
+                    {MODE_OPTIONS.filter((opt) => !soft || opt.id !== "autonomous").map((opt) => (
                       <button
                         key={opt.id}
                         type="button"
@@ -798,27 +839,31 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
                       display={t("council.setup.roundsShort", { n: rounds })}
                       onChange={setRounds}
                     />
-                    <Stepper
-                      label={t("council.setup.concurrencyLabel")}
-                      value={maxConcurrent}
-                      min={1}
-                      max={8}
-                      display={t("council.setup.concurrencyShort", { n: maxConcurrent })}
-                      onChange={setMaxConcurrent}
-                    />
-                    <Stepper
-                      label={t("council.setup.budgetLabel")}
-                      value={maxRequests}
-                      min={10}
-                      max={400}
-                      step={10}
-                      display={t("council.setup.budgetShort", { n: maxRequests })}
-                      onChange={setMaxRequests}
-                    />
+                    {!soft && (
+                      <Stepper
+                        label={t("council.setup.concurrencyLabel")}
+                        value={maxConcurrent}
+                        min={1}
+                        max={8}
+                        display={t("council.setup.concurrencyShort", { n: maxConcurrent })}
+                        onChange={setMaxConcurrent}
+                      />
+                    )}
+                    {!soft && (
+                      <Stepper
+                        label={t("council.setup.budgetLabel")}
+                        value={maxRequests}
+                        min={10}
+                        max={400}
+                        step={10}
+                        display={t("council.setup.budgetShort", { n: maxRequests })}
+                        onChange={setMaxRequests}
+                      />
+                    )}
                   </div>
                 </div>
               </div>
-              <p className="council-brief__hint">{modeHint(mode)}</p>
+              {!soft && <p className="council-brief__hint">{modeHint(mode)}</p>}
 
               {mode !== "council_only" && (
                 <div className="council-exec">
@@ -848,9 +893,18 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
                 <span className="council-seats__meta">
                   {t("council.setup.seatsMeta", { count: drafts.length, models: distinctModels })}
                 </span>
+                {soft && (
+                  <button
+                    type="button"
+                    className={`council-chip council-seats__aichip${formOpen ? " is-active" : ""}`}
+                    onClick={() => setFormOpen((v) => !v)}
+                  >
+                    <Sparkles size={12} /> {t("council.formation.title")}
+                  </button>
+                )}
               </div>
-              <div className="council-tpls" role="list" aria-label={t("council.templates.title")}>
-                {BUILTIN_TEMPLATES.map((tpl) => (
+              {!soft && (<div className="council-tpls" role="list" aria-label={t("council.templates.title")}>
+                {!soft && BUILTIN_TEMPLATES.map((tpl) => (
                   <button
                     key={tpl.id}
                     type="button"
@@ -861,7 +915,7 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
                     {builtinTemplateName(tpl.id)}
                   </button>
                 ))}
-                {customTemplates.map((tpl) => (
+                {!soft && customTemplates.map((tpl) => (
                   <span key={tpl.id} className={`council-chip council-chip--custom${activeTpl === tpl.id ? " is-active" : ""}`}>
                     <button type="button" className="council-chip__hit" onClick={() => applyTemplate(tpl)}>
                       {tpl.name}
@@ -883,8 +937,8 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
                 >
                   {t("council.formation.title")}
                 </button>
-              </div>
-              <div className="council-tpls council-tpls--save">
+              </div>)}
+              {!soft && <div className="council-tpls council-tpls--save">
                 <input
                   className="council-tpls__name"
                   value={saveName}
@@ -901,7 +955,7 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
                 <button type="button" className="council-chip" onClick={saveLineup} disabled={!saveName.trim()}>
                   {t("council.templates.save")}
                 </button>
-              </div>
+              </div>}
               {formOpen && (
                 <div className="council-form">
                   <div className="council-form__pool" aria-label={t("council.formation.poolLabel")}>
@@ -963,11 +1017,30 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
               {distinctModels < Math.min(3, drafts.length) && (
                 <p className="council-seats__note">{t("council.setup.membersFewModels")}</p>
               )}
+              {soft && (
+                <div className="council-seats__table" aria-hidden>
+                  <TableMark seats={drafts.length} size="lg" />
+                </div>
+              )}
               <div className="council-members">
+                {soft && demo && drafts.map((draft) => (
+                  <div
+                    key={`scene-${draft.key}`}
+                    className="council-member council-member--scene"
+                    style={agentInkStyle(memberAgentId(draft.model))}
+                  >
+                    <div className="council-member__scene-head">
+                      <span className="council-member__scene-name">{draft.displayName}</span>
+                      {draft.isChair && <span className="council-member__scene-chair">{t("council.setup.memberChair")}</span>}
+                      <span className="council-member__scene-tier">{tierLabel(draft.tier)}</span>
+                    </div>
+                    <div className="council-member__scene-model">{draft.model}</div>
+                  </div>
+                ))}
                 {drafts.map((draft) => (
                   <div
                     key={draft.key}
-                    className={`council-member${draft.isChair ? " is-chair" : ""}`}
+                    className={`council-member${draft.isChair ? " is-chair" : ""}${soft && demo ? " is-scene-hidden" : ""}`}
                     style={agentInkStyle(memberAgentId(draft.model))}
                   >
                     <div className="council-member__row">
@@ -985,7 +1058,7 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
                         title={draft.isChair ? t("council.setup.memberChairTitle") : t("council.setup.memberSetChair")}
                       >
                         <Crown size={11} />
-                        {draft.isChair ? t("council.setup.memberChair") : t("council.setup.memberChairOff")}
+                        {draft.isChair ? t("council.setup.memberChair") : soft ? null : t("council.setup.memberChairOff")}
                       </button>
                       <button
                         type="button"
@@ -1045,11 +1118,13 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
 
         <footer className="council-setup__footer">
           <span className="council-setup__summary">
-            {t("council.setup.summary", {
-              seats: drafts.length,
-              models: distinctModels,
-              mode: modeLabel(mode),
-            })}
+            {soft
+              ? `预算 ${maxRequests} 次请求`
+              : t("council.setup.summary", {
+                  seats: drafts.length,
+                  models: distinctModels,
+                  mode: modeLabel(mode),
+                })}
           </span>
           <button type="submit" className="council-btn council-btn--primary council-btn--lg" disabled={creating || !engineReady}>
             {creating ? t("council.setup.starting") : t("council.setup.start")}
@@ -1068,6 +1143,7 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
   const { detail, onBack, onReload } = props;
   const { spec, state, messages, plan } = detail;
   const t = useT();
+  const soft = useSoftStyle();
   const groups = useMemo(() => groupTimeline(messages), [messages]);
   // plan_ready 与 awaiting_approval 都是停靠态(线程已退出,等人工)。
   const running = state.phase !== "paused" && !isTerminalPhase(state.phase) && state.phase !== "plan_ready" && state.phase !== "awaiting_approval";
@@ -1148,6 +1224,13 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
       ? `${state.budgetUsage.tokensEst.toLocaleString()} / ${spec.budget.maxTokens.toLocaleString()}`
       : state.budgetUsage.tokensEst.toLocaleString();
   const wallclockValue = wallClockLimit > 0 ? `${fmtClock(elapsedSecs)} / ${fmtClock(wallClockLimit)}` : fmtClock(elapsedSecs);
+  // 画布右侧席位把「正在发言」的席位提到首位。
+  const orderedMembers = soft
+    ? [...spec.members].sort(
+        (a, b) =>
+          Number(state.memberStatus[b.id] === "working") - Number(state.memberStatus[a.id] === "working"),
+      )
+    : spec.members;
 
   return (
     <div className="council-run">
@@ -1159,6 +1242,7 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
             </button>
             <div className="council-run__title">
               <strong>{spec.title}</strong>
+              {soft && <span className="council-run__requests">{`${requestsValue} 次请求`}</span>}
               <span className={phaseBadgeClass(state.phase)}>
                 {phaseLabel(state.phase)}
                 {state.round > 1 ? ` · ${t("council.run.roundBadge", { n: state.round })}` : ""}
@@ -1199,7 +1283,13 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
         )}
 
         <div className="council-run__members">
-          {spec.members.map((member) => {
+          {soft && (
+            <div className="council-run__table">
+              <TableMark seats={spec.members.length} size="lg" />
+              <span className="council-run__round">{t("council.run.roundBadge", { n: state.round })}</span>
+            </div>
+          )}
+          {orderedMembers.map((member) => {
             const status = state.memberStatus[member.id];
             const working = status === "working";
             return (
@@ -1208,12 +1298,17 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
                 className={`council-member-chip${working ? " is-working" : ""}${member.isChair ? " is-chair" : ""}`}
                 style={agentInkStyle(memberAgentId(member.model))}
               >
-                <span className="council-member-chip__name">{member.displayName}</span>
-                {member.isChair ? <span className="council-member-chip__chair">{t("council.setup.memberChair")}</span> : null}
-                <span className="council-member-chip__model">
-                  {member.model} · {tierLabel(member.tier)}
+                <span className="council-member-chip__name">
+                  {`${member.displayName}${soft && member.isChair ? " · 主席" : ""}`}
                 </span>
-                <span className="council-member-chip__status">{memberStatusText(status)}</span>
+                {member.isChair && !soft ? <span className="council-member-chip__chair">{t("council.setup.memberChair")}</span> : null}
+                <span className="council-member-chip__model">
+                  {member.model}
+                  {soft ? null : ` · ${tierLabel(member.tier)}`}
+                </span>
+                <span className="council-member-chip__status">
+                  {soft ? softMemberStatus(status) : memberStatusText(status)}
+                </span>
               </div>
             );
           })}
@@ -1272,6 +1367,7 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
                   msg={msg}
                   spec={spec}
                   arriving={arriving.has(msg.messageId)}
+                  working={state.memberStatus[msg.from] === "working"}
                 />
               ))}
             </section>
@@ -1288,8 +1384,15 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
   );
 }
 
-function CouncilMessageCard(props: { msg: CouncilMessage; spec: RunDetail["spec"]; arriving?: boolean }) {
-  const { msg, spec, arriving } = props;
+function softRelativeTime(timestamp: number, working?: boolean): string {
+  if (working) return "正在发言";
+  const mins = Math.max(1, Math.round((Date.now() - timestamp) / 60_000));
+  return `${mins} 分钟前`;
+}
+
+function CouncilMessageCard(props: { msg: CouncilMessage; spec: RunDetail["spec"]; arriving?: boolean; working?: boolean }) {
+  const { msg, spec, arriving, working } = props;
+  const soft = useSoftStyle();
   const isSystem = msg.from === "system";
   const kind = msg.kind as CouncilMessageKind;
   const verdict = typeof msg.meta?.verdict === "string" ? msg.meta.verdict : "";
@@ -1304,18 +1407,25 @@ function CouncilMessageCard(props: { msg: CouncilMessage; spec: RunDetail["spec"
     kind === "endorsement" ? (verdict === "reject" ? " is-reject" : verdict === "endorse" ? " is-endorse" : "") : "";
   return (
     <article
-      className={`council-msg${arriving ? " is-arriving" : ""}${endorseClass}`}
+      className={`council-msg${arriving ? " is-arriving" : ""}${soft && working ? " is-live" : ""}${endorseClass}`}
       style={agentInkStyle(memberAgentId(memberModelLabel(spec.members, msg.from)))}
     >
       <header className="council-msg__head">
         <span className="council-msg__author">{memberLabel(spec.members, msg.from)}</span>
-        <span className="council-msg__model">{memberModelLabel(spec.members, msg.from)}</span>
+        <span className="council-msg__model">
+          {soft ? memberModelLabel(spec.members, msg.from).split(" · ").pop() : memberModelLabel(spec.members, msg.from)}
+        </span>
         <span className="council-msg__kind">{kindLabel(kind)}</span>
-        <span className="council-msg__time">{new Date(msg.timestamp).toLocaleTimeString()}</span>
+        <span className="council-msg__time">
+          {soft ? softRelativeTime(msg.timestamp, working) : new Date(msg.timestamp).toLocaleTimeString()}
+        </span>
       </header>
       <div className="council-msg__body">
         <MarkdownBody text={msg.content} />
       </div>
+      {soft && typeof msg.meta?.replyLabel === "string" && (
+        <div className="council-msg__reply">{msg.meta.replyLabel}</div>
+      )}
     </article>
   );
 }

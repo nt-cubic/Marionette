@@ -7,6 +7,8 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "./api";
+import { previewScene } from "./mockScene";
+import { sceneCouncilModels, sceneCouncilRunDetail, sceneCouncilRuns } from "./scene/councilScene";
 import { t, type DictKey } from "./i18n";
 
 // ---------------------------------------------------------------------------
@@ -270,7 +272,7 @@ export interface CouncilModelsResult {
 // ---------------------------------------------------------------------------
 
 export async function councilListRuns(): Promise<RunSummary[]> {
-  if (!isTauriRuntime()) return [];
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneCouncilRuns() : [];
   try {
     return await invoke<RunSummary[]>("council_list_runs");
   } catch {
@@ -279,7 +281,7 @@ export async function councilListRuns(): Promise<RunSummary[]> {
 }
 
 export async function councilGetRun(runId: string): Promise<RunDetail | null> {
-  if (!isTauriRuntime()) return null;
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneCouncilRunDetail() : null;
   try {
     return await invoke<RunDetail>("council_get_run", { runId });
   } catch {
@@ -326,7 +328,7 @@ export async function councilDeleteRun(runId: string): Promise<void> {
 }
 
 export async function councilListModels(): Promise<CouncilModelsResult> {
-  if (!isTauriRuntime()) return { ready: false, models: [] };
+  if (!isTauriRuntime()) return previewScene() === "ref" ? sceneCouncilModels() : { ready: false, models: [] };
   try {
     return await invoke<CouncilModelsResult>("council_list_models");
   } catch {

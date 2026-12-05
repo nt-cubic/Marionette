@@ -14,6 +14,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "./api";
+import { previewScene } from "./mockScene";
+import { buildUsageSceneLedger } from "./scene/usageScene";
 
 export type StoredLedger = { rev: number; json: string | null };
 export type SaveResult = { ok: boolean; rev: number };
@@ -88,6 +90,7 @@ function localBackend(): LedgerBackend {
   return {
     kind: "local",
     async load() {
+      if (previewScene() === "ref") return { rev, json: buildUsageSceneLedger() };
       let json: string | null = null;
       try {
         json = window.localStorage.getItem(LEGACY_LEDGER_KEY);
