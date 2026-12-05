@@ -3,6 +3,13 @@
  * soft/tokens.css so background-attachment: fixed lines up with the viewport
  * (plan 2.3). Compact falls back to --panel / radius 0 via tokens.css. */
 
+/* The page root carries the same underlay, so nothing behind the shell
+ * (resize edges, the moment before layout) ever shows the bare webview. */
+:root[data-style="soft"],
+:root[data-style="soft"] body {
+  background: var(--bg);
+}
+
 :root[data-style="soft"] .app-shell {
   padding: var(--soft-pad);
   background: var(--bg);

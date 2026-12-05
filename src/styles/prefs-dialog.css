@@ -592,8 +592,23 @@
   box-shadow: none;
 }
 
+/* 记忆: the page head already says 记忆, so its heading collapses to the
+ * action icons, lifted into the page head's row instead of an empty line. */
+.prefs-rail-host--memory {
+  position: relative;
+  padding-top: 10px;
+}
+
 .prefs-rail-host--memory .context-card__heading > span:first-child {
-  visibility: hidden;
+  display: none;
+}
+
+.prefs-rail-host.prefs-rail-host--memory .context-card__heading {
+  position: absolute;
+  top: -40px;
+  right: 0;
+  min-height: 0;
+  padding: 0;
 }
 
 /* In the rail these headings show their actions on hover; a settings page
