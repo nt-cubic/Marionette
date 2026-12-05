@@ -17,7 +17,7 @@ ACP 的 `elicitation/create`（form）。每家适配器给 elicitation 喂的 s
 | OpenCode | elicitation | ✅ `q0_custom` | ❌（只有一个自由文本槽） | `q0` oneOf + `_custom`；`cargo test opencode_question_form` |
 | ZCode | elicitation | ✅ `q_<i>_other`（单选覆盖、多选追加） | ❌ | zcode-acp-server `dist/interaction/adapter.js:498-636` |
 | DSH / DeepSeek | elicitation | ✅ `question_<n>__other`（单选覆盖、多选追加） | ❌ | deepseek-harness-acp `dist/server.js:2366-2475` |
-| Antigravity | 私有 `session/request_permission` + `interaction_<hex>` | 未接（今天落在权限卡） | 未接 | `research-antigravity.md` §六；codeg 的 `try_bridge_antigravity_ask` |
+| Antigravity | 私有 `session/request_permission` + `interaction_<hex>`（2026-12-05 已桥成问答卡） | ❌（只能回原 optionId） | ❌ | `research-antigravity.md` §六；codeg 的 `try_bridge_antigravity_ask` |
 | Pi | 只有 `session/request_permission` | — | — | pi-acp `dist/index.js` 无 elicitation/question |
 
 ## 二、Grok 真机探针（2026-11-22，本机）

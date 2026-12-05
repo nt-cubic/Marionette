@@ -86,7 +86,10 @@ they serve Memo Box and Composer drops, not edge docking.
   `annotations[q].notes` 是原生补充（`preview` 可省，别发空串）。
 
 回归：`cargo test --bin marionette elicitation`（Codex note 不是第二题、Claude pick+notes、
-ZCode 哨兵）+ `npx tsc --noEmit`。Antigravity 的 `ask_question` 仍走权限卡（桥未接）。
+ZCode 哨兵）+ `npx tsc --noEmit`。Antigravity 的 `ask_question`（私有 `session/request_permission`，
+`toolCallId` 为 `interaction_<hex>`）在 `acp.rs::parse_antigravity_ask` 桥成问答卡（2026-12-05，
+照 codeg）：只认 agent=antigravity，单选、无「其他」/补充/附件，答案按选项名回填原 optionId，
+跳过=cancelled。回归 `cargo test --bin marionette antigravity_ask`。
 
 ## 桌面通知（任务栏红/黄条，2026-11-20 修）
 

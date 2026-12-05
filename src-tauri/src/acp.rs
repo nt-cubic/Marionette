@@ -370,6 +370,19 @@ struct PendingPermission {
 struct PendingQuestion {
     process: Arc<AcpProcess>,
     rpc_id: Value,
+    /// Antigravity `ask_question` bridged from `session/request_permission`:
+    /// maps each option label to its native optionId so `respond_question` can
+    /// answer in the permission shape agy expects. `None` for Grok asks.
+    antigravity_options: Option<Vec<(String, String)>>,
+}
+
+/// Antigravity native interaction (agy `ask_question`) seen on
+/// `session/request_permission` with an `interaction_<hex>` tool call id.
+struct AntigravityAsk {
+    tool_call_id: String,
+    question: String,
+    /// (label, option_id) pairs in wire order.
+    options: Vec<(String, String)>,
 }
 
 /// Codex `elicitation/create` parked for UI (approval → permission card, questions → ask card).
@@ -2680,7 +2693,7 @@ impl AcpService {
             write_response(
                 &pending.process,
                 pending.rpc_id,
-                build_ask_user_question_result(answers, declined),
+                question_answer_response(&pending.antigravity_options, &answers, declined),
             );
             return Ok(());
         }
@@ -4265,7 +4278,7 @@ fn drop_ui_pending_for_session(
                 write_response(
                     &pending.process,
                     pending.rpc_id,
-                    json!({ "outcome": "cancelled" }),
+                    question_answer_response(&pending.antigravity_options, &json!([]), true),
                 );
             }
         }
@@ -4332,6 +4345,83 @@ fn handle_agent_request(
 ) {
     match method {
         "session/request_permission" => {
+            // Antigravity `ask_question` arrives as a private request_permission
+            // whose tool call id is `interaction_<hex>` (research-antigravity.md
+            // §七 #13). Park it as a question card instead of a permission card
+            // so the existing ask UI renders it (never raw JSON).
+            if process.agent_id.as_deref() == Some(crate::antigravity_support::AGENT_ID) {
+                if let Some(ask) = parse_antigravity_ask(&params) {
+                    let seq = question_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    let request_id = format!("{session_id}:ask:{seq}");
+                    let qs = json!([{
+                        "question": ask.question,
+                        "options": ask.options.iter().map(|(label, _)| {
+                            json!({ "label": label })
+                        }).collect::<Vec<_>>(),
+                        "multiSelect": false,
+                        // agy only takes one of its own optionIds back: a typed
+                        // answer, a note or a file has nowhere to go, so the
+                        // card must not offer them.
+                        "other": false,
+                        "note": false,
+                        "attachmentsAllowed": false,
+                    }]);
+                    if let Ok(mut map) = questions.lock() {
+                        map.insert(
+                            request_id.clone(),
+                            PendingQuestion {
+                                process: Arc::clone(process),
+                                rpc_id: id.clone(),
+                                antigravity_options: Some(ask.options),
+                            },
+                        );
+                    }
+                    emit_event(
+                        app,
+                        session_id,
+                        "request",
+                        Some("question/prompt"),
+                        json!({
+                            "requestId": request_id.clone(),
+                            "sessionId": session_id,
+                            "toolCallId": ask.tool_call_id,
+                            "mode": null,
+                            "questions": qs,
+                        }),
+                    );
+                    // Auto-decline like other questions so the agent never hangs.
+                    let timeout_app = app.clone();
+                    let timeout_session = session_id.to_string();
+                    let timeout_req = request_id;
+                    let timeout_qs = Arc::clone(questions);
+                    schedule_timeout(
+                        Duration::from_secs(TIMEOUT_QUESTION_SECS),
+                        Box::new(move || {
+                            let pending = {
+                                let Ok(mut map) = timeout_qs.lock() else {
+                                    return;
+                                };
+                                map.remove(&timeout_req)
+                            };
+                            if let Some(pending) = pending {
+                                write_response(
+                                    &pending.process,
+                                    pending.rpc_id,
+                                    question_answer_response(&pending.antigravity_options, &json!([]), true),
+                                );
+                                emit_event(
+                                    &timeout_app,
+                                    &timeout_session,
+                                    "system",
+                                    Some("question/timeout"),
+                                    json!({ "requestId": timeout_req }),
+                                );
+                            }
+                        }),
+                    );
+                    return;
+                }
+            }
             let seq = permission_seq.fetch_add(1, Ordering::Relaxed) + 1;
             let request_id = format!("{session_id}:perm:{seq}");
             let options = extract_permission_options(&params);
@@ -4446,6 +4536,7 @@ fn handle_agent_request(
                     PendingQuestion {
                         process: Arc::clone(process),
                         rpc_id: id.clone(),
+                        antigravity_options: None,
                     },
                 );
             }
@@ -4481,7 +4572,7 @@ fn handle_agent_request(
                         write_response(
                             &pending.process,
                             pending.rpc_id,
-                            json!({ "outcome": "cancelled" }),
+                            question_answer_response(&pending.antigravity_options, &json!([]), true),
                         );
                         emit_event(
                             &timeout_app,
@@ -4896,6 +4987,47 @@ fn build_ask_user_question_result(answers: Value, declined: bool) -> Value {
     })
 }
 
+/// Answer an Antigravity ask (bridged from `session/request_permission`) in the
+/// permission response shape agy expects: selected → `optionId`, else cancel.
+fn build_antigravity_ask_response(
+    options: &[(String, String)],
+    answers: &Value,
+    declined: bool,
+) -> Value {
+    if declined {
+        return json!({ "outcome": { "outcome": "cancelled" } });
+    }
+    let selected = answers
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("selected"))
+        .and_then(Value::as_array)
+        .and_then(|sel| {
+            if sel.len() == 1 {
+                sel.first().and_then(Value::as_str)
+            } else {
+                None
+            }
+        });
+    match selected.and_then(|label| options.iter().find(|(l, _)| l.as_str() == label)) {
+        Some((_, id)) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
+        None => json!({ "outcome": { "outcome": "cancelled" } }),
+    }
+}
+
+/// Resolve a parked question to its wire result: Grok's internally-tagged
+/// `outcome` enum, or the permission shape for a bridged Antigravity ask.
+fn question_answer_response(
+    antigravity_options: &Option<Vec<(String, String)>>,
+    answers: &Value,
+    declined: bool,
+) -> Value {
+    match antigravity_options {
+        Some(options) => build_antigravity_ask_response(options, answers, declined),
+        None => build_ask_user_question_result(answers.clone(), declined),
+    }
+}
+
 fn extract_permission_options(params: &Value) -> Vec<Value> {
     params
         .get("options")
@@ -4931,6 +5063,72 @@ fn extract_permission_options(params: &Value) -> Vec<Value> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Detect an Antigravity `ask_question` carried on `session/request_permission`
+/// (tool call id `interaction_<hex>`, title = question, options on the request).
+/// Mirrors codeg's `parse_antigravity_ask` (question.rs:730). Returns `None` when
+/// the request is a real permission prompt, so it falls through to the card.
+fn parse_antigravity_ask(params: &Value) -> Option<AntigravityAsk> {
+    let tool = params.get("toolCall").or_else(|| params.get("tool_call"))?;
+    let tool_call_id = tool
+        .get("toolCallId")
+        .or_else(|| tool.get("tool_call_id"))
+        .and_then(Value::as_str)?;
+    if !tool_call_id
+        .strip_prefix("interaction_")
+        .is_some_and(|rest| !rest.is_empty())
+    {
+        return None;
+    }
+    if let Some(kind) = tool.get("kind").and_then(Value::as_str) {
+        if kind != "other" {
+            return None;
+        }
+    }
+    if let Some(status) = tool.get("status").and_then(Value::as_str) {
+        if status != "pending" {
+            return None;
+        }
+    }
+    if let Some(raw) = tool.get("rawInput").or_else(|| tool.get("raw_input")) {
+        let empty = raw.is_null() || raw.as_object().is_some_and(|m| m.is_empty());
+        if !empty {
+            return None;
+        }
+    }
+    let question = tool.get("title")?.as_str()?.trim();
+    if question.is_empty() || question.chars().count() > 4096 {
+        return None;
+    }
+    let raw_options = params.get("options")?.as_array()?;
+    if !(2..=4).contains(&raw_options.len()) {
+        return None;
+    }
+    let mut options = Vec::with_capacity(raw_options.len());
+    let mut labels = HashSet::new();
+    let mut ids = HashSet::new();
+    for opt in raw_options {
+        let option_id = opt
+            .get("optionId")
+            .or_else(|| opt.get("option_id"))
+            .and_then(Value::as_str)?;
+        let label = opt.get("name").and_then(Value::as_str)?.trim();
+        if option_id.trim().is_empty()
+            || label.is_empty()
+            || label.chars().count() > 4096
+            || !labels.insert(label.to_string())
+            || !ids.insert(option_id.to_string())
+        {
+            return None;
+        }
+        options.push((label.to_string(), option_id.to_string()));
+    }
+    Some(AntigravityAsk {
+        tool_call_id: tool_call_id.to_string(),
+        question: question.to_string(),
+        options,
+    })
 }
 
 fn permission_summary(params: &Value) -> (String, Option<String>) {
@@ -6536,6 +6734,84 @@ mod tests {
         assert_eq!(
             accepted["annotations"],
             json!({ "Notes?": { "notes": "偏亮" } })
+        );
+    }
+
+    #[test]
+    fn parse_antigravity_ask_detects_interaction_request() {
+        let ask = parse_antigravity_ask(&json!({
+            "toolCall": {
+                "toolCallId": "interaction_1a2b3c4d",
+                "kind": "other",
+                "status": "pending",
+                "rawInput": {},
+                "title": "Which approach?"
+            },
+            "options": [
+                { "optionId": "a", "name": "Plan first" },
+                { "optionId": "b", "name": "Just ship" }
+            ]
+        }));
+        let ask = ask.expect("interaction request parses");
+        assert_eq!(ask.tool_call_id, "interaction_1a2b3c4d");
+        assert_eq!(ask.question, "Which approach?");
+        assert_eq!(
+            ask.options,
+            vec![
+                ("Plan first".to_string(), "a".to_string()),
+                ("Just ship".to_string(), "b".to_string()),
+            ]
+        );
+
+        // A normal permission prompt (not interaction_*) stays a permission card.
+        assert!(parse_antigravity_ask(&json!({
+            "toolCall": { "toolCallId": "call-1", "title": "Approve plan" },
+            "options": [
+                { "optionId": "allow", "name": "Allow" },
+                { "optionId": "deny", "name": "Deny" }
+            ]
+        })).is_none());
+
+        // kind != "other" is not an ask.
+        assert!(parse_antigravity_ask(&json!({
+            "toolCall": {
+                "toolCallId": "interaction_1a2b3c4d",
+                "kind": "bash",
+                "status": "pending",
+                "rawInput": {},
+                "title": "Q?"
+            },
+            "options": [
+                { "optionId": "a", "name": "A" },
+                { "optionId": "b", "name": "B" }
+            ]
+        })).is_none());
+    }
+
+    #[test]
+    fn antigravity_ask_response_maps_label_to_option_id() {
+        let options = vec![
+            ("Plan first".to_string(), "a".to_string()),
+            ("Just ship".to_string(), "b".to_string()),
+        ];
+        let answered = build_antigravity_ask_response(
+            &options,
+            &json!([{ "question": "Which approach?", "selected": ["Just ship"] }]),
+            false,
+        );
+        assert_eq!(
+            answered,
+            json!({ "outcome": { "outcome": "selected", "optionId": "b" } })
+        );
+
+        // Declined → cancelled, and an unmapped/free-text label never fakes an option.
+        assert_eq!(
+            build_antigravity_ask_response(&options, &json!([]), true),
+            json!({ "outcome": { "outcome": "cancelled" } })
+        );
+        assert_eq!(
+            build_antigravity_ask_response(&options, &json!([{ "selected": ["nope"] }]), false),
+            json!({ "outcome": { "outcome": "cancelled" } })
         );
     }
 
