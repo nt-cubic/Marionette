@@ -5,28 +5,28 @@ import type { Scheme, Style } from "../lib/appearance";
 import { useT } from "../lib/i18n";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
-const STYLE_OPTIONS: Style[] = ["relaxed", "compact", "classic"];
-const SCHEME_OPTIONS: Scheme[] = ["light", "dark", "system"];
+export const STYLE_OPTIONS: Style[] = ["relaxed", "compact", "classic"];
+export const SCHEME_OPTIONS: Scheme[] = ["light", "dark", "system"];
 
-function styleLabel(translate: ReturnType<typeof useT>, style: Style): string {
+export function styleLabel(translate: ReturnType<typeof useT>, style: Style): string {
   if (style === "relaxed") return translate("appearance.styleRelaxed");
   if (style === "compact") return translate("appearance.styleCompact");
   return translate("appearance.styleClassic");
 }
 
-function schemeLabel(translate: ReturnType<typeof useT>, scheme: Scheme): string {
+export function schemeLabel(translate: ReturnType<typeof useT>, scheme: Scheme): string {
   if (scheme === "light") return translate("appearance.schemeLight");
   if (scheme === "dark") return translate("appearance.schemeDark");
   return translate("appearance.schemeSystem");
 }
 
-function schemeIcon(scheme: Scheme) {
+export function schemeIcon(scheme: Scheme) {
   if (scheme === "light") return <Sun size={12} aria-hidden />;
   if (scheme === "dark") return <Moon size={12} aria-hidden />;
   return <Monitor size={12} aria-hidden />;
 }
 
-function StyleThumb({ variant }: { variant: Style }) {
+export function StyleThumb({ variant }: { variant: Style }) {
   const compact = variant === "compact";
   const classic = variant === "classic";
   const relaxed = variant === "relaxed";

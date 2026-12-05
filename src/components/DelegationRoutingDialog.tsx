@@ -78,7 +78,11 @@ function RoutingSwitch({ checked, label, onChange, disabled }: {
   );
 }
 
-export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
+export function DelegationRoutingBody({ onClose, embedded = false, onBusyChange }: {
+  onClose: () => void;
+  embedded?: boolean;
+  onBusyChange?: (busy: boolean) => void;
+}) {
   const t = useT();
   const [data, setData] = useState<RoutingSnapshot | null>(null);
   const [settings, setSettings] = useState<RoutingSettings | null>(null);
@@ -115,6 +119,10 @@ export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
     });
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
 
   const currentIndex = selected?.kind === "agent"
     ? settings?.agents.findIndex((rule) => rule.agentId === selected.id) ?? -1 : -1;
@@ -232,24 +240,31 @@ export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
 
   const currentName = currentAgent?.label ?? current?.agentId ?? "";
 
-  return (
-    <DialogShell
-      className="project-dialog-backdrop"
-      dialogClassName="project-dialog model-library-dialog delegation-routing-dialog"
-      labelledBy="delegation-routing-title"
-      onClose={() => { if (!busy) onClose(); }}
-    >
+  // Embedded: the 设置 page already names it; show the strip only while it has news.
+  const header = embedded ? (
+    busy || (!settings && !error) ? (
       <div className="model-library-dialog__header">
-        <strong className="model-library-dialog__title" id="delegation-routing-title">
-          {t("palette.delegationRouting")}
-        </strong>
         <span className="model-library-dialog__status" role="status">
-          {busy ? t("delegationRouting.saving") : !settings && !error ? t("delegationRouting.loading") : ""}
+          {busy ? t("delegationRouting.saving") : t("delegationRouting.loading")}
         </span>
-        <span className="model-library-dialog__spacer" />
-        <button className="model-library-dialog__close" type="button" onClick={onClose}
-          disabled={busy} aria-label={t("common.close")}><X size={14} /></button>
       </div>
+    ) : null
+  ) : (
+    <div className="model-library-dialog__header">
+      <strong className="model-library-dialog__title" id="delegation-routing-title">
+        {t("palette.delegationRouting")}
+      </strong>
+      <span className="model-library-dialog__status" role="status">
+        {busy ? t("delegationRouting.saving") : !settings && !error ? t("delegationRouting.loading") : ""}
+      </span>
+      <span className="model-library-dialog__spacer" />
+      <button className="model-library-dialog__close" type="button" onClick={onClose}
+        disabled={busy} aria-label={t("common.close")}><X size={14} /></button>
+    </div>
+  );
+
+  const panel = (
+    <>
       {error && <p className="model-library-dialog__error model-library-dialog__strip" role="alert">{error}</p>}
       {settings && (
         <fieldset disabled={busy} className="model-library-dialog__body delegation-routing-dialog__body">
@@ -487,12 +502,43 @@ export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
           </span>
         )}
         <span className="model-library-dialog__spacer" />
-        <button type="button" className="model-library-dialog__btn" disabled={busy} onClick={onClose}>
-          {t("common.cancel")}
-        </button>
+        {!embedded && (
+          <button type="button" className="model-library-dialog__btn" disabled={busy} onClick={onClose}>
+            {t("common.cancel")}
+          </button>
+        )}
         <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary"
           disabled={!changed || busy} onClick={() => void save()}>{t("common.save")}</button>
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="model-library-dialog delegation-routing-dialog is-embedded">
+        {header}
+        {panel}
+      </div>
+    );
+  }
+  return (
+    <>
+      {header}
+      {panel}
+    </>
+  );
+}
+
+export function DelegationRoutingDialog({ onClose }: { onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <DialogShell
+      className="project-dialog-backdrop"
+      dialogClassName="project-dialog model-library-dialog delegation-routing-dialog"
+      labelledBy="delegation-routing-title"
+      onClose={() => { if (!busy) onClose(); }}
+    >
+      <DelegationRoutingBody onClose={onClose} onBusyChange={setBusy} />
     </DialogShell>
   );
 }

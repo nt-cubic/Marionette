@@ -1,9 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
-import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, FolderOpen, GripVertical, Library, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Save, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X } from "lucide-react";
+import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, FolderOpen, GripVertical, Library, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X } from "lucide-react";
 // Refresh on a project row folds CLI history into the normal session list.
-import type { AgentConfig, Project, ProxyConfig, ProxyTestResult, Session } from "../lib/types";
+import type { AgentConfig, Project, Session } from "../lib/types";
 import { t, useLocale, useT, type DictKey } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
 import { type ThemeMode } from "../lib/theme";
@@ -32,28 +32,20 @@ import {
   engineUpdate,
   enginePreferenceGet,
   enginePreferenceSet,
-  telegramAcceptPairing,
-  telegramDismissPairing,
-  telegramResetPairing,
-  telegramSave,
   telegramStatus,
   type EnginePreferenceInfo,
   type EngineStatus,
   type EngineUpdateInfo,
-  type TelegramPrefs,
   type TelegramStatus,
 } from "../lib/api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ModelSettingsDialog } from "./ModelSettingsDialog";
-import { MODEL_SETTINGS_EVENT } from "../lib/modelSettings";
 import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { StaffRoster, type StaffRosterItem } from "./StaffRoster";
 import { ProjectLibraryDialog } from "./ProjectLibraryDialog";
 import { SoftBell, SoftBellOff, SoftCouncil, SoftLibrary, SoftMemo, SoftMoon, SoftNetwork, SoftSearch, SoftSend, SoftSettings, SoftSun, useSoftStyle } from "./soft/softIcons";
 import type { DropEdge } from "../lib/splitWorkspace";
-import { OPEN_ENGINE_EVENT, OPEN_NOTIFY_EVENT, OPEN_PROXY_EVENT, OPEN_TELEGRAM_EVENT } from "../lib/shellActions";
-import { PreferencesDialog, type PreferencesSection } from "./PreferencesDialog";
+import { OPEN_ENGINE_EVENT, requestOpenSettings } from "../lib/shellActions";
 
 /** Visible sessions per project before "Show more". Chat/memo lists use the same count as a scroll window. */
 const SESSION_LIST_PREVIEW = 5;
@@ -430,12 +422,6 @@ type ProjectShelfProps = {
   ) => void;
   /** Reveal project folder in the OS file manager. */
   onRevealProject?: (project: Project) => void;
-  /** Agent proxy: single exit address injected into spawned agents. */
-  proxyConfig?: ProxyConfig | null;
-  /** Persist the proxy config (App also restarts the live agent). */
-  onSaveProxy?: (config: ProxyConfig) => Promise<void>;
-  /** Round-trip through `url` to verify the proxy path is alive. */
-  onTestProxy?: (url: string) => Promise<ProxyTestResult | null>;
   /** Default folder path for the Chat section. */
   defaultFolderPath?: string;
   /** Chat sessions to display in the Chat section. */
@@ -574,9 +560,6 @@ export function ProjectShelf({
   onSuspendSession,
   onReorderProjects,
   onRevealProject,
-  proxyConfig = null,
-  onSaveProxy,
-  onTestProxy,
   defaultFolderPath = "",
   chatSessions = [],
   memoSessions = [],
@@ -754,8 +737,6 @@ export function ProjectShelf({
 
   const [query, setQuery] = useState("");
   const [chatsExpanded, setChatsExpanded] = useState(false);
-  /** 设置 dialog (通知 / 网络代理); null = closed. */
-  const [prefsSection, setPrefsSection] = useState<PreferencesSection | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const [besideMenu, setBesideMenu] = useState<{
     session: Session;
@@ -777,15 +758,6 @@ export function ProjectShelf({
     () => new Set(),
   );
   const [hintDismissed, setHintDismissed] = useState(libraryHintDismissed);
-
-  /** 模型设置（模型显示与排序 / 订阅共享 / 密钥与来源，一个对话框）。 */
-  const [modelLibraryOpen, setModelLibraryOpen] = useState(false);
-  // Ctrl K「模型设置」：对话框实例常驻在这里（普通窗口与贴边态都能开）。
-  useEffect(() => {
-    const open = () => setModelLibraryOpen(true);
-    window.addEventListener(MODEL_SETTINGS_EVENT, open);
-    return () => window.removeEventListener(MODEL_SETTINGS_EVENT, open);
-  }, []);
 
   /**
    * Cross-use gateway (engine) popover. The engine auto-starts with the app
@@ -812,163 +784,32 @@ export function ProjectShelf({
    * token 粘贴（getMe 校验）→ 配对确认（bot 收到第一条私聊消息后挂起，
    * 1Hz 轮询把它带进浮层）→ 通知偏好开关。所有动作直连 api，不经 App。
    */
-  const [tgOpen, setTgOpen] = useState(false);
-  const [tgAnchor, setTgAnchor] = useState<{ left: number; top: number } | null>(null);
   const [tgState, setTgState] = useState<TelegramStatus | null>(null);
-  const [tgTokenDraft, setTgTokenDraft] = useState("");
-  const [tgPrefsDraft, setTgPrefsDraft] = useState<TelegramPrefs | null>(null);
-  const [tgBusy, setTgBusy] = useState<"save" | "pair" | "prefs" | null>(null);
-  const [tgError, setTgError] = useState<string | null>(null);
-  const tgBtnRef = useRef<HTMLButtonElement | null>(null);
-  const tgPopRef = useRef<HTMLDivElement | null>(null);
-
-  const refreshTg = useCallback(() => {
-    void telegramStatus().then((next) => {
-      if (next) {
-        setTgState(next);
-        // 偏好草稿只在浮层关闭时跟随外部变化（和 proxy 草稿同款约定）。
-        setTgPrefsDraft((current) => current ?? { ...next.prefs });
-      }
-    });
-  }, []);
-  useEffect(refreshTg, [refreshTg]);
-
-  /** Open popover: anchor + 1Hz status polling（等待配对请求出现）。 */
+  // The panel itself is 设置 → 远程; the footer only mirrors on/off. A cheap
+  // local status read every few seconds keeps it in step with edits there.
   useEffect(() => {
-    if (!tgOpen) {
-      setTgPrefsDraft(null);
-      return;
-    }
-    refreshTg();
-    const timer = window.setInterval(refreshTg, 1000);
-    const onDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (tgPopRef.current?.contains(target) || tgBtnRef.current?.contains(target)) return;
-      setTgOpen(false);
+    const refresh = () => {
+      void telegramStatus().then((next) => {
+        if (next) setTgState(next);
+      });
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setTgOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [tgOpen, refreshTg]);
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   /** Ctrl+K / settings button can open these popovers without deleting the footer icons. */
   useEffect(() => {
-    const openTelegram = () => {
-      const rect = tgBtnRef.current?.getBoundingClientRect();
-      setTgAnchor(rect ? { left: rect.left, top: rect.top } : null);
-      setTgError(null);
-      setEngineOpen(false);
-      setTgOpen(true);
-    };
     const openEngine = () => {
       const rect = engineBtnRef.current?.getBoundingClientRect();
       setEngineAnchor(rect ? { left: rect.left, top: rect.top } : null);
-      setTgOpen(false);
       setEngineOpen(true);
     };
-    const openProxy = () => {
-      setTgOpen(false);
-      setEngineOpen(false);
-      setPrefsSection("proxy");
-    };
-    const openNotify = () => {
-      setTgOpen(false);
-      setEngineOpen(false);
-      setPrefsSection("notify");
-    };
-    window.addEventListener(OPEN_TELEGRAM_EVENT, openTelegram);
     window.addEventListener(OPEN_ENGINE_EVENT, openEngine);
-    window.addEventListener(OPEN_PROXY_EVENT, openProxy);
-    window.addEventListener(OPEN_NOTIFY_EVENT, openNotify);
     return () => {
-      window.removeEventListener(OPEN_TELEGRAM_EVENT, openTelegram);
       window.removeEventListener(OPEN_ENGINE_EVENT, openEngine);
-      window.removeEventListener(OPEN_PROXY_EVENT, openProxy);
-      window.removeEventListener(OPEN_NOTIFY_EVENT, openNotify);
     };
   }, []);
-
-  const tgSaveToken = async () => {
-    const token = tgTokenDraft.trim();
-    if (!token) {
-      setTgError(t("shelf.tgNeedToken"));
-      return;
-    }
-    setTgBusy("save");
-    setTgError(null);
-    try {
-      const next = await telegramSave({ token });
-      setTgState(next);
-      setTgTokenDraft("");
-      setTgPrefsDraft({ ...next.prefs });
-    } catch (error) {
-      setTgError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTgBusy(null);
-    }
-  };
-
-  const tgSetEnabled = async (enabled: boolean) => {
-    setTgBusy("save");
-    setTgError(null);
-    try {
-      const next = await telegramSave({ enabled });
-      setTgState(next);
-    } catch (error) {
-      setTgError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTgBusy(null);
-    }
-  };
-
-  const tgSavePrefs = async (patch: Partial<TelegramPrefs>) => {
-    if (!tgPrefsDraft) return;
-    const prefs = { ...tgPrefsDraft, ...patch };
-    setTgPrefsDraft(prefs);
-    setTgBusy("prefs");
-    setTgError(null);
-    try {
-      const next = await telegramSave({ prefs });
-      setTgState(next);
-    } catch (error) {
-      setTgError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTgBusy(null);
-    }
-  };
-
-  const tgPair = async (accept: boolean) => {
-    setTgBusy("pair");
-    setTgError(null);
-    try {
-      const next = accept ? await telegramAcceptPairing() : await telegramDismissPairing();
-      setTgState(next);
-    } catch (error) {
-      setTgError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTgBusy(null);
-    }
-  };
-
-  const tgUnpair = async () => {
-    setTgBusy("pair");
-    setTgError(null);
-    try {
-      const next = await telegramResetPairing();
-      setTgState(next);
-    } catch (error) {
-      setTgError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setTgBusy(null);
-    }
-  };
 
   const refreshEngine = useCallback(() => {
     void engineStatus().then(setEngineState);
@@ -1415,8 +1256,7 @@ export function ProjectShelf({
       title={desktopNotifyEnabled ? t("v2shelf.notifyOn") : t("v2shelf.notifyOff")}
       aria-label={t("palette.openNotify")}
       aria-haspopup="dialog"
-      aria-expanded={prefsSection === "notify"}
-      onClick={() => setPrefsSection((current) => (current ? null : "notify"))}
+      onClick={() => requestOpenSettings("notify")}
     >
       {soft ? (desktopNotifyEnabled ? <SoftBell /> : <SoftBellOff />) : desktopNotifyEnabled ? <Bell size={13} /> : <BellOff size={13} />}
     </button>
@@ -1524,7 +1364,6 @@ export function ProjectShelf({
   const tgActive = Boolean(tgState?.enabled);
   const telegramButton = (
     <button
-      ref={tgBtnRef}
       type="button"
       className={
         tgActive
@@ -1541,13 +1380,7 @@ export function ProjectShelf({
       aria-label={tgActive ? t("shelf.tgAriaOn") : t("shelf.tgAriaOff")}
       aria-pressed={tgActive}
       aria-haspopup="dialog"
-      aria-expanded={tgOpen}
-      onClick={() => {
-        const rect = tgBtnRef.current?.getBoundingClientRect();
-        setTgAnchor(rect ? { left: rect.left, top: rect.top } : null);
-        setTgError(null);
-        setTgOpen((open) => !open);
-      }}
+      onClick={() => requestOpenSettings("remote")}
     >
       {soft ? <SoftSend /> : <Send size={13} />}
     </button>
@@ -1561,8 +1394,9 @@ export function ProjectShelf({
           <button
             className="pill-action pill-action--icon pill-action--sm sidebar-footer__button"
             type="button"
-            title={t("shelf.openCommandsHint")}
-            aria-label={t("shelf.openCommands")}
+            title={t("palette.openSettingsHint")}
+            aria-label={t("palette.openSettings")}
+            aria-haspopup="dialog"
             onClick={onOpenPalette}
           >
             {soft ? <SoftSettings /> : <Settings size={13} />}
@@ -2534,16 +2368,6 @@ export function ProjectShelf({
         />
       )}
       {shelfFooter}
-      {prefsSection && (
-        <PreferencesDialog
-          section={prefsSection}
-          onSectionChange={setPrefsSection}
-          onClose={() => setPrefsSection(null)}
-          proxyConfig={proxyConfig ?? null}
-          onSaveProxy={onSaveProxy}
-          onTestProxy={onTestProxy}
-        />
-      )}
       {engineOpen && engineAnchor && (
         <div
           ref={enginePopRef}
@@ -2772,7 +2596,7 @@ export function ProjectShelf({
               className="engine-panel__nav-row"
               onClick={() => {
                 setEngineOpen(false);
-                setModelLibraryOpen(true);
+                requestOpenSettings("models");
               }}
             >
               <SlidersHorizontal size={12} aria-hidden />
@@ -2788,171 +2612,8 @@ export function ProjectShelf({
           )}
         </div>
       )}
-      {tgOpen && tgAnchor && (
-        <div
-          ref={tgPopRef}
-          className="proxy-popover tg-popover"
-          role="dialog"
-          aria-label={t("shelf.tgPanelAria")}
-          style={popoverAnchorStyle(tgAnchor)}
-        >
-          <div className="proxy-popover__header">
-            <span className="proxy-popover__title">{t("shelf.tgRemote")}</span>
-            <button
-              type="button"
-              className="pill-action pill-action--icon pill-action--sm"
-              aria-label={t("common.close")}
-              onClick={() => setTgOpen(false)}
-            >
-              <X size={12} />
-            </button>
-          </div>
-
-          {!tgState?.configured ? (
-            <>
-              <div className="proxy-popover__row">
-                <label className="proxy-popover__field">
-                  <span className="proxy-popover__field-label">{t("v2shelf.botToken")}</span>
-                  <input
-                    className="proxy-popover__input"
-                    type="text"
-                    spellCheck={false}
-                    placeholder={t("shelf.tgTokenPlaceholder")}
-                    value={tgTokenDraft}
-                    onChange={(event) => setTgTokenDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void tgSaveToken();
-                    }}
-                  />
-                </label>
-              </div>
-              <div className="proxy-popover__hint">{t("shelf.tgSetupHint")}</div>
-              <div className="proxy-popover__actions">
-                <button
-                  type="button"
-                  className="pill-action pill-action--icon pill-action--sm"
-                  title={t("shelf.tgSaveToken")}
-                  aria-label={t("shelf.tgSaveToken")}
-                  disabled={tgBusy !== null}
-                  onClick={() => void tgSaveToken()}
-                >
-                  {tgBusy === "save" ? (
-                    <span className="proxy-popover__spinner" aria-hidden />
-                  ) : (
-                    <Save size={13} />
-                  )}
-                </button>
-              </div>
-            </>
-          ) : !tgState.paired ? (
-            <>
-              <p className="engine-popover__status" data-state={tgState.pendingPairing ? "running" : "unknown"}>
-                {tgState.pendingPairing
-                  ? t("shelf.tgPairRequest", {
-                      user: tgState.pendingPairing.username || tgState.pendingPairing.firstName,
-                    })
-                  : t("shelf.tgWaitingFirstMessage", { bot: tgState.botUsername ?? "bot" })}
-              </p>
-              {tgState.pendingPairing && (
-                <div className="proxy-popover__actions tg-popover__pair">
-                  <button
-                    type="button"
-                    className="engine-popover__start"
-                    disabled={tgBusy !== null}
-                    onClick={() => void tgPair(true)}
-                  >
-                    {t("shelf.tgAccept")}
-                  </button>
-                  <button
-                    type="button"
-                    className="engine-popover__stop"
-                    disabled={tgBusy !== null}
-                    onClick={() => void tgPair(false)}
-                  >
-                    {t("shelf.tgIgnore")}
-                  </button>
-                </div>
-              )}
-              <div className="proxy-popover__hint">{t("shelf.tgPairHint")}</div>
-            </>
-          ) : (
-            <>
-              <div className="proxy-popover__row">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={tgState.enabled}
-                  className={
-                    tgState.enabled ? "proxy-popover__switch is-on" : "proxy-popover__switch"
-                  }
-                  disabled={tgBusy !== null}
-                  onClick={() => void tgSetEnabled(!tgState.enabled)}
-                >
-                  <span className="proxy-popover__switch-track" />
-                  <span className="proxy-popover__switch-thumb" />
-                </button>
-                <span className="proxy-popover__row-label">
-                  {tgState.enabled ? t("shelf.tgEnabled") : t("shelf.tgPaused")}
-                  {tgState.pairedUsername ? ` · @${tgState.pairedUsername}` : ""}
-                </span>
-              </div>
-              {(tgPrefsDraft ?? tgState.prefs) && (
-                <div className="tg-popover__prefs">
-                  {(
-                    [
-                      ["notifyTurn", "shelf.tgNotifyTurn"],
-                      ["notifyWait", "shelf.tgNotifyWait"],
-                      ["notifyError", "shelf.tgNotifyError"],
-                      ["contentPreview", "shelf.tgNotifyPreview"],
-                    ] as [keyof TelegramPrefs, DictKey][]
-                  ).map(([key, label]) => {
-                    const prefs = tgPrefsDraft ?? tgState.prefs;
-                    return (
-                      <div className="proxy-popover__row" key={key}>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={prefs[key]}
-                          className={
-                            prefs[key]
-                              ? "proxy-popover__switch is-on"
-                              : "proxy-popover__switch"
-                          }
-                          disabled={tgBusy !== null}
-                          onClick={() => void tgSavePrefs({ [key]: !prefs[key] })}
-                        >
-                          <span className="proxy-popover__switch-track" />
-                          <span className="proxy-popover__switch-thumb" />
-                        </button>
-                        <span className="proxy-popover__row-label">{t(label)}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              <div className="proxy-popover__hint">{t("shelf.tgReplyHint")}</div>
-              <div className="engine-popover__footer">
-                <button
-                  type="button"
-                  className="engine-popover__link"
-                  disabled={tgBusy !== null}
-                  onClick={() => void tgUnpair()}
-                >
-                  <Trash2 size={11} aria-hidden /> {t("shelf.tgUnpair")}
-                </button>
-              </div>
-            </>
-          )}
-          <div className="proxy-popover__hint">{t("shelf.tgProxyHint")}</div>
-          {tgError && <div className="proxy-popover__test is-err">{tgError}</div>}
-          {tgState?.lastError && !tgError && (
-            <div className="proxy-popover__test is-err">{t("shelf.tgLastError", { error: tgState.lastError })}</div>
-          )}
-        </div>
-      )}
       </div>
     </section>
-    {modelLibraryOpen && <ModelSettingsDialog agents={agents} onClose={() => setModelLibraryOpen(false)} />}
     {pendingDelete && (
       <ConfirmDialog
         title={

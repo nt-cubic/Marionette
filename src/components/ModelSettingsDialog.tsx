@@ -79,7 +79,7 @@ const FAMILY_AGENT_ID = {
  * 「模型与来源」与「API 与登录凭证」两个入口）。左列选、右侧配；共享开关即时生效，
  * 显示/排序仍走底部保存。
  */
-export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]; onClose: () => void }) {
+export function ModelSettingsBody({ agents, onClose, embedded = false }: { agents: AgentConfig[]; onClose: () => void; embedded?: boolean }) {
   const { preferences, sources, warnings, paths, aliases, accounts, signedIn, familyAccounts, error: loadError } = useModelLibrary(false);
   const [draft, setDraft] = useState(preferences);
   const [catalog, setCatalog] = useState<BridgeModelsResult | null>(null);
@@ -341,15 +341,14 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
     return !q || currentDisplay.label.toLowerCase().includes(q) || `${ref.row.label} ${ref.row.modelId}`.toLowerCase().includes(q);
   }) : [];
 
-  return <div className="project-dialog-backdrop" onClick={onClose}>
-    <div className="project-dialog model-library-dialog model-settings-dialog" role="dialog" aria-modal="true" aria-label={t("models.settingsTitle")} onClick={e => e.stopPropagation()}>
+  const content = <>
       <div className="model-library-dialog__header">
-        <span className="model-library-dialog__title">{t("models.settingsTitle")}</span>
+        {!embedded && <span className="model-library-dialog__title">{t("models.settingsTitle")}</span>}
         {engine?.state === "running" && <span className="model-library-dialog__engine-dot" title={t("models.engineDotTitle")} aria-label={t("models.engineDotAria")} />}
         <span className="model-library-dialog__status">{busy ? t("models.scanning") : t("models.sourceCount", { count: groups.length })}</span>
         <span className="model-library-dialog__spacer" />
         <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => void refresh()}>{t("models.rescan")}</button>
-        <button type="button" className="model-library-dialog__close" aria-label={t("common.close")} onClick={onClose}><X size={14} /></button>
+        {!embedded && <button type="button" className="model-library-dialog__close" aria-label={t("common.close")} onClick={onClose}><X size={14} /></button>}
       </div>
       {(error || loadError) && <p role="alert" className="model-library-dialog__error model-library-dialog__strip">{error || loadError}</p>}
       {warnings.length > 0 && <details className="model-library-dialog__warn">
@@ -513,10 +512,11 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
         {totals.changes > 0 && <span className="model-library-dialog__unsaved">· {t("models.unsavedCount", { count: totals.changes })}</span>}
         <span className="model-library-dialog__spacer" />
         <button type="button" className="model-library-dialog__btn model-library-dialog__btn--ghost" disabled={busy} title={t("models.resetAll")} onClick={() => change(DEFAULT_MODEL_PREFERENCES)}>{t("models.resetShort")}</button>
-        <button type="button" className="model-library-dialog__btn" onClick={onClose}>{t("common.cancel")}</button>
+        {!embedded && <button type="button" className="model-library-dialog__btn" onClick={onClose}>{t("common.cancel")}</button>}
         <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={busy} onClick={() => void save()}>{t("common.save")}</button>
       </div>
-    </div>
+  </>;
+  const overlays = <>
     {pendingShare && <ConfirmDialog
       title={t("models.shareWarnTitle", { family: t(FAMILY_LABEL_KEY[pendingShare as SubscriptionFamily]) })}
       description={t("models.shareWarnBody")}
@@ -527,7 +527,23 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
       onCancel={() => setPendingShare(null)}
     />}
     {sourceDialog && <CustomSourceDialog initial={sourceDialog.draft} onClose={() => setSourceDialog(null)} onSaved={async () => { setSourceDialog(null); await refresh(); }} />}
+  </>;
+  if (embedded) {
+    return <div className="model-library-dialog model-settings-dialog is-embedded">
+      {content}
+      {overlays}
+    </div>;
+  }
+  return <div className="project-dialog-backdrop" onClick={onClose}>
+    <div className="project-dialog model-library-dialog model-settings-dialog" role="dialog" aria-modal="true" aria-label={t("models.settingsTitle")} onClick={e => e.stopPropagation()}>
+      {content}
+    </div>
+    {overlays}
   </div>;
+}
+
+export function ModelSettingsDialog(props: { agents: AgentConfig[]; onClose: () => void }) {
+  return <ModelSettingsBody {...props} embedded={false} />;
 }
 
 const QUOTA_RING_R = 19;

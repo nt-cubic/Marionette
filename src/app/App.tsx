@@ -400,7 +400,8 @@ import { applyLocale, getLocale, nextLocale, useLocale, useT } from "../lib/i18n
 import { showToast, dismissToast } from "../lib/toast";
 import { copyText } from "../lib/clipboard";
 import { exportSessionMarkdown } from "../lib/exportTranscript";
-import { requestOpenEngine, requestOpenNotify, requestOpenProxy, requestOpenTelegram } from "../lib/shellActions";
+import { OPEN_SETTINGS_EVENT, requestOpenEngine, requestOpenSettings, type SettingsSection } from "../lib/shellActions";
+import { SettingsDialog } from "../components/SettingsDialog";
 import { useAppearance, type Scheme, type Style } from "../lib/appearance";
 
 const LEFT_PANEL_MIN = 180;
@@ -834,6 +835,16 @@ function AppMain() {
   );
   /** AI 派活工具面开关的镜像（真相在 Rust 的 AtomicBool；这里只管 UI 与下发）。 */
   const [delegationKitOn, setDelegationKitOn] = useState(true);
+  /** 设置 dialog page; null = closed (gear, Ctrl ,, Ctrl K, footer bell / Telegram). */
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  useEffect(() => {
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<SettingsSection | undefined>).detail;
+      setSettingsSection(detail ?? "general");
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, open);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
+  }, []);
   const [memoCount, setMemoCount] = useState(0);
   /** Bumped on memo writes outside the MemoBox (composer save-to-box) so any open box re-lists. */
   const [memoRevision, setMemoRevision] = useState(0);
@@ -9092,6 +9103,11 @@ function AppMain() {
         setPaletteOpen((open) => !open);
         return;
       }
+      if (!event.shiftKey && event.key === "," && !IS_DETACHED_WINDOW) {
+        event.preventDefault();
+        setSettingsSection((open) => (open ? null : "general"));
+        return;
+      }
       // Ctrl+W：关当前标签。整页接管（圆桌/用量/改动）优先；否则关聚焦窗格
       // 的活动标签（surface 或会话，2026-11-18 起同一棵树）。
       if (!event.shiftKey && (event.key === "w" || event.key === "W") && !IS_DETACHED_WINDOW) {
@@ -11105,7 +11121,7 @@ function AppMain() {
     onNewChat: useLatestCallback(() => {
       void handleCreateChatSession();
     }),
-    onOpenPalette: useLatestCallback(() => setPaletteOpen(true)),
+    onOpenPalette: useLatestCallback(() => setSettingsSection("general")),
     onExportSession: useLatestCallback((session: Session) => {
       void handleExportTranscript(session);
     }),
@@ -11757,9 +11773,6 @@ function AppMain() {
             collapsed={leftCollapsed}
             theme={theme}
             desktopNotifyEnabled={desktopNotifyOn}
-            proxyConfig={proxyConfig}
-            onSaveProxy={handleSaveProxy}
-            onTestProxy={handleTestProxy}
             onToggleDesktopNotify={shelfStable.onToggleDesktopNotify}
             onCollapse={shelfStable.onCollapse}
             onExpand={shelfStable.onExpand}
@@ -11872,6 +11885,14 @@ function AppMain() {
                 run: () => setGettingStartedOpen(true),
               },
               {
+                id: "open-settings",
+                label: t("palette.openSettings"),
+                hint: t("palette.openSettingsHint"),
+                primary: true,
+                group: "settings",
+                run: () => requestOpenSettings("general"),
+              },
+              {
                 id: "model-settings",
                 label: t("models.settingsTitle"),
                 hint: t("shelf.modelsAndSourcesHint"),
@@ -11885,14 +11906,14 @@ function AppMain() {
                 hint: t("palette.delegationRoutingHint"),
                 primary: true,
                 group: "settings",
-                run: () => setDelegationRoutingOpen(true),
+                run: () => requestOpenSettings("agents"),
               },
               {
                 id: "cheap-text-settings",
                 label: t("palette.cheapTextSettings"),
                 hint: t("palette.cheapTextSettingsHint"),
                 group: "settings",
-                run: () => setCheapTextSettingsOpen(true),
+                run: () => requestOpenSettings("text"),
               },
               ...staffController.roster.map((member) => ({
                 id: "staff-" + member.staffId,
@@ -11955,10 +11976,7 @@ function AppMain() {
                 label: t("palette.openTelegram"),
                 hint: t("palette.openTelegramHint"),
                 group: "settings",
-                run: () => {
-                  if (leftCollapsed) setLeftCollapsed(false);
-                  window.setTimeout(() => requestOpenTelegram(), leftCollapsed ? 80 : 0);
-                },
+                run: () => requestOpenSettings("remote"),
               },
               {
                 id: "open-model-share",
@@ -11975,20 +11993,14 @@ function AppMain() {
                 label: t("palette.openNotify"),
                 hint: t("palette.openNotifyHint"),
                 group: "settings",
-                run: () => {
-                  if (leftCollapsed) setLeftCollapsed(false);
-                  window.setTimeout(() => requestOpenNotify(), leftCollapsed ? 80 : 0);
-                },
+                run: () => requestOpenSettings("notify"),
               },
               {
                 id: "open-proxy",
                 label: t("palette.openProxy"),
                 hint: t("palette.openProxyHint"),
                 group: "settings",
-                run: () => {
-                  if (leftCollapsed) setLeftCollapsed(false);
-                  window.setTimeout(() => requestOpenProxy(), leftCollapsed ? 80 : 0);
-                },
+                run: () => requestOpenSettings("proxy"),
               },
               {
                 // Token 用量分析:主界面不加按钮。普通窗口开伪标签页;
@@ -12127,7 +12139,7 @@ function AppMain() {
                 id: "computer-share",
                 label: t("palette.computerShare"),
                 group: "workspace",
-                run: () => setComputerShareOpen(true),
+                run: () => requestOpenSettings("computer"),
               },
               {
                 id: "add-project",
@@ -12912,6 +12924,41 @@ function AppMain() {
             <UnifiedDiffView className="diff-dialog__body" text={diffPreview.text} />
           </div>
         </div>
+      )}
+      {settingsSection && !IS_DETACHED_WINDOW && (
+        <SettingsDialog
+          section={settingsSection}
+          onSectionChange={setSettingsSection}
+          onClose={() => setSettingsSection(null)}
+          agents={availableAgents}
+          proxyConfig={proxyConfig}
+          onSaveProxy={handleSaveProxy}
+          onTestProxy={handleTestProxy}
+          general={{
+            style,
+            scheme,
+            compactWhenMaximized,
+            onStyleChange: shelfStable.onAppearanceStyleChange,
+            onSchemeChange: shelfStable.onAppearanceSchemeChange,
+            onCompactWhenMaximizedChange: setCompactWhenMaximized,
+            autoHideOnClose,
+            onToggleAutoHideClose: shelfStable.onToggleAutoHideClose,
+          }}
+          delegationOn={delegationKitOn}
+          onDelegationChange={(next) => {
+            setDelegationKitOn(next);
+            void setDelegationEnabled(next).catch(() => undefined);
+          }}
+          onExportDiagnostics={openDiagnosticDialog}
+          onDiagnoseWithAgent={() => void diagnoseWithAgent()}
+          staff={{
+            profiles: staffController.profiles,
+            paused: staffController.paused,
+            onTogglePause: () => void staffController.togglePause(),
+            onHire: staffController.openHire,
+            onEdit: staffController.openEdit,
+          }}
+        />
       )}
       {delegationRoutingOpen && (
         <DelegationRoutingDialog onClose={() => setDelegationRoutingOpen(false)} />

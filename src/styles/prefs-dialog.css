@@ -5,8 +5,8 @@
 .prefs-dialog {
   display: flex;
   flex-direction: column;
-  width: min(720px, calc(100vw - 48px));
-  height: min(560px, calc(100vh - 64px));
+  width: min(1040px, calc(100vw - 48px));
+  height: min(680px, calc(100vh - 64px));
   padding: 0;
   overflow: hidden;
 }
@@ -331,10 +331,149 @@
   }
 }
 
+.prefs-sec.is-first {
+  border-top: 0;
+}
+
+/* Pages that bring their own two-column layout (模型, 子代理): no page padding,
+ * the body fills the height and scrolls inside its own columns. */
+.prefs-dialog__page.is-embed {
+  padding: 0;
+  overflow: hidden;
+}
+
+.prefs-dialog__page.is-embed > .is-embedded,
+.prefs-embed-fill > .is-embedded {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  animation: none;
+}
+
+.prefs-embed-top {
+  flex: none;
+  padding: 4px 22px;
+  border-bottom: 1px solid var(--line, var(--border));
+}
+
+.prefs-embed-fill {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.prefs-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+}
+
+.prefs-seg__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.prefs-seg__item:hover {
+  color: var(--text-strong);
+}
+
+.prefs-seg__item[aria-checked="true"] {
+  background: var(--panel-raised, var(--panel));
+  box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.12));
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+.prefs-styles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 8px 0 10px;
+}
+
+.prefs-style {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.prefs-style:hover {
+  background: var(--panel-soft);
+}
+
+.prefs-style[aria-checked="true"] {
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--accent));
+}
+
+.prefs-style[aria-checked="true"] .prefs-style__name {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.prefs-style__name {
+  padding: 0 2px;
+}
+
+.prefs-inline-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+/* 电脑控制 keeps its own list; only the frame is the page's. */
+.prefs-dialog__page.is-embed > .computer-dialog.is-embedded {
+  gap: 12px;
+  padding: 14px 22px 16px;
+}
+
+.prefs-dialog__page.is-embed > .computer-dialog.is-embedded .computer-dialog__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 /* Soft: the dialog is a flat panel surface like 模型设置. */
 :root[data-style="soft"] .prefs-dialog {
+  /* Upward bias by margin, not transform: a transformed ancestor would pin the
+   * nested confirm / custom-source dialogs (position: fixed) inside this box. */
+  margin-bottom: 40px;
   background: var(--dlg-bg);
-  transform: translateY(-20px);
 }
 
 :root[data-style="soft"][data-theme="white"] .prefs-dialog {
@@ -350,4 +489,9 @@
   .prefs-switch__thumb {
     transition: none;
   }
+}
+
+/* Soft 模型设置 header carries only title / dot / close; embedded it is empty. */
+:root[data-style="soft"] .prefs-dialog .model-settings-dialog.is-embedded > .model-library-dialog__header {
+  display: none;
 }

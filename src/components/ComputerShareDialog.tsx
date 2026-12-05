@@ -19,6 +19,15 @@ import { useT } from "../lib/i18n";
  * here — they ride the in-conversation permission card like browser Control.
  */
 export function ComputerShareDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="project-dialog-backdrop" role="presentation" onClick={onClose}>
+      <ComputerShareBody onClose={onClose} />
+    </div>
+  );
+}
+
+/** The panel itself; `embedded` = the 设置 → 电脑控制 page (no title / close). */
+export function ComputerShareBody({ onClose, embedded = false }: { onClose: () => void; embedded?: boolean }) {
   const t = useT();
   const [state, setState] = useState<ShareableState | null>(null);
   const [progress, setProgress] = useState<DriverProgress | null>(null);
@@ -87,9 +96,13 @@ export function ComputerShareDialog({ onClose }: { onClose: () => void }) {
   const downloading = progress?.phase === "downloading";
 
   return (
-    <div className="project-dialog-backdrop" role="presentation" onClick={onClose}>
-      <div className="computer-dialog" role="dialog" aria-modal onClick={(e) => e.stopPropagation()}>
-        <div className="computer-dialog__head">
+      <div
+        className={embedded ? "computer-dialog is-embedded" : "computer-dialog"}
+        role={embedded ? undefined : "dialog"}
+        aria-modal={embedded ? undefined : true}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {!embedded && <div className="computer-dialog__head">
           <div className="computer-dialog__title">{t("computer.title")}</div>
           <button
             type="button"
@@ -99,7 +112,7 @@ export function ComputerShareDialog({ onClose }: { onClose: () => void }) {
           >
             <X size={13} />
           </button>
-        </div>
+        </div>}
 
         <div className="computer-dialog__hint">{t("computer.hint")}</div>
 
@@ -188,6 +201,5 @@ export function ComputerShareDialog({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
-    </div>
   );
 }

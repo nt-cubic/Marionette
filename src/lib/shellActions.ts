@@ -1,27 +1,31 @@
 /**
- * App-wide "open this shell surface" pokes. The command palette and the
- * footer settings button dispatch these; ProjectShelf (where the Telegram /
- * model-share popovers live) listens. Existing footer buttons stay.
+ * App-wide "open this shell surface" pokes. The model-share (engine) popover
+ * lives in ProjectShelf; every preference lives in 设置, which App owns.
  */
 
-export const OPEN_TELEGRAM_EVENT = "marionette:open-telegram";
 export const OPEN_ENGINE_EVENT = "marionette:open-engine";
-export const OPEN_PROXY_EVENT = "marionette:open-proxy";
-
-export function requestOpenTelegram(): void {
-  window.dispatchEvent(new Event(OPEN_TELEGRAM_EVENT));
-}
 
 export function requestOpenEngine(): void {
   window.dispatchEvent(new Event(OPEN_ENGINE_EVENT));
 }
 
-export function requestOpenProxy(): void {
-  window.dispatchEvent(new Event(OPEN_PROXY_EVENT));
-}
+/** Pages of the 设置 dialog (src/components/SettingsDialog.tsx). */
+export type SettingsSection =
+  | "general"
+  | "notify"
+  | "models"
+  | "agents"
+  | "staff"
+  | "text"
+  | "browser"
+  | "computer"
+  | "remote"
+  | "proxy"
+  | "diagnostics";
 
-export const OPEN_NOTIFY_EVENT = "marionette:open-notify";
+export const OPEN_SETTINGS_EVENT = "marionette:open-settings";
 
-export function requestOpenNotify(): void {
-  window.dispatchEvent(new Event(OPEN_NOTIFY_EVENT));
+/** Open 设置 on a page. App owns the dialog; anything can ask for it. */
+export function requestOpenSettings(section: SettingsSection = "general"): void {
+  window.dispatchEvent(new CustomEvent<SettingsSection>(OPEN_SETTINGS_EVENT, { detail: section }));
 }
