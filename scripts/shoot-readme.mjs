@@ -34,6 +34,14 @@ const clickText = (selector, ...labels) => `(() => {
   el.click();
 })()`;
 
+/** Click the first element whose text starts with `prefix` (rows end in a timestamp). */
+const startsWithText = (selector, prefix) => `(() => {
+  const el = [...document.querySelectorAll(${JSON.stringify(selector)})]
+    .find((e) => e.textContent.trim().startsWith(${JSON.stringify(prefix)}));
+  if (!el) throw new Error("not found: " + ${JSON.stringify(prefix)});
+  el.click();
+})()`;
+
 const SHOTS = [
   { name: "main", q: "pstyle=relaxed&pscheme=light" },
   { name: "main-dark", q: "pstyle=relaxed&pscheme=dark" },
@@ -55,6 +63,27 @@ const SHOTS = [
     name: "memo",
     q: "pstyle=relaxed&pscheme=light",
     steps: [clickText(".project-tree button", "收纳盒", "Memo Box")],
+  },
+  {
+    // Mari's chat: work cards in three states + the staff workbench on the right.
+    name: "staff",
+    q: "pstyle=relaxed&pscheme=light",
+    steps: [`document.querySelector('.project-tree button.staff-row').click()`],
+  },
+  {
+    // A parent conversation that delegated two tasks (one done, one running).
+    name: "delegate",
+    q: "pstyle=relaxed&pscheme=light",
+    steps: [startsWithText(".project-tree button.session-row__select", "测试改成 vitest")],
+  },
+  {
+    // Roundtable run in its rebuttal round.
+    name: "council",
+    q: "pstyle=relaxed&pscheme=light",
+    steps: [
+      clickText(".project-tree button", "圆桌", "Roundtable"),
+      clickText(".center-workspace *", "存档 v3 迁移方案怎么定"),
+    ],
   },
 ];
 

@@ -8,6 +8,9 @@ const DAY = 86_400_000;
 const NOW = Date.now();
 
 const ago = (ms: number): string => new Date(NOW - ms).toISOString();
+/** Start of Mari's chat and of the vitest delegation turn (used by tasks and transcripts). */
+const STAFF_START = NOW - 50 * MINUTE;
+const VITEST_START = NOW - 14 * MINUTE;
 const ahead = (ms: number): string => new Date(NOW + ms).toISOString();
 
 function pastDate(month: number, day: number): string {
@@ -69,6 +72,8 @@ export const SCENE_SESSION_CAMERA_ID = "scene-session-camera-curve";
 export const SCENE_SESSION_WEEKLY_ID = "scene-session-weekly-report";
 export const SCENE_SESSION_GITHUB_ID = "scene-session-github-issue";
 export const SCENE_SESSION_DEEPSEEK_ID = "scene-session-deepseek-local";
+/** Mari's own chat (origin "chief"); `chief_staff_ensure_session` returns it in the preview. */
+export const SCENE_SESSION_STAFF_ID = "scene-session-staff-mari";
 
 const DEMO_ROOT = "D:\\Projects\\demo-app";
 const MARIONETTE_ROOT = "D:\\Projects\\Marionette";
@@ -220,8 +225,8 @@ export const sceneSessions: Session[] = [
     label: "测试改成 vitest",
     cwd: DEMO_ROOT,
     status: "waiting",
-    lastActiveAt: ago(3 * 60 * MINUTE),
-    startedAt: ago(4 * 60 * MINUTE),
+    lastActiveAt: ago(5 * MINUTE),
+    startedAt: ago(14 * MINUTE),
   }),
   sceneSession({
     id: SCENE_SESSION_TRAY_ID,
@@ -256,6 +261,20 @@ export const sceneSessions: Session[] = [
 ];
 
 export const sceneChatSessions: Session[] = [
+  {
+    ...sceneSession({
+      id: SCENE_SESSION_STAFF_ID,
+      projectId: "project-chat",
+      agentId: "claude-code",
+      label: "Mari",
+      cwd: "",
+      status: "waiting",
+      lastActiveAt: ago(4 * MINUTE),
+      startedAt: ago(DAY),
+      preferredModel: "opus-5.5",
+    }),
+    origin: "chief",
+  },
   sceneSession({
     id: SCENE_SESSION_WEEKLY_ID,
     projectId: "project-chat",
@@ -422,8 +441,19 @@ const sceneStaffProfile: StaffProfile = {
   persona: "帮你查资料、整理结论、盯回归测试。",
   agentId: "claude-code",
   model: "opus-5.5",
-  allowedProjects: [],
-  sessionId: null,
+  allowedProjects: [
+    {
+      projectId: SCENE_PROJECT_DEMO_ID,
+      enabled: true,
+      remoteMode: "approve_writes",
+      allowedAgents: [],
+      maxConcurrentWorkers: 2,
+      maxTaskMinutes: 120,
+      allowComputerUse: false,
+      selfModification: false,
+    },
+  ],
+  sessionId: SCENE_SESSION_STAFF_ID,
   telegramChatId: null,
   autonomy: "assisted",
   maxActiveTasks: 3,
@@ -469,7 +499,133 @@ export const sceneChiefTasks: ChiefTask[] = [
     role: "test",
     workspaceMode: "shared",
   },
+  ...sceneStaffTasks(),
+  ...sceneDelegateTasks(),
 ];
+
+// ── Mari's work cards (staff chat) ──────────────────────────────────────────
+
+function sceneStaffTasks(): ChiefTask[] {
+  const base = {
+    staffId: "scene-staff-mari",
+    chiefSessionId: SCENE_SESSION_STAFF_ID,
+    projectId: SCENE_PROJECT_DEMO_ID,
+    workspaceMode: "shared" as const,
+  };
+  return [
+    {
+      ...base,
+      taskId: "scene-staff-task-changes",
+      requestId: "scene-staff-req-changes",
+      title: "整理 demo-app 这周的改动",
+      goal: "读 git log 和最近的对话，按主题整理这一周的改动，列出没有测试覆盖的地方。",
+      workerSessionId: "scene-session-staff-worker-changes",
+      agentId: "opencode",
+      model: "glm-5.4",
+      displayModel: "glm-5.4",
+      displayModelName: "GLM-5.4",
+      status: "completed",
+      turnCount: 4,
+      createdAt: STAFF_START + 60_000,
+      updatedAt: STAFF_START + 9 * MINUTE,
+      lastEventAt: STAFF_START + 9 * MINUTE,
+      lastSummary: "这周 12 个提交：greet 拆成中英文两版、rime 英文过滤改成 mode: all、托盘图标。greetZh 和过滤规则都还没有回归测试。",
+      role: "research",
+      touchedFiles: ["notes/weekly-changes.md"],
+    },
+    {
+      ...base,
+      taskId: "scene-staff-task-tests",
+      requestId: "scene-staff-req-tests",
+      title: "给 greetZh 补回归测试",
+      goal: "在 src/greeting.test.ts 里给 greetZh 补中文用例，跑通 node src/greeting.test.ts。",
+      workerSessionId: "scene-session-staff-worker-tests",
+      agentId: "codex",
+      model: "gpt-6.2",
+      displayModel: "gpt-6.2",
+      status: "running",
+      turnCount: 2,
+      createdAt: STAFF_START + 10 * MINUTE,
+      updatedAt: NOW - 20_000,
+      lastEventAt: NOW - 20_000,
+      lastSummary: "正在跑 node src/greeting.test.ts",
+      role: "test",
+    },
+    {
+      ...base,
+      taskId: "scene-staff-task-filter",
+      requestId: "scene-staff-req-filter",
+      title: "修 rime 英文过滤规则",
+      goal: "but 被当成英文单词吞掉了中文候选。改 rime/default.yaml 的 reduce_english_filter，改之前先请示。",
+      workerSessionId: "scene-session-staff-worker-filter",
+      agentId: "claude-code",
+      model: "sonnet-5.5",
+      displayModel: "sonnet-5.5",
+      status: "waiting_user",
+      waitingReason: "permission",
+      turnCount: 3,
+      createdAt: STAFF_START + 10 * MINUTE + 5_000,
+      updatedAt: NOW - 3 * MINUTE,
+      lastEventAt: NOW - 3 * MINUTE,
+      lastSummary: "要改 rime/default.yaml，等你批准写入",
+      role: "implementation",
+    },
+  ];
+}
+
+// ── AI delegation from「测试改成 vitest」 ────────────────────────────────────
+
+function sceneDelegateTasks(): ChiefTask[] {
+  const base = {
+    staffId: null,
+    chiefSessionId: SCENE_SESSION_VITEST_ID,
+    projectId: SCENE_PROJECT_DEMO_ID,
+    workspaceMode: "shared" as const,
+  };
+  return [
+    {
+      ...base,
+      taskId: "scene-delegate-vitest-compat",
+      requestId: "scene-delegate-req-compat",
+      title: "查 vitest 4 的不兼容写法",
+      goal: "读 vitest 4 的迁移文档，对照 src/**/*.test.ts，列出要改的写法。只读，不要改文件。",
+      workerSessionId: "scene-session-delegate-compat",
+      agentId: "opencode",
+      model: "big-pickle",
+      displayModel: "big-pickle",
+      displayModelName: "big-pickle",
+      displayProvider: "OpenCode Zen",
+      status: "completed",
+      turnCount: 3,
+      createdAt: VITEST_START + 70_000,
+      updatedAt: VITEST_START + 6 * MINUTE,
+      lastEventAt: VITEST_START + 6 * MINUTE,
+      lastSummary: "需要改两处：`node:test` 的 `assert` 换成 vitest 的 `expect`；`test.only` 在 CI 下会报错，删掉。其余写法兼容。",
+      role: "research",
+    },
+    {
+      ...base,
+      taskId: "scene-delegate-vitest-readme",
+      requestId: "scene-delegate-req-readme",
+      title: "把 README 里的测试命令改成 vitest",
+      goal: "README.md 和 CONTRIBUTING.md 里所有 node src/*.test.ts 的命令换成 npx vitest run。",
+      workerSessionId: "scene-session-delegate-readme",
+      agentId: "deepseek-harness",
+      model: "deepseek-v4.1-flash",
+      displayModel: "deepseek-v4.1-flash",
+      displayModelName: "DeepSeek V4.1 Flash",
+      displayProvider: "DeepSeek",
+      status: "running",
+      turnCount: 1,
+      createdAt: VITEST_START + 75_000,
+      updatedAt: NOW - 40_000,
+      lastEventAt: NOW - 40_000,
+      lastSummary: "改 README.md",
+      role: "implementation",
+      checkpointBase: "a1b2c3d",
+    },
+  ];
+}
 
 const TURN_START = NOW - 6 * MINUTE;
 const RUNNING_START = NOW - 61_000;
@@ -664,9 +820,133 @@ const greetingTranscript: SessionEvent[] = [...greetingTurn, ...runningTurn].sor
   (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt),
 );
 
+const staffTranscript: SessionEvent[] = [
+  {
+    type: "user_message",
+    sessionId: SCENE_SESSION_STAFF_ID,
+    text: "帮我看看 demo-app 这周改了什么，顺手把缺的测试补上。输入法过滤那块要动配置的话，先问我。",
+    createdAt: eventTime(STAFF_START, 0),
+  },
+  {
+    type: "assistant_message",
+    sessionId: SCENE_SESSION_STAFF_ID,
+    text: "好。我先让人把这周的改动整理出来，看看哪里缺测试，再分头去补。",
+    createdAt: eventTime(STAFF_START, 40_000),
+    endedAt: eventTime(STAFF_START, 40_000),
+    agentId: "claude-code",
+    agentLabel: "Claude Code",
+  },
+  {
+    type: "assistant_message",
+    sessionId: SCENE_SESSION_STAFF_ID,
+    text: "改动整理好了：这周 12 个提交，主要是 greet 拆成中英文两版和 rime 的英文过滤，两处都没有回归测试。\n\n我派了两件事：greetZh 的测试交给 Codex 在补；过滤规则要改 `rime/default.yaml`，按你说的，等你点头再写。",
+    createdAt: eventTime(STAFF_START, 9 * MINUTE + 30_000),
+    endedAt: eventTime(STAFF_START, 9 * MINUTE + 30_000),
+    agentId: "claude-code",
+    agentLabel: "Claude Code",
+  },
+  {
+    type: "user_message",
+    sessionId: SCENE_SESSION_STAFF_ID,
+    text: "过滤规则先给我看看 diff。",
+    createdAt: eventTime(STAFF_START, 40 * MINUTE),
+  },
+  {
+    type: "assistant_message",
+    sessionId: SCENE_SESSION_STAFF_ID,
+    text: "diff 在「修 rime 英文过滤规则」那张卡里，点「去确认」就能看到：把 `mode: all` 改回 `mode: auto`，再把 but 加进白名单，一共 4 行。",
+    createdAt: eventTime(STAFF_START, 40 * MINUTE + 20_000),
+    endedAt: eventTime(STAFF_START, 40 * MINUTE + 20_000),
+    agentId: "claude-code",
+    agentLabel: "Claude Code",
+  },
+];
+
+const vitestTranscript: SessionEvent[] = [
+  {
+    type: "user_message",
+    sessionId: SCENE_SESSION_VITEST_ID,
+    text: "把测试从 node 脚本迁到 vitest。迁移你来做；README 里的测试命令派个便宜模型去改，再让 OpenCode 的免费模型查一下 vitest 4 有没有不兼容的写法。",
+    createdAt: eventTime(VITEST_START, 0),
+  },
+  {
+    type: "assistant_message",
+    sessionId: SCENE_SESSION_VITEST_ID,
+    text: "好。我先装 vitest、改配置；两件旁支派出去：兼容性调研给 OpenCode 的免费模型，README 交给 DeepSeek V4.1 Flash。",
+    createdAt: eventTime(VITEST_START, 60_000),
+    endedAt: eventTime(VITEST_START, 60_000),
+    agentId: "codex",
+    agentLabel: "Codex",
+    modelId: "gpt-6.2",
+    modelLabel: "gpt-6.2",
+  },
+  {
+    type: "subtask_started",
+    sessionId: SCENE_SESSION_VITEST_ID,
+    childSessionId: "scene-session-delegate-compat",
+    agentId: "opencode",
+    agentLabel: "OpenCode",
+    modelId: "big-pickle",
+    displayModel: "big-pickle",
+    providerLabel: "OpenCode Zen",
+    modelLabel: "big-pickle",
+    prompt: "读 vitest 4 的迁移文档，对照 src/**/*.test.ts，列出要改的写法。只读，不要改文件。",
+    taskTitle: "查 vitest 4 的不兼容写法",
+    createdAt: eventTime(VITEST_START, 70_000),
+    initiatedBy: "agent",
+    taskId: "scene-delegate-vitest-compat",
+  },
+  {
+    type: "subtask_started",
+    sessionId: SCENE_SESSION_VITEST_ID,
+    childSessionId: "scene-session-delegate-readme",
+    agentId: "deepseek-harness",
+    agentLabel: "DeepSeek Harness",
+    modelId: "deepseek-v4.1-flash",
+    displayModel: "deepseek-v4.1-flash",
+    providerLabel: "DeepSeek",
+    modelLabel: "DeepSeek V4.1 Flash",
+    prompt: "README.md 和 CONTRIBUTING.md 里所有 node src/*.test.ts 的命令换成 npx vitest run。",
+    taskTitle: "把 README 里的测试命令改成 vitest",
+    createdAt: eventTime(VITEST_START, 75_000),
+    initiatedBy: "agent",
+    taskId: "scene-delegate-vitest-readme",
+  },
+  {
+    type: "subtask_result",
+    sessionId: SCENE_SESSION_VITEST_ID,
+    childSessionId: "scene-session-delegate-compat",
+    agentId: "opencode",
+    status: "done",
+    summary: "需要改两处：`node:test` 的 `assert` 换成 vitest 的 `expect`；`test.only` 在 CI 下会报错，删掉。其余写法兼容。",
+    displayModel: "big-pickle",
+    providerLabel: "OpenCode Zen",
+    modelLabel: "big-pickle",
+    durationMs: 4 * MINUTE + 50_000,
+    createdAt: eventTime(VITEST_START, 6 * MINUTE),
+    initiatedBy: "agent",
+    taskId: "scene-delegate-vitest-compat",
+  },
+  {
+    type: "assistant_message",
+    sessionId: SCENE_SESSION_VITEST_ID,
+    text: "调研回来了，两处要改，我顺手改掉了：`assert` 换成 `expect`，删了一个 `test.only`。`npx vitest run` 现在 14 个用例全过。README 那边还在改，回来我再汇总。",
+    createdAt: eventTime(VITEST_START, 9 * MINUTE),
+    endedAt: eventTime(VITEST_START, 9 * MINUTE),
+    agentId: "codex",
+    agentLabel: "Codex",
+    modelId: "gpt-6.2",
+    modelLabel: "gpt-6.2",
+  },
+];
+
 export function sceneTranscriptEvents(sessionId: string): SessionEvent[] {
-  return sessionId === SCENE_SESSION_GREET_ID ? greetingTranscript : [];
+  if (sessionId === SCENE_SESSION_GREET_ID) return greetingTranscript;
+  if (sessionId === SCENE_SESSION_STAFF_ID) return staffTranscript;
+  if (sessionId === SCENE_SESSION_VITEST_ID) return vitestTranscript;
+  return [];
 }
+
 
 export function sceneTranscriptPage(sessionId: string): { events: unknown[]; totalLines: number; firstLine: number } {
   const events = sceneTranscriptEvents(sessionId);

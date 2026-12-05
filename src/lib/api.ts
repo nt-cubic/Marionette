@@ -3,7 +3,7 @@ import { previewFamilyModels } from "./mockData";
 import { t } from "./i18n";
 import { normalizeCredentialScan } from "./credentialScan";
 import { agents as mockAgents, projects as mockProjects, sessions as mockSessions, memoryStore as mockMemoryStore } from "./mockData";
-import { previewScene, sceneAgents, sceneChatSessions, sceneChangedFiles, sceneChiefTasks, sceneGreetingCapabilities, sceneProjects, sceneQuotaEntries, sceneSessions, sceneStaffSnapshot, sceneTerminals, sceneTranscriptPage, SCENE_SESSION_GREET_ID } from "./mockScene";
+import { previewScene, sceneAgents, sceneChatSessions, sceneChangedFiles, sceneChiefTasks, sceneGreetingCapabilities, sceneProjects, sceneQuotaEntries, sceneSessions, sceneStaffSnapshot, sceneTerminals, sceneTranscriptPage, SCENE_SESSION_GREET_ID, SCENE_SESSION_STAFF_ID } from "./mockScene";
 import { previewModelSettingsFamilyModels, previewModelSettingsQuotas } from "./scene/modelSettingsScene";
 import type { AgentConfig, AgentCommandStatus, CapabilitySnapshot, PluginProbe, Project, ProjectDiscoveryReport, ProviderInfo, ProxyConfig, ProxyTestResult, Session, SessionLabelSource, UniversalPlugin, UniversalSkill, UniversalPluginSpec } from "./types";
 
@@ -2542,7 +2542,9 @@ export async function chiefStaffDelete(
 }
 
 export async function chiefStaffEnsureSession(staffId: string): Promise<string | null> {
-  if (!isTauriRuntime()) return null;
+  if (!isTauriRuntime()) {
+    return previewScene() === "ref" && staffId === sceneStaffSnapshot.staff[0]?.staffId ? SCENE_SESSION_STAFF_ID : null;
+  }
   return await invoke<string>("chief_staff_ensure_session", { staffId });
 }
 

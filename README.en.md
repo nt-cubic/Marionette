@@ -87,6 +87,10 @@ With an ordinary session you watch the agent work. A **staff member** is the one
 - **It remembers.** Each staff member keeps its own memory and commitments: finished work goes into its journal, and a promise like "check again tomorrow" wakes it up when it falls due.
 - **Stop everything at once.** One button pauses all staff, cancelling running tasks and taking back their browser tabs and computer control; resuming is always your own click.
 
+<p align="center">
+  <img src="docs/screenshots/staff.webp" alt="Mari's chat: work cards and the staff workbench" width="100%" />
+</p>
+
 ### Let agents delegate to each other
 
 In any ordinary conversation you can say "hand this research to Codex on a cheap model", and the current agent sends the sub-task to another agent and model itself.
@@ -98,6 +102,10 @@ In any ordinary conversation you can say "hand this research to Codex on a cheap
 - **Overnight-safe, and reversible.** Hitting a quota limit queues the task and resumes it after 5, 15 and 30 minutes; 20 minutes of silence counts as stuck, never as done. In a git project a checkpoint is taken before work starts, and the result card can roll the task's changes back in one click. You can also attach a JSON template the result has to follow.
 - **Isolate it on a branch.** With worktree isolation the sub-task works on its own branch, and merging is up to you.
 
+<p align="center">
+  <img src="docs/screenshots/delegate.webp" alt="A conversation hands two side tasks to OpenCode and DeepSeek" width="100%" />
+</p>
+
 ### Roundtable: talk first, then act
 
 Don't want an important change to rest on one model's opinion? Open a **Roundtable** and seat several:
@@ -106,6 +114,10 @@ Don't want an important change to rest on one model's opinion? Open a **Roundtab
 2. the lead model merges it into one plan, and **nothing runs until you approve it**;
 3. parallel tasks each run in their own git worktree and merge in dependency order; conflicts are reported, never silently overwritten;
 4. if verification hits a dangerous command such as `git push` or `rm -rf`, the whole run pauses for your ruling.
+
+<p align="center">
+  <img src="docs/screenshots/council.webp" alt="Roundtable: the rebuttal round" width="100%" />
+</p>
 
 ### One account, any agent
 
