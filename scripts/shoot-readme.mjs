@@ -110,6 +110,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * layout, appearance) starts identical every time. */
 async function shoot(shot) {
   const profile = mkdtempSync(join(tmpdir(), "mshoot-"));
+  // Edge sometimes ignores --disable-translate and paints its translate
+  // bubble into the capture; the profile pref turns it off for good.
+  mkdirSync(join(profile, "Default"), { recursive: true });
+  writeFileSync(join(profile, "Default", "Preferences"), JSON.stringify({ translate: { enabled: false }, intl: { accept_languages: "zh-CN,zh,en-US,en" } }));
   const port = 9333 + Math.floor(Math.random() * 400);
   const edge = spawn(findEdge(), [
     // Old headless: the new one paints Edge's translate bubble into captures.
@@ -119,7 +123,9 @@ async function shoot(shot) {
     "--no-first-run",
     "--hide-scrollbars",
     "--disable-translate",
+    "--disable-features=Translate,TranslateUI,msEdgeTranslate",
     "--lang=zh-CN",
+    "--accept-lang=zh-CN,zh,en-US,en",
     `--window-size=${W},${H}`,
     "about:blank",
   ], { stdio: "ignore" });
