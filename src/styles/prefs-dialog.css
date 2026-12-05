@@ -48,7 +48,7 @@
 .prefs-dialog__body {
   display: grid;
   flex: 1;
-  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-columns: 200px minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -56,14 +56,18 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
   padding: 8px;
+  overflow-y: auto;
   border-right: 1px solid var(--line, var(--border));
 }
 
 .prefs-dialog__nav-item {
   display: flex;
+  flex: none;
   align-items: center;
-  height: 34px;
+  gap: 9px;
+  height: 30px;
   padding: 0 10px;
   border: 0;
   border-radius: 4px;
@@ -411,7 +415,7 @@
 
 .prefs-styles {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 196px));
   gap: 12px;
   padding: 8px 0 10px;
 }
@@ -466,6 +470,114 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* Nav: search on top, then titled groups (应用 / 模型与 Agent / …). */
+.prefs-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  margin-bottom: 4px;
+  padding: 0 9px;
+  border-radius: 4px;
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+  color: var(--text-faint);
+}
+
+.prefs-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.prefs-search input::placeholder {
+  color: var(--text-faint);
+}
+
+.prefs-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.prefs-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 8px;
+}
+
+.prefs-nav-group__title {
+  padding: 0 10px 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.prefs-dialog__nav-item svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.prefs-dialog__nav-item[aria-current="page"] svg {
+  color: var(--text-strong);
+}
+
+.prefs-nav-empty {
+  margin: 10px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/* Page head: the page's name and one line of what it is for. */
+.prefs-page-head {
+  flex: none;
+  padding: 12px 0 10px;
+}
+
+.prefs-page-head h2 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+}
+
+.prefs-page-head p {
+  margin: 2px 0 0;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.prefs-page-head + .prefs-master,
+.prefs-page-head + .prefs-sec {
+  border-top: 1px solid var(--line, var(--border));
+}
+
+.prefs-keys {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.prefs-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--panel-raised, var(--panel));
+  box-shadow: var(--sh-raise, inset 0 0 0 1px var(--border));
+  color: var(--text-muted);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
 }
 
 /* Soft: the dialog is a flat panel surface like 模型设置. */

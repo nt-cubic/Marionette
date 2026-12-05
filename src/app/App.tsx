@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
 import { ChevronLeft, ChevronRight, FolderOpen, Merge, UsersRound, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, memo, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
@@ -837,6 +838,11 @@ function AppMain() {
   const [delegationKitOn, setDelegationKitOn] = useState(true);
   /** 设置 dialog page; null = closed (gear, Ctrl ,, Ctrl K, footer bell / Telegram). */
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [appVersion, setAppVersion] = useState("");
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void getVersion().then(setAppVersion).catch(() => undefined);
+  }, []);
   useEffect(() => {
     const open = (event: Event) => {
       const detail = (event as CustomEvent<SettingsSection | undefined>).detail;
@@ -12943,7 +12949,20 @@ function AppMain() {
             onCompactWhenMaximizedChange: setCompactWhenMaximized,
             autoHideOnClose,
             onToggleAutoHideClose: shelfStable.onToggleAutoHideClose,
+            version: appVersion,
+            checkingUpdate: appUpdateBusy,
+            onCheckUpdate: handleCheckAppUpdate,
           }}
+          archived={availableSessions
+            .filter((session) => session.presentation?.state === "archived")
+            .map((session) => ({
+              id: session.id,
+              label: session.label,
+              place:
+                shelfProjects.find((project) => project.id === session.projectId)?.name ?? "",
+            }))}
+          onRestoreArchived={(id) => void handleSetSessionPresentation(id, "working")}
+          onOpenUsage={openUsageTab}
           delegationOn={delegationKitOn}
           onDelegationChange={(next) => {
             setDelegationKitOn(next);

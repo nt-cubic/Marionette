@@ -1,7 +1,24 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  Archive,
+  Bell,
+  Boxes,
+  Globe,
+  HardDrive,
+  Keyboard,
+  MousePointerClick,
+  Network,
+  Search,
+  Send,
+  Settings2,
+  Type,
+  UsersRound,
+  Workflow,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { DialogShell, useDialogRequestClose } from "./DialogShell";
-import { applyLocale, LOCALE_LABELS, LOCALES, useLocale, useT } from "../lib/i18n";
+import { applyLocale, LOCALE_LABELS, LOCALES, useLocale, useT, type DictKey } from "../lib/i18n";
 import {
   getDesktopNotifyState,
   playNotifySound,
@@ -39,6 +56,9 @@ import { ComputerShareBody } from "./ComputerShareDialog";
 import { Row, Seg, Switch } from "./prefsKit";
 import { chiefStopAll, type StaffProfile } from "../lib/api";
 import type { SettingsSection } from "../lib/shellActions";
+import { ArchivedPage, DataPage, ShortcutsPage, type ArchivedChat } from "./settingsPages";
+import { readSendOnEnterPref, writeSendOnEnterPref } from "../lib/composerPrefs";
+import { setSuggestionsEnabled, suggestionsEnabled } from "../lib/suggestions";
 
 /**
  * 设置: the one place every preference lives (2026-12-05). The gear opens it
@@ -65,6 +85,10 @@ export type GeneralProps = {
   onCompactWhenMaximizedChange: (value: boolean) => void;
   autoHideOnClose: boolean;
   onToggleAutoHideClose: () => void;
+  /** App version shown under 版本与更新; empty outside the desktop app. */
+  version: string;
+  checkingUpdate: boolean;
+  onCheckUpdate: () => void;
 };
 
 type Props = ProxyProps & {
@@ -78,6 +102,9 @@ type Props = ProxyProps & {
   onExportDiagnostics: () => void;
   onDiagnoseWithAgent: () => void;
   staff: StaffProps;
+  archived: ArchivedChat[];
+  onRestoreArchived: (id: string) => void;
+  onOpenUsage: () => void;
 };
 
 export type StaffProps = {
@@ -87,6 +114,96 @@ export type StaffProps = {
   onHire: () => void;
   onEdit: (profile: StaffProfile) => void;
 };
+
+type NavItem = {
+  key: SettingsSection;
+  label: DictKey;
+  sub: DictKey;
+  icon: LucideIcon;
+  /** Row titles on the page, so the search finds a page by what is on it. */
+  find: DictKey[];
+  /** English / pinyin-free aliases that are not dictionary text. */
+  extra: string;
+};
+
+const NAV: { title: DictKey; items: NavItem[] }[] = [
+  {
+    title: "prefs.groupApp",
+    items: [
+      {
+        key: "general", label: "prefs.navGeneral", sub: "prefs.subGeneral", icon: Settings2,
+        find: ["appearance.title", "appearance.scheme", "prefs.language", "prefs.closeToTray", "prefs.sendKey", "prefs.suggestions", "prefs.updateTitle"],
+        extra: "theme dark light language update version enter tray",
+      },
+      {
+        key: "notify", label: "prefs.navNotify", sub: "prefs.subNotify", icon: Bell,
+        find: ["prefs.sound", "prefs.taskbar", "prefs.groupDone", "prefs.groupFailure"],
+        extra: "notification sound",
+      },
+      {
+        key: "shortcuts", label: "prefs.navShortcuts", sub: "prefs.subShortcuts", icon: Keyboard,
+        find: ["capture.conflict.palette", "capture.conflict.closeTab", "capture.title"],
+        extra: "keyboard shortcut hotkey ctrl",
+      },
+    ],
+  },
+  {
+    title: "prefs.groupAgents",
+    items: [
+      {
+        key: "models", label: "prefs.navModels", sub: "prefs.subModels", icon: Boxes,
+        find: [], extra: "model provider api key subscription claude codex grok gemini deepseek",
+      },
+      {
+        key: "agents", label: "prefs.navAgents", sub: "prefs.subAgents", icon: Workflow,
+        find: ["prefs.delegation"], extra: "delegate subagent routing",
+      },
+      {
+        key: "staff", label: "prefs.navStaff", sub: "prefs.subStaff", icon: UsersRound,
+        find: ["staff.pauseAll", "prefs.staffStopAll"], extra: "staff employee",
+      },
+      {
+        key: "text", label: "prefs.navText", sub: "prefs.subText", icon: Type,
+        find: [], extra: "title summary cheap",
+      },
+    ],
+  },
+  {
+    title: "prefs.groupTools",
+    items: [
+      {
+        key: "browser", label: "prefs.navBrowser", sub: "prefs.subBrowser", icon: Globe,
+        find: ["prefs.devServer", "prefs.idleTabs"], extra: "browser localhost tab",
+      },
+      {
+        key: "computer", label: "prefs.navComputer", sub: "prefs.subComputer", icon: MousePointerClick,
+        find: [], extra: "computer use window share",
+      },
+      {
+        key: "remote", label: "prefs.navRemote", sub: "prefs.subRemote", icon: Send,
+        find: ["shelf.tgRemote"], extra: "telegram bot remote",
+      },
+      {
+        key: "proxy", label: "prefs.navProxy", sub: "prefs.subProxy", icon: Network,
+        find: [], extra: "proxy socks http network",
+      },
+    ],
+  },
+  {
+    title: "prefs.groupData",
+    items: [
+      {
+        key: "archived", label: "prefs.navArchived", sub: "prefs.subArchived", icon: Archive,
+        find: [], extra: "archive restore",
+      },
+      {
+        key: "diagnostics", label: "prefs.navDiagnostics", sub: "prefs.subDiagnostics", icon: HardDrive,
+        find: ["prefs.dataDir", "prefs.logFile", "prefs.usage", "palette.exportDiagnostics"],
+        extra: "log data folder usage token diagnostics",
+      },
+    ],
+  },
+];
 
 /** Pages whose content brings its own two-column layout and scrolls itself. */
 const EMBED_PAGES = new Set<SettingsSection>(["models", "agents", "computer"]);
@@ -102,23 +219,28 @@ export function SettingsDialog({
   onExportDiagnostics,
   onDiagnoseWithAgent,
   staff,
+  archived,
+  onRestoreArchived,
+  onOpenUsage,
   ...proxy
 }: Props) {
   const t = useT();
   const titleId = useId();
-  const nav: { key: SettingsSection; label: string }[] = [
-    { key: "general", label: t("prefs.navGeneral") },
-    { key: "notify", label: t("prefs.navNotify") },
-    { key: "models", label: t("prefs.navModels") },
-    { key: "agents", label: t("prefs.navAgents") },
-    { key: "staff", label: t("prefs.navStaff") },
-    { key: "text", label: t("prefs.navText") },
-    { key: "browser", label: t("prefs.navBrowser") },
-    { key: "computer", label: t("prefs.navComputer") },
-    { key: "remote", label: t("prefs.navRemote") },
-    { key: "proxy", label: t("prefs.navProxy") },
-    { key: "diagnostics", label: t("prefs.navDiagnostics") },
-  ];
+  const [query, setQuery] = useState("");
+  const groups = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return NAV.map((group) => ({
+      title: t(group.title),
+      items: group.items
+        .map((item) => ({ ...item, label: t(item.label) }))
+        .filter((item) => {
+          if (!needle) return true;
+          const words = [item.label, ...item.find.map((key) => t(key)), item.extra].join(" ").toLowerCase();
+          return words.includes(needle);
+        }),
+    })).filter((group) => group.items.length > 0);
+  }, [query, t]);
+  const current = NAV.flatMap((group) => group.items).find((item) => item.key === section);
   let page: ReactNode;
   switch (section) {
     case "general":
@@ -153,9 +275,19 @@ export function SettingsDialog({
     case "proxy":
       page = <ProxyPage {...proxy} />;
       break;
+    case "shortcuts":
+      page = <ShortcutsPage />;
+      break;
+    case "archived":
+      page = <ArchivedPage chats={archived} onRestore={onRestoreArchived} />;
+      break;
     case "diagnostics":
       page = (
-        <DiagnosticsPage
+        <DataPage
+          onOpenUsage={() => {
+            onClose();
+            onOpenUsage();
+          }}
           onExport={() => {
             onClose();
             onExportDiagnostics();
@@ -178,22 +310,52 @@ export function SettingsDialog({
       <PrefsHeader titleId={titleId} onClose={onClose} />
       <div className="prefs-dialog__body">
         <nav className="prefs-dialog__nav" aria-label={t("prefs.title")}>
-          {nav.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className="prefs-dialog__nav-item"
-              aria-current={section === item.key ? "page" : undefined}
-              onClick={() => onSectionChange(item.key)}
-            >
-              {item.label}
-            </button>
+          <label className="prefs-search">
+            <Search size={13} aria-hidden />
+            <input
+              type="search"
+              value={query}
+              placeholder={t("prefs.search")}
+              aria-label={t("prefs.search")}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                const first = groups[0]?.items[0];
+                if (event.key === "Enter" && first) onSectionChange(first.key);
+              }}
+            />
+          </label>
+          {groups.map((group) => (
+            <div key={group.title} className="prefs-nav-group">
+              <div className="prefs-nav-group__title">{group.title}</div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="prefs-dialog__nav-item"
+                    aria-current={section === item.key ? "page" : undefined}
+                    onClick={() => onSectionChange(item.key)}
+                  >
+                    <Icon size={14} aria-hidden />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
           ))}
+          {groups.length === 0 ? <p className="prefs-nav-empty">{t("prefs.searchEmpty")}</p> : null}
         </nav>
         <div
           className={EMBED_PAGES.has(section) ? "prefs-dialog__page is-embed" : "prefs-dialog__page"}
           data-section={section}
         >
+          {current && !EMBED_PAGES.has(section) ? (
+            <header className="prefs-page-head">
+              <h2>{t(current.label)}</h2>
+              <p>{t(current.sub)}</p>
+            </header>
+          ) : null}
           {page}
         </div>
       </div>
@@ -210,9 +372,14 @@ function GeneralPage({
   onCompactWhenMaximizedChange,
   autoHideOnClose,
   onToggleAutoHideClose,
+  version,
+  checkingUpdate,
+  onCheckUpdate,
 }: GeneralProps) {
   const t = useT();
   const locale = useLocale();
+  const [sendOnEnter, setSendOnEnter] = useState(readSendOnEnterPref);
+  const [suggest, setSuggest] = useState(suggestionsEnabled);
   return (
     <>
       <section className="prefs-sec is-first">
@@ -227,7 +394,7 @@ function GeneralPage({
               className="prefs-style"
               onClick={() => onStyleChange(option)}
             >
-              <StyleThumb variant={option} />
+              <StyleThumb variant={option} fill />
               <span className="prefs-style__name">{styleLabel(t, option)}</span>
             </button>
           ))}
@@ -265,9 +432,48 @@ function GeneralPage({
         </Row>
       </section>
       <section className="prefs-sec">
+        <div className="prefs-sec__title">{t("prefs.chatTitle")}</div>
+        <Row title={t("prefs.sendKey")} hint={t("prefs.sendKeyHint")}>
+          <Seg
+            value={sendOnEnter ? "enter" : "ctrl"}
+            label={t("prefs.sendKey")}
+            options={[
+              { value: "enter", label: "Enter" },
+              { value: "ctrl", label: "Ctrl + Enter" },
+            ]}
+            onChange={(next) => {
+              writeSendOnEnterPref(next === "enter");
+              setSendOnEnter(next === "enter");
+            }}
+          />
+        </Row>
+        <Row title={t("prefs.suggestions")} hint={t("prefs.suggestionsHint")}>
+          <Switch
+            on={suggest}
+            label={t("prefs.suggestions")}
+            onChange={(next) => {
+              setSuggestionsEnabled(next);
+              setSuggest(next);
+            }}
+          />
+        </Row>
+      </section>
+      <section className="prefs-sec">
         <div className="prefs-sec__title">{t("prefs.windowTitle")}</div>
         <Row title={t("prefs.closeToTray")} hint={t("prefs.closeToTrayHint")}>
           <Switch on={autoHideOnClose} label={t("prefs.closeToTray")} onChange={() => onToggleAutoHideClose()} />
+        </Row>
+      </section>
+      <section className="prefs-sec">
+        <div className="prefs-sec__title">{t("prefs.updateTitle")}</div>
+        <Row
+          title={version ? t("prefs.versionLabel", { version }) : t("prefs.versionUnknown")}
+          hint={t("prefs.updateHint")}
+        >
+          <button type="button" className="prefs-btn" disabled={checkingUpdate || !version} onClick={onCheckUpdate}>
+            {checkingUpdate ? <span className="prefs-spinner" aria-hidden /> : null}
+            {t("prefs.checkUpdate")}
+          </button>
         </Row>
       </section>
     </>
@@ -403,24 +609,6 @@ function AgentsPage({
         <DelegationRoutingBody onClose={onClose} embedded />
       </div>
     </>
-  );
-}
-
-function DiagnosticsPage({ onExport, onDiagnose }: { onExport: () => void; onDiagnose: () => void }) {
-  const t = useT();
-  return (
-    <section className="prefs-sec is-first">
-      <Row title={t("palette.exportDiagnostics")} hint={t("palette.exportDiagnosticsHint")}>
-        <button type="button" className="prefs-btn" onClick={onExport}>
-          {t("prefs.exportDiagnostics")}
-        </button>
-      </Row>
-      <Row title={t("palette.diagnoseWithAgent")} hint={t("palette.diagnoseWithAgentHint")}>
-        <button type="button" className="prefs-btn" onClick={onDiagnose}>
-          {t("prefs.diagnoseStart")}
-        </button>
-      </Row>
-    </section>
   );
 }
 

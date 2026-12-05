@@ -129,6 +129,7 @@ import {
   suggestFor,
   suggestionRoundKey,
   suggestionsEnabled,
+  SUGGESTIONS_PREF_EVENT,
   type Suggestion,
 } from "../lib/suggestions";
 import {
@@ -139,6 +140,7 @@ import {
 } from "../lib/delegate";
 import { ProviderConfigDialog } from "./ProviderConfigDialog";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
+import { SEND_ON_ENTER_STORAGE_KEY, subscribeSendOnEnter } from "../lib/composerPrefs";
 import { SessionReferenceChips } from "./SessionReferenceChips";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionInfoRing } from "./SessionInfoRing";
@@ -167,6 +169,11 @@ import type {
 } from "../lib/types";
 
 let suggestionsEnabledCache: boolean | undefined;
+if (typeof window !== "undefined") {
+  window.addEventListener(SUGGESTIONS_PREF_EVENT, () => {
+    suggestionsEnabledCache = undefined;
+  });
+}
 const suggestionsEnabledCached = (): boolean => {
   if (suggestionsEnabledCache === undefined) {
     suggestionsEnabledCache = suggestionsEnabled();
@@ -432,7 +439,7 @@ const COMPOSER_HEIGHT_KEY = "marionette-composer-height";
 const COMPACT_TOOLBAR_ENTER_PX = 580;
 const COMPACT_TOOLBAR_EXIT_PX = 640;
 /** Enter sends immediately (vs default Ctrl+Enter). */
-const SEND_ON_ENTER_KEY = "marionette-send-on-enter";
+const SEND_ON_ENTER_KEY = SEND_ON_ENTER_STORAGE_KEY;
 
 function readComposerHeight(): number {
   try {
@@ -797,6 +804,8 @@ export function Composer({
   const [resizingComposer, setResizingComposer] = useState(false);
   /** Enter sends immediately instead of Ctrl+Enter. Persisted globally. */
   const [sendOnEnter, setSendOnEnter] = useState(readSendOnEnter);
+  // 设置 → 通用 → 发送键 changes it for every open composer.
+  useEffect(() => subscribeSendOnEnter(setSendOnEnter), []);
   const [showProviderDialog, setShowProviderDialog] = useState(false);
   /** Opened from the model menu — display/order settings for every source. */
   const [showModelLibrary, setShowModelLibrary] = useState(false);

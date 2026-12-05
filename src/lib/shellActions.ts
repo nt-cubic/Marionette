@@ -21,6 +21,8 @@ export type SettingsSection =
   | "computer"
   | "remote"
   | "proxy"
+  | "shortcuts"
+  | "archived"
   | "diagnostics";
 
 export const OPEN_SETTINGS_EVENT = "marionette:open-settings";

@@ -66,7 +66,11 @@ export function setSuggestionsEnabled(on: boolean): void {
   } catch {
     /* ignore */
   }
+  window.dispatchEvent(new Event(SUGGESTIONS_PREF_EVENT));
 }
+
+/** Fired when 设置 flips the switch; the composer drops its cached read. */
+export const SUGGESTIONS_PREF_EVENT = "marionette:suggestions-pref";
 
 /** "我帮你重构一下" → "重构一下"；"I can run the tests" → "run the tests" */
 export function stripFirstPerson(action: string): string {

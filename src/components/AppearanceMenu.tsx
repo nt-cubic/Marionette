@@ -26,7 +26,8 @@ export function schemeIcon(scheme: Scheme) {
   return <Monitor size={12} aria-hidden />;
 }
 
-export function StyleThumb({ variant }: { variant: Style }) {
+/** `fill`: take the card's width at 16:9 (设置 → 通用) instead of the menu's fixed 62px row. */
+export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: boolean }) {
   const compact = variant === "compact";
   const classic = variant === "classic";
   const relaxed = variant === "relaxed";
@@ -66,7 +67,7 @@ export function StyleThumb({ variant }: { variant: Style }) {
         gridTemplateColumns: "24% 1fr 24%",
         gap,
         padding: pad,
-        height: 62,
+        ...(fill ? { width: "100%", aspectRatio: "16 / 9" } : { height: 62 }),
         boxSizing: "border-box",
         borderRadius: radius,
         overflow: "hidden",
