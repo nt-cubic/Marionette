@@ -1,0 +1,293 @@
+/* Soft: the three surfaces that wait for you — the permission dialog, the
+   ask card and the plan card.
+
+   The ask and plan cards stand in for the composer while they are open (the
+   composer is folded away), so a pending card takes the composer's shape: the
+   raised surface, the float shadow, square on the left and 6px on the right,
+   with a 3px yellow bar (yellow = waiting for you). Once answered it settles
+   into an ordinary flat card with a quiet bar.
+
+   Inside: options are rows, the picked row sinks (as in Ctrl K and the
+   composer menus); text fields and the plan text are sunk wells; the one
+   primary button is the accent, the rest are raised keys; refusing is red
+   text, never a red slab. */
+
+/* ── Card frame ─────────────────────────────────────────────────────────── */
+:root[data-style="soft"] .event-list .event-card--ask_prompt,
+:root[data-style="soft"] .event-list .event-card--plan_prompt {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--lane);
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--raised-flat);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .event-list .event-card--ask_prompt.is-pending,
+:root[data-style="soft"] .event-list .event-card--plan_prompt.is-pending {
+  border-color: transparent;
+  border-left-color: var(--yellow);
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+  animation: soft-prompt-in var(--dur-slow, 280ms) var(--ease-out) backwards;
+}
+
+@keyframes soft-prompt-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+:root[data-style="soft"] .ask-card__header > svg,
+:root[data-style="soft"] .plan-approval-card__header > svg {
+  color: var(--yellow);
+}
+
+/* ── Question head ──────────────────────────────────────────────────────── */
+:root[data-style="soft"] .ask-card__chip {
+  height: 22px;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+:root[data-style="soft"] .ask-card__qnum {
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .ask-card__prompt {
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+/* ── Options: rows; hover tints, the picked one sinks ───────────────────── */
+:root[data-style="soft"] .ask-card__options {
+  gap: 2px;
+}
+
+:root[data-style="soft"] .ask-card__options > li + li {
+  border-top: 0;
+}
+
+:root[data-style="soft"] .ask-card__option {
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text);
+  transition:
+    background-color 90ms var(--ease-standard),
+    box-shadow 90ms var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+:root[data-style="soft"] .ask-card__option:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--sunk) 55%, var(--raised));
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .ask-card__option:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+:root[data-style="soft"] .ask-card__option.is-selected,
+:root[data-style="soft"] .ask-card__option.is-selected:hover {
+  border: 0;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-strong);
+}
+
+/* The mark is a small sunk well; picked, it holds a raised knob with an
+   accent centre (radio) or turns into an accent key (checkbox). */
+:root[data-style="soft"] .ask-card__mark {
+  border: 0;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  transition:
+    background 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out);
+}
+
+:root[data-style="soft"] .ask-card__mark--check {
+  border-radius: 3px;
+}
+
+:root[data-style="soft"] .ask-card__mark--radio.is-on {
+  background: radial-gradient(circle, var(--accent) 0 3px, var(--raised) 3.6px);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .ask-card__mark--check.is-on {
+  background: var(--accent);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .ask-card__option-desc {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .ask-card__rec {
+  color: var(--accent);
+}
+
+/* ── Wells: free text, note, plan text, change request ──────────────────── */
+:root[data-style="soft"] .ask-card__other input,
+:root[data-style="soft"] .plan-approval-card__textarea {
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .ask-card__other input {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .ask-card__other input:focus,
+:root[data-style="soft"] .plan-approval-card__textarea:focus {
+  outline: 0;
+  box-shadow:
+    var(--sh-sunk),
+    0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+:root[data-style="soft"] .ask-card__attach {
+  border-top-color: var(--line);
+}
+
+:root[data-style="soft"] .plan-approval-card__plan {
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+/* ── Buttons ────────────────────────────────────────────────────────────── */
+:root[data-style="soft"] .ask-card__btn,
+:root[data-style="soft"] .ask-card__attach-add,
+:root[data-style="soft"] .plan-approval-card__btn,
+:root[data-style="soft"] .permission-dialog__btn {
+  border: 0;
+  border-radius: var(--radius-ctl);
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    transform var(--dur-press, 70ms) var(--ease-press, ease);
+}
+
+/* Secondary: a raised key. */
+:root[data-style="soft"] .ask-card__btn--ghost,
+:root[data-style="soft"] .ask-card__attach-add,
+:root[data-style="soft"] .plan-approval-card__btn--ghost,
+:root[data-style="soft"] .permission-dialog__btn--neutral,
+:root[data-style="soft"] .permission-dialog__btn--allow {
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .ask-card__btn--ghost:hover:not(:disabled),
+:root[data-style="soft"] .ask-card__attach-add:hover:not(:disabled),
+:root[data-style="soft"] .plan-approval-card__btn--ghost:hover:not(:disabled),
+:root[data-style="soft"] .permission-dialog__btn--neutral:hover:not(:disabled),
+:root[data-style="soft"] .permission-dialog__btn--allow:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text-strong);
+  transform: translateY(-1px);
+}
+
+/* Primary: the one accent key per surface (rightmost allow in the dialog). */
+:root[data-style="soft"] .ask-card__btn--primary,
+:root[data-style="soft"] .plan-approval-card__btn--primary,
+:root[data-style="soft"] .permission-dialog__btn--allow:last-child {
+  background: var(--accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent),
+    0 4px 12px color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--panel-raised);
+  font-weight: 600;
+  opacity: 1;
+}
+
+:root[data-style="soft"] .ask-card__btn--primary:hover:not(:disabled),
+:root[data-style="soft"] .plan-approval-card__btn--primary:hover:not(:disabled),
+:root[data-style="soft"] .permission-dialog__btn--allow:last-child:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 90%, var(--text-strong));
+  color: var(--panel-raised);
+  opacity: 1;
+  transform: translateY(-1px);
+}
+
+/* Not ready yet (nothing picked): a flat sunk key, no glow. */
+:root[data-style="soft"] .ask-card__btn--primary:disabled,
+:root[data-style="soft"] .plan-approval-card__btn--primary:disabled {
+  background: var(--sunk);
+  box-shadow: none;
+  color: var(--text-faint);
+  opacity: 1;
+}
+
+/* Refusing: red words, a faint red wash on hover. */
+:root[data-style="soft"] .plan-approval-card__btn--danger,
+:root[data-style="soft"] .permission-dialog__btn--deny {
+  background: transparent;
+  box-shadow: none;
+  color: var(--red);
+}
+
+:root[data-style="soft"] .plan-approval-card__btn--danger:hover:not(:disabled),
+:root[data-style="soft"] .permission-dialog__btn--deny:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+  opacity: 1;
+}
+
+:root[data-style="soft"] .ask-card__btn:active:not(:disabled),
+:root[data-style="soft"] .ask-card__attach-add:active:not(:disabled),
+:root[data-style="soft"] .plan-approval-card__btn:active:not(:disabled),
+:root[data-style="soft"] .permission-dialog__btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* ── Permission dialog body ─────────────────────────────────────────────── */
+:root[data-style="soft"] .permission-dialog__header svg {
+  color: var(--yellow);
+}
+
+:root[data-style="soft"] .permission-dialog__detail {
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .permission-dialog__actions {
+  border-top-color: var(--line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .event-list .event-card--ask_prompt.is-pending,
+  :root[data-style="soft"] .event-list .event-card--plan_prompt.is-pending {
+    animation: soft-overlay-fade-in var(--dur-fast, 120ms) var(--ease-out) backwards;
+  }
+
+  :root[data-style="soft"] .ask-card__option,
+  :root[data-style="soft"] .ask-card__btn,
+  :root[data-style="soft"] .ask-card__attach-add,
+  :root[data-style="soft"] .plan-approval-card__btn,
+  :root[data-style="soft"] .permission-dialog__btn {
+    transform: none !important;
+  }
+}

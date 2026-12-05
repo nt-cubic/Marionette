@@ -6598,6 +6598,50 @@ function AppMain() {
       else if (page === "settings") openModelSettings();
       else if (page === "guide") setGettingStartedOpen(true);
       else if (page === "palette") setPaletteOpen(true);
+      else if (page === "perm" || page === "ask" || page === "plan") {
+        // Prompt surfaces with fixed sample content, for the design boards.
+        const sessionId = currentSessionId || SCENE_SESSION_GREET_ID;
+        const requestId = `preview:${page}`;
+        if (page === "perm") {
+          setPermissionPrompt({
+            requestId,
+            sessionId,
+            title: "运行命令：npm run build",
+            detail: "npm run build\n\ncwd: D:\\Projects\\Marionette",
+            options: [
+              { optionId: "reject", name: "拒绝", kind: "reject_once" },
+              { optionId: "always", name: "总是允许", kind: "allow_always" },
+              { optionId: "once", name: "允许一次", kind: "allow_once" },
+            ],
+          });
+        } else if (page === "ask") {
+          const prompt: AskQuestionPrompt = {
+            requestId,
+            sessionId,
+            questions: [
+              {
+                question: "左上角的回合标牌放在哪里，才不挡住左侧主角？",
+                header: "标牌位置",
+                options: [
+                  { label: "挪到顶部正中 (Recommended)", description: "做成纤细的横向标牌，完全让出左侧主角位" },
+                  { label: "挪到右上角", description: "放进蓝天空白处，保持原版块结构" },
+                  { label: "平时只留小角标", description: "只在回合切换时展开完整提示" },
+                ],
+              },
+            ],
+          };
+          setAskPrompt(prompt);
+          updateSessionEvents(sessionId, (cur) => upsertPromptEvent(cur, askPromptEvent(prompt)), { publish: true });
+        } else {
+          const planMarkdown = "## 计划\n\n1. 把回合标牌挪到顶部正中\n2. 给标牌加 1px 细边和浅色底\n3. 跑一遍截图对比";
+          setPlanApproval({ requestId, sessionId, planMarkdown, title: "实施计划" });
+          updateSessionEvents(
+            sessionId,
+            (cur) => upsertPromptEvent(cur, planPromptEvent({ sessionId, requestId, source: "plan_approval", title: "实施计划", planMarkdown })),
+            { publish: true },
+          );
+        }
+      }
     }, 400);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
