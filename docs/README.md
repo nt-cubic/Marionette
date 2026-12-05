@@ -17,6 +17,7 @@
 | 位置 | 性质 |
 |---|---|
 | [guides/diagnostics.md](./guides/diagnostics.md) | **诊断报告**：用户如何在 Ctrl K 导出脱敏日志、报告字段与隐私边界、dev.log 轮转，以及自动化可读取的 manifest 契约 |
+| [`design-language/`](./design-language/README.md) | **Soft 设计语言**：理念、基础、布局、组件、动效、文案、检查单、实现与移植，外加用真实变量渲染的[样板页](./design-language/specimen.html)。Soft 专属的规则以它为准 |
 | [`guides/ui-language.md`](./guides/ui-language.md) | **视觉语言**：对话流就是设计系统（3px 卡、You 卡左边条、composer 芯片）。改任何用户可见界面前先读。技能 `.grok/skills/marionette-ui` |
 | [`guides/i18n-guide.md`](./guides/i18n-guide.md) | **i18n 规范**：中英双语的词典/`ts!` 用法、术语表、探测串双语并集红线与验收命令（2026-10-30 落地） |
 | [`guides/model-library.md`](./guides/model-library.md) | **模型与来源（现行行为）**：模型共享浮层「模型与来源 · 显示和排序」——按来源/账号区分模型、直连/原生/引擎入口的合并规则（同名不作去重依据） |

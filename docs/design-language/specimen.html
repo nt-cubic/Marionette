@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh-CN" data-style="soft" data-theme="white">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soft 设计语言 · 样板页</title>
+<!-- The real product variables: change them in the code and this page follows. -->
+<link rel="stylesheet" href="../../src/styles/tokens.css">
+<link rel="stylesheet" href="../../src/styles/motion.css">
+<link rel="stylesheet" href="../../src/styles/soft/tokens.css">
+<style>
+  /* Everything below uses product variables only; no colours of its own. */
+  :root { --pad: 8px; --gap: 8px; }
+  :root[data-density="compact"] { --pad: 0px; --gap: 1px; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 Inter, "Microsoft YaHei", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  a { color: var(--accent); }
+  code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11.5px; color: var(--text-muted); }
+
+  /* ── Page frame: the three-panel window itself ─────────────────────── */
+  .window {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr) 240px;
+    gap: var(--gap);
+    padding: var(--pad);
+    min-height: 100vh;
+  }
+  .panel {
+    border-radius: var(--radius-panel);
+    background: var(--soft-paint-side);
+    background-attachment: fixed;
+    background-size: 100vw 100vh;
+    background-repeat: no-repeat;
+    box-shadow: var(--sh-panel);
+    min-width: 0;
+  }
+  .panel--center {
+    position: relative;
+    z-index: 2;
+    background-image: var(--soft-paint-center);
+    box-shadow: var(--soft-sh-center);
+  }
+  :root:not([data-density]) .panel { box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent), 0 2px 6px rgba(0,0,0,.06); }
+  .side { position: sticky; top: var(--pad); align-self: start; height: calc(100vh - 2 * var(--pad)); overflow: auto; padding: 14px 10px; }
+  .center { padding: 18px 28px 60px; }
+
+  /* ── Left: navigation as session rows ─────────────────────────────── */
+  .brand { padding: 2px 8px 12px; }
+  .brand strong { display: block; color: var(--text-strong); font-size: 14px; }
+  .brand span { color: var(--text-faint); font-size: 11px; }
+  .group { margin: 14px 8px 4px; color: var(--text-faint); font-size: 11px; font-weight: 500; }
+  .row {
+    position: relative; display: flex; align-items: center; gap: 8px;
+    height: 30px; padding: 0 8px; border-radius: var(--radius-ctl);
+    color: var(--text); text-decoration: none; font-weight: 500; font-size: 12.5px;
+    transition: background-color var(--dur-fast) var(--ease-standard), transform var(--dur-press) var(--ease-press);
+  }
+  .row:hover { background: color-mix(in srgb, var(--sunk) 55%, transparent); color: var(--text-strong); }
+  .row:active { transform: scale(.985); }
+  .row.is-current { background: var(--raised); box-shadow: var(--sh-raise); color: var(--text-strong); }
+  .row.is-running { background-image: repeating-linear-gradient(135deg, var(--hatch) 0 1px, transparent 1px 6px); }
+  .dot { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--agent-ink, var(--text-faint)); flex: none; }
+  .dot.is-busy::after {
+    content: ""; position: absolute; inset: -2px; border-radius: 50%;
+    box-shadow: 0 0 0 1.5px var(--agent-ink); animation: ring 2.4s var(--ease-out) infinite;
+  }
+  @keyframes ring { 0% { opacity: .9; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(1.9); } }
+  .row .end { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; }
+  .end--wait { background: var(--yellow); }
+  .end--err { background: var(--red); }
+
+  /* ── Right: controls ──────────────────────────────────────────────── */
+  .ctl-label { margin: 16px 4px 6px; color: var(--text-faint); font-size: 11px; font-weight: 500; }
+  .seg {
+    position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+    padding: 3px; border-radius: 999px; background: var(--sunk); box-shadow: var(--sh-sunk);
+  }
+  .seg button {
+    position: relative; z-index: 1; height: 26px; border: 0; background: transparent;
+    color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-standard);
+  }
+  .seg button[aria-pressed="true"] { color: var(--text-strong); }
+  .seg__thumb {
+    position: absolute; top: 3px; bottom: 3px; left: 3px; border-radius: 999px;
+    background: var(--raised); box-shadow: var(--sh-raise);
+    transition: transform var(--dur-slow) var(--ease-out);
+  }
+
+  /* ── Section scaffolding ──────────────────────────────────────────── */
+  h1 { margin: 0 0 4px; color: var(--text-strong); font-size: 22px; font-weight: 600; }
+  .lede { margin: 0 0 8px; color: var(--text-muted); font-size: 13.5px; }
+  h2 { margin: 40px 0 4px; color: var(--text-strong); font-size: 15px; font-weight: 600; scroll-margin-top: 16px; }
+  .note { margin: 0 0 14px; color: var(--text-muted); font-size: 12px; }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+
+  /* Swatches */
+  .sw { border-radius: var(--radius-card); background: var(--raised-flat); border: 1px solid var(--line); overflow: hidden; }
+  .sw__chip { height: 46px; }
+  .sw__meta { padding: 7px 9px 8px; }
+  .sw__meta b { display: block; font-size: 12px; font-weight: 500; color: var(--text-strong); }
+  .sw__meta code { font-size: 10.5px; }
+
+  /* Layers */
+  .layers { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+  .tile { height: 96px; padding: 10px; border-radius: var(--radius-card); display: flex; flex-direction: column; justify-content: flex-end; }
+  .tile b { color: var(--text-strong); font-size: 12.5px; font-weight: 600; }
+  .tile span { color: var(--text-muted); font-size: 11px; }
+  .t-flat { background: var(--raised-flat); border: 1px solid var(--line); }
+  .t-raise { background: var(--raised); box-shadow: var(--sh-raise); }
+  .t-sunk { background: var(--sunk); box-shadow: var(--sh-sunk); }
+  .t-float { background: var(--raised); box-shadow: var(--sh-float); }
+  .t-dark { background: var(--dark); box-shadow: var(--sh-dark); }
+  .t-dark b, .t-dark span { color: var(--on-dark); }
+
+  /* Radii */
+  .radii { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }
+  .rad { width: 92px; height: 62px; background: var(--raised); box-shadow: var(--sh-raise); display: grid; place-items: center; font-size: 11px; color: var(--text-muted); }
+
+  /* Type */
+  .type div { display: flex; align-items: baseline; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .type div:last-child { border-bottom: 0; }
+  .type code { width: 150px; flex: none; }
+
+  /* ── Conversation cards ───────────────────────────────────────────── */
+  .stream { display: grid; gap: 6px; max-width: 720px; }
+  .card {
+    position: relative; padding: 9px 12px 10px 14px;
+    border: 1px solid var(--line); border-radius: 0 var(--radius-card) var(--radius-card) 0;
+    background: var(--raised-flat);
+  }
+  .card::before { content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 3px; background: var(--bar, var(--accent)); }
+  .card__head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 3px; }
+  .card__head b { color: var(--text-strong); font-weight: 500; font-size: 12.5px; }
+  .card__head time { color: var(--text-faint); font-size: 11px; }
+  .card p { margin: 0; }
+  .card--reply { --bar: var(--agent-ink); }
+  .card--delivery { --bar: var(--text-faint); }
+  .add { color: var(--green); } .del { color: var(--red); }
+  .files { margin-top: 8px; padding: 4px; border-radius: var(--radius-ctl); background: var(--sunk); box-shadow: var(--sh-sunk); }
+  .files div { display: flex; justify-content: space-between; height: 26px; align-items: center; padding: 0 8px; border-radius: var(--radius-ctl); font-size: 12px; transition: background-color var(--dur-fast), box-shadow var(--dur-fast); }
+  .files div:hover { background: var(--raised); box-shadow: var(--sh-raise); }
+
+  details.process { border: 1px solid var(--line); border-radius: 0 var(--radius-card) var(--radius-card) 0; background: var(--raised-flat); }
+  details.process[open] { background: var(--sunk); box-shadow: var(--sh-sunk), inset 0 0 0 1px color-mix(in srgb, var(--agent-ink) 35%, transparent); }
+  details.process summary { height: 30px; display: flex; align-items: center; padding: 0 12px; cursor: pointer; color: var(--text-muted); font-size: 12px; list-style: none; }
+  details.process summary b { margin-right: 6px; color: var(--text-strong); font-weight: 500; }
+  .shimmer {
+    background: linear-gradient(90deg, var(--shimmer-base) 0 40%, var(--shimmer-hi) 50%, var(--shimmer-base) 60% 100%);
+    background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: shimmer 2s linear infinite;
+  }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+  details.process pre { margin: 0; padding: 4px 14px 12px; font: 11.5px/1.6 "JetBrains Mono", ui-monospace, monospace; color: var(--text-muted); }
+
+  .handoff { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--text-faint); font-size: 12px; }
+  .handoff::before, .handoff::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .handoff b { color: var(--text-strong); font-weight: 600; }
+
+  /* Ask card: the composer's stand-in */
+  .ask {
+    position: relative; max-width: 720px; padding: 12px 14px 12px 16px;
+    border-left: 3px solid var(--yellow); border-radius: 0 var(--radius-card) var(--radius-card) 0;
+    background: var(--raised); box-shadow: var(--sh-float);
+  }
+  .ask__eyebrow { color: var(--text-faint); font-size: 11px; }
+  .ask__q { margin: 2px 0 8px; color: var(--text-strong); font-weight: 600; }
+  .opt { display: grid; grid-template-columns: 16px 1fr; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-ctl); background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; transition: background-color 90ms var(--ease-standard), transform var(--dur-press) var(--ease-press); }
+  .opt:hover { background: color-mix(in srgb, var(--sunk) 55%, var(--raised)); }
+  .opt:active { transform: scale(.985); }
+  .opt[aria-checked="true"] { background: var(--sunk); box-shadow: var(--sh-sunk); color: var(--text-strong); }
+  .mark { width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; background: var(--sunk); box-shadow: var(--sh-sunk); transition: background 140ms var(--ease-out), box-shadow 140ms var(--ease-out); }
+  .opt[aria-checked="true"] .mark { background: radial-gradient(circle, var(--accent) 0 3px, var(--raised) 3.6px); box-shadow: var(--sh-raise); }
+  .opt small { display: block; color: var(--text-muted); font-size: 11.5px; }
+  .rec { color: var(--accent); font-size: 11px; margin-left: 4px; }
+  .well { width: 100%; height: 30px; margin: 8px 0 10px; padding: 0 10px; border: 0; border-radius: var(--radius-ctl); background: var(--sunk); box-shadow: var(--sh-sunk); color: var(--text-strong); font: inherit; }
+  .well:focus { outline: 0; box-shadow: var(--sh-sunk), 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+  /* Buttons */
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .btn {
+    height: 30px; padding: 0 14px; border: 0; border-radius: var(--radius-ctl);
+    font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast), transform var(--dur-press) var(--ease-press);
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn:active { transform: translateY(1px); }
+  .btn--raise { background: var(--raised); box-shadow: var(--sh-raise); color: var(--text); }
+  .btn--primary { background: var(--accent); color: var(--panel-raised); font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent), 0 4px 12px color-mix(in srgb, var(--accent) 24%, transparent); }
+  .btn--danger { background: transparent; color: var(--red); }
+  .btn--danger:hover { background: color-mix(in srgb, var(--red) 14%, transparent); transform: none; }
+  .btn--ghost { background: transparent; color: var(--text-muted); }
+  .btn--ghost:hover { background: var(--sunk); color: var(--text-strong); transform: none; }
+  .btn:disabled { background: var(--sunk); box-shadow: none; color: var(--text-faint); transform: none; cursor: default; }
+  .send { width: 32px; height: 32px; border: 0; border-radius: var(--radius-ctl); background: var(--dark); box-shadow: var(--sh-dark); color: var(--on-dark); font-size: 15px; cursor: pointer; transition: transform var(--dur-press) var(--ease-press); }
+  .send:active { transform: scale(.94); }
+
+  /* Composer */
+  .composer { max-width: 720px; display: flex; align-items: flex-end; gap: 8px; padding: 10px 10px 10px 14px; border-left: 3px solid var(--accent); border-radius: 0 var(--radius-card) var(--radius-card) 0; background: var(--raised); box-shadow: var(--sh-float); }
+  .composer > span:first-child { flex: 1; color: var(--text-faint); padding-bottom: 6px; }
+  .chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--radius-ctl); font-size: 11.5px; color: color-mix(in srgb, var(--accent) 82%, var(--text-strong)); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+
+  /* Tabs */
+  .tabs { display: inline-flex; gap: 2px; padding: 2px; height: 30px; border-radius: var(--radius-ctl); background: var(--sunk); box-shadow: var(--sh-sunk); }
+  .tab { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--radius-ctl); background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; transition: background-color var(--dur-fast), color var(--dur-fast); }
+  .tab[aria-selected="true"] { background: var(--raised); box-shadow: var(--sh-raise); color: var(--text-strong); }
+
+  /* Switch */
+  .switch { position: relative; width: 34px; height: 20px; border: 0; padding: 0; border-radius: 999px; background: var(--sunk); box-shadow: var(--sh-sunk); cursor: pointer; transition: background-color var(--dur-base) var(--ease-standard); }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--raised); box-shadow: var(--sh-raise); transition: transform var(--dur-slow) var(--ease-out); }
+  .switch[aria-checked="true"] { background: var(--accent); }
+  .switch[aria-checked="true"]::after { transform: translateX(14px); }
+
+  /* Quota ring */
+  .quota { display: flex; gap: 10px; }
+  .cell { width: 86px; padding: 10px 6px 8px; border-radius: var(--radius-card); text-align: center; }
+  .cell--main { background: var(--raised); box-shadow: var(--sh-raise); }
+  .cell svg { width: 54px; height: 54px; filter: drop-shadow(0 1px 1px var(--ring-sh1)) drop-shadow(0 3px 6px var(--ring-sh2)); }
+  .cell b { display: block; margin-top: 2px; color: var(--text-strong); font-size: 13px; font-weight: 600; }
+  .cell span { color: var(--text-faint); font-size: 11px; }
+  .arc { transition: stroke-dasharray 700ms var(--ease-out); }
+
+  /* Timeline */
+  .track { position: relative; height: 10px; max-width: 520px; border-radius: 999px; background: var(--sunk); box-shadow: var(--sh-sunk); }
+  .seg-run { position: absolute; top: 2px; bottom: 2px; border-radius: 999px; background: var(--agent-ink); overflow: hidden; }
+  .seg-run.is-live::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); animation: sweep 2s linear infinite; }
+  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+  /* Motion demo */
+  .demo-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .menu { position: relative; }
+  .menu__pop { position: absolute; top: 36px; left: 0; z-index: 5; width: 180px; padding: 4px; border-radius: var(--radius-card); background: var(--raised); box-shadow: var(--sh-float); animation: menu-in 140ms var(--ease-out) backwards; }
+  .menu__pop[hidden] { display: none; }
+  .menu__pop div { height: 28px; display: flex; align-items: center; padding: 0 8px; border-radius: var(--radius-ctl); font-size: 12.5px; }
+  .menu__pop div:hover { background: color-mix(in srgb, var(--sunk) 55%, var(--raised)); }
+  .menu__pop div.is-active { background: var(--sunk); box-shadow: var(--sh-sunk); color: var(--text-strong); }
+  @keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } }
+  .scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: var(--scrim); }
+  .scrim[hidden] { display: none; }
+  .dialog { width: min(420px, 90vw); padding: 16px 18px; border-radius: 10px; background: var(--dlg-bg); box-shadow: var(--sh-float); animation: dialog-in var(--dur-base) var(--ease-out) backwards; }
+  .dialog h3 { margin: 0 0 6px; color: var(--text-strong); font-size: 13.5px; }
+  @keyframes dialog-in { from { opacity: 0; transform: scale(.97); } }
+  .count { font-size: 22px; font-weight: 600; color: var(--text-strong); min-width: 60px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+    .btn:hover, .btn:active, .opt:active, .send:active, .row:active { transform: none; }
+  }
+  @media (max-width: 980px) {
+    .window { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; height: auto; }
+  }
+</style>
+</head>
+<body>
+<div class="window">
+  <!-- ── Left rail ── -->
+  <nav class="panel side" aria-label="章节">
+    <div class="brand"><strong>Soft</strong><span>Marionette 的设计语言</span></div>
+    <div class="group">样板</div>
+    <a class="row is-current" href="#color"><span class="dot" style="--agent-ink: var(--accent)"></span>颜色</a>
+    <a class="row" href="#layers"><span class="dot"></span>层次</a>
+    <a class="row" href="#shape"><span class="dot"></span>圆角与字</a>
+    <a class="row is-running" href="#stream"><span class="dot is-busy" style="--agent-ink: var(--agent-claude)"></span>对话流</a>
+    <a class="row" href="#controls"><span class="dot"></span>控件<span class="end end--wait" title="等你" aria-label="等你"></span></a>
+    <a class="row" href="#data"><span class="dot"></span>数据</a>
+    <a class="row" href="#motion"><span class="dot"></span>动效<span class="end end--err" title="出错" aria-label="出错"></span></a>
+    <div class="group">文档</div>
+    <a class="row" href="README.md">总览</a>
+    <a class="row" href="01-philosophy.md">01 理念</a>
+    <a class="row" href="02-foundations.md">02 基础</a>
+    <a class="row" href="04-components.md">04 组件</a>
+    <a class="row" href="05-motion.md">05 动效</a>
+  </nav>
+
+  <!-- ── Centre ── -->
+  <main class="panel panel--center center">
+    <h1>安静的立体</h1>
+    <p class="lede">内容是平的，控件才有厚度；光从同一处来；身份色是唯一的点缀。</p>
+    <p class="note">这一页直接引用产品代码里的变量文件（<code>src/styles/soft/tokens.css</code> 等），代码改了值，这里跟着变。右栏切换白天 / 夜里、松弛 / 紧凑。</p>
+
+    <h2 id="color">颜色</h2>
+    <p class="note">数值是从当前主题实时读出来的。</p>
+    <div class="grid" id="swatches"></div>
+
+    <h2 id="layers">层次</h2>
+    <p class="note">五层：桌面、面板、凹陷、平面、凸起；另有浮起和深色键。厚度本身就是信息。</p>
+    <div class="layers">
+      <div class="tile t-sunk"><b>凹陷</b><span>--sunk · --sh-sunk · 轨道、井、过程</span></div>
+      <div class="tile t-flat"><b>平面</b><span>--raised-flat · 1px 边 · 内容</span></div>
+      <div class="tile t-raise"><b>凸起</b><span>--raised · --sh-raise · 能按、当前</span></div>
+      <div class="tile t-float"><b>浮起</b><span>--sh-float · 菜单、对话框、输入框</span></div>
+      <div class="tile t-dark"><b>深色键</b><span>--dark · --sh-dark · 发送</span></div>
+    </div>
+
+    <h2 id="shape">圆角与字</h2>
+    <div class="radii">
+      <div class="rad" style="border-radius: var(--radius-panel)">面板 10</div>
+      <div class="rad" style="border-radius: var(--radius-card)">卡片 6</div>
+      <div class="rad" style="border-radius: var(--radius-ctl)">控件 4</div>
+      <div class="rad" style="border-radius: 0 var(--radius-card) var(--radius-card) 0; border-left: 3px solid var(--accent)">左直右圆</div>
+      <div class="rad" style="border-radius: 999px; height: 30px">胶囊（仅分段）</div>
+    </div>
+    <div class="type" style="margin-top: 18px">
+      <div><code>13.5 / 600 / strong</code><span style="font-size:13.5px;font-weight:600;color:var(--text-strong)">运行命令：npm run build</span></div>
+      <div><code>13 / 400 / text</code><span style="font-size:13px">把回合标牌挪到顶部正中，完全让出左侧主角位。</span></div>
+      <div><code>12.5 / 500 / text</code><span style="font-size:12.5px;font-weight:500">修好登录页的跳转</span></div>
+      <div><code>12 / 400 / muted</code><span style="font-size:12px;color:var(--text-muted)">做成纤细的横向标牌</span></div>
+      <div><code>11 / 500 / faint</code><span style="font-size:11px;font-weight:500;color:var(--text-faint)">3 分钟前 · 12 条</span></div>
+      <div><code>22 / 600 / tabular</code><span style="font-size:22px;font-weight:600;color:var(--text-strong)">1,284 · 26%</span></div>
+    </div>
+
+    <h2 id="stream">对话流</h2>
+    <p class="note">你 → 过程 → 回复 → 交付，卡距 6px。内容卡是平的；展开的过程凹下去；等你回答的卡长成输入框的样子。</p>
+    <div class="stream" style="--agent-ink: var(--agent-claude)">
+      <article class="card"><div class="card__head"><b>你</b><time>22:07</time></div><p>登录后跳回首页而不是原来的页面，修一下。</p></article>
+      <details class="process" open><summary><b>Claude</b><span class="shimmer">4 个命令，读了 2 个文件</span></summary><pre>$ rg "redirect" src/auth
+$ npm test -- login</pre></details>
+      <article class="card card--reply"><div class="card__head"><b>Claude</b><time>22:08</time></div><p>登录成功后现在会回到 <code>next</code> 参数指向的页面；没有就回首页。</p></article>
+      <article class="card card--delivery"><div class="card__head"><b>本轮改动</b><time>4 个文件 <span class="add">+48</span> <span class="del">−6</span></time></div>
+        <div class="files"><div><span>src/auth/login.ts</span><span><span class="add">+31</span> <span class="del">−4</span></span></div><div><span>src/auth/redirect.ts</span><span><span class="add">+17</span> <span class="del">−2</span></span></div></div>
+      </article>
+      <div class="handoff"><span class="dot" style="--agent-ink:var(--agent-zcode)"></span>ZCode → <span class="dot"></span><b>交接给 Claude</b> · 带上摘要和 1 处改动</div>
+      <section class="ask" aria-label="Agent 需要你选择">
+        <div class="ask__eyebrow">Agent 需要你选择</div>
+        <div class="ask__q">左上角的回合标牌放在哪里，才不挡住左侧主角？</div>
+        <div role="radiogroup" id="opts">
+          <button class="opt" role="radio" aria-checked="true"><span class="mark"></span><span>挪到顶部正中<span class="rec">荐</span><small>做成纤细的横向标牌，完全让出左侧主角位</small></span></button>
+          <button class="opt" role="radio" aria-checked="false"><span class="mark"></span><span>挪到右上角<small>放进蓝天空白处，保持原版块结构</small></span></button>
+          <button class="opt" role="radio" aria-checked="false"><span class="mark"></span><span>平时只留小角标<small>只在回合切换时展开完整提示</small></span></button>
+        </div>
+        <input class="well" placeholder="自己写答案（替代上面的选择）">
+        <div class="btns"><button class="btn btn--raise">跳过，让 Agent 自己定</button><span style="flex:1"></span><button class="btn btn--primary">确认选择</button></div>
+      </section>
+      <div style="height:6px"></div>
+      <div class="composer"><span>说点什么，或者 / 打开命令</span><span class="chip">计划</span><button class="send" aria-label="发送">↑</button></div>
+    </div>
+
+    <h2 id="controls">控件</h2>
+    <div class="demo-row" style="margin-bottom:12px">
+      <div class="tabs" role="tablist" id="tabs">
+        <button class="tab" role="tab" aria-selected="true"><span class="dot is-busy" style="--agent-ink:var(--agent-claude)"></span>修登录跳转</button>
+        <button class="tab" role="tab" aria-selected="false"><span class="dot" style="--agent-ink:var(--agent-codex)"></span>测试改 vitest</button>
+        <button class="tab" role="tab" aria-selected="false"><span class="dot" style="--agent-ink:var(--agent-zcode)"></span>存档 v3</button>
+      </div>
+      <button class="switch" role="switch" aria-checked="true" aria-label="开关" id="sw"></button>
+    </div>
+    <div class="btns">
+      <button class="btn btn--danger">拒绝</button>
+      <button class="btn btn--ghost">文字键</button>
+      <button class="btn btn--raise">总是允许</button>
+      <button class="btn btn--primary">允许一次</button>
+      <button class="btn btn--primary" disabled>还不能按</button>
+      <button class="send" aria-label="发送">↑</button>
+    </div>
+
+    <h2 id="data">数据</h2>
+    <div class="quota" id="quota"></div>
+    <p class="note" style="margin-top:14px">轨迹：凹陷的轨道，Agent 墨色的段；正在进行的那段末端有光扫过。</p>
+    <div class="track">
+      <div class="seg-run" style="left:2%;width:22%;--agent-ink:var(--agent-zcode)"></div>
+      <div class="seg-run" style="left:27%;width:14%;--agent-ink:var(--agent-codex)"></div>
+      <div class="seg-run is-live" style="left:44%;width:30%;--agent-ink:var(--agent-claude)"></div>
+    </div>
+
+    <h2 id="motion">动效</h2>
+    <p class="note">淡入淡出，位移 3–8px，120–280ms，缓出；只有按下会回弹。</p>
+    <div class="demo-row">
+      <div class="menu"><button class="btn btn--raise" id="menuBtn">打开菜单</button>
+        <div class="menu__pop" id="menu" hidden><div>新对话</div><div class="is-active">模型设置</div><div>切换语言</div></div></div>
+      <button class="btn btn--raise" id="dlgBtn">打开对话框</button>
+      <button class="btn btn--raise" id="countBtn">数字补间</button><span class="count" id="count">0</span>
+    </div>
+  </main>
+
+  <!-- ── Right rail ── -->
+  <aside class="panel side" aria-label="外观">
+    <div class="ctl-label">明暗</div>
+    <div class="seg" data-attr="data-theme"><span class="seg__thumb"></span><button data-v="white" aria-pressed="true">白天</button><button data-v="dim" aria-pressed="false">夜里</button></div>
+    <div class="ctl-label">密度</div>
+    <div class="seg" data-attr="data-density"><span class="seg__thumb"></span><button data-v="" aria-pressed="true">松弛</button><button data-v="compact" aria-pressed="false">紧凑</button></div>
+    <div class="ctl-label">此刻</div>
+    <a class="row"><span class="dot is-busy" style="--agent-ink:var(--agent-claude)"></span>Claude Code</a>
+    <a class="row"><span class="dot" style="--agent-ink:var(--agent-codex)"></span>Codex<span class="end end--wait" title="等你" aria-label="等你"></span></a>
+    <p class="note" style="margin:16px 4px 0">规则在 <a href="README.md">README</a>；变量在 <code>src/styles/soft/tokens.css</code>。</p>
+  </aside>
+</div>
+
+<div class="scrim" id="scrim" hidden><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlgTitle"><h3 id="dlgTitle">需要你批准</h3><p class="note">对话框：--dlg-bg、10px、--sh-float、无边；夜里遮罩更深。</p><div class="btns"><button class="btn btn--danger" data-close>拒绝</button><span style="flex:1"></span><button class="btn btn--primary" data-close>允许一次</button></div></div></div>
+
+<script>
+  const root = document.documentElement;
+  // Segmented controls: slide the raised thumb, flip the attribute.
+  for (const seg of document.querySelectorAll(".seg")) {
+    const thumb = seg.querySelector(".seg__thumb");
+    const btns = [...seg.querySelectorAll("button")];
+    const place = () => {
+      const i = btns.findIndex((b) => b.getAttribute("aria-pressed") === "true");
+      thumb.style.width = btns[0].offsetWidth + "px";
+      thumb.style.transform = `translateX(${i * btns[0].offsetWidth}px)`;
+    };
+    btns.forEach((b) => b.addEventListener("click", () => {
+      btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      const attr = seg.dataset.attr;
+      const apply = () => { b.dataset.v ? root.setAttribute(attr, b.dataset.v) : root.removeAttribute(attr); paintSwatches(); };
+      attr === "data-theme" && document.startViewTransition ? document.startViewTransition(apply) : apply();
+      place();
+    }));
+    requestAnimationFrame(place);
+    addEventListener("resize", place);
+  }
+
+  // Swatches read the live values of the current theme.
+  const SW = [
+    ["--bg", "桌面"], ["--panel", "面板"], ["--sunk", "凹陷"], ["--raised-flat", "平面"], ["--raised", "凸起"],
+    ["--dark", "深色键"], ["--line", "线"], ["--lane", "轨道"], ["--text-strong", "标题"], ["--text", "正文"],
+    ["--text-muted", "次要"], ["--text-faint", "最弱"], ["--accent", "强调"], ["--green", "增加 / 通过"],
+    ["--yellow", "等你"], ["--red", "出错"], ["--q-warn", "额度快满"], ["--q-full", "额度用满"],
+  ];
+  function paintSwatches() {
+    const cs = getComputedStyle(root);
+    document.getElementById("swatches").innerHTML = SW.map(([v, name]) =>
+      `<div class="sw"><div class="sw__chip" style="background:var(${v})"></div><div class="sw__meta"><b>${name}</b><code>${v}</code><br><code>${cs.getPropertyValue(v).trim()}</code></div></div>`).join("");
+  }
+  paintSwatches();
+
+  // Ask options: single choice.
+  const opts = [...document.querySelectorAll("#opts .opt")];
+  opts.forEach((o) => o.addEventListener("click", () => opts.forEach((x) => x.setAttribute("aria-checked", String(x === o)))));
+
+  // Tabs and switch.
+  const tabs = [...document.querySelectorAll("#tabs .tab")];
+  tabs.forEach((t) => t.addEventListener("click", () => tabs.forEach((x) => x.setAttribute("aria-selected", String(x === t)))));
+  const sw = document.getElementById("sw");
+  sw.addEventListener("click", () => sw.setAttribute("aria-checked", String(sw.getAttribute("aria-checked") !== "true")));
+
+  // Quota rings: the arc draws from 0 when the page opens.
+  const Q = [["Claude", 26, "var(--accent)", true], ["Codex", 78, "var(--q-warn)"], ["Grok", 100, "var(--q-full)"]];
+  document.getElementById("quota").innerHTML = Q.map(([n, p, c, main]) => {
+    const C = 2 * Math.PI * 22;
+    return `<div class="cell ${main ? "cell--main" : ""}"><svg viewBox="0 0 54 54"><circle cx="27" cy="27" r="22" fill="none" stroke="var(--sunk)" stroke-width="5"/><circle class="arc" cx="27" cy="27" r="22" fill="none" stroke="${c}" stroke-width="5" stroke-linecap="round" transform="rotate(-90 27 27)" stroke-dasharray="0 ${C}" data-to="${(p / 100) * C} ${C}"/></svg><b>${p === 100 ? "已满" : p + "%"}</b><span>${n}</span></div>`;
+  }).join("");
+  requestAnimationFrame(() => requestAnimationFrame(() => document.querySelectorAll(".arc").forEach((a) => a.setAttribute("stroke-dasharray", a.dataset.to))));
+
+  // Menu, dialog, count-up.
+  const menu = document.getElementById("menu");
+  document.getElementById("menuBtn").addEventListener("click", (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; });
+  document.addEventListener("click", () => (menu.hidden = true));
+  const scrim = document.getElementById("scrim");
+  document.getElementById("dlgBtn").addEventListener("click", () => (scrim.hidden = false));
+  scrim.addEventListener("click", (e) => { if (e.target === scrim || e.target.dataset.close !== undefined) scrim.hidden = true; });
+  document.getElementById("countBtn").addEventListener("click", () => {
+    const el = document.getElementById("count"), to = Math.round(Math.random() * 2000), from = +el.textContent.replace(/,/g, "");
+    const t0 = performance.now(), dur = matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 600;
+    const step = (t) => { const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3); el.textContent = Math.round(from + (to - from) * e).toLocaleString(); if (k < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  });
+</script>
+</body>
+</html>
