@@ -774,3 +774,125 @@
 :root[data-style="soft"] .prefs-dialog .model-settings-dialog.is-embedded > .model-library-dialog__header {
   display: none;
 }
+
+/* ---- One on/off control in 设置: the switch, on the right. ----
+ * Pages borrowed from the rail or older dialogs (记忆, 模型 list, 文本生成)
+ * still render a checkbox; inside 设置 it looks and sits like .prefs-switch:
+ * right-aligned, dark when on, never the green accent tick. */
+.prefs-dialog input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  order: 99;
+  width: 30px;
+  height: 18px;
+  margin: 0 0 0 auto;
+  border: 0;
+  border-radius: 999px;
+  background: var(--panel-muted, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+  cursor: pointer;
+  transition: background 160ms ease, box-shadow 160ms ease;
+}
+
+.prefs-dialog input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--panel-raised, #fff);
+  box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.2));
+  transition: transform 260ms cubic-bezier(0.3, 1.4, 0.5, 1), width 160ms ease;
+}
+
+.prefs-dialog input[type="checkbox"]:checked {
+  background: var(--dark, var(--text-strong));
+  box-shadow: var(--sh-dark, none);
+}
+
+.prefs-dialog input[type="checkbox"]:checked::before {
+  transform: translateX(12px);
+}
+
+.prefs-dialog input[type="checkbox"]:active:not(:disabled)::before {
+  width: 18px;
+}
+
+.prefs-dialog input[type="checkbox"]:checked:active:not(:disabled)::before {
+  transform: translateX(8px);
+}
+
+.prefs-dialog input[type="checkbox"]:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.prefs-dialog input[type="checkbox"]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--text-strong) 35%, transparent);
+  outline-offset: 2px;
+}
+
+/* 模型 list: the model id keeps its right-hand slot, the switch follows it. */
+.prefs-dialog .model-library-dialog__model small {
+  margin-left: auto;
+}
+
+.prefs-dialog .model-library-dialog__model input[type="checkbox"] {
+  margin-left: 4px;
+}
+
+/* 文本生成: label left, switch right, like a settings row. */
+.prefs-dialog .cheap-text__toggle {
+  justify-content: space-between;
+}
+
+/* 记忆: title and excerpt on the left, switch on the right; edit / delete
+ * appear on hover just left of the switch. */
+.prefs-rail-host--memory .context-lend__row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 6px 4px;
+}
+
+.prefs-rail-host--memory .context-lend__row input[type="checkbox"] {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  margin: 0;
+}
+
+.prefs-rail-host--memory .context-lend__name,
+.prefs-rail-host--memory .context-lend__meta {
+  grid-column: 1;
+}
+
+.prefs-rail-host--memory .memory-entry__actions {
+  top: 50%;
+  right: 46px;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.prefs-rail-host--memory .memory-entry:hover .memory-entry__actions,
+.prefs-rail-host--memory .memory-entry:focus-within .memory-entry__actions {
+  opacity: 1;
+}
+
+/* 模型 / 子代理 bring their own switch: same track and colors as .prefs-switch. */
+.prefs-dialog .model-library-dialog__switch {
+  background: var(--panel-muted, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+}
+
+.prefs-dialog .model-library-dialog__switch[aria-checked="true"] {
+  background: var(--dark, var(--text-strong));
+  box-shadow: var(--sh-dark, none);
+}
+
+.prefs-dialog .model-library-dialog__switch i {
+  background: var(--panel-raised, #fff);
+  box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.2));
+}
