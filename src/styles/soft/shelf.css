@@ -904,3 +904,8 @@
   color: #757575;
   opacity: 1;
 }
+
+/* No rule under the search box row: the rail is one surface. */
+:root[data-style="soft"] .left-rail .sidebar-title.titlebar-row {
+  border-bottom: 0;
+}

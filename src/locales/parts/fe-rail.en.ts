@@ -94,6 +94,7 @@ export const en = {
   "rail.showMoreItems": "Show {n} more",
   "rail.pluginsAllAgents": "All agents",
   "rail.info.environment": "Environment",
+  "rail.info.more": "Context and session",
   "rail.info.context": "Context",
   "rail.info.session": "This session",
   "rail.info.noReading": "No reading",

@@ -118,6 +118,125 @@ function CategoryRow({ category, index, total }: { category: SessionInfoCategory
   );
 }
 
+const FOLD_KEY = "marionette-soft-info-open";
+
+function readFoldOpen(): boolean {
+  try {
+    return window.localStorage.getItem(FOLD_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function contextFigures(ctx: SessionInfoContext | null) {
+  const percent =
+    ctx && ctx.used != null && ctx.size != null && ctx.size > 0
+      ? Math.round((ctx.used / ctx.size) * 100)
+      : null;
+  const tone = percent == null ? "" : percent >= 95 ? " is-full" : percent >= 80 ? " is-warn" : "";
+  const remaining = ctx && ctx.used != null && ctx.size != null ? Math.max(0, ctx.size - ctx.used) : null;
+  const meta =
+    ctx && ctx.used != null && ctx.size != null
+      ? `${formatContextTokens(ctx.used)} / ${formatContextTokens(ctx.size)}${percent != null ? ` · ${percent}%` : ""}`
+      : null;
+  return { percent, tone, remaining, meta };
+}
+
+/**
+ * 上下文 + 本会话, shared by the right rail's fold and the composer ring's
+ * popover (docs/design/soft-theme/current-tab-info.md). Headers carry their
+ * figures on the right; no footnotes.
+ */
+export function SessionInfoBlocks({
+  context,
+  stats,
+}: {
+  context: SessionInfoContext | null;
+  stats: SessionInfoStats | null;
+}) {
+  const t = useT();
+  const ctx = context;
+  const session = stats ?? EMPTY_STATS;
+  const hasReading = !!ctx && (ctx.used != null || ctx.size != null || (ctx.categories?.length ?? 0) > 0);
+  const fig = contextFigures(ctx);
+
+  const sessionMeta = [session.agentLabel, session.modelLabel].filter(Boolean).join(" · ");
+  const firstToken =
+    session.firstTokenMs == null ? "—" : t("rail.info.seconds", { value: trimNumber(session.firstTokenMs / 1000) });
+  const detail = session.tokenDetail ?? null;
+  const cells: [string, string][] = [
+    [t("rail.info.decode"), session.decodeTps == null ? "—" : `${trimNumber(session.decodeTps)} tok/s`],
+    [t("rail.info.firstToken"), firstToken],
+    [t("rail.info.prefill"), session.prefillTps == null ? "—" : `${trimNumber(session.prefillTps)}/s`],
+    [t("rail.info.cacheHit"), session.cacheHit == null ? "—" : `${trimNumber(session.cacheHit)}%`],
+    [
+      t("rail.info.turnsSteps"),
+      session.turns == null && session.steps == null ? "—" : `${session.turns ?? "—"} · ${session.steps ?? "—"}`,
+    ],
+    [
+      t("rail.info.changes"),
+      session.added == null && session.removed == null ? "—" : `+${session.added ?? "—"} −${session.removed ?? "—"}`,
+    ],
+    [t("rail.info.tokenInput"), formatTokenDetail(detail?.input ?? null)],
+    [t("rail.info.tokenOutput"), formatTokenDetail(detail?.output ?? null)],
+    [t("rail.info.tokenRead"), formatTokenDetail(detail?.cacheRead ?? null)],
+    [t("rail.info.tokenWrite"), formatTokenDetail(detail?.cacheWrite ?? null)],
+  ];
+
+  return (
+    <>
+      <div className="si-block" role="group" aria-label={t("rail.info.context")}>
+        <div className="si-head">
+          <span>{t("rail.info.context")}</span>
+          {fig.meta ? <span className="si-head__meta">{fig.meta}</span> : null}
+        </div>
+        {hasReading && ctx ? (
+          <>
+            <div className="si-bar" aria-hidden>
+              <div
+                className={`si-bar__fill${fig.tone}`}
+                style={{ width: `${Math.min(100, Math.max(0, fig.percent ?? 0))}%` }}
+              />
+            </div>
+            {(ctx.categories ?? []).map((category, index) => (
+              <CategoryRow key={category.key} category={category} index={index} total={ctx.size} />
+            ))}
+            {fig.remaining != null && (ctx.categories?.length ?? 0) > 0 ? (
+              <div className="si-cat si-cat--rest">
+                <span className="si-cat__sw is-rest" aria-hidden />
+                <span className="si-cat__label">{t("rail.info.remaining")}</span>
+                <span className="si-cat__tok">{formatContextTokens(fig.remaining)}</span>
+                <span className="si-cat__pct">{percentOf(fig.remaining, ctx.size)}</span>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p className="si-empty">{t("rail.info.noReading")}</p>
+        )}
+      </div>
+
+      <div className="si-block" role="group" aria-label={t("rail.info.session")}>
+        <div className="si-head">
+          <span>{t("rail.info.session")}</span>
+          {sessionMeta ? (
+            <span className="si-head__meta" title={sessionMeta}>
+              {sessionMeta}
+            </span>
+          ) : null}
+        </div>
+        <div className="si-grid">
+          {cells.map(([label, value]) => (
+            <div className="si-stat" key={label}>
+              <span className="si-stat__label">{label}</span>
+              <span className="si-stat__value">{value}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function SessionInfoRail({
   environment,
   context,
@@ -127,7 +246,7 @@ export function SessionInfoRail({
   onStopDevServer,
 }: SessionInfoRailProps) {
   const t = useT();
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [foldOpen, setFoldOpen] = useState(readFoldOpen);
   const preview = previewScene() === "ref";
 
   const env = environment === undefined ? (preview ? sessionInfoScene.environment : null) : environment;
@@ -135,58 +254,26 @@ export function SessionInfoRail({
   const session = stats === undefined ? (preview ? sessionInfoScene.stats : EMPTY_STATS) : (stats ?? EMPTY_STATS);
 
   const hasEnv = !!env && !!env.projectName;
-  const hasReading =
-    !!ctx && (ctx.used != null || ctx.size != null || (ctx.categories?.length ?? 0) > 0);
-  const contextPercent =
-    ctx && ctx.used != null && ctx.size != null && ctx.size > 0
-      ? Math.round((ctx.used / ctx.size) * 100)
-      : null;
-  const barTone =
-    contextPercent == null ? "" : contextPercent >= 95 ? " is-full" : contextPercent >= 80 ? " is-warn" : "";
-  const remainingTokens =
-    ctx && ctx.used != null && ctx.size != null ? Math.max(0, ctx.size - ctx.used) : null;
-  const anyEstimated = ctx?.categories?.some((category) => category.estimated) ?? false;
-  const contextMeta =
-    ctx && ctx.used != null && ctx.size != null
-      ? `${formatContextTokens(ctx.used)} / ${formatContextTokens(ctx.size)}${
-          contextPercent != null ? ` · ${contextPercent}%` : ""
-        }`
-      : null;
-
-  const sessionMeta = [session.agentLabel, session.modelLabel].filter(Boolean).join(" · ");
-  const decodeValue = session.decodeTps == null ? "—" : `${trimNumber(session.decodeTps)} tok/s`;
-  const prefillValue = session.prefillTps == null ? "—" : `${trimNumber(session.prefillTps)}/s`;
-  const firstTokenValue =
-    session.firstTokenMs == null
-      ? "—"
-      : t("rail.info.seconds", { value: trimNumber(session.firstTokenMs / 1000) });
-  const cacheHitValue = session.cacheHit == null ? "—" : `${trimNumber(session.cacheHit)}%`;
-  const turnsStepsValue =
-    session.turns == null && session.steps == null
-      ? "—"
-      : `${session.turns ?? "—"} · ${session.steps ?? "—"}`;
-  const changesValue =
-    session.added == null && session.removed == null
-      ? "—"
-      : `+${session.added ?? "—"} −${session.removed ?? "—"}`;
-  const tokenDetail = session.tokenDetail ?? null;
-  const detailText = tokenDetail
-    ? [
-        `${t("rail.info.tokenInput")} ${formatTokenDetail(tokenDetail.input)}`,
-        `${t("rail.info.tokenOutput")} ${formatTokenDetail(tokenDetail.output)}`,
-        `${t("rail.info.tokenRead")} ${formatTokenDetail(tokenDetail.cacheRead)}`,
-        `${t("rail.info.tokenWrite")} ${formatTokenDetail(tokenDetail.cacheWrite)}`,
-      ].join(" · ")
-    : null;
-
+  const fig = contextFigures(ctx);
   const projectPath = env?.path ? splitPath(env.path) : null;
-  const changeMeta =
-    env?.changeCount == null ? null : t("rail.info.changesCount", { count: env.changeCount });
+  const changeMeta = env?.changeCount == null ? null : t("rail.info.changesCount", { count: env.changeCount });
+
+  const toggleFold = () => {
+    setFoldOpen((open) => {
+      const next = !open;
+      try {
+        window.localStorage.setItem(FOLD_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
 
   return (
-    <>
+    <section className="rail-sec si-sec" aria-label={t("rail.info.environment")}>
       {hasEnv && env ? (
-        <section className="rail-sec si-sec" aria-label={t("rail.info.environment")}>
+        <>
           <div className="rail-sh">
             <span>{t("rail.info.environment")}</span>
           </div>
@@ -242,89 +329,27 @@ export function SessionInfoRail({
               ) : null}
             </div>
           ))}
-        </section>
+        </>
       ) : null}
-
-      <section className="rail-sec si-sec" aria-label={t("rail.info.context")}>
-        <div className="rail-sh">
-          <span>{t("rail.info.context")}</span>
-          {contextMeta ? <span className="rail-sh__meta">{contextMeta}</span> : null}
+      <button
+        type="button"
+        className={`si-row si-fold${foldOpen ? " is-open" : ""}`}
+        aria-expanded={foldOpen}
+        onClick={toggleFold}
+      >
+        <span className="si-ico si-fold__caret" aria-hidden>
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth={1.4}>
+            <path d="M3.5 2 6.5 5l-3 3" />
+          </svg>
+        </span>
+        <span className="si-env__name">{t("rail.info.more")}</span>
+        {fig.percent != null ? <span className="si-env__meta">{fig.percent}%</span> : null}
+      </button>
+      {foldOpen ? (
+        <div className="si-fold__body">
+          <SessionInfoBlocks context={ctx} stats={session} />
         </div>
-        {hasReading && ctx ? (
-          <>
-            <div className="si-bar" aria-hidden>
-              <div
-                className={`si-bar__fill${barTone}`}
-                style={{ width: `${Math.min(100, Math.max(0, contextPercent ?? 0))}%` }}
-              />
-            </div>
-            {(ctx.categories ?? []).map((category, index) => (
-              <CategoryRow key={category.key} category={category} index={index} total={ctx.size} />
-            ))}
-            {remainingTokens != null ? (
-              <div className="si-cat si-cat--rest">
-                <span className="si-cat__sw is-rest" aria-hidden />
-                <span className="si-cat__label">{t("rail.info.remaining")}</span>
-                <span className="si-cat__tok">{formatContextTokens(remainingTokens)}</span>
-                <span className="si-cat__pct">{percentOf(remainingTokens, ctx.size)}</span>
-              </div>
-            ) : null}
-            <p className="si-note">
-              {t("rail.info.compactNote")}
-              {anyEstimated ? ` · ${t("rail.info.estimated")}` : ""}
-            </p>
-          </>
-        ) : (
-          <p className="si-empty">{t("rail.info.noReading")}</p>
-        )}
-      </section>
-
-      <section className="rail-sec si-sec" aria-label={t("rail.info.session")}>
-        <div className="rail-sh">
-          <span>{t("rail.info.session")}</span>
-          {sessionMeta ? <span className="rail-sh__meta">{sessionMeta}</span> : null}
-        </div>
-        <div className="si-grid">
-          <div className="si-stat">
-            <span className="si-stat__label">{t("rail.info.decode")}</span>
-            <span className="si-stat__value">{decodeValue}</span>
-          </div>
-          <div className="si-stat">
-            <span className="si-stat__label">{t("rail.info.firstToken")}</span>
-            <span className="si-stat__value">{firstTokenValue}</span>
-          </div>
-          <div className="si-stat">
-            <span className="si-stat__label">{t("rail.info.prefill")}</span>
-            <span className="si-stat__value">{prefillValue}</span>
-          </div>
-          <div className="si-stat">
-            <span className="si-stat__label">{t("rail.info.cacheHit")}</span>
-            <span className="si-stat__value">{cacheHitValue}</span>
-          </div>
-          <div className="si-stat">
-            <span className="si-stat__label">{t("rail.info.turnsSteps")}</span>
-            <span className="si-stat__value">{turnsStepsValue}</span>
-          </div>
-          <div className="si-stat">
-            <span className="si-stat__label">{t("rail.info.changes")}</span>
-            <span className="si-stat__value">{changesValue}</span>
-          </div>
-          <div className="si-detail">
-            <button
-              type="button"
-              className="si-detail__toggle"
-              aria-expanded={detailOpen}
-              onClick={() => setDetailOpen((open) => !open)}
-            >
-              <span className="si-detail__caret" aria-hidden>
-                {detailOpen ? "▾" : "▸"}
-              </span>
-              {t("rail.info.tokenDetail")}
-            </button>
-            {detailOpen && detailText ? <div className="si-detail__body">{detailText}</div> : null}
-          </div>
-        </div>
-      </section>
-    </>
+      ) : null}
+    </section>
   );
 }

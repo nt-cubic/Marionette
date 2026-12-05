@@ -487,3 +487,18 @@
 :root[data-style="soft"] .context-panel .quota-dial__reset {
   font-variant-numeric: normal;
 }
+
+/* Section actions (任务 … +, 额度 ↻ …, 改动文件 …) stay visible, quiet until
+ * hovered: hiding them behind a header hover made them look gone. */
+:root[data-style="soft"] .context-panel .rail-sh .rail-act {
+  opacity: 1;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .context-panel .rail-sh .rail-act .rail-ib {
+  color: inherit;
+}
+
+:root[data-style="soft"] .context-panel .rail-sh .rail-act .rail-ib:hover {
+  color: var(--text-strong);
+}

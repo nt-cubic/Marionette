@@ -92,6 +92,7 @@ export const zh = {
   "rail.showMoreItems": "再显示 {n} 项",
   "rail.pluginsAllAgents": "所有 agent",
   "rail.info.environment": "环境",
+  "rail.info.more": "上下文与本会话",
   "rail.info.context": "上下文",
   "rail.info.session": "本会话",
   "rail.info.noReading": "暂无读数",

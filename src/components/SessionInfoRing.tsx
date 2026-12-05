@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { Check, Copy } from "lucide-react";
 import { agentInkStyle } from "../lib/agentInk";
 import { useT } from "../lib/i18n";
+import { railContext, railStats } from "../lib/sessionInfoRail";
+import { SessionInfoBlocks } from "./soft/SessionInfoRail";
+import { useSoftStyle } from "./soft/softIcons";
 import {
   buildInfoFigures,
   contextPercent,
@@ -142,6 +145,7 @@ function InfoPopover({
   info: SessionInfoData | null;
 }) {
   const t = useT();
+  const soft = useSoftStyle();
   const ref = useRef<HTMLDivElement>(null);
   const [closing, setClosing] = useState(false);
   const [frozen, setFrozen] = useState<CSSProperties | null>(null);
@@ -244,6 +248,30 @@ function InfoPopover({
       aria-label={t("composer.info.aria")}
       style={closing && frozen ? { ...frozen, right: frozen.right || undefined } : undefined}
     >
+      {soft ? (
+        <>
+          <button
+            type="button"
+            className="session-info__copy session-info__copy--soft"
+            aria-label={t("composer.info.copy")}
+            title={copied ? t("composer.info.copied") : t("composer.info.copy")}
+            onClick={copy}
+          >
+            {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
+          </button>
+          <SessionInfoBlocks
+            context={railContext(contextUsed, contextSize)}
+            stats={railStats(
+              data?.stats ?? null,
+              data && (data.changeAdd != null || data.changeDel != null)
+                ? { add: data.changeAdd ?? 0, del: data.changeDel ?? 0 }
+                : null,
+              { agent: agentLabel, model: modelName },
+            )}
+          />
+        </>
+      ) : (
+      <>
       <div className="session-info__head">
         <span className="session-info__title">{t("composer.info.title")}</span>
         <span className="session-info__meta" title={headMeta}>
@@ -325,6 +353,8 @@ function InfoPopover({
         <span>{t("composer.info.cacheWrite")}</span>
         <b>{f.cacheWrite}</b>
       </div>
+      </>
+      )}
     </div>
   );
 }
