@@ -1,13 +1,15 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   Bell,
   Boxes,
+  Brain,
   Globe,
   HardDrive,
   Keyboard,
   MousePointerClick,
   Network,
+  Puzzle,
   Search,
   Send,
   Settings2,
@@ -53,10 +55,10 @@ import { DelegationRoutingBody } from "./DelegationRoutingDialog";
 import { CheapTextSettingsPanel } from "./CheapTextSettingsDialog";
 import { TelegramSettingsBody } from "./TelegramSettings";
 import { ComputerShareBody } from "./ComputerShareDialog";
-import { Row, Seg, Switch } from "./prefsKit";
+import { Row, Seg, Switch, useSlidingIndicator } from "./prefsKit";
 import { chiefStopAll, type StaffProfile } from "../lib/api";
 import type { SettingsSection } from "../lib/shellActions";
-import { ArchivedPage, DataPage, ShortcutsPage, type ArchivedChat } from "./settingsPages";
+import { ArchivedPage, DataPage, MemoryPage, PluginsPage, ShortcutsPage, type ArchivedChat } from "./settingsPages";
 import { readSendOnEnterPref, writeSendOnEnterPref } from "../lib/composerPrefs";
 import { setSuggestionsEnabled, suggestionsEnabled } from "../lib/suggestions";
 
@@ -148,12 +150,21 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
     ],
   },
   {
-    title: "prefs.groupAgents",
+    title: "prefs.groupModels",
     items: [
       {
         key: "models", label: "prefs.navModels", sub: "prefs.subModels", icon: Boxes,
         find: [], extra: "model provider api key subscription claude codex grok gemini deepseek",
       },
+      {
+        key: "text", label: "prefs.navText", sub: "prefs.subText", icon: Type,
+        find: [], extra: "title summary cheap",
+      },
+    ],
+  },
+  {
+    title: "prefs.groupAgents",
+    items: [
       {
         key: "agents", label: "prefs.navAgents", sub: "prefs.subAgents", icon: Workflow,
         find: ["prefs.delegation"], extra: "delegate subagent routing",
@@ -163,8 +174,12 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
         find: ["staff.pauseAll", "prefs.staffStopAll"], extra: "staff employee",
       },
       {
-        key: "text", label: "prefs.navText", sub: "prefs.subText", icon: Type,
-        find: [], extra: "title summary cheap",
+        key: "plugins", label: "prefs.navPlugins", sub: "prefs.subPlugins", icon: Puzzle,
+        find: ["plugins.title", "allPlugins.skillTitle"], extra: "mcp plugin skill tools",
+      },
+      {
+        key: "memory", label: "prefs.navMemory", sub: "prefs.subMemory", icon: Brain,
+        find: ["memory.title"], extra: "memory remember",
       },
     ],
   },
@@ -241,6 +256,8 @@ export function SettingsDialog({
     })).filter((group) => group.items.length > 0);
   }, [query, t]);
   const current = NAV.flatMap((group) => group.items).find((item) => item.key === section);
+  const navRef = useRef<HTMLElement | null>(null);
+  const navGlide = useSlidingIndicator(navRef, '[aria-current="page"]', [section, groups]);
   let page: ReactNode;
   switch (section) {
     case "general":
@@ -278,6 +295,12 @@ export function SettingsDialog({
     case "shortcuts":
       page = <ShortcutsPage />;
       break;
+    case "plugins":
+      page = <PluginsPage />;
+      break;
+    case "memory":
+      page = <MemoryPage />;
+      break;
     case "archived":
       page = <ArchivedPage chats={archived} onRestore={onRestoreArchived} />;
       break;
@@ -309,7 +332,8 @@ export function SettingsDialog({
     >
       <PrefsHeader titleId={titleId} onClose={onClose} />
       <div className="prefs-dialog__body">
-        <nav className="prefs-dialog__nav" aria-label={t("prefs.title")}>
+        <nav ref={navRef} className="prefs-dialog__nav" aria-label={t("prefs.title")}>
+          {navGlide ? <span className="prefs-nav-glide" style={navGlide} aria-hidden /> : null}
           <label className="prefs-search">
             <Search size={13} aria-hidden />
             <input
@@ -347,6 +371,7 @@ export function SettingsDialog({
           {groups.length === 0 ? <p className="prefs-nav-empty">{t("prefs.searchEmpty")}</p> : null}
         </nav>
         <div
+          key={section}
           className={EMBED_PAGES.has(section) ? "prefs-dialog__page is-embed" : "prefs-dialog__page"}
           data-section={section}
         >

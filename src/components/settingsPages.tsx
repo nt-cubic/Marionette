@@ -3,6 +3,9 @@ import { getDebugLogPath, isTauriRuntime, revealInFileManager } from "../lib/api
 import { describeShortcut, readCaptureShortcut, subscribeCaptureShortcut } from "../lib/captureShortcut";
 import { useT, type DictKey } from "../lib/i18n";
 import { Row } from "./prefsKit";
+import { UniversalPluginsSection } from "./UniversalPluginsSection";
+import { UniversalSkillsSection } from "./UniversalSkillsSection";
+import { MemorySection } from "./MemorySection";
 
 /**
  * 设置 pages that only read or point at things living elsewhere: the
@@ -161,5 +164,34 @@ export function DataPage({
         </Row>
       </section>
     </>
+  );
+}
+
+/**
+ * 插件与技能: the same global lists as the rail's 共享 tab (one install,
+ * every agent). Per-project borrowing stays in the rail: it follows the
+ * project that is open.
+ */
+export function PluginsPage() {
+  const t = useT();
+  return (
+    <>
+      <section className="prefs-sec is-first prefs-rail-host">
+        <UniversalPluginsSection />
+      </section>
+      <section className="prefs-sec prefs-rail-host">
+        <UniversalSkillsSection />
+      </section>
+      <p className="prefs-note">{t("prefs.pluginsProjectHint")}</p>
+    </>
+  );
+}
+
+/** 记忆: the rail's memory card, global (not tied to the open chat). */
+export function MemoryPage() {
+  return (
+    <section className="prefs-sec is-first prefs-rail-host prefs-rail-host--memory">
+      <MemorySection activeSessionId={null} />
+    </section>
   );
 }

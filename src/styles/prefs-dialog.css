@@ -580,6 +580,150 @@
   font-size: 11px;
 }
 
+/* Rail cards hosted on a page (插件与技能, 记忆): drop the card chrome, keep
+ * their lists and actions. 记忆 already has the page head as its title. */
+.prefs-rail-host .context-card,
+.prefs-rail-host .plugin-block {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.prefs-rail-host--memory .context-card__heading > span:first-child {
+  visibility: hidden;
+}
+
+/* In the rail these headings show their actions on hover; a settings page
+ * has room, so the actions stay visible and the heading reads as a section. */
+.prefs-rail-host .context-card__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding: 6px 0 2px;
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.prefs-rail-host .context-card__heading-actions {
+  display: flex;
+  gap: 4px;
+  opacity: 1;
+}
+
+.prefs-rail-host .context-card__empty {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+/* ---- Motion: things move to where they go instead of jumping. ---- */
+.prefs-dialog__nav {
+  position: relative;
+}
+
+.prefs-nav-glide,
+.prefs-seg__glide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transition:
+    transform 260ms cubic-bezier(0.3, 1.25, 0.5, 1),
+    width 260ms cubic-bezier(0.3, 1.25, 0.5, 1),
+    height 260ms cubic-bezier(0.3, 1.25, 0.5, 1);
+}
+
+.prefs-nav-glide {
+  border-radius: 4px;
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, none);
+}
+
+.prefs-dialog__nav-item,
+.prefs-search,
+.prefs-nav-group__title {
+  position: relative;
+}
+
+.prefs-dialog__nav-item[aria-current="page"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.prefs-dialog__nav-item:not([aria-current="page"]):hover {
+  background: color-mix(in srgb, var(--text-strong) 4%, transparent);
+}
+
+.prefs-seg {
+  position: relative;
+}
+
+.prefs-seg__glide {
+  border-radius: 4px;
+  background: var(--panel-raised, var(--panel));
+  box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.12));
+}
+
+.prefs-seg__item {
+  position: relative;
+  transition: color 160ms ease;
+}
+
+.prefs-seg__item[aria-checked="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.prefs-dialog__page {
+  animation: prefs-page-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes prefs-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* The thumb stretches while held, then settles on release (ink-drop feel). */
+.prefs-switch__thumb {
+  transition:
+    transform 260ms cubic-bezier(0.3, 1.4, 0.5, 1),
+    width 160ms ease;
+}
+
+.prefs-switch:active:not(:disabled) .prefs-switch__thumb {
+  width: 18px;
+}
+
+.prefs-switch.is-on:active:not(:disabled) .prefs-switch__thumb {
+  transform: translateX(8px);
+}
+
+.prefs-btn {
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.prefs-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.prefs-btn:hover:not(:disabled) {
+  filter: brightness(0.98);
+}
+
+.prefs-style {
+  transition: background 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.prefs-style:active {
+  transform: scale(0.985);
+}
+
 /* Soft: the dialog is a flat panel surface like 模型设置. */
 :root[data-style="soft"] .prefs-dialog {
   /* Upward bias by margin, not transform: a transformed ancestor would pin the
@@ -592,14 +736,22 @@
   background: var(--panel);
 }
 
-:root[data-style="soft"] .prefs-dialog__nav-item[aria-current="page"] {
+:root[data-style="soft"] .prefs-nav-glide {
   box-shadow: var(--sh-sunk);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .prefs-switch,
-  .prefs-switch__thumb {
+  .prefs-switch__thumb,
+  .prefs-nav-glide,
+  .prefs-seg__glide,
+  .prefs-btn,
+  .prefs-style {
     transition: none;
+  }
+
+  .prefs-dialog__page {
+    animation: none;
   }
 }
 

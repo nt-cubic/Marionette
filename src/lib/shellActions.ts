@@ -22,6 +22,8 @@ export type SettingsSection =
   | "remote"
   | "proxy"
   | "shortcuts"
+  | "plugins"
+  | "memory"
   | "archived"
   | "diagnostics";
 
