@@ -88,8 +88,21 @@
     activate(steps[0].getAttribute("data-step"));
   }
 
+  // Subtraction: strike the chores out once the list is well inside the screen.
+  var minus = document.querySelector(".minus__list");
+  if (minus) {
+    if (reduce || !("IntersectionObserver" in window)) {
+      minus.classList.add("is-struck");
+    } else {
+      var mo = new IntersectionObserver(function (entries) {
+        if (entries[0].isIntersecting) { minus.classList.add("is-struck"); mo.disconnect(); }
+      }, { rootMargin: "0px 0px -30% 0px" });
+      mo.observe(minus);
+    }
+  }
+
   // Reveal on scroll ---------------------------------------------------------------
-  var revealables = document.querySelectorAll(".pitch, .claim, .section-head, .principles li, .switcher, .flist > div, .get");
+  var revealables = document.querySelectorAll(".pitch, .claim, .minus h2, .minus__end, .section-head, .principles li, .switcher, .flist > div, .get");
   if ("IntersectionObserver" in window && !reduce) {
     revealables.forEach(function (el) { el.classList.add("reveal"); });
     var ro = new IntersectionObserver(function (entries) {

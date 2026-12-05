@@ -166,7 +166,8 @@ p { margin: 0; }
   text-align: center;
 }
 .eyebrow { color: var(--accent); font-size: 13px; font-weight: 600; letter-spacing: .04em; }
-.hero__title { margin-top: 14px; font-size: clamp(34px, 5.4vw, 64px); line-height: 1.12; font-weight: 700; }
+.hero__title { margin-top: 14px; font-size: clamp(48px, 8.4vw, 112px); line-height: 1.04; font-weight: 800; letter-spacing: -.03em; }
+.hero__kicker { margin-top: 14px; color: var(--text-strong); font-size: clamp(22px, 2.8vw, 36px); line-height: 1.3; font-weight: 600; letter-spacing: -.01em; }
 .hero__sub { max-width: 640px; margin: 22px auto 0; color: var(--text-muted); font-size: 17px; }
 .hero__cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 32px; }
 .br-sm { display: none; }
@@ -202,6 +203,7 @@ p { margin: 0; }
 .claims { width: min(var(--max), calc(100% - 32px)); margin: 0 auto; padding: 40px 0 120px; }
 .claim { padding: 72px 0; border-top: 1px solid var(--line); text-align: center; }
 .claim:first-child { border-top: 0; }
+.claim__kicker { margin-bottom: 14px; color: var(--accent); font-size: clamp(15px, 1.5vw, 18px); font-weight: 600; letter-spacing: .02em; }
 .claim__big { margin: 0; color: var(--text-strong); font-size: clamp(34px, 5.6vw, 76px); line-height: 1.12; font-weight: 800; letter-spacing: -.02em; text-wrap: balance; }
 .claim:first-child .claim__big { color: var(--accent); font-size: clamp(64px, 12vw, 160px); letter-spacing: -.04em; }
 .claim__line { max-width: 640px; text-wrap: balance; margin: 22px auto 0; color: var(--text-muted); font-size: clamp(16px, 1.6vw, 19px); }
@@ -325,3 +327,18 @@ p { margin: 0; }
   .shot--switch img, .shot--sticky img, .step { transition: none; }
 }
 .nw { display: inline-block; }
+
+/* Subtraction: each chore gets a line drawn through it as it scrolls in.
+ * The line is a background on the inline text, so a chore that wraps is
+ * struck on every line it occupies. */
+.minus { width: min(820px, calc(100% - 32px)); margin: 0 auto; padding: 60px 0 120px; text-align: center; }
+.minus h2 { margin-top: 10px; font-size: clamp(30px, 4.4vw, 56px); line-height: 1.15; font-weight: 800; letter-spacing: -.02em; text-wrap: balance; }
+.minus__list { list-style: none; margin: 48px 0 0; padding: 0; display: grid; gap: 18px; }
+.minus__list li { color: var(--text-strong); font-size: clamp(19px, 2.6vw, 30px); line-height: 1.4; font-weight: 600; text-wrap: balance; transition: color .5s var(--ease) calc(var(--i) * .16s + .35s); }
+.minus__list li > span { background: linear-gradient(var(--accent), var(--accent)) no-repeat 0 58% / 0% 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-size .55s var(--ease) calc(var(--i) * .16s + .2s); }
+.minus__list.is-struck li { color: var(--text-muted); }
+.minus__list.is-struck li > span { background-size: 100% 3px; }
+.minus__end { margin-top: 56px; text-wrap: balance; color: var(--accent); font-size: clamp(24px, 3.2vw, 40px); font-weight: 800; letter-spacing: -.01em; }
+@media (prefers-reduced-motion: reduce) {
+  .minus__list li, .minus__list li > span { transition: none; }
+}
