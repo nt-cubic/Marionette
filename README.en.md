@@ -4,15 +4,15 @@
 
 <h1 align="center">Marionette</h1>
 
-<h3 align="center">Every model, in the environment it runs best</h3>
+<h3 align="center">Be as demanding as you like. Leave the rest to the puppets.</h3>
 
 <p align="center">
-  Claude belongs in Claude Code, GPT in Codex, Grok in Grok Build, DeepSeek in DeepSeek Harness.<br>
+  Every model runs best in its own environment: Claude in Claude Code, GPT in Codex, Grok in Grok Build, DeepSeek in DeepSeek Harness.<br>
   You don't need one agent that does everything. You need one window where each does what it's best at.
 </p>
 
 <p align="center">
-  <a href="README.md">中文</a> | <b>English</b>
+  <a href="README.md">中文</a> | <b>English</b> | <a href="https://nt-cubic.github.io/Marionette/site/">Website</a>
 </p>
 
 <p align="center">
@@ -70,10 +70,18 @@ Marionette's interface is called **Soft**. We didn't want it to look like yet an
 
 ### One task, several agents
 
-Drag a session tab to the edge of the centre area to split it, up to four panes. Claude Code edits on the left, Codex writes tests on the right, OpenCode reads the docs below; each pane has its own tabs, conversation and composer, so answers sit side by side. When you hand work from one agent to another, Marionette writes a plain `handoff.md` and the context comes along.
+Drag a session tab to the edge of the centre area to split it, up to four panes. Claude Code edits on the left, Codex writes tests on the right, OpenCode reads the docs below; each pane has its own tabs, conversation and composer, so answers sit side by side.
 
 <p align="center">
   <img src="docs/screenshots/split.webp" alt="Three panes" width="100%" />
+</p>
+
+### Swap the AI, keep the thinking
+
+Out of quota, or curious what another model makes of it? Pick a different agent from the composer's agent menu and keep the same conversation going. Marionette condenses the conversation so far into a summary and hands it over, together with the files changed along the way, with the next message you send: nothing to paste, nothing to explain twice. The handoff is a plain `.marionette/handoff.md` in your project that you can read or edit.
+
+<p align="center">
+  <img src="docs/screenshots/handoff.webp" alt="Switching agents inside the same conversation" width="100%" />
 </p>
 
 ### Hire a staff member and hand work off
@@ -155,6 +163,8 @@ A snippet, a link, a screenshot, a file: drop it into the **Memo Box** and it be
 | **Built-in browser** | The browser is a pane tab; agents read the page's accessibility tree and act on elements; you can pick elements on the page, annotate them and send them to the chat |
 | **Computer Use** | Work outside the browser too: every control step goes through a permission card and keys go through an allow-list |
 | **Telegram** | Pair a bot and finished turns, approvals and errors are sent to it, with permission and question buttons you can tap there; reply to send a message into that session |
+| **Settings** | Notifications, network proxy, text generation, sub-agents, plugins and skills, and memory in one searchable settings window |
+| **Self-healing UI** | If the interface freezes or crashes it reloads itself; the backend and running sessions carry on |
 | **Everyday** | Ctrl K command palette, Ctrl F find in conversation, tabs tear off into their own windows, idle sessions park to save memory, Chinese and English |
 
 ---

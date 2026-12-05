@@ -4,15 +4,15 @@
 
 <h1 align="center">Marionette</h1>
 
-<h3 align="center">每个模型，都跑在它最擅长的环境里</h3>
+<h3 align="center">你只管任性。剩下的，交给木偶。</h3>
 
 <p align="center">
-  Claude 用 Claude Code，GPT 用 Codex，Grok 用 Grok Build，DeepSeek 用 DeepSeek Harness。<br>
+  每个模型，都跑在它最擅长的环境里：Claude 用 Claude Code，GPT 用 Codex，Grok 用 Grok Build，DeepSeek 用 DeepSeek Harness。<br>
   你不需要一个 Agent 做所有事，只需要一个窗口让它们各司其职。
 </p>
 
 <p align="center">
-  <b>中文</b> | <a href="README.en.md">English</a>
+  <b>中文</b> | <a href="README.en.md">English</a> | <a href="https://nt-cubic.github.io/Marionette/site/">官网</a>
 </p>
 
 <p align="center">
@@ -68,10 +68,18 @@ Marionette 的界面叫 **Soft**。我们不想让它看起来像又一个聊天
 
 ### 同一件事，交给不同的 Agent
 
-把会话标签拖到中栏边缘就能分屏，最多四格。左边让 Claude Code 改，右边让 Codex 写测试，下面让 OpenCode 查文档；每格有自己的标签、对话和输入框，答案放在一起比。换人的时候生成一份普通的 `handoff.md`，上下文跟着走。
+把会话标签拖到中栏边缘就能分屏，最多四格。左边让 Claude Code 改，右边让 Codex 写测试，下面让 OpenCode 查文档；每格有自己的标签、对话和输入框，答案放在一起比。
 
 <p align="center">
   <img src="docs/screenshots/split.webp" alt="三格分屏" width="100%" />
+</p>
+
+### AI 可以换，思考不用换
+
+额度用完了，或者想听听另一个模型怎么看？在输入框的 Agent 菜单里换一个，同一段对话接着聊。Marionette 把前面的对话整理成摘要，连同这段时间改过的文件一起交给新的 Agent，随你发的下一条消息送过去：不用复制粘贴，也不用把来龙去脉再讲一遍。交接内容是项目里一份普通的 `.marionette/handoff.md`，想看想改都行。
+
+<p align="center">
+  <img src="docs/screenshots/handoff.webp" alt="在同一段对话里换一个 Agent" width="100%" />
 </p>
 
 ### 雇一位员工，把事情交出去
@@ -153,6 +161,8 @@ DeepSeek、GLM、Kimi、OpenRouter、OpenCode Go 的 key，Claude、ChatGPT、Gr
 | **内置浏览器** | 浏览器是一枚窗格标签，Agent 读页面结构树、按元素操作；你可以在页面上圈选元素加批注，发给对话 |
 | **Computer Use** | 浏览器之外的活也能交：每一次控制先过授权卡，按键走白名单 |
 | **Telegram** | 绑定一个 bot 后，跑完、等你批准、出错都会推过去，权限和提问能直接在 Telegram 里点；回一句话就是往那个会话发消息 |
+| **设置** | 通知、网络代理、文本生成、子代理、插件与技能、记忆，集中在一个可搜索的设置窗口里 |
+| **界面自愈** | 界面卡死或崩溃时自动重新载入，后台和正在跑的会话不受影响 |
 | **日常** | Ctrl K 命令面板、Ctrl F 对话内查找、标签撕出成独立窗口、空闲会话自动挂起省内存、中英双语 |
 
 ---
