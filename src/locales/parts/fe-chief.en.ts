@@ -169,7 +169,7 @@ export const en = {
   "staff.task.resumeHint": "Resuming re-sends the original goal.",
   "staff.task.progressAt": "Last progress {time}",
   "staff.example": "Look at what changed recently in this project",
-  "staff.exampleLabel": "Try:",
+  "staff.exampleLabel": "Try",
   "staff.projectAccessAria": "Projects this staff member may touch",
   "staff.projectModeSameAsApprove": "(currently the same as writes needing approval)",
   "staff.starterNoProjects": "This staff member has not been granted any project yet.",

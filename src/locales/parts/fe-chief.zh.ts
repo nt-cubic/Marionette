@@ -171,7 +171,7 @@ export const zh = {
   "staff.task.resumeHint": "继续会重新下发原始目标。",
   "staff.task.progressAt": "最近进展于 {time}",
   "staff.example": "请帮我看这个项目最近改了什么",
-  "staff.exampleLabel": "试试：",
+  "staff.exampleLabel": "试试",
   "staff.projectAccessAria": "这位员工能碰的项目",
   "staff.projectModeSameAsApprove": "（目前同「写入需审批」）",
   "staff.starterNoProjects": "这位员工还没有获得任何项目。",

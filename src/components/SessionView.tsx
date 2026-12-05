@@ -2623,6 +2623,9 @@ function CleanPlaceholder({
   const staffNeedsStarter = Boolean(
     staffChat &&
       staffWork &&
+      // The empty state already carries the full starter; this compact row is
+      // only for after the employee has spoken first.
+      staffConversationEvents.length > 0 &&
       !staffConversationEvents.some((event) => event.type === "user_message"),
   );
   /**
