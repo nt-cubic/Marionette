@@ -759,3 +759,31 @@
 :root[data-style="soft"] .clipped-body.is-clip-right .clipped-body__content {
   --clip-r: 32px;
 }
+
+/* Folded process strip recedes (user 2026-12-05: "不如经典款暗下去"): a sunk
+   band under the cards instead of the same flat surface as a reply, so the
+   conversation reads You → Reply with the work tucked in between. */
+:root[data-style="soft"] .event-list .activity-group.activity-group:not(.is-live):not(:has(> .activity-panel[open])) {
+  border-color: transparent;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .event-list .activity-group:not(.is-live):not(:has(> .activity-panel[open])) .activity-panel__title.activity-panel__title {
+  color: var(--text-muted);
+}
+
+/* "N failed" sits with the other counts (+/−): same mono 10.5px, normal
+   weight, right after them, not pushed to the far edge in bold. */
+:root[data-style="soft"] .activity-panel__summary .activity-panel__failed.activity-panel__failed {
+  margin-left: 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--red);
+}
+
+:root[data-style="soft"] .activity-panel__summary .activity-panel__failed + .tool-thumbs,
+:root[data-style="soft"] .activity-panel__summary .activity-panel__failed ~ .activity-panel__thumbs {
+  margin-left: auto;
+}
