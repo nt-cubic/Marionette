@@ -2393,18 +2393,27 @@ export function ProjectShelf({
             <div className="engine-panel__state">
               <span className="engine-panel__dot" aria-hidden />
               <strong>{engineHeadline}</strong>
-              {engineState?.state === "running" && (
-                <span className="engine-panel__where">127.0.0.1:{engineState.port}</span>
+              {engineRunning && !engineState?.reused && (
+                <button
+                  type="button"
+                  className="engine-panel__link engine-panel__stop"
+                  title={t("shelf.engineStopTitle")}
+                  onClick={() => {
+                    void engineStop().then(() => refreshEngine());
+                  }}
+                >
+                  {t("shelf.engineStop")}
+                </button>
               )}
             </div>
             {engineState?.state === "running" && (
-              <p className="engine-panel__note">
-                {engineState.reused
-                  ? t("shelf.engineReused")
-                  : engineState.version?.startsWith("rust-")
-                    ? t("shelf.engineSharedModelsBuiltin", { version: engineState.version })
-                    : t("shelf.engineSharedModels", { version: engineState.version ?? "" }).replace("  ", " ")}
+              <p className="engine-panel__where">
+                127.0.0.1:{engineState.port}
+                {engineState.version ? ` · ${engineState.version}` : ""}
               </p>
+            )}
+            {engineState?.state === "running" && engineState.reused && (
+              <p className="engine-panel__note">{t("shelf.engineReused")}</p>
             )}
             {engineState?.state === "downloading" && (
               <div className="engine-panel__progress" aria-label={engineStatusLine}>
@@ -2421,20 +2430,7 @@ export function ProjectShelf({
             {(!engineState || engineState.state === "absent") && (
               <p className="engine-panel__note">{t("shelf.engineIntro")}</p>
             )}
-            {engineRunning ? (
-              !engineState?.reused && (
-                <button
-                  type="button"
-                  className="engine-panel__action is-quiet"
-                  title={t("shelf.engineStopTitle")}
-                  onClick={() => {
-                    void engineStop().then(() => refreshEngine());
-                  }}
-                >
-                  {t("shelf.engineStop")}
-                </button>
-              )
-            ) : (
+            {engineRunning ? null : (
               <button
                 type="button"
                 className="engine-panel__action"
@@ -2455,8 +2451,17 @@ export function ProjectShelf({
           <section className="engine-panel__section">
             <div className="engine-panel__section-head">
               <span>{t("shelf.engineFormTitle")}</span>
+              <button
+                type="button"
+                className="engine-panel__link"
+                disabled={engineUpdateBusy !== null || engineBusyTransient}
+                onClick={() => void handleEngineCheckUpdate()}
+              >
+                <RefreshCw size={11} aria-hidden className={engineUpdateBusy === "check" ? "is-spinning" : undefined} />
+                {engineUpdateBusy === "check" ? t("shelf.checking") : t("shelf.checkUpdate")}
+              </button>
             </div>
-            <div className="engine-panel__pref">
+            <div className="engine-panel__pref" title={t("shelf.engineFormNote")}>
               <button
                 type="button"
                 className="engine-panel__pref-row"
@@ -2516,23 +2521,6 @@ export function ProjectShelf({
                 {enginePrefBusy === "magpie" ? <span className="proxy-popover__spinner" aria-hidden /> : null}
               </button>
             </div>
-            <p className="engine-panel__note">{t("shelf.engineFormNote")}</p>
-          </section>
-
-          {/* Engine version: where it stands, and how to move it. */}
-          <section className="engine-panel__section">
-            <div className="engine-panel__section-head">
-              <span>{t("shelf.engineVersion")}</span>
-              <button
-                type="button"
-                className="engine-panel__link"
-                disabled={engineUpdateBusy !== null || engineBusyTransient}
-                onClick={() => void handleEngineCheckUpdate()}
-              >
-                <RefreshCw size={11} aria-hidden className={engineUpdateBusy === "check" ? "is-spinning" : undefined} />
-                {engineUpdateBusy === "check" ? t("shelf.checking") : t("shelf.checkUpdate")}
-              </button>
-            </div>
             {engineUpdateInfo ? (
               <dl className="engine-panel__kv">
                 <dt>{t("shelf.engineLocal")}</dt>
@@ -2552,10 +2540,7 @@ export function ProjectShelf({
                   </>
                 )}
               </dl>
-            ) : engineState?.state === "running" && engineState.version?.startsWith("rust-") ? null : (
-              // 进程内 Rust 引擎随应用走，没有「magpie 稳定版更新」可下。
-              <p className="engine-panel__note">{t("shelf.engineUpdateHint")}</p>
-            )}
+            ) : null}
             {(engineUpdateInfo?.updateAvailable || engineUpdateInfo?.canRestoreFactory) && (
               <div className="engine-panel__row">
                 {engineUpdateInfo?.updateAvailable && (
@@ -2600,12 +2585,11 @@ export function ProjectShelf({
               }}
             >
               <SlidersHorizontal size={12} aria-hidden />
-              <span>{t("shelf.modelsAndSources")}</span>
-              <small>{t("shelf.modelsAndSourcesHint")}</small>
+              <span title={t("shelf.modelsAndSourcesHint")}>{t("shelf.modelsAndSources")}</span>
               <ChevronRight size={12} aria-hidden />
             </button>
           </nav>
-          {engineRunning && (
+          {engineRunning && !(engineState?.state === "running" && engineState.version?.startsWith("rust-")) && (
             <p className="engine-panel__credit">
               {magpieCredit(engineState?.state === "running" ? engineState.version : undefined)}
             </p>

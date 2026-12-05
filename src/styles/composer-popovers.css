@@ -331,8 +331,16 @@
   font-weight: 600;
 }
 
-.engine-panel__where {
+.engine-panel__stop {
   margin-left: auto;
+}
+
+.engine-panel__stop:hover:not(:disabled) {
+  color: var(--red);
+}
+
+.engine-panel__where {
+  margin: 0;
   color: var(--text-faint);
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 11px;

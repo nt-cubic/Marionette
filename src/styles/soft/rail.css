@@ -650,3 +650,42 @@
 :root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-card__heading:has(> .context-lend__count) > span:first-child {
   flex: none;
 }
+
+/* 额度 · 显示更多: a quiet centred link under the dials, not a tinted strip
+   hanging off the left edge. */
+:root[data-style="soft"] .context-panel .quota-dials .shelf-clip {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  margin-top: 6px;
+}
+
+:root[data-style="soft"] .context-panel .quota-dials .shelf-clip__more.shelf-clip__more {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+:root[data-style="soft"] .context-panel .quota-dials .shelf-clip__more.shelf-clip__more:hover {
+  color: var(--text-strong);
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .context-panel .quota-dials .shelf-clip__count {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--sunk);
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+}

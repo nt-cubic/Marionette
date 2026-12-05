@@ -222,3 +222,29 @@
 :root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active) .editor-tab__close.editor-tab__close:focus-visible {
   opacity: 1;
 }
+
+/* The group holding the active tab never shrinks under its tabs' minimums, and
+   the active tab keeps a readable title; the other groups give way first. */
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group:has(> .editor-tab.is-active) {
+  flex-shrink: 0.2;
+  /* min-content would measure every title at full width; a fixed floor fits
+     the folder label plus the active tab's 120px. */
+  min-width: 200px;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab.is-active {
+  flex-shrink: 0.25;
+  min-width: 120px;
+}
+
+/* Last resort in a very narrow pane: scroll the strip sideways (wheel / drag)
+   instead of clipping the + and the groups after the active one. */
+:root[data-style="soft"] .editor-tabs__tablist.editor-tabs__tablist {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist.editor-tabs__tablist::-webkit-scrollbar {
+  display: none;
+}

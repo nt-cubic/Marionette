@@ -323,3 +323,129 @@
   border-top: 1px solid var(--line);
   color: var(--text-muted);
 }
+
+/* ── 模型共享 popover: status well, engine as a two-way segment ─────────── */
+:root[data-style="soft"] .engine-panel {
+  width: 280px;
+  gap: 12px;
+}
+
+:root[data-style="soft"] .engine-panel__status,
+:root[data-style="soft"] .engine-panel__status.is-on,
+:root[data-style="soft"] .engine-panel__status.is-fail {
+  gap: 4px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .engine-panel__status.is-on .engine-panel__dot {
+  background: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
+}
+
+:root[data-style="soft"] .engine-panel__where {
+  padding-left: 13px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .engine-panel__status .engine-panel__note {
+  padding-left: 13px;
+}
+
+:root[data-style="soft"] .engine-panel__action,
+:root[data-style="soft"] .engine-panel__action.is-small {
+  margin-top: 4px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--on-dark);
+  background: var(--dark);
+  box-shadow: var(--sh-dark);
+}
+
+:root[data-style="soft"] .engine-panel__action:hover:not(:disabled) {
+  background: var(--dark);
+  filter: brightness(1.12);
+}
+
+:root[data-style="soft"] .engine-panel__section-head {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .engine-panel__link:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .engine-panel__stop:hover:not(:disabled) {
+  color: var(--red);
+}
+
+:root[data-style="soft"] .engine-panel__pref {
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .engine-panel__pref-row {
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .engine-panel__pref-row:disabled {
+  opacity: 1;
+}
+
+:root[data-style="soft"] .engine-panel__pref-row[aria-pressed="true"] {
+  color: var(--text-strong);
+  font-weight: 600;
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .engine-panel__pref-dot {
+  display: none;
+}
+
+:root[data-style="soft"] .engine-panel__pref-label {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-style="soft"] .engine-panel__pref-label small {
+  color: var(--text-faint);
+  font-weight: 400;
+  font-size: 10.5px;
+}
+
+:root[data-style="soft"] .engine-panel__nav {
+  margin: 0 -6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+:root[data-style="soft"] .engine-panel__nav-row {
+  border-radius: var(--radius-ctl);
+}
+
+:root[data-style="soft"] .engine-panel__nav-row:hover,
+:root[data-style="soft"] .engine-panel__nav-row:focus-visible {
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .engine-panel__nav-row > svg:last-child {
+  margin-left: auto;
+}
