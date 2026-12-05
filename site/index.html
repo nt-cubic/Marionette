@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Marionette · 每个模型，都跑在它最擅长的环境里</title>
+  <meta name="description" content="Marionette 把 Claude Code、Codex、Grok Build、OpenCode、DeepSeek Harness 收进一个 Windows 窗口：分屏对比、员工派活、圆桌审议、共享模型与额度。" />
+  <link rel="icon" href="../docs/logo.png" />
+  <link rel="stylesheet" href="site.css" />
+  <script>
+    // Pick the language before first paint so the page never flashes the wrong one.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem("marionette-site-lang"); } catch (e) {}
+      var lang = saved || (/^zh/i.test(navigator.language || "") ? "zh" : "en");
+      document.documentElement.setAttribute("data-lang", lang);
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    })();
+  </script>
+</head>
+<body>
+  <div class="paint" aria-hidden="true"></div>
+
+  <header class="nav">
+    <a class="nav__brand" href="#top">
+      <img src="../docs/logo.png" alt="" width="26" height="26" />
+      <span>Marionette</span>
+    </a>
+    <nav class="nav__links">
+      <a href="#design"><span lang="zh">设计</span><span lang="en">Design</span></a>
+      <a href="#use"><span lang="zh">用法</span><span lang="en">How it works</span></a>
+      <a href="#features"><span lang="zh">功能</span><span lang="en">Features</span></a>
+      <a href="#get"><span lang="zh">下载</span><span lang="en">Download</span></a>
+    </nav>
+    <div class="nav__end">
+      <button class="lang" type="button" data-lang-toggle aria-label="Switch language / 切换语言">
+        <span lang="zh">EN</span><span lang="en">中</span>
+      </button>
+      <a class="btn btn--ghost btn--sm" href="https://github.com/nt-cubic/Marionette">GitHub</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ── Hero ─────────────────────────────────────────────────────────── -->
+    <section class="hero">
+      <p class="eyebrow">
+        <span lang="zh">Windows · 开源 · 单文件 6.5 MB</span>
+        <span lang="en">Windows · Open source · One 6.5 MB file</span>
+      </p>
+      <h1 class="hero__title">
+        <span lang="zh">每个模型，<br class="br-sm" />都跑在它最擅长的环境里</span>
+        <span lang="en">Every model, in the<br class="br-sm" /> environment it runs best</span>
+      </h1>
+      <p class="hero__sub">
+        <span lang="zh">Claude 用 Claude Code，GPT 用 Codex，Grok 用 Grok Build，DeepSeek 用 DeepSeek Harness。你不需要一个 Agent 做所有事，只需要一个窗口让它们各司其职。</span>
+        <span lang="en">Claude in Claude Code, GPT in Codex, Grok in Grok Build, DeepSeek in DeepSeek Harness. You don't need one agent that does everything. You need one window where each does what it's best at.</span>
+      </p>
+      <div class="hero__cta">
+        <a class="btn btn--dark" href="https://github.com/nt-cubic/Marionette/releases/latest">
+          <span lang="zh">下载 Windows 版</span><span lang="en">Download for Windows</span>
+        </a>
+        <button class="cmd" type="button" data-copy="irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 | iex">
+          <code>irm …/install.ps1 | iex</code>
+          <span class="cmd__hint" data-copy-hint>
+            <span lang="zh">复制安装命令</span><span lang="en">Copy install command</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="stage" data-tilt>
+        <div class="shot shot--hero">
+          <img src="../docs/screenshots/main.webp" alt="Marionette 主界面" width="2880" height="1800" />
+        </div>
+      </div>
+
+      <p class="agents">
+        Claude Code <i></i> Codex <i></i> Grok Build <i></i> OpenCode <i></i> DeepSeek Harness <i></i> ZCode <i></i> Pi <i></i> Google Antigravity
+        <i></i> <span lang="zh">以及任何 ACP Agent</span><span lang="en">and any ACP agent</span>
+      </p>
+    </section>
+
+    <!-- ── What it is ───────────────────────────────────────────────────── -->
+    <section class="pitch">
+      <p class="pitch__lead">
+        <span lang="zh">Marionette 不实现 Agent，也不替代它们。它负责启动、展示、切换、记录和交接：谁在跑、跑到哪一步、改了哪些文件、花了多少额度，都摊在一处。<em>判断和拍板，留给你。</em></span>
+        <span lang="en">Marionette doesn't implement an agent or replace any. It launches, shows, switches, records and hands off: who is running, how far along, which files changed, how much quota went where, all in one place. <em>The judgement calls stay with you.</em></span>
+      </p>
+    </section>
+
+    <!-- ── Claims: one line each, Apple-size type ───────────────────────── -->
+    <section class="claims" aria-label="Highlights">
+      <div class="claim">
+        <p class="claim__big">6.5 MB</p>
+        <p class="claim__line"><span lang="zh">一个文件，整个工作台。不打包 Chromium，同类应用的安装包常常是它的几十倍。</span><span lang="en">One file, the whole workbench. No bundled Chromium; similar apps often ship installers dozens of times larger.</span></p>
+      </div>
+      <div class="claim">
+        <p class="claim__big"><span lang="zh"><span class="nw">额度用完，</span><span class="nw">换人接着聊。</span></span><span lang="en">Out of quota? Swap, keep talking.</span></p>
+        <p class="claim__line"><span lang="zh">Claude 的额度见底了，切到 Codex，同一段对话往下走，前面说过的都还在。不用开新窗口，不用从头再讲一遍。</span><span lang="en">Claude ran dry? Switch to Codex in the same conversation and carry on; everything said so far comes along. No new window, no retelling.</span></p>
+      </div>
+      <div class="claim">
+        <p class="claim__big"><span lang="zh"><span class="nw">一个账号，</span><span class="nw">所有 Agent。</span></span><span lang="en">One account. Every agent.</span></p>
+        <p class="claim__line"><span lang="zh">DeepSeek 的 key 可以给 Codex 用，Claude 的订阅可以给 OpenCode 用。模型不再被它出生的那个框架绑住。</span><span lang="en">Your DeepSeek key works in Codex, your Claude subscription in OpenCode. A model is no longer tied to the harness it came with.</span></p>
+      </div>
+      <div class="claim">
+        <p class="claim__big"><span lang="zh"><span class="nw">不止一个 AI，</span><span class="nw">是一支团队。</span></span><span lang="en">Not one AI. A team.</span></p>
+        <p class="claim__line"><span lang="zh">雇员工替你盯活，让 Agent 之间互相派活，开圆桌让几个模型吵出一个方案。</span><span lang="en">Hire staff to watch the work, let agents hand tasks to each other, seat a Roundtable to argue a plan out.</span></p>
+      </div>
+    </section>
+
+    <!-- ── Design ───────────────────────────────────────────────────────── -->
+    <section class="design" id="design">
+      <div class="section-head">
+        <p class="eyebrow"><span lang="zh">设计</span><span lang="en">Design</span></p>
+        <h2>Soft</h2>
+        <p class="section-head__sub">
+          <span lang="zh">我们不想让它像又一个聊天框，也不想让它像仪表盘。</span>
+          <span lang="en">Not another chat box, and not a dashboard.</span>
+        </p>
+      </div>
+
+      <div class="design__grid">
+        <ul class="principles">
+          <li>
+            <h3><span lang="zh">对话流就是设计系统</span><span lang="en">The conversation is the design system</span></h3>
+            <p><span lang="zh">你的话、回复、思考与工具轨迹、改动交付，各是一种卡片，靠左边条的颜色认出是谁在说话。</span><span lang="en">Your messages, replies, thought and tool traces, change cards: each is a kind of card, told apart by its left edge.</span></p>
+          </li>
+          <li>
+            <h3><span lang="zh">三块面板，一个桌面</span><span lang="en">Three panels, one desk</span></h3>
+            <p><span lang="zh">左边是人和会话，中间是对话，右边是此刻的环境、任务、额度和改动。阴影短而轻，宽松模式下窗口本身是透明的。</span><span lang="en">People and sessions on the left, the conversation in the middle, the state of things on the right. Short, light shadows; in the relaxed layout the window itself is transparent.</span></p>
+          </li>
+          <li>
+            <h3><span lang="zh">安静的状态</span><span lang="en">Quiet status</span></h3>
+            <p><span lang="zh">正在跑的标题上有一道缓慢的光；额度是一圈圆环，快用完才变色；等你确认的事会走到你面前，其余时候不打扰。</span><span lang="en">A slow sweep of light on whatever is running; quota as a ring that only changes colour near the limit; what needs you comes forward, nothing else interrupts.</span></p>
+          </li>
+        </ul>
+
+        <figure class="switcher">
+          <div class="switcher__controls">
+            <div class="seg" role="group" aria-label="density">
+              <button type="button" data-density="relaxed" aria-pressed="true"><span lang="zh">宽松</span><span lang="en">Relaxed</span></button>
+              <button type="button" data-density="compact" aria-pressed="false"><span lang="zh">紧凑</span><span lang="en">Compact</span></button>
+            </div>
+            <div class="seg" role="group" aria-label="scheme">
+              <button type="button" data-scheme="light" aria-pressed="true"><span lang="zh">亮</span><span lang="en">Light</span></button>
+              <button type="button" data-scheme="dark" aria-pressed="false"><span lang="zh">暗</span><span lang="en">Dark</span></button>
+            </div>
+          </div>
+          <div class="shot shot--switch" data-switch>
+            <img data-key="relaxed-light" class="is-on" src="../docs/screenshots/main.webp" alt="" loading="lazy" width="2880" height="1800" />
+            <img data-key="relaxed-dark" src="../docs/screenshots/main-dark.webp" alt="" loading="lazy" width="2880" height="1800" />
+            <img data-key="compact-light" src="../docs/screenshots/compact.webp" alt="" loading="lazy" width="2880" height="1800" />
+            <img data-key="compact-dark" src="../docs/screenshots/compact-dark.webp" alt="" loading="lazy" width="2880" height="1800" />
+          </div>
+          <figcaption><span lang="zh">四种组合都是一等公民，不是事后补的皮肤。</span><span lang="en">All four combinations are first-class, not skins added later.</span></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ── Scenes (sticky scroll) ───────────────────────────────────────── -->
+    <section class="use" id="use">
+      <div class="section-head">
+        <p class="eyebrow"><span lang="zh">用法</span><span lang="en">How it works</span></p>
+        <h2><span lang="zh">你会怎么用它</span><span lang="en">How you'll use it</span></h2>
+      </div>
+
+      <div class="scroller">
+        <div class="scroller__steps">
+          <article class="step" data-step="split">
+            <p class="step__n">01</p>
+            <h3><span lang="zh">同一件事，交给不同的 Agent</span><span lang="en">One task, several agents</span></h3>
+            <p><span lang="zh">把标签拖到中栏边缘就能分屏，最多四格。左边 Claude Code 改代码，右边 Codex 写测试，下面 OpenCode 查文档，答案放在一起比。</span><span lang="en">Drag a tab to the edge to split, up to four panes. Claude Code edits on the left, Codex writes tests on the right, OpenCode reads docs below, answers side by side.</span></p>
+            <p class="step__note"><span lang="zh">换人时生成一份普通的 handoff.md，上下文跟着走。</span><span lang="en">Handing off writes a plain handoff.md, so context comes along.</span></p>
+            <div class="shot shot--inline"><img src="../docs/screenshots/split.webp" alt="" loading="lazy" width="2880" height="1800" /></div>
+          </article>
+
+          <article class="step" data-step="staff">
+            <p class="step__n">02</p>
+            <h3><span lang="zh">雇一位员工，把事情交出去</span><span lang="en">Hire a staff member, hand work off</span></h3>
+            <p><span lang="zh">对员工说一句话，它自己拆任务、派 worker 去项目里干活，跑完回来给结论。聊天里只有决定和工作卡，不刷工具日志。</span><span lang="en">Tell a staff member what you want; it splits the work, sends workers into the project and comes back with a conclusion. Its chat holds decisions and work cards, not tool logs.</span></p>
+            <p class="step__note"><span lang="zh">员工自己只读，写入要你点头；一个按钮全部急停。</span><span lang="en">Staff are read-only; writes need your approval, and one button stops them all.</span></p>
+            <div class="shot shot--inline"><img src="../docs/screenshots/staff.webp" alt="" loading="lazy" width="2880" height="1800" /></div>
+          </article>
+
+          <article class="step" data-step="delegate">
+            <p class="step__n">03</p>
+            <h3><span lang="zh">让 Agent 之间互相派活</span><span lang="en">Agents delegate to each other</span></h3>
+            <p><span lang="zh">「调研派给 OpenCode 的免费模型，README 交给 DeepSeek」——当前的 Agent 自己把子任务派出去，派完就睡，做完被叫醒。</span><span lang="en">"Research goes to OpenCode's free model, the README to DeepSeek": the agent sends the sub-tasks itself, sleeps, and is woken when they finish.</span></p>
+            <p class="step__note"><span lang="zh">权限不越级；点名的模型不认就直接失败，不会偷偷换成贵的；做完可以一键回滚。</span><span lang="en">No permission escalation; an unknown model fails instead of quietly switching to an expensive one; results can be rolled back in one click.</span></p>
+            <div class="shot shot--inline"><img src="../docs/screenshots/delegate.webp" alt="" loading="lazy" width="2880" height="1800" /></div>
+          </article>
+
+          <article class="step" data-step="council">
+            <p class="step__n">04</p>
+            <h3><span lang="zh">圆桌：先商量，再动手</span><span lang="en">Roundtable: talk first, then act</span></h3>
+            <p><span lang="zh">几个模型各自陈述、互相质询，汇总成一份计划。你批准之前，什么都不执行。</span><span lang="en">Several models state their case, question each other and agree on a plan. Nothing runs until you approve it.</span></p>
+            <p class="step__note"><span lang="zh">撞上 git push、rm -rf 这类命令，整场暂停等你裁决。</span><span lang="en">A command like git push or rm -rf pauses the whole run for your ruling.</span></p>
+            <div class="shot shot--inline"><img src="../docs/screenshots/council.webp" alt="" loading="lazy" width="2880" height="1800" /></div>
+          </article>
+
+          <article class="step" data-step="models">
+            <p class="step__n">05</p>
+            <h3><span lang="zh">一个账号，喂给任何 Agent</span><span lang="en">One account, any agent</span></h3>
+            <p><span lang="zh">DeepSeek、GLM、Kimi、OpenRouter 的 key，Claude、ChatGPT、Grok、Gemini 的订阅，登记一次，出现在每个 Agent 的模型菜单里。</span><span lang="en">Keys for DeepSeek, GLM, Kimi and OpenRouter, subscriptions for Claude, ChatGPT, Grok and Gemini: register once, pick them in any agent's model menu.</span></p>
+            <p class="step__note"><span lang="zh">右栏的额度看的是你此刻用的模型的提供商，不是 Agent。</span><span lang="en">The quota rings follow the provider of the model you're using, not the agent.</span></p>
+            <div class="shot shot--inline"><img src="../docs/screenshots/models.webp" alt="" loading="lazy" width="2880" height="1800" /></div>
+          </article>
+
+          <article class="step" data-step="memo">
+            <p class="step__n">06</p>
+            <h3><span lang="zh">先收集，再开工</span><span lang="en">Collect first, then start</span></h3>
+            <p><span lang="zh">文字、链接、截图、文件，拖进收纳盒就是一张卡。勾几张开一场新对话，材料清单自动进输入框。</span><span lang="en">Snippets, links, screenshots, files: drop them in the Memo Box as cards. Tick a few to start a conversation with them already in the composer.</span></p>
+            <div class="shot shot--inline"><img src="../docs/screenshots/memo.webp" alt="" loading="lazy" width="2880" height="1800" /></div>
+          </article>
+        </div>
+
+        <div class="scroller__stage" aria-hidden="true">
+          <div class="shot shot--sticky" data-sticky>
+            <img data-key="split" class="is-on" src="../docs/screenshots/split.webp" alt="" width="2880" height="1800" />
+            <img data-key="staff" src="../docs/screenshots/staff.webp" alt="" loading="lazy" width="2880" height="1800" />
+            <img data-key="delegate" src="../docs/screenshots/delegate.webp" alt="" loading="lazy" width="2880" height="1800" />
+            <img data-key="council" src="../docs/screenshots/council.webp" alt="" loading="lazy" width="2880" height="1800" />
+            <img data-key="models" src="../docs/screenshots/models.webp" alt="" loading="lazy" width="2880" height="1800" />
+            <img data-key="memo" src="../docs/screenshots/memo.webp" alt="" loading="lazy" width="2880" height="1800" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Features ─────────────────────────────────────────────────────── -->
+    <section class="features" id="features">
+      <div class="section-head">
+        <p class="eyebrow"><span lang="zh">功能</span><span lang="en">Features</span></p>
+        <h2><span lang="zh">还有这些</span><span lang="en">And also</span></h2>
+      </div>
+      <dl class="flist">
+        <div><dt><span lang="zh">插件与记忆</span><span lang="en">Plugins and memory</span></dt>
+          <dd><span lang="zh">MCP、Skills、插件装一次，所有 Agent 生效；长期记忆随你换 Agent。</span><span lang="en">Install MCP servers, skills and plugins once for every agent; memory follows you across agents.</span></dd></div>
+        <div><dt><span lang="zh">诚实的用量账</span><span lang="en">An honest usage ledger</span></dt>
+          <dd><span lang="zh">新算、缓存、输出分开记，每个数字标明实测、估算还是牌价。</span><span lang="en">Fresh input, cache and output booked apart; every number says if it's measured, estimated or list price.</span></dd></div>
+        <div><dt><span lang="zh">内置浏览器</span><span lang="en">Built-in browser</span></dt>
+          <dd><span lang="zh">Agent 读页面结构、按元素操作；你可以在页面上圈元素加批注，发给对话。</span><span lang="en">Agents read the page structure and act on elements; you can pick elements, annotate them and send them to the chat.</span></dd></div>
+        <div><dt>Computer Use</dt>
+          <dd><span lang="zh">浏览器之外的活也能交，每一次控制先过授权卡。</span><span lang="en">Work beyond the browser, with a permission card before every control step.</span></dd></div>
+        <div><dt>Telegram</dt>
+          <dd><span lang="zh">跑完、等你批准、出错都推过去，在 Telegram 里回一句就是继续对话。</span><span lang="en">Finished turns, approvals and errors arrive there; reply to keep the conversation going.</span></dd></div>
+        <div><dt><span lang="zh">轻</span><span lang="en">Light</span></dt>
+          <dd><span lang="zh">自研 Rust 引擎在进程内运行，单文件约 6.5 MB；空闲会话自动挂起省内存。</span><span lang="en">An in-process Rust engine, one file of about 6.5 MB; idle sessions park themselves to save memory.</span></dd></div>
+      </dl>
+    </section>
+
+    <!-- ── Get it ───────────────────────────────────────────────────────── -->
+    <section class="get" id="get">
+      <h2><span lang="zh">装上试试</span><span lang="en">Try it</span></h2>
+      <p class="get__sub">
+        <span lang="zh">Windows 10 / 11 x64，免管理员。各 Agent 需要你自己安装并登录，首次启动的引导会告诉你哪些已经可用。</span>
+        <span lang="en">Windows 10 / 11 x64, no admin rights. Install and sign in to each agent yourself; the first-run guide shows which are ready.</span>
+      </p>
+      <button class="cmd cmd--wide" type="button" data-copy="irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 | iex">
+        <code>irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 | iex</code>
+        <span class="cmd__hint" data-copy-hint><span lang="zh">复制</span><span lang="en">Copy</span></span>
+      </button>
+      <div class="get__links">
+        <a class="btn btn--dark" href="https://github.com/nt-cubic/Marionette/releases/latest"><span lang="zh">下载便携版</span><span lang="en">Download portable</span></a>
+        <a class="btn btn--ghost" href="https://github.com/nt-cubic/Marionette"><span lang="zh">在 GitHub 上看</span><span lang="en">View on GitHub</span></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>Marionette · MIT License</span>
+    <a href="https://github.com/nt-cubic/Marionette/blob/master/docs/CURRENT.md"><span lang="zh">完整文档</span><span lang="en">Docs</span></a>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>
