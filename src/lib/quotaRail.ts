@@ -250,6 +250,16 @@ export function bridgeSourceOf(modelId: string | null | undefined): string | nul
   return rest.slice(0, slash) || null;
 }
 
+/**
+ * Provider segment of a native `provider/model` (or `provider::model`) id, as
+ * OpenCode / Pi / DSH report them. Plain ids (`opus-5.5`) have none.
+ */
+export function nativeProviderOf(modelId: string | null | undefined): string | null {
+  const id = modelId?.trim() ?? "";
+  const cut = id.search(/::|[\/]/);
+  return cut > 0 ? id.slice(0, cut) : null;
+}
+
 export type QuotaPrimary = {
   group: UsageGroup;
   /** Billing source is the agent's own subscription. */
@@ -292,25 +302,29 @@ export function buildQuotaView(args: {
   const own = ownGroup(groups, agentId ? ENGINE_OWN_FAMILY[agentId] : undefined);
   const bridged = isBridgeNativeModelId(modelId);
 
+  // The lead dial is whoever bills THIS model: a shared model's engine source,
+  // or the provider a native `provider/model` id names (OpenCode `opencode-go/…`).
+  // Only subscription agents (Claude / Codex / Grok / Antigravity) fall back to
+  // their own plan; a harness's generic row ("API key") never leads.
+  const source = bridged ? bridgeSourceOf(modelId) : nativeProviderOf(modelId);
+  const wanted = source ? slug(source) : "";
+  const hit = wanted
+    ? groups.find(
+        (g) =>
+          (bridged ? g !== own : true) &&
+          (slug(g.key) === wanted ||
+            slug(g.key.split(String.fromCharCode(0))[0] ?? "") === wanted ||
+            slug(g.name) === wanted ||
+            // Sources sharing one key are one row; the model may name any of them.
+            g.windows.some((w) => w.sourceAliases?.some((id) => slug(id) === wanted))),
+      )
+    : undefined;
+  const subscriptionAgent = !!agentId && agentId in ENGINE_OWN_FAMILY;
+
   let primary: QuotaPrimary | null = null;
-  if (bridged) {
-    const source = bridgeSourceOf(modelId);
-    const wanted = source ? slug(source) : "";
-    const hit = wanted
-      ? groups.find(
-          (g) =>
-            g !== own &&
-            (slug(g.key) === wanted ||
-              slug(g.name) === wanted ||
-              // Sources sharing one key are one row; the model may name any of them.
-              g.windows.some((w) => w.sourceAliases?.some((id) => slug(id) === wanted))),
-        )
-      : undefined;
-    if (hit) primary = { group: hit, own: false, unknown: false };
-    else if (own) primary = { group: own, own: true, unknown: true };
-  } else if (own) {
-    primary = { group: own, own: true, unknown: false };
-  }
+  if (hit) primary = { group: hit, own: hit === own, unknown: false };
+  else if (bridged && own && subscriptionAgent) primary = { group: own, own: true, unknown: true };
+  else if (!bridged && own && subscriptionAgent) primary = { group: own, own: true, unknown: false };
 
   const others = groups.filter((g) => g !== primary?.group);
   return { primary, others };

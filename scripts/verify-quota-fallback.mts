@@ -266,6 +266,27 @@ console.log("Antigravity engine rows (direct quota)");
   ok("period label is the bare length", family("Claude & GPT")?.rows[0]?.label === "7 days");
 }
 
+// ── 4b. 领头圆圈 = 当前模型的提供商，不是 agent harness ─────────────────
+console.log("lead dial follows the model's provider");
+{
+  const goEntry: EngineQuotaEntry = {
+    provider: "opencode-go",
+    name: "OpenCode Go",
+    windows: [{ name: "Month", used: 30, remaining: 70, resetsAt: "2030-01-20T00:00:00Z" }],
+  };
+  const harness: Record<string, UsageWindow> = {
+    "api-key": { id: "api-key", label: "API key", percentage: 0, detail: null, kind: "rate_limit" },
+  };
+  const snap = snapshotFor("opencode", harness, [goEntry]);
+  const native = buildQuotaView({ windows: snap.windows, agentLabel: "OpenCode", agentId: "opencode", modelId: "opencode-go/deepseek-v4.1-flash" });
+  ok("native provider/model id leads with that provider", native.primary?.group.name === "OpenCode Go");
+  const plain = buildQuotaView({ windows: snap.windows, agentLabel: "OpenCode", agentId: "opencode", modelId: "big-pickle" });
+  ok("a harness row never leads for a non-subscription agent", plain.primary === null);
+  const codexSnap = snapshotFor("codex", { weekly: { id: "weekly", label: "Weekly limit", percentage: 40, detail: null, kind: "rate_limit" } }, []);
+  const codex = buildQuotaView({ windows: codexSnap.windows, agentLabel: "Codex", agentId: "codex", modelId: "gpt-6.2" });
+  ok("subscription agent still leads with its own plan", codex.primary?.own === true);
+}
+
 // ── 5. own-family 余额条目：原生全无时显示，有原生行时让位 ────────────────
 console.log("own-family balance-only entry");
 {
