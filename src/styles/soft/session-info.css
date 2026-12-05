@@ -118,7 +118,7 @@
 
 :root[data-style="soft"] .composer-menu--info .session-info__copy--soft {
   position: absolute;
-  top: 9px;
+  top: 6px;
   right: 8px;
   display: grid;
   place-items: center;
