@@ -330,3 +330,16 @@
 :root[data-style="soft"]:not([data-density]) .context-panel {
   box-shadow: var(--soft-gap-sh);
 }
+
+/* Split view: each pane brings its own tab strip, so the shared tab row
+ * would sit empty above them. The panes take the row instead; top-row pane
+ * strips carry the window drag layer (App passes titlebarDragRegion), and
+ * the titlebar's own drag fill steps aside so it cannot swallow their clicks.
+ * Not applied while a full-page takeover (Roundtable) keeps a titlebar tab. */
+:root[data-style="soft"] .workspace-grid.is-split-lifted .center-workspace {
+  padding-top: 6px;
+}
+
+:root[data-style="soft"] .workspace-grid.is-split-lifted .workspace-titlebar__fill {
+  pointer-events: none;
+}

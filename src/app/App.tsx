@@ -11601,7 +11601,11 @@ function AppMain() {
     );
   };
 
-  const renderPaneTabs = (leaf: import("../lib/splitWorkspace").PaneLeaf, session: Session) => {
+  const renderPaneTabs = (
+    leaf: import("../lib/splitWorkspace").PaneLeaf,
+    session: Session,
+    atTop = false,
+  ) => {
     const tabs = leaf.tabIds
       .map((id) => availableSessions.find((item) => item.id === id))
       .filter((item): item is Session => Boolean(item));
@@ -11618,6 +11622,7 @@ function AppMain() {
           applyFocusedSession(s);
         }}
         onTabClose={closeSessionTab}
+        titlebarDragRegion={atTop}
         onNewTab={() => {
           commitSplit(focusPane(splitStateRef.current, leaf.id));
           newTabForSession(session);
@@ -11775,7 +11780,7 @@ function AppMain() {
     <main className="app-shell">
       <div
         ref={workspaceGridRef}
-        className={`workspace-grid${leftCollapsed || IS_DETACHED_WINDOW ? " is-left-collapsed" : ""}${rightCollapsed ? " is-right-collapsed" : ""}${IS_DETACHED_WINDOW ? " is-detached" : ""}`}
+        className={`workspace-grid${leftCollapsed || IS_DETACHED_WINDOW ? " is-left-collapsed" : ""}${rightCollapsed ? " is-right-collapsed" : ""}${IS_DETACHED_WINDOW ? " is-detached" : ""}${workspaceSplit && !(councilOpen && !IS_DETACHED_WINDOW) ? " is-split-lifted" : ""}`}
         style={
           {
             "--left-panel-width": `${leftWidth}px`,
@@ -12538,7 +12543,7 @@ function AppMain() {
               onResize={(splitId, ratio) => {
                 commitSplit(resizeSplit(splitStateRef.current, splitId, ratio));
               }}
-              renderLeaf={(leaf) => {
+              renderLeaf={(leaf, _focused, atTop) => {
                 const session =
                   availableSessions.find((s) => s.id === leaf.activeTabId) ??
                   sessionsRef.current.find(
@@ -12546,7 +12551,7 @@ function AppMain() {
                   ) ??
                   displaySession;
                 return {
-                  tabs: renderPaneTabs(leaf, session),
+                  tabs: renderPaneTabs(leaf, session, atTop),
                   body: renderPaneBody(leaf.activeTabId, session, true),
                 };
               }}

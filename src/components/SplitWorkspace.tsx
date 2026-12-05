@@ -135,11 +135,12 @@ export function SplitWorkspace({
   geometry: HitTestInput["geometry"];
   onFocusPane: (paneId: string) => void;
   onResize: (splitId: string, ratio: number) => void;
-  renderLeaf: (leaf: PaneLeaf, focused: boolean) => { tabs: ReactNode; body: ReactNode };
+  /** `atTop`: the pane's strip touches the window top (it doubles as the titlebar). */
+  renderLeaf: (leaf: PaneLeaf, focused: boolean, atTop: boolean) => { tabs: ReactNode; body: ReactNode };
 }) {
-  const render = (node: SplitNode): ReactNode => {
+  const render = (node: SplitNode, atTop = true): ReactNode => {
     if (isLeaf(node)) {
-      const slot = renderLeaf(node, node.id === state.focusedPaneId);
+      const slot = renderLeaf(node, node.id === state.focusedPaneId, atTop);
       return (
         <SessionPane
           leaf={node}
@@ -157,9 +158,10 @@ export function SplitWorkspace({
         data-split-id={node.id}
         style={{ ["--split-ratio" as string]: String(node.ratio) }}
       >
-        <div className="split-a">{render(node.a)}</div>
+        <div className="split-a">{render(node.a, atTop)}</div>
         <PaneSplitter axis={node.axis} splitId={node.id} onCommit={onResize} />
-        <div className="split-b">{render(node.b)}</div>
+        {/* A vertical axis puts b beside a; a horizontal one puts it below. */}
+        <div className="split-b">{render(node.b, atTop && node.axis === "vertical")}</div>
       </div>
     );
   };
