@@ -1436,8 +1436,19 @@ function AppMain() {
       : migrateFromFlat(openSessionIdsRef.current, currentSessionIdRef.current);
   });
 
+  /** The whole-page tabs (圆桌 / Token 用量 / 改动) are flags, not tree tabs,
+   *  and they win over whatever the tree has selected. Choosing a surface tab
+   *  (收纳盒, browser, document) must clear them, the way choosing a
+   *  conversation does, or the click lands but the page stays put. */
+  const leaveWholePageTabs = () => {
+    setCouncilActive(false);
+    setUsageActive(false);
+    setDiffTabActive(false);
+  };
+
   /** Open/activate a surface tab in the focused pane (pane-tab semantics). */
   const activateSurfaceTabInFocusedPane = useLatestCallback((tabId: string) => {
+    leaveWholePageTabs();
     const base = surfaceTreeBase();
     const existing = paneOfSession(base, tabId);
     commitSplit(
@@ -1452,6 +1463,7 @@ function AppMain() {
     const tree = splitStateRef.current;
     const leaf = findPane(tree, paneId);
     if (!leaf) return;
+    leaveWholePageTabs();
     commitSplit(
       leaf.tabIds.includes(tabId)
         ? activateTab(tree, paneId, tabId)
