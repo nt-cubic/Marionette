@@ -203,3 +203,22 @@
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab .editor-tab__select > svg {
   flex: none;
 }
+
+/* Inactive tabs keep the same × slot as the active one (hidden until hover),
+   so the × sits 6px from the edge after the title instead of floating over the
+   title's last characters at the very edge. Width never changes on hover. */
+:root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab:not(.is-active) {
+  padding-right: 6px;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active) .editor-tab__close.editor-tab__close {
+  position: static;
+  margin: 0 -1px 0 1px;
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active):hover .editor-tab__close.editor-tab__close,
+:root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active) .editor-tab__close.editor-tab__close:focus-visible {
+  opacity: 1;
+}

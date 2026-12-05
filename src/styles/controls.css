@@ -3047,3 +3047,20 @@ body.is-tab-detaching .floating-trigger {
 .chat-row__recency {
   display: none;
 }
+
+/* The title bar's drag layer (z-index 0) spans the tab row. Tabs are
+   positioned and paint above it; the group box must be too, or its header
+   button never receives a click. */
+.editor-tab-group {
+  position: relative;
+}
+
+.editor-tab-group.is-dragging {
+  z-index: 3;
+  opacity: 0.9;
+  cursor: grabbing;
+}
+
+.editor-tab-group.is-dragging .editor-tab-group__label {
+  cursor: grabbing;
+}

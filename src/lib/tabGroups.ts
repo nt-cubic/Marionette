@@ -56,6 +56,9 @@ const DEFAULT_OTHER_LABEL = "其它";
 
 export type GroupTabsOptions = {
   activeTabId?: string | null;
+  /** Group keys in the order the user dragged them to. Groups not listed keep
+   *  the order their first tab was opened in, after the listed ones. */
+  groupOrder?: readonly string[];
   projects?: readonly ProjectRef[];
   chatLabel?: string;
   otherLabel?: string;
@@ -167,16 +170,22 @@ export function groupTabs(
     }
   }
 
-  const activeTabId = opts.activeTabId ?? null;
-  const activeGroup = activeTabId
-    ? [...groups.values()].find((group) => group.tabIds.includes(activeTabId))?.key ?? null
-    : null;
-  const ordered = [...groups.values()].sort((a, b) => {
-    if (a.key === activeGroup && b.key !== activeGroup) return -1;
-    if (b.key === activeGroup && a.key !== activeGroup) return 1;
-    if (a.lastActiveAt !== b.lastActiveAt) return b.lastActiveAt - a.lastActiveAt;
-    return 0;
-  });
+  // Groups stay where they are, like a browser's tab groups: clicking a tab
+  // must never move its group (the old "active group first, then newest"
+  // order shifted the strip under the pointer). Only a drag reorders them.
+  const rank = new Map((opts.groupOrder ?? []).map((key, index) => [key, index]));
+  const opened = [...groups.values()];
+  const ordered = opened
+    .map((group, index) => ({ group, index }))
+    .sort((a, b) => {
+      const ra = rank.get(a.group.key);
+      const rb = rank.get(b.group.key);
+      if (ra != null && rb != null) return ra - rb;
+      if (ra != null) return -1;
+      if (rb != null) return 1;
+      return a.index - b.index;
+    })
+    .map((item) => item.group);
 
   if (surfaceTabs.length > 0) {
     ordered.push({

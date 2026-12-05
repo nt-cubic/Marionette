@@ -78,22 +78,22 @@ check("path prefix is boundary-safe and case-insensitive", () => {
   assert.equal(projectForPath("D:\\Projects\\Marionette2\\a.ts", projects), null);
 });
 
-check("active group first, then newest activity", () => {
+check("groups keep the order they were opened in, whatever is active", () => {
+  const expected = ["project:p2", "project:p1", CHAT_GROUP_KEY, OTHER_GROUP_KEY, SURFACE_GROUP_KEY];
+  for (const activeTabId of ["sA", "sB", "chat", undefined]) {
+    const groups = groupTabs(allTabIds, lookup, { activeTabId, projects });
+    assert.deepEqual(groups.map((group) => group.key), expected);
+  }
+});
+
+check("a dragged group order wins; unlisted groups follow in open order", () => {
   const groups = groupTabs(allTabIds, lookup, {
-    activeTabId: "sA",
     projects,
+    groupOrder: [CHAT_GROUP_KEY, "project:p1", "project:gone"],
   });
   assert.deepEqual(
     groups.map((group) => group.key),
-    ["project:p1", "project:p2", CHAT_GROUP_KEY, OTHER_GROUP_KEY, SURFACE_GROUP_KEY],
-  );
-});
-
-check("group order ignores the active rule when no active tab", () => {
-  const groups = groupTabs(allTabIds, lookup, { projects });
-  assert.deepEqual(
-    groups.map((group) => group.key),
-    ["project:p2", "project:p1", CHAT_GROUP_KEY, OTHER_GROUP_KEY, SURFACE_GROUP_KEY],
+    [CHAT_GROUP_KEY, "project:p1", "project:p2", OTHER_GROUP_KEY, SURFACE_GROUP_KEY],
   );
 });
 
@@ -146,10 +146,10 @@ check("groupForTab finds the owner", () => {
 check("keyboard order follows visual order and skips collapsed groups", () => {
   const groups = groupTabs(allTabIds, lookup, { activeTabId: "sA", projects });
   assert.deepEqual(keyboardTabOrder(groups, []), [
+    "sB",
     "sA",
     "sC",
     "doc1",
-    "sB",
     "chat",
     "doc2",
     "memo",

@@ -218,6 +218,8 @@ type SessionViewProps = {
 };
 
 /** Drag a tab far enough / off the strip → ghost chip; full window on release. */
+/** Tab-group order after a header drag (group keys, left to right). */
+const TAB_GROUP_ORDER_KEY = "marionette-tab-group-order";
 const TAB_DETACH_SLOP_PX = 28;
 const TAB_DRAG_ARM_PX = 10;
 /** Ghost chip sits slightly above/left of the cursor (label grab feel). */
@@ -804,6 +806,17 @@ export function SessionTabs({
   const documentTabs = docTabs ?? [];
   const groupingEnabled = !detachedMode && (projects?.length ?? 0) > 0;
   const [localCollapsed, setLocalCollapsed] = useState<string[]>(collapsedGroups ?? []);
+  // Group order only changes when the user drags a group header (browser-style).
+  const [groupOrder, setGroupOrder] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TAB_GROUP_ORDER_KEY) ?? "[]");
+      return Array.isArray(raw) ? raw.filter((key): key is string => typeof key === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  const [groupDrag, setGroupDrag] = useState<{ key: string; dx: number } | null>(null);
+  const groupDragMovedRef = useRef(false);
   const collapsedKey = (collapsedGroups ?? []).join("|");
   useEffect(() => {
     if (collapsedGroups) setLocalCollapsed(collapsedGroups);
@@ -854,6 +867,7 @@ export function SessionTabs({
   const groups = groupingEnabled
     ? groupTabs(stripTabIds, lookupTab, {
         activeTabId: activeStripTabId,
+        groupOrder,
         projects,
         chatLabel: t("session.tabGroupChat"),
         otherLabel: t("session.tabGroupOther"),
@@ -917,7 +931,60 @@ export function SessionTabs({
     else if (tabId === "browser") browserTab?.onSelect();
   };
 
+  /** Drag a group header sideways to move the whole group; a plain click
+   *  (under 4px of travel) still folds / unfolds it. */
+  const startGroupDrag = (event: ReactPointerEvent<HTMLButtonElement>, group: TabGroup) => {
+    if (event.button !== 0) return;
+    const startX = event.clientX;
+    const label = event.currentTarget;
+    const groupEl = label.closest<HTMLElement>(".editor-tab-group");
+    if (!groupEl) return;
+    groupDragMovedRef.current = false;
+    let dx = 0;
+    const onMove = (move: PointerEvent) => {
+      dx = move.clientX - startX;
+      if (!groupDragMovedRef.current && Math.abs(dx) < 4) return;
+      groupDragMovedRef.current = true;
+      setGroupDrag({ key: group.key, dx });
+    };
+    const finish = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      if (!groupDragMovedRef.current) return;
+      const listEl = tablistRef.current;
+      const rect = groupEl.getBoundingClientRect();
+      const center = rect.left + rect.width / 2;
+      const keys = groups.filter((item) => item.kind !== "surface").map((item) => item.key);
+      const others = keys.filter((key) => key !== group.key);
+      let index = 0;
+      for (const key of others) {
+        const el = listEl?.querySelector<HTMLElement>(
+          `.editor-tab-group[data-group-key="${CSS.escape(key)}"]`,
+        );
+        if (!el) continue;
+        const box = el.getBoundingClientRect();
+        if (box.left + box.width / 2 < center) index += 1;
+      }
+      const next = [...others.slice(0, index), group.key, ...others.slice(index)];
+      setGroupOrder(next);
+      try {
+        localStorage.setItem(TAB_GROUP_ORDER_KEY, JSON.stringify(next));
+      } catch {
+        /* storage full or blocked: the order lasts for this window only */
+      }
+      setGroupDrag(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  };
+
   const toggleGroup = (group: TabGroup) => {
+    if (groupDragMovedRef.current) {
+      groupDragMovedRef.current = false;
+      return;
+    }
     if (collapsedSet.has(group.key)) {
       updateCollapsed(localCollapsed.filter((key) => key !== group.key));
       const target = lastTabByGroupRef.current.get(group.key) ?? group.tabIds[0];
@@ -1307,17 +1374,21 @@ export function SessionTabs({
         return group.tabIds.map(renderStripTab);
       }
       const collapsed = collapsedSet.has(group.key);
+      const dragging = groupDrag?.key === group.key;
       return (
         <div
           key={group.key}
-          className={`editor-tab-group is-${group.kind}${collapsed ? " is-collapsed" : ""}`}
+          className={`editor-tab-group is-${group.kind}${collapsed ? " is-collapsed" : ""}${dragging ? " is-dragging" : ""}`}
           data-group-key={group.key}
+          style={dragging ? { transform: `translateX(${groupDrag.dx}px)` } : undefined}
         >
           <button
             type="button"
             className="editor-tab-group__label"
             aria-expanded={!collapsed}
             title={t("session.tabGroupToggle", { name: group.label })}
+            data-tauri-drag-region="false"
+            onPointerDown={(event) => startGroupDrag(event, group)}
             onClick={() => toggleGroup(group)}
           >
             <Folder size={12} aria-hidden />
