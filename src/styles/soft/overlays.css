@@ -158,3 +158,168 @@
     animation: soft-overlay-fade-in var(--dur-fast) var(--ease-out) backwards !important;
   }
 }
+
+/* ── Model menu (canvas G): capped height, check on the left, effort as one
+ * pill, 配置模型与来源 last. ───────────────────────────────────────────── */
+:root[data-style="soft"] .composer-menu--models {
+  width: min(360px, 82vw);
+  max-height: min(460px, calc(100vh - 140px));
+  padding: 6px;
+}
+
+:root[data-style="soft"] .composer-menu .composer-menu__label {
+  padding: 8px 8px 4px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+:root[data-style="soft"] .composer-menu--models .composer-menu__scroll button,
+:root[data-style="soft"] .composer-menu--models .composer-menu__recent button {
+  min-height: 30px;
+  padding: 0 8px;
+}
+
+:root[data-style="soft"] .composer-menu--models .composer-menu__model-check {
+  order: -1;
+  flex: 0 0 14px;
+  margin: 0 8px 0 0;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .composer-menu--models .composer-menu__model-meta {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+:root[data-style="soft"] .composer-menu__divider {
+  margin: 4px 2px;
+  background: var(--line);
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline {
+  flex-wrap: nowrap;
+  gap: 0;
+  padding: 4px 4px 4px 0;
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline .composer-menu__label {
+  width: auto;
+  margin-right: auto;
+  padding: 0 8px;
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline button {
+  min-height: 26px;
+  padding: 0 11px;
+  border-radius: 0;
+  background: var(--sunk);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline button:first-of-type {
+  border-radius: 999px 0 0 999px;
+  padding-left: 13px;
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline button:last-of-type {
+  border-radius: 0 999px 999px 0;
+  padding-right: 13px;
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline button.is-selected,
+:root[data-style="soft"] .composer-menu__effort-inline button.is-selected:hover {
+  position: relative;
+  border-radius: 999px;
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline button:not(.is-selected):hover {
+  background: color-mix(in srgb, var(--sunk) 80%, var(--text-strong));
+}
+
+:root[data-style="soft"] .composer-menu__effort-inline .composer-menu__row-check {
+  display: none;
+}
+
+:root[data-style="soft"] .composer-menu--models .composer-menu__add-key-item {
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 8px;
+  color: var(--text-muted);
+}
+
+/* ── Agent menu (canvas H): ink dot, name, check on the right; 命令行 /
+ * 网页版 groups; install actions are quiet text, not dashed boxes. ─────── */
+:root[data-style="soft"] .composer-menu--agent {
+  width: 250px;
+  padding: 6px;
+}
+
+:root[data-style="soft"] .composer-agent-row > button:first-child {
+  gap: 9px;
+  min-height: 30px;
+  padding: 0 8px;
+}
+
+:root[data-style="soft"] .composer-agent-row__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--agent-ink, var(--text-faint));
+}
+
+:root[data-style="soft"] .composer-agent-row__name {
+  flex: 0 1 auto;
+}
+
+:root[data-style="soft"] .composer-agent-row__tag {
+  margin-left: auto;
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+:root[data-style="soft"] .composer-agent-row__check {
+  display: inline-grid;
+  flex: 0 0 14px;
+  place-items: center;
+  margin-left: auto;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .composer-agent-row__tag + .composer-agent-row__check {
+  margin-left: 6px;
+}
+
+:root[data-style="soft"] .composer-agent-row__install,
+:root[data-style="soft"] .composer-agent-row__install--manual {
+  min-height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+:root[data-style="soft"] .composer-agent-row__install:hover,
+:root[data-style="soft"] .composer-agent-row__install--manual:hover {
+  background: var(--sunk);
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .composer-menu--agent .composer-menu__add-custom {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  color: var(--text-muted);
+}

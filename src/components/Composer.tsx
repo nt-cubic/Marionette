@@ -5,6 +5,7 @@ import { useSoftStyle } from "./soft/softIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square } from "lucide-react";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -4179,26 +4180,6 @@ export function Composer({
                               )}
                             </div>
 
-                            {/* ── Configure sources / display at the bottom ── */}
-                            <span className="composer-menu__divider" />
-                            <button
-                              className="composer-menu__add-key-item"
-                              type="button"
-                              title={t("composer.configureModelsTitle")}
-                              onClick={() => { setMenu(null); setShowModelLibrary(true); }}
-                            >
-                              <Settings2 size={13} aria-hidden /> {t("composer.configureModels")}
-                            </button>
-                            {usesOpencodeAuth && (
-                              <button
-                                className="composer-menu__add-key-item"
-                                type="button"
-                                title={t("composer.addApiKeyTitle")}
-                                onClick={() => { setMenu(null); setShowProviderDialog(true); }}
-                              >
-                                {t("composer.addApiKeyMenu")}
-                              </button>
-                            )}
                           </>
                         )}
                         {hasEffort && (hasModels || showKeyPrompt) && (
@@ -4262,6 +4243,30 @@ export function Composer({
                           <div className="composer-menu__empty">
                             {t("composer.effortNotAdjustable")}
                           </div>
+                        )}
+                        {hasModels && (
+                          <>
+                            {/* ── Configure sources / display at the bottom ── */}
+                            <span className="composer-menu__divider" />
+                            <button
+                              className="composer-menu__add-key-item"
+                              type="button"
+                              title={t("composer.configureModelsTitle")}
+                              onClick={() => { setMenu(null); setShowModelLibrary(true); }}
+                            >
+                              <Settings2 size={13} aria-hidden /> {t("composer.configureModels")}
+                            </button>
+                            {usesOpencodeAuth && (
+                              <button
+                                className="composer-menu__add-key-item"
+                                type="button"
+                                title={t("composer.addApiKeyTitle")}
+                                onClick={() => { setMenu(null); setShowProviderDialog(true); }}
+                              >
+                                {t("composer.addApiKeyMenu")}
+                              </button>
+                            )}
+                          </>
                         )}
                   </div>
                 )}
@@ -4355,9 +4360,20 @@ export function Composer({
               </button>
               {menu === "agent" && (
                 <div className="composer-menu composer-menu--agent" role="listbox" aria-label={t("v2composer.switchAgent")}>
-                  {agents
-                    .filter((candidate) => candidate.enabled)
-                    .map((candidate) => {
+                  {(() => {
+                    const enabledAgents = agents.filter((candidate) => candidate.enabled);
+                    const agentGroups = (
+                      [
+                        ["composer.agentGroupCli", enabledAgents.filter((candidate) => !candidate.id.startsWith("web-"))],
+                        ["composer.agentGroupWeb", enabledAgents.filter((candidate) => candidate.id.startsWith("web-"))],
+                      ] as const
+                    ).filter(([, list]) => list.length > 0);
+                    return agentGroups.map(([groupLabel, list]) => (
+                      <Fragment key={groupLabel}>
+                        {agentGroups.length > 1 ? (
+                          <span className="composer-menu__label composer-agent-group">{t(groupLabel)}</span>
+                        ) : null}
+                        {list.map((candidate) => {
                       const status = agentStatuses[candidate.id];
                       const ready = !status || status.status === "installed";
                       const busyInstall = installingAgentId === candidate.id;
@@ -4393,7 +4409,16 @@ export function Composer({
                             title={
                               needsManualSetup
                                 ? manualHint
-                                : (status?.message ?? candidate.command)
+                                : [
+                                    status?.message ?? candidate.command,
+                                    version?.installed
+                                      ? version.latest
+                                        ? `installed ${version.installed} · latest ${version.latest}`
+                                        : `v${version.installed}`
+                                      : version?.note,
+                                  ]
+                                    .filter(Boolean)
+                                    .join("\n")
                             }
                             onClick={() => {
                               setMenu(null);
@@ -4401,37 +4426,22 @@ export function Composer({
                               onAgentChange(candidate.id);
                             }}
                           >
+                            <span className="composer-agent-row__dot" style={agentInkStyle(candidate.id)} aria-hidden />
                             <span className="composer-agent-row__name">{candidate.label}</span>
-                            {version?.installed ? (
-                              <span
-                                className="composer-agent-row__version"
-                                title={
-                                  version.latest
-                                    ? `installed ${version.installed} · latest ${version.latest}`
-                                    : (version.note ?? `installed ${version.installed}`)
-                                }
-                              >
-                                v{version.installed}
-                              </span>
-                            ) : version?.note ? (
-                              <span
-                                className="composer-agent-row__version"
-                                title={version.note}
-                              >
-                                ?
-                              </span>
-                            ) : null}
                             {!ready && (
                               <span className="composer-agent-row__tag">
                                 {busyInstall
-                                  ? "installing…"
+                                  ? t("composer.agentInstalling")
                                   : needsManualSetup
                                     ? t("composer.needsLocalInstall")
                                     : status?.status === "incomplete"
-                                      ? "needs CLI"
-                                      : "not installed"}
+                                      ? t("composer.agentNeedsCli")
+                                      : t("composer.agentNotInstalled")}
                               </span>
                             )}
+                            <span className="composer-agent-row__check" aria-hidden>
+                              {agent.id === candidate.id ? <Check size={12} strokeWidth={2.5} /> : null}
+                            </span>
                           </button>
                           {canUpdate && (
                             <button
@@ -4456,7 +4466,7 @@ export function Composer({
                                 void runInstall(candidate.id);
                               }}
                             >
-                              Install
+                              {t("composer.agentInstall")}
                             </button>
                           )}
                           {needsManualSetup && (
@@ -4522,6 +4532,9 @@ export function Composer({
                         </div>
                       );
                     })}
+                      </Fragment>
+                    ));
+                  })()}
                   <button
                     type="button"
                     className="composer-menu__add-custom"

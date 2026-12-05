@@ -191,6 +191,21 @@ export function useAppearance(): AppearanceApi {
     writeLocal(THEME_KEY, resolved.theme);
   }, [style, scheme, compactWhenMaximized, resolved.theme, resolved.style, resolved.density]);
 
+  // The window is transparent; relaxed leaves its gaps empty, so the native
+  // drop shadow would outline an invisible rectangle around the panels.
+  const seeThrough = resolved.style === "soft" && !resolved.density;
+  useEffect(() => {
+    if (detached) return;
+    void (async () => {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().setShadow(!seeThrough);
+      } catch {
+        /* browser preview has no window API */
+      }
+    })();
+  }, [seeThrough, detached]);
+
   const setCompact = useCallback((value: boolean) => setCompactWhenMaximized(value), []);
 
   return {

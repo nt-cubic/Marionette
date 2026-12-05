@@ -3,11 +3,16 @@
  * soft/tokens.css so background-attachment: fixed lines up with the viewport
  * (plan 2.3). Compact falls back to --panel / radius 0 via tokens.css. */
 
-/* The page root carries the same underlay, so nothing behind the shell
- * (resize edges, the moment before layout) ever shows the bare webview. */
-:root[data-style="soft"],
-:root[data-style="soft"] body {
+/* Relaxed: the window is transparent and the gaps between the panels are
+ * empty, so the desktop and other windows show through them. Compact (and
+ * every detached window, which is always compact) keeps the solid underlay. */
+:root[data-style="soft"][data-density="compact"],
+:root[data-style="soft"][data-density="compact"] body {
   background: var(--bg);
+}
+
+:root[data-style="soft"]:not([data-density]) .app-shell {
+  background: transparent;
 }
 
 :root[data-style="soft"] .app-shell {
