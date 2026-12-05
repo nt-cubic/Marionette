@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { recallNativeModels, rememberNativeModels, withRememberedNativeModels } from "../lib/nativeModelCache";
 import { agentInkStyle } from "../lib/agentInk";
 import { previewScene } from "../lib/mockScene";
 import { useSoftStyle } from "./soft/softIcons";
@@ -2915,7 +2916,33 @@ export function Composer({
     : hasEffort && currentEffort != null
       ? effortLabel(currentEffort)
       : null;
-  const allLibraryGroups = useMemo(() => libraryGroups(agent.id, caps?.models ?? [], bridgeCatalog, modelSources, modelAliases, engineAccounts), [agent.id, caps?.models, bridgeCatalog, modelSources, modelAliases, engineAccounts]);
+  // A process-pinned bridge (Antigravity gateway above all) restarts the agent
+  // listing only the bound engine model; keep its own models reachable.
+  const pinnedBridge = bridgeSelection != null && bridgeSwitchNeedsRestart(agent.id);
+  useEffect(() => {
+    if (capsLive && !bridgeSelection && caps?.models.length) rememberNativeModels(agent.id, caps.models);
+  }, [agent.id, capsLive, bridgeSelection, caps?.models]);
+  const rememberedNative = useMemo(
+    () => (pinnedBridge ? recallNativeModels(agent.id) : []),
+    [pinnedBridge, agent.id],
+  );
+  const menuModels = useMemo(
+    () => withRememberedNativeModels(caps?.models ?? [], rememberedNative),
+    [caps?.models, rememberedNative],
+  );
+  /** Nothing remembered yet: drop the binding and let the agent spawn on its own default. */
+  const dropPinnedBridge = useCallback(() => {
+    setMenu(null);
+    if (!sessionId || sessionId.startsWith("session-empty-")) return;
+    setBridgeSelection(null);
+    persistPrefs({ preferredModel: null });
+    void bridgeBind(sessionId, null).catch(() => undefined);
+    const status = sessionStatusRef.current;
+    if (onRestartAgentSession && (status === "running" || status === "waiting" || status === "starting" || status === "error")) {
+      onRestartAgentSession(sessionId, t("composer.nativeSwitchedBanner"));
+    }
+  }, [sessionId, persistPrefs, onRestartAgentSession]);
+  const allLibraryGroups = useMemo(() => libraryGroups(agent.id, menuModels, bridgeCatalog, modelSources, modelAliases, engineAccounts), [agent.id, menuModels, bridgeCatalog, modelSources, modelAliases, engineAccounts]);
   // Settings saved before a source merge still name the old provider/row keys;
   // migrate them against this catalog so hiding and order survive the merge.
   const effectiveModelPreferences = useMemo(() => expandHiddenProviders(modelPreferences, allLibraryGroups), [modelPreferences, allLibraryGroups]);
@@ -4079,7 +4106,7 @@ export function Composer({
                                 <div className="composer-menu__recent">
                                   <span className="composer-menu__label">{t("composer.recentlyUsed")}</span>
                                   {recentModels.map((entry) => {
-                                    const model = caps?.models.find((m) => m.id === entry.modelId);
+                                    const model = menuModels.find((m) => m.id === entry.modelId);
                                     if (!model) return null;
                                     const provider = modelProviderGroup(model);
                                     const selected =
@@ -4109,6 +4136,14 @@ export function Composer({
                               )}
                               {modelGroups.length === 0 && crossSections.customSources.length === 0 && (
                                 <div className="composer-menu__empty">{modelQuery ? t("composer.noModelMatches", { query: modelQuery }) : t("composer.noVisibleModels")}</div>
+                              )}
+                              {pinnedBridge && rememberedNative.length === 0 && !modelQuery.trim() && (
+                                <div className="composer-menu__group">
+                                  <span className="composer-menu__label">{agent.label}</span>
+                                  <button type="button" role="option" aria-selected={false} onClick={dropPinnedBridge}>
+                                    <ModelMenuName label={t("composer.useAgentOwnModels", { agent: agent.label })} selected={false} />
+                                  </button>
+                                </div>
                               )}
                               {menuGroups.map(group => (
                                 <div className="composer-menu__group" key={group.key}>

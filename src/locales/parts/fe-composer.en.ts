@@ -24,6 +24,7 @@ export const en = {
   "composer.bridgeSwitchedBanner": "**Switched to shared model {label}.**\n\nThe agent process has been restarted with the new model, history preserved — it takes effect from the next message.",
   "composer.bridgeSwitchedFlash": "Switched to {label}; effective from the next message",
   "composer.bridgeBindFailed": "Failed to bind the shared model",
+  "composer.useAgentOwnModels": "Use {agent}'s own models",
   "composer.nativeSwitchedBanner": "**Switched back to the native model.**\n\nThe agent process has been restarted (history preserved); it takes effect from the next message.",
   "composer.effortWriteRejectedFlash": "This model does not support writing the effort setting; effort adjustment has been disabled for it",
   "composer.bridgeChipTitle": "Model Share · {label}",

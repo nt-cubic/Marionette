@@ -23,6 +23,7 @@ export const zh = {
   "composer.bridgeSwitchedBanner": "**已切换到共享模型 {label}。**\n\nagent 进程已用新模型重启，历史保留 —— 下一条消息直接生效。",
   "composer.bridgeSwitchedFlash": "已切换到 {label}，下一条消息即生效",
   "composer.bridgeBindFailed": "绑定共享模型失败",
+  "composer.useAgentOwnModels": "改用 {agent} 自带模型",
   "composer.nativeSwitchedBanner": "**已切回原生模型。**\n\nagent 进程已重启（历史保留），下一条消息直接生效。",
   "composer.effortWriteRejectedFlash": "此模型不支持 Effort 档位写入，已在该模型下停用档位调节",
   "composer.bridgeChipTitle": "共享 · {label}",
