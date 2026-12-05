@@ -116,6 +116,8 @@ export const en = {
   "composer.info.context": "Context",
   "composer.info.overview": "Overview",
   "composer.info.detail": "Breakdown",
+  "composer.info.speed": "Speed",
+  "composer.info.tokens": "Tokens",
   "composer.info.decode": "Decode",
   "composer.info.prefill": "Prefill",
   "composer.info.firstToken": "First token",

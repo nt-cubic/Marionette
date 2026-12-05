@@ -105,8 +105,8 @@
 
 /* ── Composer ring popover ────────────────────────────────────────────────
  * A few lines of text on a raised menu, the composer's own voice: who is
- * answering, how full the context is, then the figures as two short lines.
- * No grid, no dashes for unknowns (left out), token counts only in Copy. */
+ * answering, how full the context is, then every figure as a label / value row under
+ * small faint group headings. No grid, no boxes. */
 :root[data-style="soft"] .composer .composer-menu.composer-menu--info {
   position: absolute;
   width: 280px;
@@ -193,27 +193,53 @@
   background: var(--q-full);
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__line {
+:root[data-style="soft"] .composer-menu--info .si-pop__group + .si-pop__group {
+  margin-top: 8px;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__gh {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 20px;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__row {
   display: flex;
-  flex-wrap: wrap;
-  margin: 0;
+  align-items: baseline;
+  gap: 12px;
   line-height: 22px;
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__part + .si-pop__part::before {
-  content: "·";
-  margin: 0 7px;
+:root[data-style="soft"] .composer-menu--info .si-pop__row .si-pop__label {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-muted, var(--text-faint));
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__val {
+  flex: none;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__row.is-dim .si-pop__val {
   color: var(--text-faint);
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__part i {
+:root[data-style="soft"] .composer-menu--info .si-pop__val i {
   font-style: normal;
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__part .is-add {
+:root[data-style="soft"] .composer-menu--info .si-pop__val i + i {
+  margin-left: 8px;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__val .is-add {
   color: var(--green);
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__part .is-del {
+:root[data-style="soft"] .composer-menu--info .si-pop__val .is-del {
   color: var(--red);
 }

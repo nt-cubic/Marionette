@@ -108,6 +108,8 @@ export const zh = {
   "composer.info.context": "上下文",
   "composer.info.overview": "概况",
   "composer.info.detail": "明细",
+  "composer.info.speed": "速度",
+  "composer.info.tokens": "Token",
   "composer.info.decode": "解码",
   "composer.info.prefill": "预填充",
   "composer.info.firstToken": "首字",

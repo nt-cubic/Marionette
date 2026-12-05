@@ -217,32 +217,56 @@ function InfoPopover({
     ? t("composer.info.turnsSteps", f.turnsSteps)
     : "—";
 
-  // Soft: the figures as two short lines; anything unknown is left out
-  // rather than printed as a dash.
+  // Soft: every figure as a label / value row, grouped under small faint
+  // headings (the rail's own row language). Unknowns print a dash.
+  type Row = { key: string; label: string; value: ReactNode; dim?: boolean };
+  const row = (key: string, label: string, value: string | null | undefined): Row => ({
+    key,
+    label,
+    value: value || "—",
+    dim: !known(value),
+  });
   const known = (value: string | null | undefined): value is string => !!value && value !== "—";
-  type Part = { key: string; label?: string; value: ReactNode };
-  const softLines: Part[][] = [
-    (
-    [
-      known(f.decode) ? { key: "decode", value: f.decode } : null,
-      known(f.firstToken) ? { key: "ttft", label: t("composer.info.firstToken"), value: f.firstToken } : null,
-      known(f.prefill) ? { key: "prefill", label: t("composer.info.prefill"), value: f.prefill } : null,
-    ] as (Part | null)[]).filter((part): part is Part => part != null),
-    (
-    [
-      known(f.cacheHit) ? { key: "hit", label: t("composer.info.cacheHit"), value: f.cacheHit } : null,
-      f.turnsSteps ? { key: "turns", value: t("composer.info.turnsStepsShort", f.turnsSteps) } : null,
-      f.changeAdd != null && f.changeDel != null
-        ? {
-            key: "changes",
-            value: (
-              <>
-                <i className="is-add">{f.changeAdd}</i> <i className="is-del">{f.changeDel}</i>
-              </>
-            ),
-          }
-        : null,
-    ] as (Part | null)[]).filter((part): part is Part => part != null),
+  const softGroups: { key: string; label: string; rows: Row[] }[] = [
+    {
+      key: "speed",
+      label: t("composer.info.speed"),
+      rows: [
+        row("decode", t("composer.info.decode"), f.decode),
+        row("prefill", t("composer.info.prefill"), f.prefill),
+        row("ttft", t("composer.info.firstToken"), f.firstToken),
+      ],
+    },
+    {
+      key: "session",
+      label: t("composer.info.overview"),
+      rows: [
+        row("turns", t("composer.info.turns"), f.turnsSteps ? t("composer.info.turnsStepsShort", f.turnsSteps) : null),
+        row("hit", t("composer.info.cacheHit"), f.cacheHit),
+        f.changeAdd != null && f.changeDel != null
+          ? {
+              key: "changes",
+              label: t("composer.info.changes"),
+              value: (
+                <>
+                  <i className="is-add">{f.changeAdd}</i>
+                  <i className="is-del">{f.changeDel}</i>
+                </>
+              ),
+            }
+          : row("changes", t("composer.info.changes"), null),
+      ],
+    },
+    {
+      key: "tokens",
+      label: t("composer.info.tokens"),
+      rows: [
+        row("in", t("composer.info.uncachedInput"), f.uncachedInput),
+        row("out", t("composer.info.output"), f.output),
+        row("cr", t("composer.info.cacheRead"), f.cacheRead),
+        row("cw", t("composer.info.cacheWrite"), f.cacheWrite),
+      ],
+    },
   ];
 
   const copy = () => {
@@ -296,18 +320,17 @@ function InfoPopover({
           <div className={`si-pop__bar is-${tone}`} aria-hidden>
             <span style={{ width: `${pct ?? 0}%` }} />
           </div>
-          {softLines.map((line, index) =>
-            line.length > 0 ? (
-              <p className="si-pop__line" key={index}>
-                {line.map((part) => (
-                  <span className="si-pop__part" key={part.key}>
-                    {part.label ? <span className="si-pop__label">{part.label}</span> : null}
-                    {part.value}
-                  </span>
-                ))}
-              </p>
-            ) : null,
-          )}
+          {softGroups.map((group) => (
+            <div className="si-pop__group" key={group.key}>
+              <div className="si-pop__gh">{group.label}</div>
+              {group.rows.map((item) => (
+                <div className={`si-pop__row${item.dim ? " is-dim" : ""}`} key={item.key}>
+                  <span className="si-pop__label">{item.label}</span>
+                  <span className="si-pop__val">{item.value}</span>
+                </div>
+              ))}
+            </div>
+          ))}
         </>
       ) : (
       <>
