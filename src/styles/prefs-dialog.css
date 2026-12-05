@@ -1199,3 +1199,51 @@
   background: var(--panel-raised, var(--panel));
   box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.12));
 }
+
+/* Scrollbars inside 设置: thin rounded thumb, no arrow buttons, faint until
+   the scroller is hovered. Chromium ignores the ::-webkit-scrollbar rules
+   whenever scrollbar-width / scrollbar-color are set (and scrollbar-color
+   inherits), so both are reset to auto here first. */
+.prefs-dialog,
+.prefs-dialog * {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.prefs-dialog ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.prefs-dialog ::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.prefs-dialog ::-webkit-scrollbar-track,
+.prefs-dialog ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.prefs-dialog ::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.prefs-dialog :hover::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text) 22%, transparent);
+}
+
+.prefs-dialog ::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text) 34%, transparent);
+}
+
+/* 设置 pages show their lists in full: the page scrolls, never a 180px box
+   inside it (the rail's .context-lend__list cap is for the narrow rail). */
+.prefs-rail-host .context-lend__list {
+  max-height: none;
+  overflow: visible;
+}

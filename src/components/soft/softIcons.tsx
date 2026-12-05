@@ -52,8 +52,16 @@ export const SoftNetwork = icon(
   <><circle cx="8" cy="3.5" r="1.8" /><circle cx="3.5" cy="12" r="1.8" /><circle cx="12.5" cy="12" r="1.8" /><path d="M8 5.3v2.7M8 8L4.6 10.6M8 8l3.4 2.6" /></>,
   "Network",
 );
+// A toothed gear: the canvas drew 设置 as rays around a dot, which sat next
+// to the 明暗 sun in the footer and read as a second sun.
 export const SoftSettings = icon(
-  <><circle cx="8" cy="8" r="2" /><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" /></>,
+  <>
+    <circle cx="8" cy="8" r="2" />
+    <path
+      strokeLinejoin="round"
+      d="M6.57 3.31L7 1.68h2l.43 1.63.87.36 1.46-.85 1.42 1.42-.85 1.46.36.87 1.63.43v2l-1.63.43-.36.87.85 1.46-1.42 1.42-1.46-.85-.87.36-.43 1.63H7l-.43-1.63-.87-.36-1.46.85-1.42-1.42.85-1.46-.36-.87L1.68 9V7l1.63-.43.36-.87-.85-1.46 1.42-1.42 1.46.85z"
+    />
+  </>,
   "Settings",
 );
 export const SoftSun = icon(
