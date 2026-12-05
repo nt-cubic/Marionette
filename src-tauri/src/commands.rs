@@ -2526,6 +2526,13 @@ pub fn read_image_data_url(path: String) -> Result<serde_json::Value, String> {
         return Err(format!("image too large (max 12 MB)"));
     }
     let bytes = fs::read(p).map_err(|e| format!("read failed: {e}"))?;
+    // Header-only raster dimensions let the transcript reserve the right box
+    // before the data URL decodes. SVG dimensions are viewport-dependent.
+    let dimensions = if ext == "svg" {
+        None
+    } else {
+        image::image_dimensions(p).ok()
+    };
     let mime = match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -2535,12 +2542,17 @@ pub fn read_image_data_url(path: String) -> Result<serde_json::Value, String> {
         _ => "image/svg+xml",
     };
     let data = B64.encode(&bytes);
-    Ok(serde_json::json!({
+    let mut payload = serde_json::json!({
         "path": resolved.to_string_lossy(),
         "mimeType": mime,
         "dataUrl": format!("data:{mime};base64,{data}"),
         "byteLength": bytes.len(),
-    }))
+    });
+    if let Some((width, height)) = dimensions {
+        payload["width"] = serde_json::json!(width);
+        payload["height"] = serde_json::json!(height);
+    }
+    Ok(payload)
 }
 
 /// Small, content-addressed preview for the seen-images rail and filmstrip.

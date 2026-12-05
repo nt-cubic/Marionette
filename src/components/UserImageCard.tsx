@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
-import { isTauriRuntime, readImageDataUrl } from "../lib/api";
+import { isTauriRuntime } from "../lib/api";
 import { useT } from "../lib/i18n";
 import type { ImageAttachment, ImageMark } from "../lib/imageAttachments";
+import {
+  imagePreviewStyle,
+  loadLocalImage,
+  peekImageDimensions,
+  peekLocalImage,
+  rememberImageDimensions,
+  type ImageDimensions,
+} from "../lib/localImageCache";
 import { ImageLightbox } from "./ImageLightbox";
 
 type UserImageCardProps = {
@@ -58,7 +66,12 @@ function AttachmentMarks({ marks }: { marks?: ImageMark[] }) {
 }
 
 function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
-  const [dataUrl, setDataUrl] = useState<string | null>(null);
+  const [dataUrl, setDataUrl] = useState<string | null>(
+    () => peekLocalImage(attachment.path)?.dataUrl ?? null,
+  );
+  const [dimensions, setDimensions] = useState<ImageDimensions | null>(
+    () => peekImageDimensions(attachment.path) ?? null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const t = useT();
@@ -69,9 +82,13 @@ function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
       setError(t("v2transcript.previewUnavailable"));
       return;
     }
-    void readImageDataUrl(attachment.path)
+    void loadLocalImage(attachment.path)
       .then((res) => {
-        if (!cancelled) setDataUrl(res.dataUrl);
+        if (cancelled) return;
+        setDataUrl(res.dataUrl);
+        if (res.width && res.height) {
+          setDimensions({ width: res.width, height: res.height });
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -86,6 +103,7 @@ function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
       <button
         type="button"
         className="user-image-card__frame"
+        style={imagePreviewStyle(dimensions ?? undefined, 260, 180, 13 / 9)}
         onClick={() => {
           if (dataUrl) setOpen(true);
         }}
@@ -99,6 +117,16 @@ function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
               src={dataUrl}
               alt={attachment.name}
               className="user-image-card__img"
+              onLoad={(event) => {
+                const width = event.currentTarget.naturalWidth;
+                const height = event.currentTarget.naturalHeight;
+                setDimensions({ width, height });
+                rememberImageDimensions(attachment.path, width, height);
+              }}
+              onError={() => {
+                setDataUrl(null);
+                setError(attachment.name);
+              }}
             />
             <AttachmentMarks marks={attachment.marks} />
           </>

@@ -67,7 +67,12 @@ export function applyTranscriptStickOnScroll(
   state: TranscriptStickState,
   distanceFromBottom: number,
   scrolledDown: boolean,
+  jumpingToBottom = false,
 ): TranscriptStickState {
+  // A jump-to-bottom request owns the camera until its virtual tail finishes
+  // growing. Otherwise the first programmatic scroll event sees the old, too
+  // small scrollHeight and looks like "user scrolled up", leaving the list halfway.
+  if (jumpingToBottom) return { stickToBottom: true, released: false };
   if (state.released) {
     if (distanceFromBottom <= TRANSCRIPT_RESTICK_PX && scrolledDown) {
       return { stickToBottom: true, released: false };

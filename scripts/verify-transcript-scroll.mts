@@ -21,6 +21,7 @@ import {
 import {
   computeVirtualWindow,
   compensateScrollForSizeChange,
+  virtualItemSpan,
 } from "../src/lib/useVirtualWindow.ts";
 import {
   parseSizeStore,
@@ -28,6 +29,7 @@ import {
   serializeSizeStore,
   sizeMapForKey,
 } from "../src/lib/virtualSizeCache.ts";
+import { isSelectionDrag } from "../src/lib/selectionGesture.ts";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -164,6 +166,17 @@ check("already stuck stays stuck through 40px layout jitter", () => {
   assert.equal(jitter.released, false);
 });
 
+check("explicit jump-to-bottom owns the camera while the virtual tail grows", () => {
+  const next = applyTranscriptStickOnScroll(
+    { stickToBottom: true, released: false },
+    700,
+    false,
+    true,
+  );
+  assert.equal(next.stickToBottom, true);
+  assert.equal(next.released, false);
+});
+
 check("snap persists the live stick flag, not the 80px guess", () => {
   const el = { scrollTop: 870, scrollHeight: 1000, clientHeight: 100 };
   assert.equal(isNearTranscriptBottom(el), true);
@@ -189,15 +202,17 @@ function windowFor(opts: {
   viewportH?: number;
   overscan?: number;
   estimate?: number;
+  gap?: number;
   measured?: Record<number, number>;
 }) {
   const estimate = opts.estimate ?? 48;
   const overscan = opts.overscan ?? 12;
+  const gap = opts.gap ?? 6;
   const measured = opts.measured ?? {};
   const offsets: number[] = [0];
   let acc = 0;
   for (let i = 0; i < opts.itemCount; i += 1) {
-    acc += measured[i] ?? estimate;
+    acc += virtualItemSpan(measured[i] ?? estimate, gap, i + 1 < opts.itemCount);
     offsets.push(acc);
   }
   return computeVirtualWindow({
@@ -209,6 +224,17 @@ function windowFor(opts: {
     totalSize: acc,
   });
 }
+
+check("virtual row spans include the flex gap", () => {
+  assert.equal(virtualItemSpan(48, 6, true), 54);
+  assert.equal(virtualItemSpan(48, 6, false), 48);
+  assert.equal(virtualItemSpan(-20, 6, true), 6);
+});
+
+check("a plain transcript click is not a selection drag", () => {
+  assert.equal(isSelectionDrag(10, 10, 12, 12), false);
+  assert.equal(isSelectionDrag(10, 10, 13, 10), true);
+});
 
 check("cold tail near the estimated bottom mounts everything at once", () => {
   // 200 rows at the 48px estimate = 9600px estimated total. The user is

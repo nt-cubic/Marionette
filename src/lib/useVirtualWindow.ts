@@ -3,6 +3,7 @@ import { flushVirtualSizes, persistSizeMap, sizeMapForKey } from "./virtualSizeC
 
 const DEFAULT_ESTIMATE = 128;
 const DEFAULT_OVERSCAN = 8;
+const DEFAULT_GAP = 0;
 
 /**
  * Distance from the ESTIMATED end inside which the whole tail mounts at once.
@@ -28,6 +29,11 @@ export type VirtualWindowInput = {
   offsets: readonly number[];
   totalSize: number;
 };
+
+/** Height a row contributes to the virtual prefix sums, including the gap after it. */
+export function virtualItemSpan(height: number, gap: number, hasNext: boolean): number {
+  return Math.max(0, height) + (hasNext ? Math.max(0, gap) : 0);
+}
 
 /** Pure window computation so the tail-premount rule stays testable. */
 export function computeVirtualWindow(input: VirtualWindowInput): { start: number; end: number } {
@@ -94,10 +100,18 @@ export function compensateScrollForSizeChange(
 export function useVirtualWindow(
   scrollRef: RefObject<HTMLElement | null>,
   itemCount: number,
-  opts?: { estimate?: number; overscan?: number; /** Force remeasure when content identity changes */ resetKey?: string }
+  opts?: {
+    estimate?: number;
+    overscan?: number;
+    /** CSS flex gap between transcript units. Prefix sums must include it. */
+    gap?: number;
+    /** Force remeasure when content identity changes */
+    resetKey?: string;
+  }
 ) {
   const estimate = opts?.estimate ?? DEFAULT_ESTIMATE;
   const overscan = opts?.overscan ?? DEFAULT_OVERSCAN;
+  const gap = opts?.gap ?? DEFAULT_GAP;
   const resetKey = opts?.resetKey ?? "";
 
   const sizeMapRef = useRef<Map<number, number>>(sizeMapForKey(resetKey));
@@ -145,19 +159,20 @@ export function useVirtualWindow(
   // 重算，缓存里 0..from 的前缀直接复用（流式尾部增长 = O(新增)）。
   const offsetsCacheRef = useRef<{ key: string; offsets: number[] } | null>(null);
   const { offsets, totalSize } = useMemo(() => {
+    const offsetsKey = `${resetKey}\u0000${gap}`;
     const prev = offsetsCacheRef.current;
-    const cached = prev && prev.key === resetKey ? prev : null;
+    const cached = prev && prev.key === offsetsKey ? prev : null;
     const baseLen = cached ? cached.offsets.length - 1 : 0;
     const from = Math.min(rebuildFrom, itemCount, baseLen);
     const offsets = (cached ? cached.offsets : [0]).slice(0, from + 1);
     let acc = offsets[offsets.length - 1] ?? 0;
     for (let i = offsets.length - 1; i < itemCount; i += 1) {
-      acc += getSize(i);
+      acc += virtualItemSpan(getSize(i), gap, i + 1 < itemCount);
       offsets[i + 1] = acc;
     }
-    offsetsCacheRef.current = { key: resetKey, offsets };
+    offsetsCacheRef.current = { key: offsetsKey, offsets };
     return { offsets, totalSize: acc };
-  }, [getSize, itemCount, rebuildFrom, resetKey]);
+  }, [gap, getSize, itemCount, rebuildFrom, resetKey]);
 
   // 重算完成后把起点重置为 itemCount（干净态），额外渲染一次但 O(1)。
   useEffect(() => {
@@ -243,6 +258,8 @@ export function useVirtualWindow(
     setViewportH(el.clientHeight || 600);
   }, [scrollRef]);
 
+  const forceRemeasure = useCallback(() => setRebuildFrom(0), []);
+
   return {
     start,
     end,
@@ -254,6 +271,6 @@ export function useVirtualWindow(
     /** After a tab restore writes scrollTop, pull it into the window state. */
     syncFromDom,
     /** Call after stick-to-bottom when sizes may have changed (full recompute). */
-    forceRemeasure: () => setRebuildFrom(0),
+    forceRemeasure,
   };
 }

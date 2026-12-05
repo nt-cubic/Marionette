@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
-import { isTauriRuntime, readImageDataUrl } from "../lib/api";
+import { isTauriRuntime } from "../lib/api";
 import { resolveToolImagePath, type ToolImageRef } from "../lib/toolBody";
+import {
+  imagePreviewStyle,
+  loadLocalImage,
+  peekImageDimensions,
+  peekLocalImage,
+  rememberImageDimensions,
+  type ImageDimensions,
+} from "../lib/localImageCache";
 import { ImageLightbox } from "./ImageLightbox";
 
 type ToolImageStripProps = {
@@ -29,7 +37,14 @@ export function ToolImageStrip({ images, cwd }: ToolImageStripProps) {
 }
 
 function ToolImageThumb({ image, cwd }: { image: ToolImageRef; cwd?: string | null }) {
-  const [dataUrl, setDataUrl] = useState<string | null>(image.kind === "data" ? image.dataUrl : null);
+  const resolvedPath = image.kind === "data" ? null : resolveToolImagePath(image.path, cwd);
+  const [dataUrl, setDataUrl] = useState<string | null>(() => {
+    if (image.kind === "data") return image.dataUrl;
+    return resolvedPath ? peekLocalImage(resolvedPath)?.dataUrl ?? null : null;
+  });
+  const [dimensions, setDimensions] = useState<ImageDimensions | null>(() =>
+    resolvedPath ? peekImageDimensions(resolvedPath) ?? null : null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
 
@@ -40,15 +55,27 @@ function ToolImageThumb({ image, cwd }: { image: ToolImageRef; cwd?: string | nu
       return;
     }
     let cancelled = false;
-    setDataUrl(null);
     setError(null);
     if (!isTauriRuntime()) {
       setError("preview unavailable");
       return;
     }
-    void readImageDataUrl(resolveToolImagePath(image.path, cwd))
+    const cached = peekLocalImage(resolvedPath ?? "");
+    if (cached) {
+      setDataUrl(cached.dataUrl);
+      if (cached.width && cached.height) {
+        setDimensions({ width: cached.width, height: cached.height });
+      }
+      return;
+    }
+    setDataUrl(null);
+    void loadLocalImage(resolvedPath ?? "")
       .then((res) => {
-        if (!cancelled) setDataUrl(res.dataUrl);
+        if (cancelled) return;
+        setDataUrl(res.dataUrl);
+        if (res.width && res.height) {
+          setDimensions({ width: res.width, height: res.height });
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -56,7 +83,7 @@ function ToolImageThumb({ image, cwd }: { image: ToolImageRef; cwd?: string | nu
     return () => {
       cancelled = true;
     };
-  }, [image, cwd]);
+  }, [image, resolvedPath]);
 
   const title = image.kind === "data" ? image.label : image.path;
 
@@ -65,6 +92,7 @@ function ToolImageThumb({ image, cwd }: { image: ToolImageRef; cwd?: string | nu
       <button
         type="button"
         className="tool-image-card__frame"
+        style={imagePreviewStyle(dimensions ?? undefined, 260, 180, 13 / 9)}
         onClick={() => {
           if (dataUrl) setOpen(true);
         }}
@@ -75,6 +103,17 @@ function ToolImageThumb({ image, cwd }: { image: ToolImageRef; cwd?: string | nu
             src={dataUrl}
             alt={image.label}
             className="tool-image-card__img"
+            onLoad={(event) => {
+              if (!resolvedPath) return;
+              const width = event.currentTarget.naturalWidth;
+              const height = event.currentTarget.naturalHeight;
+              setDimensions({ width, height });
+              rememberImageDimensions(resolvedPath, width, height);
+            }}
+            onError={() => {
+              setDataUrl(null);
+              setError(image.label);
+            }}
           />
         )}
         {!dataUrl && !error && <span className="tool-image-card__muted">…</span>}

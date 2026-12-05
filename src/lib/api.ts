@@ -779,7 +779,14 @@ export async function sendAcpPrompt(
 /** Load a local image as a data URL for preview / annotator. */
 export async function readImageDataUrl(
   path: string,
-): Promise<{ path: string; mimeType: string; dataUrl: string; byteLength: number }> {
+): Promise<{
+  path: string;
+  mimeType: string;
+  dataUrl: string;
+  byteLength: number;
+  width?: number;
+  height?: number;
+}> {
   return invoke("read_image_data_url", { path });
 }
 

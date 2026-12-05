@@ -1,10 +1,10 @@
 import { Check, Copy } from "lucide-react";
-import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { createContext, isValidElement, memo, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { isTauriRuntime, readImageDataUrl } from "../lib/api";
+import { isTauriRuntime } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { t, useT } from "../lib/i18n";
 import { isImagePath } from "../lib/toolBody";
@@ -15,6 +15,15 @@ import { prepareMarkdownForRender } from "../lib/markdownText";
 import { useMathPack } from "../lib/mathPack";
 import { normalizeMathDelimiters, scanRichFeatures } from "../lib/richMarkdown";
 import { resolveToolImagePath } from "../lib/toolBody";
+import {
+  loadLocalImage,
+  imagePreviewStyle,
+  peekImageDimensions,
+  peekLocalImage,
+  rememberImageDimensions,
+  type ImageDimensions,
+  type LoadedLocalImage,
+} from "../lib/localImageCache";
 import { linkifyChildren, useLinkMenu } from "./LinkedText";
 import { MdMermaid } from "./MdMermaid";
 import { useShikiHtml } from "./MdShikiCode";
@@ -240,37 +249,10 @@ export const MarkdownImageCwdContext = createContext<string | null>(null);
 export const DocNavContext = createContext<((rawTarget: string) => void) | null>(null);
 
 /** Resolved path → its bytes, so scrolling and re-renders never re-read. */
-type LoadedImage = { dataUrl: string; path: string };
-/**
- * Bounded LRU (audit P1-A): the cache holds base64 payloads (megabytes each),
- * so an unbounded map grows monotonically over a long session. 50 entries
- * covers a heavily illustrated transcript while keeping the ceiling at a few
- * hundred MB worst case.
- */
-const IMAGE_CACHE_LIMIT = 50;
-const imageDataUrlCache = new Map<string, Promise<LoadedImage>>();
+type LoadedImage = LoadedLocalImage;
 
 function loadImage(path: string): Promise<LoadedImage> {
-  const cached = imageDataUrlCache.get(path);
-  if (cached) {
-    // Refresh recency (Map iterates in insertion order → delete+re-insert).
-    imageDataUrlCache.delete(path);
-    imageDataUrlCache.set(path, cached);
-    return cached;
-  }
-  if (imageDataUrlCache.size >= IMAGE_CACHE_LIMIT) {
-    const oldest = imageDataUrlCache.keys().next().value;
-    if (oldest !== undefined) imageDataUrlCache.delete(oldest);
-  }
-  const pending = readImageDataUrl(path).then((result) => ({
-    dataUrl: result.dataUrl,
-    // The reader may have matched a near-miss name; show the file it used.
-    path: result.path || path,
-  }));
-  imageDataUrlCache.set(path, pending);
-  // A failed read is not cached: the file may be written a moment later.
-  pending.catch(() => imageDataUrlCache.delete(path));
-  return pending;
+  return loadLocalImage(path);
 }
 
 /** Paths the asset protocol can serve when the byte reader refuses a format. */
@@ -293,14 +275,19 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
   const cwd = useContext(MarkdownImageCwdContext);
   const { openMenu, primaryAction, renderMenu } = useLinkMenu();
   const figureRef = useRef<HTMLElement | null>(null);
-  const [viewerImage, setViewerImage] = useState<SeenImage | null>(null);
-  const [loaded, setLoaded] = useState<LoadedImage | null>(null);
-  const [failed, setFailed] = useState(false);
   const remote = Boolean(
     src &&
       (HTTP_URL_RE.test(src) || src.startsWith("data:") || src.startsWith("blob:")),
   );
   const localPath = src && !remote ? resolveToolImagePath(stripFileUri(src), cwd) : src;
+  const [viewerImage, setViewerImage] = useState<SeenImage | null>(null);
+  const [loaded, setLoaded] = useState<LoadedImage | null>(() =>
+    localPath && !remote ? peekLocalImage(localPath) ?? null : null,
+  );
+  const [dimensions, setDimensions] = useState<ImageDimensions | null>(() =>
+    localPath ? peekImageDimensions(localPath) ?? null : null,
+  );
+  const [failed, setFailed] = useState(false);
   const target: LinkTarget | null = src && !/^data:image\//i.test(src)
     ? {
         kind: remote ? "url" : "path",
@@ -314,6 +301,7 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
 
   useEffect(() => {
     setViewerImage(null);
+    setDimensions(localPath ? peekImageDimensions(localPath) ?? null : null);
     if (!src || remote) {
       setLoaded(null);
       setFailed(false);
@@ -327,10 +315,22 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
     }
     let cancelled = false;
     setFailed(false);
+    const cached = peekLocalImage(localPath ?? "");
+    if (cached) {
+      setLoaded(cached);
+      if (cached.width && cached.height) {
+        setDimensions({ width: cached.width, height: cached.height });
+      }
+      return;
+    }
     setLoaded(null);
     void loadImage(localPath ?? "")
       .then((image) => {
-        if (!cancelled) setLoaded(image);
+        if (cancelled) return;
+        setLoaded(image);
+        if (image.width && image.height) {
+          setDimensions({ width: image.width, height: image.height });
+        }
       })
       .catch(() => {
         if (cancelled) return;
@@ -371,7 +371,10 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
   return (
     <>
       <figure className="md-image-card" ref={figureRef}>
-        <div className="md-image-card__frame">
+        <div
+          className="md-image-card__frame"
+          style={imagePreviewStyle(dimensions ?? undefined, 420, 200, 2.1)}
+        >
           {displaySrc && !failed ? (
             <img
               src={displaySrc}
@@ -399,6 +402,12 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
                 void openMenu(event, target);
               }}
               onError={() => setFailed(true)}
+              onLoad={(event) => {
+                const width = event.currentTarget.naturalWidth;
+                const height = event.currentTarget.naturalHeight;
+                setDimensions({ width, height });
+                rememberImageDimensions(shownPath ?? "", width, height);
+              }}
             />
           ) : (
             <div className="md-image-card__unavailable">
@@ -450,7 +459,7 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
           onClose={() => setViewerImage(null)}
           onLocate={() => {
             const node = figureRef.current;
-            if (node) node.scrollIntoView({ block: "center", behavior: "smooth" });
+            if (node) node.scrollIntoView({ block: "center", behavior: "auto" });
           }}
         />
       )}
@@ -471,6 +480,64 @@ function imageCaption(alt: string | undefined, src: string | undefined): string 
   if (name && !/^data:/i.test(name)) return name;
   return label || t("md.imageFallbackAlt");
 }
+
+const MARKDOWN_COMPONENTS: Components = {
+  // Never let a link navigate the app window â hand it to the OS.
+  a: MdLink,
+  img: PreviewImage,
+  // GFM `start` must survive so lists that begin at 10 / 100 keep their
+  // markers. Default padding used to clip two-digit numbers.
+  ol: ({ node: _olNode, start, children, className, ...props }) => (
+    <ol
+      {...props}
+      className={className ? `md-body__ol ${className}` : "md-body__ol"}
+      start={typeof start === "number" ? start : undefined}
+    >
+      {children}
+    </ol>
+  ),
+  // Paths / URLs written as prose become clickable too.
+  p: ({ children }) => {
+    const plain = typeof children === "string" ? children.trim() : "";
+    // A standalone image path is an image block. Paths embedded in prose
+    // remain ordinary links, and inline/fenced code is never linkified.
+    if (plain && isImagePath(plain)) return <PreviewImage src={plain} />;
+    const childList = Array.isArray(children) ? children : [children];
+    if (
+      childList.some(
+        (child) =>
+          isValidElement<{ href?: string }>(child) &&
+          (child.type === PreviewImage ||
+            (child.type === MdLink &&
+              typeof child.props.href === "string" &&
+              isImagePath(stripFileUri(child.props.href)))),
+      )
+    ) {
+      return <div className="md-body__p">{linkifyChildren(children)}</div>;
+    }
+    return <p className="md-body__p">{linkifyChildren(children)}</p>;
+  },
+  li: ({ children }) => <li className="md-body__li">{linkifyChildren(children)}</li>,
+  td: ({ children }) => <td>{linkifyChildren(children)}</td>,
+  pre: ({ children }) => <MdPre>{children}</MdPre>,
+  code: ({ children, className: codeClassName }) => {
+    // Keep code literal: paths in inline/fenced code are examples, not
+    // image references or links to activate.
+    const textContent = Array.isArray(children)
+      ? children.map(String).join("")
+      : typeof children === "string"
+        ? children
+        : "";
+    const isBlock =
+      Boolean(codeClassName?.includes("language-")) || textContent.includes("\n");
+    const isInline = !isBlock && textContent.length > 0 && textContent.length < 200;
+    return (
+      <code className={codeClassName}>
+        {isInline ? textContent || children : children}
+      </code>
+    );
+  },
+};
 
 /**
  * Renders assistant/user transcript as GitHub Flavored Markdown.
@@ -498,7 +565,11 @@ function imageCaption(alt: string | undefined, src: string | undefined): string 
 export const MarkdownBody = memo(function MarkdownBody({ text, className }: MarkdownBodyProps) {
   // Hooks first: text can flip empty ⇄ non-empty between renders, so no early
   // return may come before them.
-  const features = useMemo(() => scanRichFeatures(text), [text]);
+  const deferredText = useDeferredValue(text);
+  // Preserve the first paint when a card flips from empty to non-empty; after
+  // that the deferred value lets scroll/input win over a long markdown parse.
+  const renderText = deferredText || text;
+  const features = useMemo(() => scanRichFeatures(renderText), [renderText]);
   const math = useMathPack(features.math);
   const remarkPlugins = useMemo(() => {
     if (!math) return [remarkGfm, remarkBreaks];
@@ -512,13 +583,11 @@ export const MarkdownBody = memo(function MarkdownBody({ text, className }: Mark
   const source = useMemo(
     () =>
       features.math
-        ? normalizeInlineDollarMath(normalizeMathDelimiters(prepareMarkdownForRender(text)))
-        : prepareMarkdownForRender(text),
-    [text, features.math],
+        ? normalizeInlineDollarMath(normalizeMathDelimiters(prepareMarkdownForRender(renderText)))
+        : prepareMarkdownForRender(renderText),
+    [features.math, renderText],
   );
-  if (!text) return null;
-
-  return (
+  const markdown = useMemo(() => (
     <div className={className ? `md-body ${className}` : "md-body"}>
       <ReactMarkdown
           remarkPlugins={remarkPlugins}
@@ -529,66 +598,12 @@ export const MarkdownBody = memo(function MarkdownBody({ text, className }: Mark
           // window (MdLink always preventDefaults and hands off to the OS), so
           // the sanitizing transform is replaced with a local-target decoder.
           urlTransform={decodeLocalTarget}
-          components={{
-          // Never let a link navigate the app window — hand it to the OS.
-          a: MdLink,
-          img: PreviewImage,
-          // GFM `start` must survive so lists that begin at 10 / 100 keep their
-          // markers. Default padding used to clip two-digit numbers.
-          ol: ({ node: _olNode, start, children, className, ...props }) => (
-            <ol
-              {...props}
-              className={className ? `md-body__ol ${className}` : "md-body__ol"}
-              start={typeof start === "number" ? start : undefined}
-            >
-              {children}
-            </ol>
-          ),
-          // Paths / URLs written as prose become clickable too.
-          p: ({ children }) => {
-            const plain = typeof children === "string" ? children.trim() : "";
-            // A standalone image path is an image block. Paths embedded in prose
-            // remain ordinary links, and inline/fenced code is never linkified.
-            if (plain && isImagePath(plain)) return <PreviewImage src={plain} />;
-            const childList = Array.isArray(children) ? children : [children];
-            if (
-              childList.some(
-                (child) =>
-                  isValidElement<{ href?: string }>(child) &&
-                  (child.type === PreviewImage ||
-                    (child.type === MdLink &&
-                      typeof child.props.href === "string" &&
-                      isImagePath(stripFileUri(child.props.href)))),
-              )
-            ) {
-              return <div className="md-body__p">{linkifyChildren(children)}</div>;
-            }
-            return <p className="md-body__p">{linkifyChildren(children)}</p>;
-          },
-          li: ({ children }) => <li className="md-body__li">{linkifyChildren(children)}</li>,
-          td: ({ children }) => <td>{linkifyChildren(children)}</td>,
-          pre: ({ children }) => <MdPre>{children}</MdPre>,
-          code: ({ children, className: codeClassName }) => {
-            // Keep code literal: paths in inline/fenced code are examples, not
-            // image references or links to activate.
-            const textContent = Array.isArray(children)
-              ? children.map(String).join("")
-              : typeof children === "string"
-                ? children
-                : "";
-            const isBlock =
-              Boolean(codeClassName?.includes("language-")) || textContent.includes("\n");
-            const isInline = !isBlock && textContent.length > 0 && textContent.length < 200;
-            return (
-              <code className={codeClassName}>
-                {isInline ? textContent || children : children}
-              </code>
-            );
-          },
-          }}
+          components={MARKDOWN_COMPONENTS}
         >
           {source}
       </ReactMarkdown>
     </div>
-  );
+  ), [className, rehypePlugins, remarkPlugins, source]);
+  if (!text) return null;
+  return markdown;
 });

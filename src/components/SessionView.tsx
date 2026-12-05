@@ -86,6 +86,7 @@ import {
 } from "../lib/transcriptScroll";
 import { useVirtualWindow } from "../lib/useVirtualWindow";
 import { useLatestCallback } from "../lib/useLatestCallback";
+import { isSelectionDrag } from "../lib/selectionGesture";
 import { observeSubagent, type SubagentObservationState } from "../lib/subagentObservation";
 import { isCursorOverWindow, setMergeHighlight } from "../lib/detachedWindow";
 import { useLocale, useT } from "../lib/i18n";
@@ -2441,6 +2442,19 @@ function CleanPlaceholder({
 }) {
   /** Always clustered. The global eye toggle is gone — per-card expand remains. */
   const listRef = useRef<HTMLDivElement>(null);
+  /** A button-driven bottom jump owns the camera until virtual tail growth settles. */
+  const bottomJumpUntilRef = useRef(0);
+  const bottomJumpFrameRef = useRef<number | null>(null);
+  const bottomJumpTokenRef = useRef(0);
+  const cancelBottomJump = useCallback(() => {
+    bottomJumpUntilRef.current = 0;
+    bottomJumpTokenRef.current += 1;
+    if (bottomJumpFrameRef.current != null) {
+      window.cancelAnimationFrame(bottomJumpFrameRef.current);
+      bottomJumpFrameRef.current = null;
+    }
+  }, []);
+  useEffect(() => () => cancelBottomJump(), [cancelBottomJump]);
   /**
    * 「加载更早」的滚动锚定：前插历史会让所有内容下移，记下点击时的
    * scrollTop/scrollHeight，列表高度变化后把 scrollTop 平移同样的像素，
@@ -2448,11 +2462,12 @@ function CleanPlaceholder({
    */
   const pendingPrependScrollRef = useRef<{ top: number; height: number } | null>(null);
   const handleLoadOlder = useCallback(() => {
+    cancelBottomJump();
     pendingScrollRestoreRef.current = null;
     const el = listRef.current;
     if (el) pendingPrependScrollRef.current = { top: el.scrollTop, height: el.scrollHeight };
     onLoadOlder?.();
-  }, [onLoadOlder]);
+  }, [cancelBottomJump, onLoadOlder]);
   /** When true, new content may stick the viewport to the bottom. */
   const stickToBottomRef = useRef(true);
   /**
@@ -2475,6 +2490,10 @@ function CleanPlaceholder({
     anchor?: TranscriptScrollAnchor;
     fallbackTop: number;
   } | null>(null);
+  const cancelTranscriptNavigation = useCallback(() => {
+    pendingScrollRestoreRef.current = null;
+    cancelBottomJump();
+  }, [cancelBottomJump]);
   const isRunning = session.status === "running";
 
   /**
@@ -2620,6 +2639,9 @@ function CleanPlaceholder({
   const virtual = useVirtualWindow(listRef, useVirtual ? renderUnits.length : 0, {
     estimate: 48,
     overscan: 12,
+    // The list is a flex column with a 6px gap. Without this, every row makes
+    // offsetOf() drift another 6px from the real DOM position.
+    gap: 6,
     // Cache is keyed so tab switches reuse measured heights instead of
     // collapsing to 48px estimates.
     resetKey: `${session.id}|clean|${useVirtual ? "v" : "full"}`,
@@ -2649,6 +2671,30 @@ function CleanPlaceholder({
     [findQuery, staffConversationEvents],
   );
 
+  /** Actual content-space top for a virtual unit, calibrated against one mounted row. */
+  const resolveVirtualUnitTop = useLatestCallback(
+    (index: number, key?: string): number | null => {
+      const el = listRef.current;
+      if (!el) return null;
+      const direct = key
+        ? el.querySelector<HTMLElement>(`[data-unit-key="${CSS.escape(key)}"]`)
+        : el.querySelector<HTMLElement>(`[data-unit-index="${index}"]`);
+      if (direct) return transcriptUnitTop(el, direct);
+      if (!useVirtual) return null;
+
+      // Virtual rows outside the mounted window use the measured offset map.
+      // Calibrate against one mounted row so spacer gaps / the older-history
+      // button are included without duplicating the virtual list's math.
+      const probe = el.querySelector<HTMLElement>("[data-unit-index]");
+      const probeIndex = probe ? Number(probe.dataset.unitIndex) : NaN;
+      const probeDelta =
+        probe && Number.isFinite(probeIndex)
+          ? transcriptUnitTop(el, probe) - virtual.offsetOf(probeIndex)
+          : 0;
+      return virtual.offsetOf(index) + probeDelta;
+    },
+  );
+
   const jumpToFindHit = useCallback(
     (pos: number) => {
       if (findMatches.length === 0) return;
@@ -2675,14 +2721,15 @@ function CleanPlaceholder({
       setFindHitKey(unitKey);
       const el = listRef.current;
       if (!el) return;
-      pendingScrollRestoreRef.current = null;
+      cancelTranscriptNavigation();
       if (useVirtual) {
-        el.scrollTop = Math.max(0, virtual.offsetOf(unitIdx) - el.clientHeight / 4);
+        const top = resolveVirtualUnitTop(unitIdx, unitKey);
+        el.scrollTop = Math.max(0, (top ?? virtual.offsetOf(unitIdx)) - el.clientHeight / 4);
       } else {
         el.querySelector(`[data-unit-key="${CSS.escape(unitKey)}"]`)?.scrollIntoView({ block: "center" });
       }
     },
-    [findMatches, renderUnits, useVirtual, virtual],
+    [cancelTranscriptNavigation, findMatches, renderUnits, resolveVirtualUnitTop, useVirtual, virtual],
   );
   // 经 ref 转发跳转:findMatches 每次流式更新都会变,直接进 effect 依赖会在
   // 流式期间反复劫持滚动位置。
@@ -2880,7 +2927,12 @@ function CleanPlaceholder({
   const rememberScrollSnapFor = useCallback((sessionId: string) => {
     const el = listRef.current;
     if (!el) return;
-    const anchor = captureScrollAnchor(mountedTranscriptUnitRects(el), el.scrollTop);
+    // At the live tail the card identity is irrelevant: rememberScrollSnap is
+    // called on every stream tick and scanning every mounted row there forced
+    // a full layout read while the next chunk was already waiting.
+    const anchor = stickToBottomRef.current
+      ? undefined
+      : captureScrollAnchor(mountedTranscriptUnitRects(el), el.scrollTop);
     rememberTranscriptScrollSnap(
       sessionId,
       captureScrollSnap(el, stickToBottomRef.current, anchor),
@@ -2893,43 +2945,15 @@ function CleanPlaceholder({
 
   const resolveRestoredAnchorTop = useLatestCallback(
     (anchor: TranscriptScrollAnchor): number | null => {
-      const el = listRef.current;
-      if (!el) return null;
-      const direct = anchor.key
-        ? el.querySelector<HTMLElement>(`[data-unit-key="${CSS.escape(anchor.key)}"]`)
-        : el.querySelector<HTMLElement>(`[data-unit-index="${anchor.index}"]`);
-      if (direct) {
-        return resolveScrollAnchorTop(anchor, () => transcriptUnitTop(el, direct)) ?? null;
-      }
-
       let index = anchor.index;
       if (anchor.key) {
         const keyedIndex = renderUnits.findIndex((unit) => unit.key === anchor.key);
         if (keyedIndex >= 0) index = keyedIndex;
       }
-      if (!useVirtual) return null;
-
-      // Virtual rows outside the mounted window use the measured offset map.
-      // Calibrate against one mounted row so spacer gaps / the older-history
-      // button are included without duplicating the virtual list's math.
-      const probe = el.querySelector<HTMLElement>("[data-unit-index]");
-      const probeIndex = probe ? Number(probe.dataset.unitIndex) : NaN;
-      const probeDelta =
-        probe && Number.isFinite(probeIndex)
-          ? transcriptUnitTop(el, probe) - virtual.offsetOf(probeIndex)
-          : 0;
-      return (
-        resolveScrollAnchorTop(
-          anchor,
-          () => virtual.offsetOf(index) + probeDelta,
-        ) ?? null
-      );
+      const top = resolveVirtualUnitTop(index, anchor.key);
+      return resolveScrollAnchorTop(anchor, () => top ?? undefined) ?? null;
     },
   );
-
-  const cancelPendingScrollRestore = useCallback(() => {
-    pendingScrollRestoreRef.current = null;
-  }, []);
 
   const restorePendingScroll = useLatestCallback(() => {
     const pending = pendingScrollRestoreRef.current;
@@ -2962,6 +2986,7 @@ function CleanPlaceholder({
   // Also drop leftover text selection so QuoteOverlay chrome / WebView2
   // selection ghosts cannot hide the next dialog's transcript until a click.
   useLayoutEffect(() => {
+    cancelBottomJump();
     const el = listRef.current;
     const snap = readTranscriptScrollSnap(session.id);
     const anchorTop =
@@ -2993,7 +3018,7 @@ function CleanPlaceholder({
     setExpandedKindKeys(new Set());
     prevAwaitingRef.current = awaitingRef.current;
     window.getSelection()?.removeAllRanges();
-  }, [resolveRestoredAnchorTop, session.id, virtual.syncFromDom, writeStick]);
+  }, [cancelBottomJump, resolveRestoredAnchorTop, session.id, virtual.syncFromDom, writeStick]);
 
   // Freeze transcript DOM while selecting so stream ticks cannot clear the highlight.
   useEffect(() => {
@@ -3028,6 +3053,12 @@ function CleanPlaceholder({
       else thaw();
     };
 
+    let pendingSelect: {
+      pointerId: number;
+      x: number;
+      y: number;
+    } | null = null;
+
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       if (!(e.target instanceof Element) || !list.contains(e.target)) return;
@@ -3039,10 +3070,26 @@ function CleanPlaceholder({
       ) {
         return;
       }
+      // A click is not a text drag. Freezing on pointerdown made every plain
+      // click thaw into a fresh stream render on pointerup, which could move
+      // the transcript by a few pixels. Arm selection only after real motion.
+      pendingSelect = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      const pending = pendingSelect;
+      if (!pending || e.pointerId !== pending.pointerId) return;
+      if ((e.buttons & 1) === 0) {
+        pendingSelect = null;
+        return;
+      }
+      if (!isSelectionDrag(pending.x, pending.y, e.clientX, e.clientY)) return;
+      pendingSelect = null;
       selectingRef.current = true;
+      cancelTranscriptNavigation();
       freeze();
     };
-    const onPointerUp = () => {
+    const finishPointer = () => {
+      pendingSelect = null;
       if (!selectingRef.current && !frozenEventsRef.current) return;
       selectingRef.current = false;
       // Browser finalizes the range after pointerup.
@@ -3059,16 +3106,18 @@ function CleanPlaceholder({
 
     // Capture so we pin before a stream paint lands in the same frame.
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("pointerup", onPointerUp, true);
-    document.addEventListener("pointercancel", onPointerUp, true);
+    document.addEventListener("pointermove", onPointerMove, true);
+    document.addEventListener("pointerup", finishPointer, true);
+    document.addEventListener("pointercancel", finishPointer, true);
     document.addEventListener("selectionchange", onSelectionChange);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("pointerup", onPointerUp, true);
-      document.removeEventListener("pointercancel", onPointerUp, true);
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerup", finishPointer, true);
+      document.removeEventListener("pointercancel", finishPointer, true);
       document.removeEventListener("selectionchange", onSelectionChange);
     };
-  }, [session.id]);
+  }, [cancelTranscriptNavigation, session.id]);
 
   const onListScroll = useCallback(() => {
     const el = listRef.current;
@@ -3076,22 +3125,26 @@ function CleanPlaceholder({
     const dist = distanceFromTranscriptBottom(el);
     const scrolledDown = el.scrollTop >= lastScrollTopRef.current - 0.5;
     lastScrollTopRef.current = el.scrollTop;
+    const wasStuck = stickToBottomRef.current;
     const next = applyTranscriptStickOnScroll(
-      { stickToBottom: stickToBottomRef.current, released: releasedStickRef.current },
+      { stickToBottom: wasStuck, released: releasedStickRef.current },
       dist,
       scrolledDown,
+      bottomJumpUntilRef.current > Date.now(),
     );
     stickToBottomRef.current = next.stickToBottom;
     releasedStickRef.current = next.released;
-    setAtBottom(next.stickToBottom);
-    rememberScrollSnap();
-  }, [rememberScrollSnap]);
+    if (next.stickToBottom !== wasStuck) setAtBottom(next.stickToBottom);
+    // Do not query every row here. Snapshots are captured at wheel-up,
+    // explicit navigation, and unmount; a 60-120Hz layout scan during stream
+    // pinning was itself a jank source.
+  }, []);
 
   // 滚轮朝上立刻进入 released 持守：后续 scroll 在离开 80px 区之前不得回贴。
   // 2026-11-13 只把 stick 置 false，onListScroll 仍按 80px 写回 true，
   // 布局效应再把这一格吃掉。触控板每帧几像素，永远出不了区。
   const onListWheelUp = useCallback((e: ReactWheelEvent) => {
-    pendingScrollRestoreRef.current = null;
+    cancelTranscriptNavigation();
     const next = applyTranscriptStickOnWheelUp(
       { stickToBottom: stickToBottomRef.current, released: releasedStickRef.current },
       e.deltaY,
@@ -3106,17 +3159,49 @@ function CleanPlaceholder({
     releasedStickRef.current = next.released;
     setAtBottom(next.stickToBottom);
     rememberScrollSnap();
-  }, [rememberScrollSnap]);
+  }, [cancelTranscriptNavigation, rememberScrollSnap]);
 
   const jumpToBottom = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
+    cancelBottomJump();
+    const token = bottomJumpTokenRef.current;
+    bottomJumpUntilRef.current = Date.now() + 500;
     pendingScrollRestoreRef.current = null;
-    writeStick(true);
-    el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
-    rememberScrollSnap();
-  }, [rememberScrollSnap, writeStick]);
+    stickToBottomRef.current = true;
+    releasedStickRef.current = false;
+    virtual.forceRemeasure();
+
+    let lastHeight = -1;
+    let stableFrames = 0;
+    let frames = 0;
+    const settle = () => {
+      if (token !== bottomJumpTokenRef.current) return;
+      const list = listRef.current;
+      if (!list) {
+        bottomJumpUntilRef.current = 0;
+        return;
+      }
+      stickToBottomRef.current = true;
+      releasedStickRef.current = false;
+      list.scrollTop = list.scrollHeight;
+      lastScrollTopRef.current = list.scrollTop;
+      virtual.syncFromDom();
+
+      const height = list.scrollHeight;
+      stableFrames = Math.abs(height - lastHeight) <= 1 ? stableFrames + 1 : 0;
+      lastHeight = height;
+      frames += 1;
+      if (stableFrames >= 2 || frames >= 10) {
+        bottomJumpFrameRef.current = null;
+        writeStick(true);
+        rememberScrollSnap();
+        return;
+      }
+      bottomJumpFrameRef.current = window.requestAnimationFrame(settle);
+    };
+    bottomJumpFrameRef.current = window.requestAnimationFrame(settle);
+  }, [cancelBottomJump, rememberScrollSnap, virtual.forceRemeasure, virtual.syncFromDom, writeStick]);
 
   // Stick to bottom only while the user is already near the end (chat apps pattern).
   // Never key this off the activity clock / health — that caused jump/flicker bugs.
@@ -3165,10 +3250,6 @@ function CleanPlaceholder({
     return () => ro.disconnect();
   }, [session.id, renderUnits.length, pinIfNeeded]);
 
-  useLayoutEffect(() => {
-    pinIfNeeded();
-  }, [virtual.totalSize, pinIfNeeded]);
-
   // Outline jump when the target card is not mounted (virtual window).
   useEffect(() => {
     const onJump = (ev: Event) => {
@@ -3181,9 +3262,10 @@ function CleanPlaceholder({
           userMessageAnchorId(u.event) === id
       );
       if (idx < 0) return;
-      pendingScrollRestoreRef.current = null;
+      cancelTranscriptNavigation();
       writeStick(false);
-      const top = useVirtual ? virtual.offsetOf(idx) - 24 : 0;
+      const resolved = useVirtual ? resolveVirtualUnitTop(idx) : null;
+      const top = useVirtual ? (resolved ?? virtual.offsetOf(idx)) - 24 : 0;
       if (useVirtual) {
         listRef.current.scrollTop = Math.max(0, top);
       }
@@ -3200,7 +3282,7 @@ function CleanPlaceholder({
     };
     window.addEventListener("marionette-outline-jump", onJump);
     return () => window.removeEventListener("marionette-outline-jump", onJump);
-  }, [renderUnits, useVirtual, virtual.offsetOf, writeStick]);
+  }, [cancelTranscriptNavigation, renderUnits, resolveVirtualUnitTop, useVirtual, virtual.offsetOf, writeStick]);
 
   // 图片查看器的「在对话中定位」：滚到该图最近一次出现的那张卡（或它所在的过程卡）并闪一下。
   useEffect(() => {
@@ -3231,11 +3313,12 @@ function CleanPlaceholder({
       }
       const el = listRef.current;
       if (unitIdx < 0 || !unitKey || !el) return;
-      pendingScrollRestoreRef.current = null;
+      cancelTranscriptNavigation();
       writeStick(false);
       setLocateKey(unitKey);
       if (useVirtual) {
-        el.scrollTop = Math.max(0, virtual.offsetOf(unitIdx) - el.clientHeight / 4);
+        const top = resolveVirtualUnitTop(unitIdx, unitKey);
+        el.scrollTop = Math.max(0, (top ?? virtual.offsetOf(unitIdx)) - el.clientHeight / 4);
       } else {
         el.querySelector(`[data-unit-key="${CSS.escape(unitKey)}"]`)?.scrollIntoView({ block: "center" });
       }
@@ -3251,6 +3334,8 @@ function CleanPlaceholder({
     staffConversationEvents,
     t,
     useVirtual,
+    cancelTranscriptNavigation,
+    resolveVirtualUnitTop,
     virtual.offsetOf,
     visibleEvents,
     writeStick,
@@ -3360,9 +3445,9 @@ function CleanPlaceholder({
         className={`event-list${isLongTranscript ? " is-long" : ""}${staffChat ? " event-list--staff-chat" : ""} scrollbar-hidden`}
         onScroll={onListScroll}
         onWheel={onListWheelUp}
-        onPointerDown={cancelPendingScrollRestore}
-        onTouchStart={cancelPendingScrollRestore}
-        onKeyDown={cancelPendingScrollRestore}
+        onPointerDown={cancelBottomJump}
+        onTouchMove={cancelTranscriptNavigation}
+        onKeyDown={cancelTranscriptNavigation}
       >
         {/* Quote UI is isolated so its setState does not re-render cards (keeps selection).
             key=session.id remounts overlay state (评论 button / draft) per dialog. */}

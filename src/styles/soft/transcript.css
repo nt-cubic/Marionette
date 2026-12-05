@@ -696,9 +696,14 @@
 /* A card scrolled past the top used to leave a 1–5px sliver (rail + edge)
    under the tab row. The list's top 6px — the canvas gap above the first
    card — fades out instead, so nothing reads as a stray line. */
-:root[data-style="soft"] .session-view .event-list {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 6px);
+:root[data-style="soft"] .session-view .clean-surface__body:not(:has(.find-bar))::before {
+  content: "";
+  position: absolute;
+  z-index: 4;
+  inset: 0 0 auto;
+  height: 6px;
+  background: linear-gradient(to bottom, var(--panel-muted), transparent);
+  pointer-events: none;
 }
 
 :root[data-style="soft"] .session-view .event-list.event-list {

@@ -599,6 +599,7 @@
   margin-top: 8px;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   overflow-anchor: none;
   user-select: text;
 }
@@ -2692,7 +2693,6 @@
 .md-image-card__frame {
   display: grid;
   place-items: center;
-  width: fit-content;
   max-width: 100%;
   min-width: 120px;
   min-height: 48px;
@@ -2705,8 +2705,10 @@
 .md-body__img {
   display: block;
   max-width: 100%;
-  max-height: min(24vh, 200px);
+  max-height: 100%;
+  width: auto;
   height: auto;
+  object-fit: contain;
   cursor: zoom-in;
 }
 

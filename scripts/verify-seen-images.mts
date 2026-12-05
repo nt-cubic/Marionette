@@ -14,6 +14,13 @@ import {
 } from "../src/lib/seenImages";
 import { bridgeCatalogId, resolveImageSupport } from "../src/lib/imageSupport";
 import { imagePathKey, mergeImageAttachments } from "../src/lib/imageAttachments";
+import {
+  imagePreviewStyle,
+  localImageCacheKey,
+  peekImageDimensions,
+  rememberImageDimensions,
+  resetLocalImageCacheForTests,
+} from "../src/lib/localImageCache";
 import type { SessionEvent } from "../src/lib/types";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -85,6 +92,23 @@ check("locate tool card by toolCallId", findSeenEventIndex(events, { type: "tool
 check("locate user card by messageId", findSeenEventIndex(events, { type: "user_message", messageId: "u1", createdAt: "" }) === 0);
 check("locate falls back to createdAt", findSeenEventIndex(events, { type: "tool_call", createdAt: events[2]!.createdAt }) === 2);
 check("locate misses cleanly", findSeenEventIndex(events, { type: "tool_call", toolCallId: "nope", createdAt: "x" }) === -1);
+
+resetLocalImageCacheForTests();
+rememberImageDimensions("D:\\Shots\\Figure.PNG", 1600, 900);
+check(
+  "image geometry uses a case-insensitive path key",
+  localImageCacheKey("d:/shots/figure.png") === localImageCacheKey("D:\\Shots\\Figure.PNG") &&
+    peekImageDimensions("d:/shots/figure.png")?.width === 1600 &&
+    peekImageDimensions("d:/shots/figure.png")?.height === 900,
+);
+check(
+  "image preview boxes keep their aspect and two-axis cap",
+  imagePreviewStyle({ width: 1600, height: 900 }, 260, 180).width === "min(260px, 100%)" &&
+    imagePreviewStyle({ width: 1600, height: 900 }, 260, 180).aspectRatio === "260 / 146" &&
+    imagePreviewStyle({ width: 300, height: 900 }, 260, 180).width === "min(60px, 100%)" &&
+    imagePreviewStyle({ width: 300, height: 900 }, 260, 180).aspectRatio === "60 / 180",
+);
+resetLocalImageCacheForTests();
 
 // viewer → annotate → Composer attachment injection
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");

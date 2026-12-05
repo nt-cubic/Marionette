@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { isTauriRuntime, readImageDataUrl } from "../lib/api";
+import { isTauriRuntime } from "../lib/api";
 import { resolveToolImagePath } from "../lib/toolBody";
+import {
+  loadLocalImage,
+  peekLocalImage,
+} from "../lib/localImageCache";
 import { ImageLightbox } from "./ImageLightbox";
 
 const REMOTE_SRC = /^(?:https?|data|blob):/i;
@@ -56,7 +60,9 @@ function ToolThumb({ src, cwd }: { src: string; cwd?: string | null }) {
   const resolved = remote ? src : resolveToolImagePath(src, cwd);
   const assetSrc =
     remote || !isTauriRuntime() ? (remote ? resolved : null) : convertFileSrc(resolved);
-  const [fallback, setFallback] = useState<string | null>(null);
+  const [fallback, setFallback] = useState<string | null>(() =>
+    remote ? null : peekLocalImage(resolved)?.dataUrl ?? null,
+  );
   const [hidden, setHidden] = useState(false);
   const [open, setOpen] = useState(false);
   const display = fallback ?? assetSrc;
@@ -84,8 +90,12 @@ function ToolThumb({ src, cwd }: { src: string; cwd?: string | null }) {
               setHidden(true);
               return;
             }
-            void readImageDataUrl(resolved)
-              .then((result) => setFallback(result.dataUrl))
+            setHidden(true);
+            void loadLocalImage(resolved)
+              .then((result) => {
+                setFallback(result.dataUrl);
+                setHidden(false);
+              })
               .catch(() => setHidden(true));
           }}
         />
