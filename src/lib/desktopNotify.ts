@@ -48,6 +48,8 @@ const SOUND_URLS: Partial<Record<NotifyKind, string>> = {
   process: errorSoundUrl,
 };
 
+const PREFS_KEY = "marionette-notify-prefs";
+
 const ERROR_KINDS = new Set<NotifyKind>(["error", "process", "stuck"]);
 const ACTION_KINDS = new Set<NotifyKind>(["permission", "question", "plan"]);
 
@@ -70,8 +72,43 @@ export type RaiseOptions = {
   audibleWhenFocused?: boolean;
 };
 
+/** Which alerts fire and how (the 设置 → 通知 page). The master switch stays
+ *  `enabled`; these refine it. Defaults reproduce the old single toggle. */
+export type NotifyPrefs = {
+  /** Play the cue. */
+  sound: boolean;
+  /** Taskbar flash + yellow/red bar + title badge while away. */
+  taskbar: boolean;
+  /** Completion chime while the window is focused. */
+  whenFocused: boolean;
+  /** Reply ready / agent stopped. */
+  done: boolean;
+  /** Permission, question, plan review. */
+  action: boolean;
+  /** Error, stuck, process ended. */
+  failure: boolean;
+};
+
+export type NotifyGroup = "done" | "action" | "failure";
+
+export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = {
+  sound: true,
+  taskbar: true,
+  whenFocused: true,
+  done: true,
+  action: true,
+  failure: true,
+};
+
+export function notifyGroupOf(kind: NotifyKind): NotifyGroup {
+  if (ERROR_KINDS.has(kind)) return "failure";
+  if (ACTION_KINDS.has(kind)) return "action";
+  return "done";
+}
+
 export type DesktopNotifyState = {
   enabled: boolean;
+  prefs: NotifyPrefs;
   /** Currently showing attention (until focus clears it). */
   pending: NotifyKind | null;
   lastDetail: string | null;
@@ -80,6 +117,7 @@ export type DesktopNotifyState = {
 type Listener = (state: DesktopNotifyState) => void;
 
 let enabled = readEnabled();
+let prefs = readPrefs();
 let pending: NotifyKind | null = null;
 let lastDetail: string | null = null;
 const listeners = new Set<Listener>();
@@ -141,6 +179,21 @@ function readEnabled(): boolean {
   }
 }
 
+function readPrefs(): NotifyPrefs {
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    if (!raw) return { ...DEFAULT_NOTIFY_PREFS };
+    const parsed = JSON.parse(raw) as Partial<NotifyPrefs>;
+    const out = { ...DEFAULT_NOTIFY_PREFS };
+    for (const key of Object.keys(out) as (keyof NotifyPrefs)[]) {
+      if (typeof parsed[key] === "boolean") out[key] = parsed[key] as boolean;
+    }
+    return out;
+  } catch {
+    return { ...DEFAULT_NOTIFY_PREFS };
+  }
+}
+
 function writeEnabled(value: boolean): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, value ? "1" : "0");
@@ -150,7 +203,7 @@ function writeEnabled(value: boolean): void {
 }
 
 function snapshot(): DesktopNotifyState {
-  return { enabled, pending, lastDetail };
+  return { enabled, prefs, pending, lastDetail };
 }
 
 function emit(): void {
@@ -190,6 +243,28 @@ export function setDesktopNotifyEnabled(value: boolean): void {
     void clearDesktopNotify({ silent: true });
   }
   emit();
+}
+
+export function getNotifyPrefs(): NotifyPrefs {
+  return prefs;
+}
+
+export function setNotifyPrefs(next: NotifyPrefs): void {
+  prefs = { ...next };
+  try {
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // private mode
+  }
+  syncNotifyPrefsBackend();
+  if (!prefs.taskbar) void clearDesktopNotify({ silent: true });
+  emit();
+}
+
+/** Rust raises the ACP alerts itself; keep its copy of the prefs in step. */
+export function syncNotifyPrefsBackend(): void {
+  if (!isTauriRuntime()) return;
+  void invoke("desktop_notify_set_prefs", { prefs }).catch(() => undefined);
 }
 
 /**
@@ -303,6 +378,7 @@ export async function raiseDesktopNotify(
   opts?: RaiseOptions,
 ): Promise<void> {
   if (!enabled) return;
+  if (!prefs[notifyGroupOf(kind)]) return;
 
   const now = Date.now();
   const prev = lastRaisedAt[kind] ?? 0;
@@ -315,7 +391,7 @@ export async function raiseDesktopNotify(
     // Taskbar chrome is pointless while the user is looking at the window, but
     // an audible cue still plays — with the same 1s same-kind throttle.
     if (nativeChrome) void clearDesktopNotify();
-    if (!opts?.audibleWhenFocused) return;
+    if (!opts?.audibleWhenFocused || !prefs.whenFocused || !prefs.sound) return;
     if (now - prev < DEDUPE_MS) return;
     lastRaisedAt[kind] = now;
     playNotifySound(kind);
@@ -324,6 +400,11 @@ export async function raiseDesktopNotify(
 
   lastRaisedAt[kind] = now;
 
+  if (!prefs.taskbar) {
+    if (prefs.sound) playNotifySound(kind);
+    return;
+  }
+
   pending = kind;
   lastDetail = detail?.trim() || null;
   nativeChrome = true;
@@ -331,7 +412,7 @@ export async function raiseDesktopNotify(
   emit();
   logChrome("attention raised", `kind=${kind}`);
 
-  playNotifySound(kind);
+  if (prefs.sound) playNotifySound(kind);
 
   // Title badge (visible on taskbar hover / alt-tab)
   const prefix = ERROR_KINDS.has(kind) ? "⚠ " : ACTION_KINDS.has(kind) ? "! " : "● ";
@@ -492,6 +573,7 @@ function clearNativeAttention(): void {
  */
 export function bindDesktopNotifyFocusHandlers(): () => void {
   syncDesktopNotifyBackend();
+  syncNotifyPrefsBackend();
   let unlistenFocus: (() => void) | undefined;
   let disposed = false;
   /** Coalesce focus + visibility + onFocusChanged into one clear. */

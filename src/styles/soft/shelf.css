@@ -909,3 +909,19 @@
 :root[data-style="soft"] .left-rail .sidebar-title.titlebar-row {
   border-bottom: 0;
 }
+
+/* Canvas footer: every icon reads in the muted ink; only 模型共享 carries
+ * green. On/off shows by the glyph (bell vs bell-off) and a faint off ink,
+ * not by tinting the icon the accent colour. */
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button.is-notify-on {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button.is-notify-off {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button.is-notify-on:hover,
+:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button.is-notify-off:hover {
+  color: var(--text);
+}

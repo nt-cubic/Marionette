@@ -1,0 +1,353 @@
+/* 设置 dialog (通知 / 网络代理): same frame as 模型设置 — 50px header, a
+ * left nav column, the page on the right. Rows are title + hint on the left,
+ * control on the right; sections are a bold heading over 1px hairlines. */
+
+.prefs-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, calc(100vw - 48px));
+  height: min(560px, calc(100vh - 64px));
+  padding: 0;
+  overflow: hidden;
+}
+
+.prefs-dialog__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 50px;
+  padding: 0 10px 0 18px;
+  border-bottom: 1px solid var(--line, var(--border));
+}
+
+.prefs-dialog__title {
+  flex: 1;
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.prefs-dialog__close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-ctl, 4px);
+  background: none;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.prefs-dialog__close:hover {
+  background: var(--panel-soft);
+  color: var(--text-strong);
+}
+
+.prefs-dialog__body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 180px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.prefs-dialog__nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-right: 1px solid var(--line, var(--border));
+}
+
+.prefs-dialog__nav-item {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.prefs-dialog__nav-item:hover {
+  background: var(--panel-soft);
+}
+
+.prefs-dialog__nav-item[aria-current="page"] {
+  background: var(--sunk, var(--panel-soft));
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.prefs-dialog__page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px 22px 16px;
+  overflow-y: auto;
+}
+
+.prefs-master {
+  padding: 8px 0 10px;
+}
+
+.prefs-master .prefs-row__title {
+  color: var(--text-strong);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.prefs-sec {
+  padding: 6px 0 8px;
+  border-top: 1px solid var(--line, var(--border));
+}
+
+.prefs-sec__title {
+  display: block;
+  padding: 8px 0 2px;
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.prefs-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 48px;
+  padding: 6px 0;
+}
+
+.prefs-row__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.prefs-row__title {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.prefs-row__hint {
+  margin-top: 1px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.prefs-row__control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+}
+
+.prefs-row.is-dim .prefs-row__title,
+.prefs-row.is-dim .prefs-row__hint {
+  opacity: 0.5;
+}
+
+.prefs-switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--panel-muted, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+  cursor: pointer;
+  transition:
+    background var(--dur-base, 160ms) var(--ease-out, ease),
+    box-shadow var(--dur-base, 160ms) var(--ease-out, ease),
+    transform var(--dur-fast, 120ms) var(--ease-out, ease);
+}
+
+.prefs-switch.is-on {
+  background: var(--dark, var(--accent));
+  box-shadow: var(--sh-dark, none);
+}
+
+.prefs-switch:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.prefs-switch:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.prefs-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--panel-raised, #fff);
+  box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.2));
+  transition: transform var(--dur-base, 160ms) var(--ease-settle, ease);
+}
+
+.prefs-switch.is-on .prefs-switch__thumb {
+  transform: translateX(12px);
+}
+
+.prefs-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.prefs-link:hover {
+  color: var(--text-strong);
+}
+
+.prefs-row.is-dim .prefs-link {
+  visibility: hidden;
+}
+
+.prefs-field {
+  display: block;
+}
+
+.prefs-field.is-dim .prefs-sec__title {
+  opacity: 0.5;
+}
+
+.prefs-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+  color: var(--text-strong);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  outline: none;
+}
+
+.prefs-input:disabled {
+  opacity: 0.5;
+}
+
+.prefs-input::placeholder {
+  color: var(--text-faint);
+}
+
+.prefs-note {
+  margin: 8px 0 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 17px;
+}
+
+.prefs-result {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.prefs-result.is-ok {
+  color: var(--green);
+}
+
+.prefs-result.is-err {
+  color: var(--red);
+}
+
+.prefs-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 14px;
+}
+
+.prefs-actions__saved {
+  margin-right: 4px;
+  color: var(--green);
+  font-size: 12px;
+}
+
+.prefs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-ctl, 4px);
+  background: var(--panel-raised, var(--panel-soft));
+  box-shadow: var(--sh-raise, inset 0 0 0 1px var(--border));
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prefs-btn.is-primary {
+  background: var(--dark, var(--accent));
+  box-shadow: var(--sh-dark, none);
+  color: var(--on-dark, #fff);
+}
+
+.prefs-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.prefs-spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: prefs-spin 0.8s linear infinite;
+}
+
+@keyframes prefs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Soft: the dialog is a flat panel surface like 模型设置. */
+:root[data-style="soft"] .prefs-dialog {
+  background: var(--dlg-bg);
+  transform: translateY(-20px);
+}
+
+:root[data-style="soft"][data-theme="white"] .prefs-dialog {
+  background: var(--panel);
+}
+
+:root[data-style="soft"] .prefs-dialog__nav-item[aria-current="page"] {
+  box-shadow: var(--sh-sunk);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prefs-switch,
+  .prefs-switch__thumb {
+    transition: none;
+  }
+}

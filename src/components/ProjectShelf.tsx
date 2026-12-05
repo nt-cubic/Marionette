@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
-import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, FolderOpen, GripVertical, Library, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Save, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X, Zap } from "lucide-react";
+import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, FolderOpen, GripVertical, Library, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Save, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X } from "lucide-react";
 // Refresh on a project row folds CLI history into the normal session list.
 import type { AgentConfig, Project, ProxyConfig, ProxyTestResult, Session } from "../lib/types";
 import { t, useLocale, useT, type DictKey } from "../lib/i18n";
@@ -52,7 +52,8 @@ import { StaffRoster, type StaffRosterItem } from "./StaffRoster";
 import { ProjectLibraryDialog } from "./ProjectLibraryDialog";
 import { SoftBell, SoftBellOff, SoftCouncil, SoftLibrary, SoftMemo, SoftMoon, SoftNetwork, SoftSearch, SoftSend, SoftSettings, SoftSun, useSoftStyle } from "./soft/softIcons";
 import type { DropEdge } from "../lib/splitWorkspace";
-import { OPEN_ENGINE_EVENT, OPEN_PROXY_EVENT, OPEN_TELEGRAM_EVENT } from "../lib/shellActions";
+import { OPEN_ENGINE_EVENT, OPEN_NOTIFY_EVENT, OPEN_PROXY_EVENT, OPEN_TELEGRAM_EVENT } from "../lib/shellActions";
+import { PreferencesDialog, type PreferencesSection } from "./PreferencesDialog";
 
 /** Visible sessions per project before "Show more". Chat/memo lists use the same count as a scroll window. */
 const SESSION_LIST_PREVIEW = 5;
@@ -753,17 +754,8 @@ export function ProjectShelf({
 
   const [query, setQuery] = useState("");
   const [chatsExpanded, setChatsExpanded] = useState(false);
-  /** Proxy popover: draft config, anchor + open state. */
-  const [proxyOpen, setProxyOpen] = useState(false);
-  const [proxyDraft, setProxyDraft] = useState<ProxyConfig>(() =>
-    proxyConfig ? { ...proxyConfig } : { enabled: false, url: "" }
-  );
-  const [proxyBusy, setProxyBusy] = useState<"test" | "save" | null>(null);
-  /** 上一次「测试连接」的结论：ok 才画绿框（失败必须是红框，别让「连接失败」显示成通过）。 */
-  const [proxyTest, setProxyTest] = useState<{ ok: boolean; message: string } | null>(null);
-  const [proxyError, setProxyError] = useState<string | null>(null);
-  const [proxyAnchor, setProxyAnchor] = useState<{ left: number; top: number } | null>(null);
-  const proxyPopRef = useRef<HTMLDivElement | null>(null);
+  /** 设置 dialog (通知 / 网络代理); null = closed. */
+  const [prefsSection, setPrefsSection] = useState<PreferencesSection | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const [besideMenu, setBesideMenu] = useState<{
     session: Session;
@@ -786,79 +778,6 @@ export function ProjectShelf({
   );
   const [hintDismissed, setHintDismissed] = useState(libraryHintDismissed);
 
-  /** Keep the draft in sync when the persisted config changes externally. */
-  useEffect(() => {
-    if (!proxyOpen) {
-      setProxyDraft(proxyConfig ? { ...proxyConfig } : { enabled: false, url: "" });
-    }
-  }, [proxyConfig, proxyOpen]);
-
-  /** Close the popover on outside click / Escape. */
-  useEffect(() => {
-    if (!proxyOpen) return;
-    const onDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (proxyPopRef.current?.contains(target) || footerRef.current?.contains(target)) return;
-      setProxyOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setProxyOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [proxyOpen]);
-
-  const openProxyPopover = (forceOpen = false) => {
-    const rect = footerRef.current?.getBoundingClientRect();
-    setProxyAnchor(rect ? { left: rect.left, top: rect.top } : null);
-    setProxyTest(null);
-    setProxyError(null);
-    setProxyOpen((open) => (forceOpen ? true : !open));
-  };
-
-  const runProxyTest = async () => {
-    if (!onTestProxy) return;
-    const url = proxyDraft.url.trim();
-    if (!url) {
-      setProxyError(t("shelf.proxyNeedUrlFirst"));
-      return;
-    }
-    setProxyBusy("test");
-    setProxyError(null);
-    setProxyTest(null);
-    try {
-      const result = await onTestProxy(url);
-      // 非桌面环境没有结论：按「未通过」画，不冒充成功。
-      setProxyTest(result ? { ok: result.ok, message: result.message } : { ok: false, message: t("shelf.proxyTestUnavailable") });
-    } catch (error) {
-      setProxyError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setProxyBusy(null);
-    }
-  };
-
-  const saveProxy = async () => {
-    if (!onSaveProxy) return;
-    const url = proxyDraft.url.trim();
-    if (proxyDraft.enabled && !url) {
-      setProxyError(t("shelf.proxyNeedUrl"));
-      return;
-    }
-    setProxyBusy("save");
-    setProxyError(null);
-    try {
-      await onSaveProxy({ enabled: proxyDraft.enabled, url });
-      setProxyOpen(false);
-    } catch (error) {
-      setProxyError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setProxyBusy(null);
-    }
-  };
   /** 模型设置（模型显示与排序 / 订阅共享 / 密钥与来源，一个对话框）。 */
   const [modelLibraryOpen, setModelLibraryOpen] = useState(false);
   // Ctrl K「模型设置」：对话框实例常驻在这里（普通窗口与贴边态都能开）。
@@ -946,28 +865,33 @@ export function ProjectShelf({
       setTgAnchor(rect ? { left: rect.left, top: rect.top } : null);
       setTgError(null);
       setEngineOpen(false);
-      setProxyOpen(false);
       setTgOpen(true);
     };
     const openEngine = () => {
       const rect = engineBtnRef.current?.getBoundingClientRect();
       setEngineAnchor(rect ? { left: rect.left, top: rect.top } : null);
       setTgOpen(false);
-      setProxyOpen(false);
       setEngineOpen(true);
     };
     const openProxy = () => {
       setTgOpen(false);
       setEngineOpen(false);
-      openProxyPopover(true);
+      setPrefsSection("proxy");
+    };
+    const openNotify = () => {
+      setTgOpen(false);
+      setEngineOpen(false);
+      setPrefsSection("notify");
     };
     window.addEventListener(OPEN_TELEGRAM_EVENT, openTelegram);
     window.addEventListener(OPEN_ENGINE_EVENT, openEngine);
     window.addEventListener(OPEN_PROXY_EVENT, openProxy);
+    window.addEventListener(OPEN_NOTIFY_EVENT, openNotify);
     return () => {
       window.removeEventListener(OPEN_TELEGRAM_EVENT, openTelegram);
       window.removeEventListener(OPEN_ENGINE_EVENT, openEngine);
       window.removeEventListener(OPEN_PROXY_EVENT, openProxy);
+      window.removeEventListener(OPEN_NOTIFY_EVENT, openNotify);
     };
   }, []);
 
@@ -1489,9 +1413,10 @@ export function ProjectShelf({
       }
       type="button"
       title={desktopNotifyEnabled ? t("v2shelf.notifyOn") : t("v2shelf.notifyOff")}
-      aria-label={desktopNotifyEnabled ? t("v2shelf.notifyDisable") : t("v2shelf.notifyEnable")}
-      aria-pressed={desktopNotifyEnabled}
-      onClick={onToggleDesktopNotify}
+      aria-label={t("palette.openNotify")}
+      aria-haspopup="dialog"
+      aria-expanded={prefsSection === "notify"}
+      onClick={() => setPrefsSection((current) => (current ? null : "notify"))}
     >
       {soft ? (desktopNotifyEnabled ? <SoftBell /> : <SoftBellOff />) : desktopNotifyEnabled ? <Bell size={13} /> : <BellOff size={13} />}
     </button>
@@ -2609,93 +2534,15 @@ export function ProjectShelf({
         />
       )}
       {shelfFooter}
-      {proxyOpen && proxyAnchor && (
-        <div
-          ref={proxyPopRef}
-          className="proxy-popover"
-          role="dialog"
-          aria-label={t("shelf.proxySettings")}
-          style={popoverAnchorStyle(proxyAnchor)}
-        >
-          <div className="proxy-popover__header">
-            <span className="proxy-popover__title">{t("shelf.proxySettings")}</span>
-            <button
-              type="button"
-              className="pill-action pill-action--icon pill-action--sm"
-              aria-label={t("common.close")}
-              onClick={() => setProxyOpen(false)}
-            >
-              <X size={12} />
-            </button>
-          </div>
-          <div className="proxy-popover__row">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={proxyDraft.enabled}
-              aria-label={t("shelf.proxyEnable")}
-              className={proxyDraft.enabled ? "proxy-popover__switch is-on" : "proxy-popover__switch"}
-              onClick={() => setProxyDraft((draft) => ({ ...draft, enabled: !draft.enabled }))}
-            >
-              <span className="proxy-popover__switch-track" />
-              <span className="proxy-popover__switch-thumb" />
-            </button>
-            <span className="proxy-popover__row-label">{t("shelf.proxyEnable")}</span>
-          </div>
-          <div className="proxy-popover__row">
-            <label className="proxy-popover__field">
-              <span className="proxy-popover__field-label">{t("shelf.proxyAddress")}</span>
-              <input
-                className="proxy-popover__input"
-                type="text"
-                spellCheck={false}
-                placeholder="http://127.0.0.1:7890"
-                value={proxyDraft.url}
-                disabled={!proxyDraft.enabled}
-                onChange={(event) => {
-                  // 地址一改，上一次的测试结论就不再对应这个地址——清掉，别留一个过期的绿框。
-                  setProxyTest(null);
-                  setProxyDraft((draft) => ({ ...draft, url: event.target.value }));
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") void saveProxy();
-                }}
-              />
-            </label>
-          </div>
-          {proxyTest && (
-            <div className={`proxy-popover__test ${proxyTest.ok ? "is-ok" : "is-err"}`} role={proxyTest.ok ? "status" : "alert"}>
-              {proxyTest.message}
-            </div>
-          )}
-          {proxyError && <div className="proxy-popover__test is-err" role="alert">{proxyError}</div>}
-          <div className="proxy-popover__hint">{t("shelf.proxyHint")}</div>
-          {proxyDraft.url.trim().toLowerCase().startsWith("socks") && (
-            <div className="proxy-popover__hint">{t("shelf.proxySocksHint")}</div>
-          )}
-          <div className="proxy-popover__actions">
-            <button
-              type="button"
-              className="pill-action pill-action--icon pill-action--sm"
-              title={t("shelf.proxyTest")}
-              aria-label={t("shelf.proxyTest")}
-              disabled={proxyBusy !== null || !proxyDraft.enabled}
-              onClick={() => void runProxyTest()}
-            >
-              {proxyBusy === "test" ? <span className="proxy-popover__spinner" aria-hidden /> : <Zap size={13} />}
-            </button>
-            <button
-              type="button"
-              className="pill-action pill-action--icon pill-action--sm"
-              title={t("shelf.proxySave")}
-              aria-label={t("shelf.proxySave")}
-              disabled={proxyBusy !== null}
-              onClick={() => void saveProxy()}
-            >
-              {proxyBusy === "save" ? <span className="proxy-popover__spinner" aria-hidden /> : <Save size={13} />}
-            </button>
-          </div>
-        </div>
+      {prefsSection && (
+        <PreferencesDialog
+          section={prefsSection}
+          onSectionChange={setPrefsSection}
+          onClose={() => setPrefsSection(null)}
+          proxyConfig={proxyConfig ?? null}
+          onSaveProxy={onSaveProxy}
+          onTestProxy={onTestProxy}
+        />
       )}
       {engineOpen && engineAnchor && (
         <div

@@ -19,3 +19,9 @@ export function requestOpenEngine(): void {
 export function requestOpenProxy(): void {
   window.dispatchEvent(new Event(OPEN_PROXY_EVENT));
 }
+
+export const OPEN_NOTIFY_EVENT = "marionette:open-notify";
+
+export function requestOpenNotify(): void {
+  window.dispatchEvent(new Event(OPEN_NOTIFY_EVENT));
+}

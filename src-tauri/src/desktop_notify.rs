@@ -21,6 +21,34 @@ const DEDUPE: Duration = Duration::from_secs(1);
 const CLEAR_AFTER_FOCUS: Duration = Duration::from_millis(400);
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+// The 设置 → 通知 page (frontend `NotifyPrefs`); defaults reproduce the old
+// single toggle until the frontend pushes its copy.
+static SOUND: AtomicBool = AtomicBool::new(true);
+static TASKBAR: AtomicBool = AtomicBool::new(true);
+static WHEN_FOCUSED: AtomicBool = AtomicBool::new(true);
+static GROUP_DONE: AtomicBool = AtomicBool::new(true);
+static GROUP_ACTION: AtomicBool = AtomicBool::new(true);
+static GROUP_FAILURE: AtomicBool = AtomicBool::new(true);
+
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyPrefs {
+    sound: bool,
+    taskbar: bool,
+    when_focused: bool,
+    done: bool,
+    action: bool,
+    failure: bool,
+}
+
+fn group_enabled(kind: Kind) -> bool {
+    let flag = match kind {
+        Kind::Reply => &GROUP_DONE,
+        Kind::Permission | Kind::Question | Kind::Plan => &GROUP_ACTION,
+        Kind::Error => &GROUP_FAILURE,
+    };
+    flag.load(Ordering::Acquire)
+}
 static CLEAR_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -335,20 +363,26 @@ fn raise(
     detail: &str,
     audible_when_focused: bool,
 ) {
-    if !ENABLED.load(Ordering::Acquire) || duplicate(kind) {
+    if !ENABLED.load(Ordering::Acquire) || !group_enabled(kind) || duplicate(kind) {
         return;
     }
+    let sound = SOUND.load(Ordering::Acquire);
 
     if app_in_foreground(app) {
-        if audible_when_focused {
+        if audible_when_focused && sound && WHEN_FOCUSED.load(Ordering::Acquire) {
             play_sound(kind);
         }
         return;
     }
 
+    if sound {
+        play_sound(kind);
+    }
+    if !TASKBAR.load(Ordering::Acquire) {
+        return;
+    }
     // Invalidate any delayed clear started by an earlier focus transition.
     CLEAR_GENERATION.fetch_add(1, Ordering::AcqRel);
-    play_sound(kind);
 
     let Some(window) = attention_window(app, preferred_window) else {
         return;
@@ -581,6 +615,19 @@ fn play_sound(_kind: Kind) {}
 #[tauri::command(async)]
 pub fn desktop_notify_set_enabled(app: AppHandle, enabled: bool) {
     set_enabled(&app, enabled);
+}
+
+#[tauri::command(async)]
+pub fn desktop_notify_set_prefs(app: AppHandle, prefs: NotifyPrefs) {
+    SOUND.store(prefs.sound, Ordering::Release);
+    TASKBAR.store(prefs.taskbar, Ordering::Release);
+    WHEN_FOCUSED.store(prefs.when_focused, Ordering::Release);
+    GROUP_DONE.store(prefs.done, Ordering::Release);
+    GROUP_ACTION.store(prefs.action, Ordering::Release);
+    GROUP_FAILURE.store(prefs.failure, Ordering::Release);
+    if !prefs.taskbar {
+        clear_attention(&app);
+    }
 }
 
 /// Frontend focus knowledge clears Rust-owned chrome too.

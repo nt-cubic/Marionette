@@ -123,6 +123,7 @@ import { UsagePage } from "../components/UsagePage";
 import { DiffPage } from "../components/DiffPage";
 import {
   bindDesktopNotifyFocusHandlers,
+  subscribeDesktopNotify,
   cancelScheduledDesktopNotify,
   DESKTOP_NOTIFY_SETTLE_MS,
   isDesktopNotifyEnabled,
@@ -399,7 +400,7 @@ import { applyLocale, getLocale, nextLocale, useLocale, useT } from "../lib/i18n
 import { showToast, dismissToast } from "../lib/toast";
 import { copyText } from "../lib/clipboard";
 import { exportSessionMarkdown } from "../lib/exportTranscript";
-import { requestOpenEngine, requestOpenProxy, requestOpenTelegram } from "../lib/shellActions";
+import { requestOpenEngine, requestOpenNotify, requestOpenProxy, requestOpenTelegram } from "../lib/shellActions";
 import { useAppearance, type Scheme, type Style } from "../lib/appearance";
 
 const LEFT_PANEL_MIN = 180;
@@ -5647,6 +5648,8 @@ function AppMain() {
 
   // Clear taskbar flash / yellow bar when the user comes back to the window.
   useEffect(() => bindDesktopNotifyFocusHandlers(), []);
+  // The 设置 → 通知 page flips the switch directly; keep the footer bell in step.
+  useEffect(() => subscribeDesktopNotify((state) => setDesktopNotifyOn(state.enabled)), []);
 
   /**
    * Stuck / stalled turns: if a session stays `running` with no stream for
@@ -11965,6 +11968,16 @@ function AppMain() {
                 run: () => {
                   if (leftCollapsed) setLeftCollapsed(false);
                   window.setTimeout(() => requestOpenEngine(), leftCollapsed ? 80 : 0);
+                },
+              },
+              {
+                id: "open-notify",
+                label: t("palette.openNotify"),
+                hint: t("palette.openNotifyHint"),
+                group: "settings",
+                run: () => {
+                  if (leftCollapsed) setLeftCollapsed(false);
+                  window.setTimeout(() => requestOpenNotify(), leftCollapsed ? 80 : 0);
                 },
               },
               {
