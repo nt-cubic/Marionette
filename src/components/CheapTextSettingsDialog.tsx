@@ -16,6 +16,7 @@ import {
 } from "../lib/cheapText";
 import { useT } from "../lib/i18n";
 import { DialogShell } from "./DialogShell";
+import { Row, Switch } from "./prefsKit";
 
 /** One source row; the id is appended only when it adds information. */
 function sourceLabel(source: CheapTextSource): string {
@@ -26,6 +27,8 @@ type BodyProps = {
   onSaved?: (settings: CheapTextSettings) => void;
   /** Present in the dialog variant; omitted when embedded as a panel. */
   onClose?: () => void;
+  /** "prefs": the 设置 page's rows (title + hint left, control right). */
+  layout?: "dialog" | "prefs";
 };
 
 /**
@@ -36,7 +39,7 @@ type BodyProps = {
  * store the engine uses; this dialog never asks for a key and never calls the
  * network. Saving keeps the independent usage source intact (`cheap-text`).
  */
-function CheapTextSettingsBody({ onSaved, onClose }: BodyProps) {
+function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProps) {
   const t = useT();
   const [draft, setDraft] = useState<CheapTextSettingsDraft>(() =>
     cheapTextViewToDraft(null),
@@ -136,6 +139,191 @@ function CheapTextSettingsBody({ onSaved, onClose }: BodyProps) {
     return <p className="cheap-text__hint">{t("cheapText.loading")}</p>;
   }
 
+  const fieldClass = layout === "prefs" ? "prefs-input cheap-text__field" : undefined;
+  const sourceControl = (
+    <>
+      {sources.length > 0 ? (
+        <select
+          className={fieldClass}
+          value={selectedSource?.id ?? draft.source}
+          disabled={saving}
+          onChange={(event) => pickSource(event.target.value)}
+        >
+          <option value="">{t("cheapText.sourcePlaceholder")}</option>
+          {draft.source && !selectedSource ? (
+            <option value={draft.source}>{draft.source}</option>
+          ) : null}
+          {sources.map((source) => (
+            <option
+              key={source.id}
+              value={source.id}
+              disabled={source.protocol === "none"}
+            >
+              {sourceLabel(source)}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          className={fieldClass}
+          type="text"
+          spellCheck={false}
+          autoComplete="off"
+          value={draft.source}
+          disabled={saving}
+          placeholder={t("cheapText.sourcePlaceholder")}
+          onChange={(event) => patch({ source: event.target.value })}
+        />
+      )}
+    </>
+  );
+  const modelControl = (
+    <>
+      {models.length > 0 ? (
+        <select
+          className={fieldClass}
+          value={draft.model}
+          disabled={saving}
+          onChange={(event) => patch({ model: event.target.value })}
+        >
+          <option value="">{t("cheapText.modelPlaceholder")}</option>
+          {draft.model && !models.includes(draft.model) ? (
+            <option value={draft.model}>{draft.model}</option>
+          ) : null}
+          {models.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          className={fieldClass}
+          type="text"
+          spellCheck={false}
+          autoComplete="off"
+          value={draft.model}
+          disabled={saving}
+          placeholder={t("cheapText.modelPlaceholder")}
+          onChange={(event) => patch({ model: event.target.value })}
+        />
+      )}
+    </>
+  );
+  const styleControl = (
+    <>
+      <input
+          className={fieldClass}
+        type="text"
+        spellCheck={false}
+        autoComplete="off"
+        maxLength={CHEAP_TEXT_TITLE_STYLE_LIMIT}
+        value={draft.titleStyle}
+        disabled={saving}
+        placeholder={t("cheapText.stylePlaceholder")}
+        onChange={(event) => patch({ titleStyle: event.target.value })}
+      />
+    </>
+  );
+  const maxTokensControl = (
+    <>
+      <input
+          className={fieldClass}
+        type="number"
+        inputMode="numeric"
+        min={CHEAP_TEXT_MIN_MAX_TOKENS}
+        max={CHEAP_TEXT_MAX_TOKENS}
+        step={8}
+        value={draft.maxTokens}
+        disabled={saving}
+        onChange={(event) =>
+          patch({
+            maxTokens: event.target.value === "" ? 0 : Number(event.target.value),
+          })
+        }
+      />
+    </>
+  );
+  const timeoutControl = (
+    <>
+      <input
+          className={fieldClass}
+        type="number"
+        inputMode="numeric"
+        min={CHEAP_TEXT_MIN_TIMEOUT_MS}
+        max={CHEAP_TEXT_MAX_TIMEOUT_MS}
+        step={500}
+        value={draft.timeoutMs}
+        disabled={saving}
+        onChange={(event) =>
+          patch({
+            timeoutMs: event.target.value === "" ? 0 : Number(event.target.value),
+          })
+        }
+      />
+    </>
+  );
+
+  const feedback = (
+    <>
+      {error ? (
+        <p className="project-dialog__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {savedNotice && !error ? (
+        <p className="cheap-text__saved-notice" role="status">
+          {t("cheapText.savedStatus")}
+        </p>
+      ) : null}
+    </>
+  );
+
+  if (layout === "prefs") {
+    return (
+      <>
+        <section className="prefs-sec is-first">
+          <Row
+            title={t("cheapText.enable")}
+            hint={savedText ? `${readinessText} · ${savedText}` : readinessText}
+          >
+            <Switch
+              on={draft.enabled}
+              label={t("cheapText.enable")}
+              disabled={saving}
+              onChange={(enabled) => patch({ enabled })}
+            />
+          </Row>
+          <p className="prefs-note">{t("cheapText.lead")}</p>
+        </section>
+        <section className={draft.enabled ? "prefs-sec" : "prefs-sec is-off"}>
+          <div className="prefs-sec__title">{t("cheapText.secModel")}</div>
+          <Row title={t("cheapText.source")}>{sourceControl}</Row>
+          <Row title={t("cheapText.model")}>{modelControl}</Row>
+          <Row title={t("cheapText.style")}>{styleControl}</Row>
+          {sources.length === 0 ? <p className="prefs-note">{t("cheapText.noSources")}</p> : null}
+        </section>
+        <section className={draft.enabled ? "prefs-sec" : "prefs-sec is-off"}>
+          <div className="prefs-sec__title">{t("cheapText.secLimits")}</div>
+          <Row title={t("cheapText.maxTokens")}>{maxTokensControl}</Row>
+          <Row title={t("cheapText.timeout")}>{timeoutControl}</Row>
+          <p className="prefs-note">{t("cheapText.limitsHint")}</p>
+        </section>
+        <div className="cheap-text__prefs-actions">
+          {feedback}
+          <button
+            type="button"
+            className="prefs-btn is-primary"
+            disabled={saving}
+            onClick={() => void save()}
+          >
+            {saving ? t("cheapText.saving") : t("cheapText.save")}
+          </button>
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <div className="cheap-text__status">
@@ -163,118 +351,27 @@ function CheapTextSettingsBody({ onSaved, onClose }: BodyProps) {
 
       <label className="project-dialog__field">
         <span>{t("cheapText.source")}</span>
-        {sources.length > 0 ? (
-          <select
-            value={selectedSource?.id ?? draft.source}
-            disabled={saving}
-            onChange={(event) => pickSource(event.target.value)}
-          >
-            <option value="">{t("cheapText.sourcePlaceholder")}</option>
-            {draft.source && !selectedSource ? (
-              <option value={draft.source}>{draft.source}</option>
-            ) : null}
-            {sources.map((source) => (
-              <option
-                key={source.id}
-                value={source.id}
-                disabled={source.protocol === "none"}
-              >
-                {sourceLabel(source)}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            type="text"
-            spellCheck={false}
-            autoComplete="off"
-            value={draft.source}
-            disabled={saving}
-            placeholder={t("cheapText.sourcePlaceholder")}
-            onChange={(event) => patch({ source: event.target.value })}
-          />
-        )}
+        {sourceControl}
       </label>
 
       <label className="project-dialog__field">
         <span>{t("cheapText.model")}</span>
-        {models.length > 0 ? (
-          <select
-            value={draft.model}
-            disabled={saving}
-            onChange={(event) => patch({ model: event.target.value })}
-          >
-            <option value="">{t("cheapText.modelPlaceholder")}</option>
-            {draft.model && !models.includes(draft.model) ? (
-              <option value={draft.model}>{draft.model}</option>
-            ) : null}
-            {models.map((model) => (
-              <option key={model} value={model}>
-                {model}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            type="text"
-            spellCheck={false}
-            autoComplete="off"
-            value={draft.model}
-            disabled={saving}
-            placeholder={t("cheapText.modelPlaceholder")}
-            onChange={(event) => patch({ model: event.target.value })}
-          />
-        )}
+        {modelControl}
       </label>
 
       <label className="project-dialog__field">
         <span>{t("cheapText.style")}</span>
-        <input
-          type="text"
-          spellCheck={false}
-          autoComplete="off"
-          maxLength={CHEAP_TEXT_TITLE_STYLE_LIMIT}
-          value={draft.titleStyle}
-          disabled={saving}
-          placeholder={t("cheapText.stylePlaceholder")}
-          onChange={(event) => patch({ titleStyle: event.target.value })}
-        />
+        {styleControl}
       </label>
 
       <label className="project-dialog__field">
         <span>{t("cheapText.maxTokens")}</span>
-        <input
-          type="number"
-          inputMode="numeric"
-          min={CHEAP_TEXT_MIN_MAX_TOKENS}
-          max={CHEAP_TEXT_MAX_TOKENS}
-          step={8}
-          value={draft.maxTokens}
-          disabled={saving}
-          onChange={(event) =>
-            patch({
-              maxTokens: event.target.value === "" ? 0 : Number(event.target.value),
-            })
-          }
-        />
+        {maxTokensControl}
       </label>
 
       <label className="project-dialog__field">
         <span>{t("cheapText.timeout")}</span>
-        <input
-          type="number"
-          inputMode="numeric"
-          min={CHEAP_TEXT_MIN_TIMEOUT_MS}
-          max={CHEAP_TEXT_MAX_TIMEOUT_MS}
-          step={500}
-          value={draft.timeoutMs}
-          disabled={saving}
-          onChange={(event) =>
-            patch({
-              timeoutMs: event.target.value === "" ? 0 : Number(event.target.value),
-            })
-          }
-        />
+        {timeoutControl}
       </label>
 
       <p className="cheap-text__hint">{t("cheapText.limitsHint")}</p>
@@ -374,7 +471,7 @@ export function CheapTextSettingsPanel({
       aria-label={title ?? t("cheapText.title")}
     >
       {title ? <div className="cheap-text-panel__head">{title}</div> : null}
-      <CheapTextSettingsBody onSaved={onSaved} />
+      <CheapTextSettingsBody onSaved={onSaved} layout="prefs" />
     </section>
   );
 }

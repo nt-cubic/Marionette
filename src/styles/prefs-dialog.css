@@ -1247,3 +1247,53 @@
   max-height: none;
   overflow: visible;
 }
+
+/* 文本生成 as settings rows: fields sit on the right at a fixed width, like
+   the other pages' controls. Model and limits fade while the feature is off
+   (still editable). Save sits bottom-right with any error / saved note. */
+.prefs-dialog .cheap-text__field.prefs-input {
+  width: 260px;
+  margin-top: 0;
+}
+
+.prefs-dialog select.cheap-text__field.prefs-input {
+  padding-right: 28px;
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.prefs-dialog input[type="number"].cheap-text__field.prefs-input {
+  width: 120px;
+  text-align: right;
+}
+
+.prefs-dialog .prefs-sec.is-off .prefs-row__title,
+.prefs-dialog .prefs-sec.is-off .prefs-sec__title {
+  color: var(--text-faint);
+}
+
+.prefs-dialog .cheap-text__prefs-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.prefs-dialog .cheap-text__prefs-actions .project-dialog__error,
+.prefs-dialog .cheap-text__prefs-actions .cheap-text__saved-notice {
+  flex: 1;
+  margin: 0;
+  font-size: 11.5px;
+}
+
+/* The panel's own card frame is for hosts without chrome; in 设置 the page
+   is the surface, like every other page. */
+.prefs-dialog .cheap-text-panel {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}

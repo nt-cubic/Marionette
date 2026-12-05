@@ -4,6 +4,8 @@ export const zh = {
   "cheapText.lead":
     "用一个小而便宜的模型生成会话标题、分支名和提交摘要。它独立于对话，不计入 agent 的额度统计；没有可用来源时，标题会保留第一条消息。",
   "cheapText.enable": "启用辅助文本生成",
+  "cheapText.secModel": "模型",
+  "cheapText.secLimits": "限制",
   "cheapText.source": "来源",
   "cheapText.sourcePlaceholder": "选择一个已配置的来源",
   "cheapText.model": "模型",
