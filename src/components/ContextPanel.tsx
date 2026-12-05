@@ -12,6 +12,14 @@ import { AgentsSection } from "./AgentsSection";
 import { UniversalPluginsSection } from "./UniversalPluginsSection";
 import { StaffSection } from "./StaffSection";
 import { UniversalSkillsSection } from "./UniversalSkillsSection";
+import { useSoftStyle } from "./soft/softIcons";
+import { SessionInfoRail } from "./soft/SessionInfoRail";
+import type {
+  SessionInfoContext,
+  SessionInfoDevServer,
+  SessionInfoEnvironment,
+  SessionInfoStats,
+} from "../lib/scene/sessionInfoScene";
 import type { PlanEntry } from "../lib/acpPlan";
 import type { BackgroundTaskRow } from "../lib/backgroundTasks";
 import type { SessionStats } from "../lib/sessionStats";
@@ -135,6 +143,13 @@ type ContextPanelProps = {
   onResumeStaffTask?: (task: ChiefTask) => void | Promise<void>;
   onOpenStaffDeliverable?: (task: ChiefTask) => void;
   onSendStaffTask?: (task: ChiefTask, message: string) => void | Promise<void>;
+  /** Soft-only session info blocks at the top of the Current tab. */
+  sessionInfoEnvironment?: SessionInfoEnvironment | null;
+  sessionInfoContext?: SessionInfoContext | null;
+  sessionInfoStats?: SessionInfoStats | null;
+  onOpenSessionProject?: () => void;
+  onOpenSessionChanges?: () => void;
+  onStopSessionDevServer?: (server: SessionInfoDevServer) => void;
 };
 
 /**
@@ -279,8 +294,15 @@ export const ContextPanel = memo(function ContextPanel({
   onResumeStaffTask,
   onOpenStaffDeliverable,
   onSendStaffTask,
+  sessionInfoEnvironment,
+  sessionInfoContext,
+  sessionInfoStats,
+  onOpenSessionProject,
+  onOpenSessionChanges,
+  onStopSessionDevServer,
 }: ContextPanelProps) {
   const t = useT();
+  const soft = useSoftStyle();
   const [activeTab, setActiveTab] = useState<ContextTab>(readStoredContextTab);
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
@@ -420,6 +442,17 @@ export const ContextPanel = memo(function ContextPanel({
         aria-labelledby="context-tab-current"
         hidden={activeTab !== "current"}
       >
+        {soft ? (
+          <SessionInfoRail
+            environment={sessionInfoEnvironment}
+            context={sessionInfoContext}
+            stats={sessionInfoStats}
+            onOpenProject={onOpenSessionProject}
+            onOpenChanges={onOpenSessionChanges}
+            onStopDevServer={onStopSessionDevServer}
+          />
+        ) : null}
+
         {activeStaff ? (
           <section className="context-card" id="context-staff">
             <div className="context-card__heading">

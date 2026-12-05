@@ -1,0 +1,270 @@
+/* Soft right rail: session info blocks (environment / context / this session). */
+
+:root[data-style="soft"] .context-panel .si-sec {
+  padding: 8px 0 10px;
+}
+
+:root[data-style="soft"] .context-panel .si-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 26px;
+  min-height: 26px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+:root[data-style="soft"] .context-panel button.si-row {
+  cursor: pointer;
+}
+
+:root[data-style="soft"] .context-panel button.si-row:hover .si-env__name {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .context-panel .si-ico {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text);
+}
+
+:root[data-style="soft"] .context-panel .si-env__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-style="soft"] .context-panel .si-env__path {
+  display: flex;
+  flex: none;
+  max-width: 58%;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .context-panel .si-env__dir {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-style="soft"] .context-panel .si-env__base {
+  flex: none;
+}
+
+:root[data-style="soft"] .context-panel .si-env__meta {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+:root[data-style="soft"] .context-panel .si-env__dev .si-dev__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-style="soft"] .context-panel .si-dev__stop {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: none;
+  color: var(--text-faint);
+  font-size: 8px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+:root[data-style="soft"] .context-panel .si-dev__stop:hover {
+  background: var(--sunk);
+  color: var(--text);
+}
+
+:root[data-style="soft"] .context-panel .si-bar {
+  height: 6px;
+  margin: 2px 14px 4px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--sunk);
+}
+
+:root[data-style="soft"] .context-panel .si-bar__fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .context-panel .si-bar__fill.is-warn {
+  background: var(--q-warn);
+}
+
+:root[data-style="soft"] .context-panel .si-bar__fill.is-full {
+  background: var(--q-full);
+}
+
+:root[data-style="soft"] .context-panel .si-cat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 14px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .context-panel .si-cat__sw {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .context-panel .si-cat__sw.is-c1 {
+  background: var(--lane2);
+}
+
+:root[data-style="soft"] .context-panel .si-cat__sw.is-c2 {
+  background: var(--lane);
+}
+
+:root[data-style="soft"] .context-panel .si-cat__sw.is-c3 {
+  background: var(--line);
+}
+
+:root[data-style="soft"] .context-panel .si-cat__sw.is-rest {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-style="soft"] .context-panel .si-cat__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-style="soft"] .context-panel .si-cat__tok {
+  flex: none;
+  min-width: 42px;
+  color: var(--text-muted);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  text-align: right;
+}
+
+:root[data-style="soft"] .context-panel .si-cat__pct {
+  flex: none;
+  min-width: 32px;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-align: right;
+}
+
+:root[data-style="soft"] .context-panel .si-note {
+  margin: 2px 14px 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+:root[data-style="soft"] .context-panel .si-empty {
+  margin: 0;
+  padding: 2px 14px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .context-panel .si-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+:root[data-style="soft"] .context-panel .si-stat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 14px;
+  font-size: 11.5px;
+}
+
+:root[data-style="soft"] .context-panel .si-stat__label {
+  flex: none;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .context-panel .si-stat__value {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-style="soft"] .context-panel .si-detail {
+  grid-column: 1 / -1;
+}
+
+:root[data-style="soft"] .context-panel .si-detail__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 26px;
+  padding: 0 14px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+:root[data-style="soft"] .context-panel .si-detail__toggle:hover {
+  color: var(--text);
+}
+
+:root[data-style="soft"] .context-panel .si-detail__caret {
+  width: 10px;
+  flex: none;
+  color: var(--text-faint);
+  font-size: 9px;
+  line-height: 1;
+}
+
+:root[data-style="soft"] .context-panel .si-detail__body {
+  padding: 0 14px 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.5;
+}

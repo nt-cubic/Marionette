@@ -57,10 +57,10 @@ function levelOf(value: number, max: number): number {
 
 const levelBg = [
   "var(--sunk)",
-  "color-mix(in srgb, var(--text-strong) 12%, var(--sunk))",
-  "color-mix(in srgb, var(--text-strong) 24%, var(--sunk))",
-  "color-mix(in srgb, var(--text-strong) 40%, var(--sunk))",
-  "color-mix(in srgb, var(--text-strong) 62%, var(--sunk))",
+  "color-mix(in srgb, var(--lane2) 27%, var(--sunk))",
+  "color-mix(in srgb, var(--lane2) 44%, var(--sunk))",
+  "color-mix(in srgb, var(--lane2) 61%, var(--sunk))",
+  "color-mix(in srgb, var(--lane2) 78%, var(--sunk))",
 ];
 
 type DayBar = { label: string; total: number; segments: number[] };
@@ -99,7 +99,7 @@ export function SoftUsageBody() {
           modelMap.set(id, (modelMap.get(id) ?? 0) + value);
         }
       }
-      const label = `${date.getMonth() + 1}/${date.getDate()}`;
+      const label = `${date.getMonth() + 1}/${String(date.getDate()).padStart(2, "0")}`;
       days.push({ label, date, total, models });
       if (total > peak.total) peak = { total, label };
     }
@@ -126,11 +126,13 @@ export function SoftUsageBody() {
 
   const heat = useMemo(() => {
     const activeCount = year.filter((p) => p.total > 0).length;
-    const lead = year.length > 0 ? (year[0]!.weekday + 6) % 7 : 0;
     const max = Math.max(0, ...year.map((p) => p.total));
-    const cells: { key: string; level: number }[] = [];
-    for (let i = 0; i < lead; i += 1) cells.push({ key: `lead-${i}`, level: 0 });
-    for (const point of year) cells.push({ key: point.key, level: levelOf(point.total, max) });
+    const cells: { key: string; level: number }[] = year.map((point) => ({
+      key: point.key,
+      level: levelOf(point.total, max),
+    }));
+    const totalCells = 53 * 7;
+    for (let i = cells.length; i < totalCells; i += 1) cells.push({ key: `pad-${i}`, level: -1 });
     return { activeCount, cells };
   }, [year]);
 
@@ -170,7 +172,7 @@ export function SoftUsageBody() {
   const height = 120;
   const baseY = 103;
   const colW = (width - gap * (n - 1)) / n;
-  const chartTop = 16;
+  const chartTop = 1;
   const labelIndex = (k: number): number => Math.floor((k * (n - 1)) / 4);
   const labelSet = new Set([0, 1, 2, 3, 4].map(labelIndex));
 
@@ -248,7 +250,9 @@ export function SoftUsageBody() {
             </span>
           </div>
           <div className="usoft-hm">
-            <div className="usoft-hm-grid">{heat.cells.map((cell) => <i key={cell.key} style={{ background: levelBg[cell.level] }} />)}</div>
+            <div className="usoft-hm-grid">{heat.cells.map((cell) => (
+              <i key={cell.key} style={cell.level < 0 ? { opacity: 0 } : { background: levelBg[cell.level] }} />
+            ))}</div>
             <div className="usoft-hm-months">
               {["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"].map((label, i) => (
                 <span key={label} style={{ left: `${(i / 12) * 100}%` }}>{label}</span>

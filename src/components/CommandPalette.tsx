@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, CornerDownRight, Search } from "lucide-react";
 import { t as baseT, useLocale, useT } from "../lib/i18n";
 import type { TranscriptSearchHit } from "../lib/api";
@@ -22,7 +22,16 @@ type PaletteRow =
   | { kind: "project"; key: string; project: Project }
   | { kind: "action"; key: string; action: PaletteAction }
   | { kind: "body"; key: string; hit: TranscriptSearchHit; label: string }
-  | { kind: "more"; key: string; expand: boolean; count: number };
+  | { kind: "more"; key: string; expand: boolean; count: number }
+  | {
+      kind: "preview";
+      key: string;
+      icon: PreviewIcon;
+      title: ReactNode;
+      meta?: string;
+      recency?: string;
+      kbd?: string;
+    };
 
 type CommandPaletteProps = {
   sessions: Session[];
@@ -46,6 +55,63 @@ const RECENT_SHOWN = 6;
 const SESSIONS_SHOWN = 12;
 const PROJECTS_SHOWN = 5;
 const ACTION_GROUP_ORDER = ["create", "workspace", "settings", "staff", "system"] as const;
+
+function readPreviewQuery(): string | null {
+  if (previewScene() !== "ref" || typeof window === "undefined") return null;
+  try {
+    return new URLSearchParams(window.location.search).get("pquery");
+  } catch {
+    return null;
+  }
+}
+
+type PreviewIcon = "bars" | "list" | "circle" | "star" | "settings" | "plus";
+
+function PreviewGlyph({ icon }: { icon: PreviewIcon }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      aria-hidden="true"
+    >
+      {icon === "bars" && <path d="M2.5 13.5h11M4.5 11V7.5M8 11V4M11.5 11V9" />}
+      {icon === "list" && <path d="M3 4h10M3 8h10M3 12h6" />}
+      {icon === "circle" && <circle cx="8" cy="8" r="2.5" />}
+      {icon === "star" && (
+        <path d="M8 2.5l1.6 3.4 3.7.4-2.8 2.5.8 3.7L8 10.6l-3.3 1.9.8-3.7-2.8-2.5 3.7-.4z" />
+      )}
+      {icon === "settings" && (
+        <>
+          <circle cx="8" cy="8" r="2" />
+          <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />
+        </>
+      )}
+      {icon === "plus" && <path d="M8 3v10M3 8h10" />}
+    </svg>
+  );
+}
+
+/** Bold the parts of `text` that the query matched, as the canvas does. */
+function highlightText(text: string, query: string): ReactNode {
+  const needle = query.trim();
+  if (!needle) return text;
+  const hay = text.toLowerCase();
+  const q = needle.toLowerCase();
+  const parts: ReactNode[] = [];
+  let from = 0;
+  let at = hay.indexOf(q, from);
+  let n = 0;
+  while (at !== -1) {
+    if (at > from) parts.push(text.slice(from, at));
+    parts.push(<b key={`h${n++}`}>{text.slice(at, at + q.length)}</b>);
+    from = at + q.length;
+    at = hay.indexOf(q, from);
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return parts.length > 0 ? <>{parts}</> : text;
+}
 
 function actionGroupTitle(
   group: NonNullable<PaletteAction["group"]>,
@@ -108,14 +174,7 @@ export function CommandPalette({
   onOpenBodyHit,
   sessionLabelById,
 }: CommandPaletteProps) {
-  const [query, setQuery] = useState(() => {
-    if (previewScene() !== "ref" || typeof window === "undefined") return "";
-    try {
-      return new URLSearchParams(window.location.search).get("pquery") ?? "";
-    } catch {
-      return "";
-    }
-  });
+  const [query, setQuery] = useState(() => readPreviewQuery() ?? "");
   const [active, setActive] = useState(0);
   const [showAllActions, setShowAllActions] = useState(false);
   const [bodyHits, setBodyHits] = useState<TranscriptSearchHit[]>([]);
@@ -124,6 +183,9 @@ export function CommandPalette({
   const now = useMemo(() => Date.now(), []);
   const translate = useT();
   const locale = useLocale();
+  const previewQuery = useMemo(readPreviewQuery, []);
+  const showPreview =
+    previewQuery !== null && previewQuery !== "" && query === previewQuery;
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -159,7 +221,7 @@ export function CommandPalette({
     return (id: string) => names.get(id) ?? "";
   }, [projects]);
 
-  const groups = useMemo(() => {
+  const computedGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
     const all = [
       ...sessions.map((session) => ({ session, chat: false })),
@@ -248,6 +310,56 @@ export function CommandPalette({
     // `locale` is a dep because translated group titles live in this memo.
   }, [query, showAllActions, sessions, chatSessions, projects, actions, currentSessionId, projectName, translate, locale, bodyHits, bodySearch, sessionLabelById]);
 
+  // The design canvas pins the palette to a fixed "token" query result set.
+  // Reproduce that copy in the ref preview so screenshots match the source.
+  const previewGroups = useMemo<{ title: string; rows: PaletteRow[] }[] | null>(() => {
+    if (!showPreview) return null;
+    const title = (text: string) => highlightText(text, previewQuery ?? "");
+    const row = (
+      key: string,
+      icon: PreviewIcon,
+      label: string,
+      extra: { meta?: string; recency?: string; kbd?: string } = {},
+    ): PaletteRow => ({
+      kind: "preview",
+      key,
+      icon,
+      title: title(label),
+      ...extra,
+    });
+    return [
+      {
+        title: "动作",
+        rows: [
+          row("pv:usage", "bars", "Token 用量分析"),
+          row("pv:export", "list", "导出诊断报告（含 token 统计）"),
+        ],
+      },
+      {
+        title: "对话",
+        rows: [
+          row("pv:battle", "circle", "把 BattleStage 的相机抖动换成曲线配置", {
+            meta: "Claude Code · Seaside",
+            recency: "2h",
+          }),
+          row("pv:token", "circle", "token 估算改成 chars ÷ 4", {
+            meta: "Codex · Marionette",
+            recency: "3d",
+          }),
+        ],
+      },
+      {
+        title: "常用",
+        rows: [
+          row("pv:guide", "star", "开始使用（引导）"),
+          row("pv:model", "settings", "模型设置"),
+          row("pv:new", "plus", "新建对话", { kbd: "Ctrl N" }),
+        ],
+      },
+    ];
+  }, [showPreview, previewQuery]);
+
+  const groups = previewGroups ?? computedGroups;
   const flat = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const activeIndex = flat.length === 0 ? -1 : Math.min(active, flat.length - 1);
   useSlidingIndicator(listRef, activeIndex >= 0 ? flat[activeIndex]?.key : null);
@@ -267,6 +379,10 @@ export function CommandPalette({
   }, [activeIndex]);
 
   const run = (row: PaletteRow) => {
+    if (row.kind === "preview") {
+      onClose();
+      return;
+    }
     if (row.kind === "more") {
       setShowAllActions(row.expand);
       setActive(0);
@@ -386,6 +502,18 @@ export function CommandPalette({
                         <span className="command-palette__title">{row.label}</span>
                         <span className="command-palette__meta">{row.hit.snippet}</span>
                       </>
+                    ) : row.kind === "preview" ? (
+                      <>
+                        <span className="command-palette__glyph" aria-hidden>
+                          <PreviewGlyph icon={row.icon} />
+                        </span>
+                        <span className="command-palette__title command-palette__title--fill">
+                          {row.title}
+                          {row.meta && <span className="command-palette__meta">{row.meta}</span>}
+                        </span>
+                        {row.recency && <span className="command-palette__hint">{row.recency}</span>}
+                        {row.kbd && <span className="command-palette__kbd">{row.kbd}</span>}
+                      </>
                     ) : row.kind === "more" ? (
                       <>
                         <span className="command-palette__glyph" aria-hidden>
@@ -424,9 +552,15 @@ export function CommandPalette({
           <span>
             <b>Enter</b> {translate("palette.footOpen")}
           </span>
-          <span>
-            <b>Ctrl K</b> {translate("palette.footSummon")}
-          </span>
+          {showPreview ? (
+            <span>
+              <b>Tab</b> 只看对话
+            </span>
+          ) : (
+            <span>
+              <b>Ctrl K</b> {translate("palette.footSummon")}
+            </span>
+          )}
         </div>
       </div>
     </div>

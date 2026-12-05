@@ -132,7 +132,7 @@
   display: flex;
   flex-direction: column;
   gap: 24px;
-  padding: 6px 20px 0;
+  padding: 7.6px 20px 0;
 }
 
 :root[data-style="soft"] .usoft-sec {
@@ -185,10 +185,10 @@
 
 :root[data-style="soft"] .usoft-hm-grid {
   display: grid;
-  grid-auto-flow: column;
+  grid-template-columns: repeat(53, minmax(0, 1fr));
   grid-template-rows: repeat(7, 13px);
-  grid-auto-columns: minmax(0, 1fr);
-  gap: 2px;
+  grid-auto-flow: row;
+  gap: 0;
 }
 
 :root[data-style="soft"] .usoft-hm-grid i {
@@ -197,16 +197,15 @@
 
 :root[data-style="soft"] .usoft-hm-months {
   position: relative;
-  height: 10px;
-  margin-top: 0;
+  height: 16px;
+  margin-top: 4px;
   color: var(--text-faint);
   font-size: 10px;
-  line-height: 10px;
 }
 
 :root[data-style="soft"] .usoft-hm-months span {
   position: absolute;
-  top: -4px;
+  top: 0;
 }
 
 :root[data-style="soft"] .usoft-chart {

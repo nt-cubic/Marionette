@@ -246,6 +246,7 @@ import {
 } from "../lib/imageAttachments";
 import { foldSessionStats, measureTurnDecodeMs } from "../lib/sessionStats";
 import { sessionChangeLines } from "../lib/sessionInfo";
+import { railContext, railEnvironment, railStats } from "../lib/sessionInfoRail";
 import { isRuntimeMetadataOnly } from "../lib/markdownText";
 import {
   isInjectedPromptText,
@@ -12587,6 +12588,33 @@ function AppMain() {
           changedFilesNote={changedFilesNote}
           onRefreshChangedFiles={() => void refreshChangedFiles()}
           gitBranch={gitBranch}
+          {...(previewScene() === "ref"
+            ? {}
+            : {
+                sessionInfoEnvironment: railEnvironment({
+                  projectName: currentProject?.name ?? null,
+                  rootPath: currentProject?.rootPath ?? null,
+                  isChat: displaySession.projectId === CHAT_PROJECT_ID,
+                  branch: gitBranch,
+                  changeCount: changedFiles.length,
+                }),
+                sessionInfoContext: railContext(
+                  sessionUsageById[displaySession.id]?.contextUsed ?? null,
+                  sessionUsageById[displaySession.id]?.contextSize ?? null,
+                ),
+                sessionInfoStats: railStats(
+                  sessionStats,
+                  sessionChangeLines(currentEvents, displaySession.id),
+                  {
+                    agent: currentAgent.label,
+                    model: prettyModelTrigger(null, activeModelId ?? sessionCapabilities?.currentModel ?? null) || null,
+                  },
+                ),
+              })}
+          onOpenSessionProject={() => {
+            if (currentProject?.rootPath) void revealInFileManager(currentProject.rootPath).catch(() => undefined);
+          }}
+          onOpenSessionChanges={() => openDiffTab()}
           onCommitAndPush={handleCommitAndPush}
           onOpenDiff={(path) => void handleOpenDiff(path)}
           seenImages={seenImages}

@@ -5,6 +5,7 @@ import { isTauriRuntime, type BridgeModel, type BridgeModelsResult } from "./api
 import { bridgePresetLabel, engineProviderLabel, invalidateBridgeModels } from "./bridge";
 import { modelProviderGroup, modelSourceProviderLabel } from "./modelLabel";
 import { previewSourceScan } from "./mockData";
+import { previewModelSettingsPreferences, previewModelSettingsScan } from "./scene/modelSettingsScene";
 import type { ModelDef } from "./types";
 
 export type SourceModel = { id: string; label: string; nativeIds: Record<string, string[]> };
@@ -69,9 +70,10 @@ export const DEFAULT_MODEL_PREFERENCES: ModelLibraryPreferences = { hiddenProvid
 const NO_SIGN_IN: string[] = [];
 const EVENT = "model-library-changed";
 const SOURCES_EVENT = "model-library-sources-changed";
-let preferences: ModelLibraryPreferences = DEFAULT_MODEL_PREFERENCES;
+const settingsPreview = isTauriRuntime() ? null : previewModelSettingsScan();
+let preferences: ModelLibraryPreferences = settingsPreview ? previewModelSettingsPreferences() : DEFAULT_MODEL_PREFERENCES;
 // 浏览器预览带一份假扫描（订阅共享四行的三种状态能摆出来看）；桌面端从空表起步。
-let scan: SourceScan = isTauriRuntime() ? { sources: [], warnings: [], paths: [], aliases: {} } : previewSourceScan;
+let scan: SourceScan = isTauriRuntime() ? { sources: [], warnings: [], paths: [], aliases: {} } : settingsPreview ?? previewSourceScan;
 let scanPromise: Promise<SourceScan> | null = null;
 let scannedAt = 0;
 const subscribers = new Set<() => void>();

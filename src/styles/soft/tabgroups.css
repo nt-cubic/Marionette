@@ -162,3 +162,44 @@
 :root[data-style="soft"] .editor-tab-group > .editor-tab.is-active .editor-tab__close.editor-tab__close {
   margin: 0 -1px 0 1px;
 }
+
+/* Overflow: when the row runs out of room every tab gives a little, down to a
+ * readable minimum, instead of the one loose tab (Token 用量, 圆桌…) being
+ * crushed to an empty pill. Titles end in an ellipsis. */
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+:root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab.editor-tab {
+  min-width: 120px;
+}
+
+:root[data-style="soft"] .editor-tab .editor-tab__select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.is-collapsed {
+  flex: none;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab.editor-tab {
+  flex: 0 1 auto;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab .editor-tab__select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab .editor-tab__select > svg {
+  flex: none;
+}

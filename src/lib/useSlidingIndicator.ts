@@ -53,14 +53,18 @@ export function useSlidingIndicator(
         observer.observe(target);
         observedTarget = target;
       }
+      // Rects include ancestor transforms: a dialog measured mid open-animation
+      // (scale .97) would leave the block 3% short for good. Undo the scale and
+      // take the size from layout boxes.
       const box = container.getBoundingClientRect();
       const item = target.getBoundingClientRect();
-      const x = item.left - box.left - container.clientLeft + container.scrollLeft;
-      const y = item.top - box.top - container.clientTop + container.scrollTop;
+      const scale = container.offsetWidth > 0 ? box.width / container.offsetWidth || 1 : 1;
+      const x = (item.left - box.left) / scale - container.clientLeft + container.scrollLeft;
+      const y = (item.top - box.top) / scale - container.clientTop + container.scrollTop;
       container.style.setProperty("--ind-x", `${Math.round(x)}px`);
       container.style.setProperty("--ind-y", `${Math.round(y)}px`);
-      container.style.setProperty("--ind-w", `${Math.round(item.width)}px`);
-      container.style.setProperty("--ind-h", `${Math.round(item.height)}px`);
+      container.style.setProperty("--ind-w", `${Math.round(target.offsetWidth || item.width / scale)}px`);
+      container.style.setProperty("--ind-h", `${Math.round(target.offsetHeight || item.height / scale)}px`);
     };
 
     const schedule = () => {

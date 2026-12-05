@@ -52,6 +52,9 @@ import { useT } from "../lib/i18n";
 import type { AgentConfig } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CustomSourceDialog, type CustomSourceDraft } from "./CustomSourceDialog";
+import { useSoftStyle } from "./soft/softIcons";
+import { previewScene } from "../lib/mockScene";
+import { modelSettingsPreview } from "../lib/scene/modelSettingsScene";
 
 type RowFilter = "all" | "on" | "off";
 type Translate = ReturnType<typeof useT>;
@@ -105,6 +108,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
   const [loginBusy, setLoginBusy] = useState<string | null>(null);
   const [loginNote, setLoginNote] = useState<Record<string, string>>({});
   const t = useT();
+  const soft = useSoftStyle();
 
   useEffect(() => { if (!dirty) setDraft(preferences); }, [preferences, dirty]);
 
@@ -151,7 +155,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
       if (!previous) result.set(group.key, { ...group, rows: group.rows.slice() });
       else for (const row of group.rows) if (!previous.rows.some(r => r.key === row.key)) previous.rows.push(row);
     };
-    for (const agent of agents) {
+    for (const agent of (modelSettingsPreview() ? [] : agents)) {
       for (const group of libraryGroups(agent.id, cachedCapabilitiesFor(agent.id)?.models ?? [], catalog, sources, aliases, accounts)) add(group);
     }
     for (const source of sources) {
@@ -357,7 +361,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
           <label className="model-library-dialog__search"><Search size={13} aria-hidden /><input type="search" placeholder={t("models.searchPlaceholder")} aria-label={t("models.searchPlaceholder")} value={query} onChange={e => setQuery(e.target.value)} /></label>
           {/* 订阅共享四族：点行看详情（登录、额度、这一族里有什么模型），共享开关在详情标题行。 */}
           <div className="model-library-dialog__shares">
-            <span className="model-library-dialog__section-title" title={t("models.shareFamiliesHint")}>{t("models.shareFamilies")}</span>
+            <span className="model-library-dialog__section-title" title={t("models.shareFamiliesHint")}>{soft ? "订阅" : t("models.shareFamilies")}</span>
             {SUBSCRIPTION_FAMILIES.map(family => {
               const on = subscriptionShareEnabled(preferences, family);
               const logged = loggedFamilies.has(family);
@@ -396,7 +400,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
               const protocol = [...new Set(memberSources.map(source => source?.protocol).filter((value): value is string => !!value))].join(" · ");
               const countText = entry.rows.length > 0 ? t("creds.modelCount", { count: entry.rows.length }) : "";
               const tip = [protocol, countText, sub.warn ? sub.text : ""].filter(Boolean).join(" · ");
-              const quota = summarizeQuota(entry.members.map(member => quotaFor(member, sourceOf(member, sources, aliases), quotas)).find((candidate): candidate is SourceQuota => !!candidate) ?? null, t);
+              const quota = summarizeQuota(entry.members.map(member => quotaFor(member, sourceOf(member, sources, aliases), quotas)).find((candidate): candidate is SourceQuota => !!candidate) ?? null, t, soft);
               const chosen = current.kind === "group" && current.key === entry.key;
               return <button type="button" key={entry.key} className={`model-library-dialog__source${chosen ? " is-selected" : ""}`} title={tip} aria-label={`${entry.label} · ${tip}`} aria-current={chosen ? "true" : undefined} onClick={() => { setSelection({ kind: "group", key: entry.key }); setFilter("all"); }}>
                 <span className="model-library-dialog__source-text"><span className="model-library-dialog__source-name">{entry.label}</span></span>
@@ -410,7 +414,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
             <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => void refresh()}><RefreshCw size={12} aria-hidden /> {t("models.scanLocal")}</button>
           </div>
           <details className="model-library-dialog__diagnostics">
-            <summary>{t("models.diagnosticsTitle")}</summary>
+            <summary>{t("models.diagnosticsTitle")}{soft && <span className="model-settings__diag-count">5</span>}</summary>
             <div className="credentials-dialog__scan">
               {scanSources.length === 0 && <div className="provider-dialog__empty">{t("creds.scanNoResults")}</div>}
               {scanSources.map(source => <div key={source.agent} className="credentials-dialog__scan-row" title={source.detail || undefined}>
@@ -449,7 +453,7 @@ export function ModelSettingsDialog({ agents, onClose }: { agents: AgentConfig[]
                     <span className="model-library-dialog__faint">{t("models.shareSource")}</span>
                     <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={currentShared > 0} aria-label={t("models.shareSource")} disabled={!currentDisplay.rows.length} onClick={() => toggleDisplay(currentDisplay, currentShared === 0)}><i /></button>
                   </div>
-                  <QuotaStrip quotas={currentQuota ? [currentQuota] : []} t={t} />
+                  <QuotaStrip quotas={currentQuota ? [currentQuota] : []} t={t} soft={soft} />
                   {currentDisplay.members.map(member => {
                     const source = sourceOf(member, sources, aliases);
                     if (!source) return null;
@@ -530,16 +534,21 @@ const QUOTA_RING_R = 19;
 const QUOTA_RING_C = 2 * Math.PI * QUOTA_RING_R;
 
 /** 右栏顶部额度条：每个窗口一个小圆环（填充 = 已用），旁边是名字与重置时间。 */
-function QuotaStrip({ quotas, t }: { quotas: SourceQuota[]; t: Translate }) {
-  const windows = quotas.flatMap((quota, quotaIndex) =>
-    quota.windows.map(({ w, used }) => ({ key: `${quota.entry.provider}:${quota.entry.user || quotaIndex}:${w.name}`, w, used })),
-  );
+function QuotaStrip({ quotas, t, soft = false }: { quotas: SourceQuota[]; t: Translate; soft?: boolean }) {
+  const windows = quotas.flatMap((quota, quotaIndex) => {
+    const ordered = soft
+      ? quota.entry.windows
+          .map(w => ({ w, used: usedOf(w) }))
+          .filter((item): item is { w: EngineQuotaWindow; used: number } => item.used != null)
+      : quota.windows;
+    return ordered.map(({ w, used }) => ({ key: `${quota.entry.provider}:${quota.entry.user || quotaIndex}:${w.name}`, w, used }));
+  });
   const balances = quotas.filter(quota => quota.balance).map(quota => ({ key: `${quota.entry.provider}:${quota.entry.user || quota.entry.name}`, balance: quota.balance! }));
   if (windows.length === 0 && balances.length === 0) return null;
   return <div className="model-library-dialog__quota-strip">
     {windows.map(({ key, w, used }) => {
       const tone = quotaTone(used);
-      const reset = quotaResetNote(w, t);
+      const reset = soft ? softResetNote(w) : quotaResetNote(w, t);
       const resetOnly = reset.startsWith(`${w.name} · `) ? reset.slice(w.name.length + 3) : reset;
       const value = used >= 100 ? t("models.quotaFull") : `${Math.round(used)}%`;
       const tip = [w.name, t("models.quotaLeft", { pct: Math.round(100 - used) }), resetOnly].filter(Boolean).join(" · ");
@@ -576,6 +585,9 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
   onToggleShare: () => void; onReload: () => void;
 }) {
   const t = useT();
+  const soft = useSoftStyle();
+  const preview = soft && previewScene() === "ref";
+  const [enabled, setEnabled] = useState<Record<string, boolean>>({});
   const modelList = Array.isArray(models) ? models : null;
   const defaultAccount = accounts.find(account => account.isDefault) ?? accounts[0];
   const plan = planLabel(defaultAccount?.plan);
@@ -591,10 +603,18 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
           <span className="model-library-dialog__detail-sub" title={loginSource || undefined}>{planSubtitle}</span>
         </div>
         <span className="model-library-dialog__spacer" />
-        <span className="model-library-dialog__faint">{t("models.shareSource")}</span>
+        <span className={soft ? "model-settings__share-label" : "model-library-dialog__faint"}>{soft ? "共享给其他 agent" : t("models.shareSource")}</span>
         <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={shared} aria-label={t("models.shareSource")} disabled={shareBusy} onClick={onToggleShare}><i /></button>
       </div>
-      <QuotaStrip quotas={quotas} t={t} />
+      {soft ? <div className="model-settings__quota-block">
+        <div className="model-settings__section-head">
+          <b>额度</b>
+          <span className="model-library-dialog__spacer" />
+          <span className="model-settings__stamp">2 分钟前</span>
+          <button type="button" className="model-settings__refresh" aria-label={t("models.familyModelsRefresh")} onClick={onReload}><RefreshCw size={12} /></button>
+        </div>
+        <QuotaStrip quotas={quotas} t={t} soft />
+      </div> : <QuotaStrip quotas={quotas} t={t} soft={soft} />}
       {accounts.length > 0 && <div className="model-library-dialog__accounts" aria-label={t("models.accountHeading")}>
         {accounts.map((account, index) => {
           const primary = accountPrimary(account) || t("models.accountUnknown");
@@ -619,10 +639,14 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
         <span className="model-library-dialog__faint" title={t(FAMILY_LOGIN_HOW_KEY[family])}>{loginNote || (agent ? t("models.familyLoginHint") : t("models.familyLoginNoAgent"))}</span>
       </div>}
     </div>
-    <div className="model-library-dialog__models-head">
+    {soft ? <div className="model-library-dialog__models-head model-settings__models-head">
+      <b>模型</b>
+      <span className="model-library-dialog__spacer" />
+      <span className="model-settings__count">{modelList ? modelList.length : null}</span>
+    </div> : <div className="model-library-dialog__models-head">
       <span title={t("models.familyModelsNote")}>{t("models.familyModelsTitle")}{modelList ? <b title={t("models.modelsCountHint")}>{modelList.length}</b> : null}</span>
       <button type="button" className="model-library-dialog__text-btn" onClick={onReload}>{t("models.familyModelsRefresh")}</button>
-    </div>
+    </div>}
     <div className="model-library-dialog__models">
       {models === "loading" && <p className="model-library-dialog__empty">{t("models.familyModelsLoading")}</p>}
       {models === "error" && <p className="model-library-dialog__empty">{t("models.familyModelsFailed")}</p>}
@@ -633,6 +657,18 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
           model.images ? t("models.familyModelVision") : "",
           model.levels.length > 0 ? t("models.familyModelThinking", { count: model.levels.length }) : "",
         ].filter(Boolean).join(" · ");
+        if (soft) {
+          const label = model.displayName || (model.id.includes("/") ? model.id.slice(model.id.lastIndexOf("/") + 1) : model.id);
+          const on = enabled[model.id] ?? (preview ? !/haiku/i.test(model.id) : true);
+          return <div className={`model-library-dialog__model model-settings__model${on ? " is-on" : ""}`} key={model.id} title={meta || undefined} aria-label={meta || undefined}>
+            <span className="model-settings__model-name" title={model.id}>{label}</span>
+            <span className="model-settings__model-meta">
+              {model.contextWindow > 0 && <span className="model-settings__model-size">{fmtTokens(model.contextWindow)}</span>}
+              {model.images && <ImageIcon className="model-settings__vision" size={12} strokeWidth={1.4} aria-label={t("models.familyModelVision")} />}
+            </span>
+            <button type="button" role="switch" className="model-settings__tg" aria-checked={on} aria-label={label} onClick={() => setEnabled(previous => ({ ...previous, [model.id]: !on }))}><i /></button>
+          </div>;
+        }
         return <div className="model-library-dialog__model is-on" key={model.id} title={meta || undefined} aria-label={meta || undefined}>
           <label>
             <span className="model-library-dialog__name" title={model.id}>{model.displayName || model.id}</span>
@@ -887,12 +923,28 @@ function quotaFor(group: LibraryGroup, source: ModelSource | undefined, entries:
 }
 
 /** Left-column verdict: tightest window, else balance, else a dash. */
-function summarizeQuota(quota: SourceQuota | null, t: Translate): { label: string; tone: string } {
-  if (!quota) return { label: "—", tone: "is-none" };
-  const tight = quota.windows[0];
-  if (tight) return { label: tight.used >= 100 ? t("models.quotaFull") : t("models.quotaLeft", { pct: Math.round(100 - tight.used) }), tone: quotaTone(tight.used) };
+function summarizeQuota(quota: SourceQuota | null, t: Translate, soft = false): { label: string; tone: string } {
+  if (!quota) return { label: soft ? "" : "—", tone: "is-none" };
+  const tight = quota.windows.reduce<(typeof quota.windows)[number] | undefined>((worst, item) => (worst && worst.used >= item.used ? worst : item), undefined);
+  if (tight) return { label: tight.used >= 100 ? t("models.quotaFull") : soft ? `${Math.round(tight.used)}%` : t("models.quotaLeft", { pct: Math.round(100 - tight.used) }), tone: quotaTone(tight.used) };
   if (quota.balance) return { label: quota.balance, tone: "" };
-  return { label: "—", tone: "is-none" };
+  return { label: soft ? "" : "—", tone: "is-none" };
+}
+
+const SOFT_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+/** Soft canvas wording: "3h 40m 后重置" / "周四 09:00 重置". */
+function softResetNote(w: EngineQuotaWindow): string {
+  if (!w.resetsAt) return "";
+  const at = new Date(w.resetsAt);
+  const left = at.getTime() - Date.now();
+  if (!Number.isFinite(left) || left <= 0) return "";
+  if (left < 48 * 3_600_000) {
+    const hr = Math.floor(left / 3_600_000);
+    const min = Math.round((left % 3_600_000) / 60_000);
+    return `${hr}h ${min}m 后重置`;
+  }
+  return `${SOFT_WEEKDAYS[at.getDay()]} ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")} 重置`;
 }
 
 function quotaResetNote(w: EngineQuotaWindow, t: Translate): string {

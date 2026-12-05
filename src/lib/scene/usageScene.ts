@@ -125,18 +125,27 @@ export function buildUsageSceneLedger(now: Date = new Date()): string {
   const peakDate = new Date(today.getFullYear(), 10, 30, 12, 0, 0, 0);
   const rawPeakOffset = Math.round((today.getTime() - peakDate.getTime()) / 86_400_000);
   const peakOffset = Math.min(29, Math.max(0, rawPeakOffset));
-  const recentActive = [0, 1, 2, 3, 7, 9, 11, 13, 16, 18, 20, 22, 24, 27, 29].filter(
-    (offset) => offset !== peakOffset,
-  );
   const peakTotal = 92_400_000;
-  const weights = [22, 9, 8, 7, 6, 6, 5, 5, 4, 4, 3.4, 3, 3, 3, 3];
-  const weightSum = weights.reduce((sum, w) => sum + w, 0);
   const remaining = WINDOW_TOTAL - peakTotal;
 
-  recentActive.forEach((offset, index) => {
-    const date = atOffset(now, offset);
-    const total = Math.round((remaining * weights[index]!) / weightSum);
-    days[dayKeyOf(date)] = makeDay(total, offset, true);
+  const shape: { offset: number; weight: number }[] = [
+    { offset: 18, weight: 2.0 },
+    { offset: 17, weight: 2.3 },
+    { offset: 14, weight: 2.7 },
+    { offset: 12, weight: 3.0 },
+    { offset: 7, weight: 3.5 },
+    { offset: 6, weight: 3.8 },
+    { offset: 3, weight: 5.5 },
+    { offset: 2, weight: 6.2 },
+    { offset: 1, weight: 7.0 },
+    { offset: 0, weight: 7.8 },
+  ].filter((point) => point.offset !== peakOffset);
+  const shapeSum = shape.reduce((sum, point) => sum + point.weight, 0);
+
+  shape.forEach((point) => {
+    const date = atOffset(now, point.offset);
+    const total = Math.round((remaining * point.weight) / shapeSum);
+    days[dayKeyOf(date)] = makeDay(total, point.offset, true);
   });
   days[dayKeyOf(atOffset(now, peakOffset))] = makeDay(peakTotal, peakOffset, true);
 
@@ -147,7 +156,7 @@ export function buildUsageSceneLedger(now: Date = new Date()): string {
   const isOn = (o: number): boolean => olderActive.has(o) || forced.has(o);
   const targetActive = 214;
   const activeCount = (): number => {
-    return recentActive.length + 1 + forced.size + olderActive.size;
+    return shape.length + 1 + forced.size + olderActive.size;
   };
   let guard = 0;
   while (activeCount() < targetActive && guard < 4000) {

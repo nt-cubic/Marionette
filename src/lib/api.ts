@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import { normalizeCredentialScan } from "./credentialScan";
 import { agents as mockAgents, projects as mockProjects, sessions as mockSessions, memoryStore as mockMemoryStore } from "./mockData";
 import { previewScene, sceneAgents, sceneChatSessions, sceneChangedFiles, sceneChiefTasks, sceneGreetingCapabilities, sceneProjects, sceneQuotaEntries, sceneSessions, sceneStaffSnapshot, sceneTerminals, sceneTranscriptPage, SCENE_SESSION_GREET_ID } from "./mockScene";
+import { previewModelSettingsFamilyModels, previewModelSettingsQuotas } from "./scene/modelSettingsScene";
 import type { AgentConfig, AgentCommandStatus, CapabilitySnapshot, PluginProbe, Project, ProjectDiscoveryReport, ProviderInfo, ProxyConfig, ProxyTestResult, Session, SessionLabelSource, UniversalPlugin, UniversalSkill, UniversalPluginSpec } from "./types";
 
 export function isTauriRuntime() {
@@ -1707,7 +1708,7 @@ export type EngineFamilyModels = {
  * 但用户要有地方看到「里面有什么」。不注入、不进菜单；共享闸仍管住对话与菜单。
  */
 export async function engineFamilyModels(): Promise<EngineFamilyModels> {
-  if (!isTauriRuntime()) return previewFamilyModels;
+  if (!isTauriRuntime()) return previewModelSettingsFamilyModels() ?? previewFamilyModels;
   try {
     const res = await invoke<Partial<EngineFamilyModels>>("model_library_family_models");
     const families: Record<string, EngineFamilyModel[]> = {};
@@ -1727,6 +1728,8 @@ export type EngineQuotaResult = { entries: EngineQuotaEntry[]; stale: boolean };
 
 export async function engineQuota(force = false): Promise<EngineQuotaResult> {
   if (!isTauriRuntime()) {
+    const settings = previewModelSettingsQuotas();
+    if (settings) return { entries: settings, stale: false };
     return previewScene() === "ref"
       ? { entries: sceneQuotaEntries, stale: false }
       : { entries: [], stale: false };
