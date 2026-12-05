@@ -56,11 +56,11 @@
 
 :root[data-style="soft"] .appearance-segments button {
   background: transparent;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 :root[data-style="soft"] .appearance-segments button[aria-checked="true"] {
-  color: var(--strong);
+  color: var(--text-strong);
 }
 
 :root[data-style="soft"] .appearance-segments button:hover,

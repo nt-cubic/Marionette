@@ -787,3 +787,103 @@
 :root[data-style="soft"] .activity-panel__summary .activity-panel__failed ~ .activity-panel__thumbs {
   margin-left: auto;
 }
+
+/* ── Changed-files card, expanded (same language as the rail's 改动文件 list):
+ * files sit in one sunk well, letter instead of a tinted chip, sans path with
+ * the file name strong, row actions only on hover, tally as a quiet caption. */
+:root[data-style="soft"] .turn-delivery {
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  border-top: 0;
+}
+
+:root[data-style="soft"] .turn-delivery__files {
+  gap: 0;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .turn-delivery__row,
+:root[data-style="soft"] .turn-delivery__row + .turn-delivery__row {
+  min-height: 28px;
+  padding: 0 6px 0 8px;
+  border-top: 0;
+  border-radius: 6px;
+}
+
+:root[data-style="soft"] .turn-delivery__row:hover,
+:root[data-style="soft"] .turn-delivery__row:focus-within {
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+}
+
+:root[data-style="soft"] .turn-delivery__row .change-badge {
+  width: auto;
+  height: auto;
+  background: transparent;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .turn-delivery__path {
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .turn-delivery__dir {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .turn-delivery__stats {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+:root[data-style="soft"] .turn-delivery__chevron {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .turn-delivery__actions {
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .turn-delivery__row:hover .turn-delivery__actions,
+:root[data-style="soft"] .turn-delivery__row:focus-within .turn-delivery__actions {
+  opacity: 1;
+}
+
+:root[data-style="soft"] .turn-delivery__action {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .turn-delivery__action:hover {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .turn-delivery__diff {
+  margin: 2px 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--sh-raise);
+  overflow: hidden;
+}
+
+:root[data-style="soft"] .turn-delivery__more {
+  margin-top: 2px;
+}
+
+:root[data-style="soft"] .turn-delivery__tally {
+  padding: 2px 8px 0;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
