@@ -502,3 +502,151 @@
 :root[data-style="soft"] .context-panel .rail-sh .rail-act .rail-ib:hover {
   color: var(--text-strong);
 }
+
+/* Quota detail under the dials: an inset card aligned with the section's
+ * text edge, with room inside, instead of a strip running to both edges. */
+:root[data-style="soft"] .context-panel .quota-dials__detail {
+  margin: 10px 12px 2px;
+  padding: 10px 12px 8px;
+  border-top: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--sunk) 55%, transparent);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .context-panel .quota-dials__detail-head {
+  padding: 0 0 6px;
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .context-panel .quota-dials__detail .quota-wr {
+  gap: 10px;
+  min-height: 22px;
+  padding: 0;
+}
+
+/* ── 共享 tab (canvas A · 右栏「共享」) ─────────────────────────────────
+ * Counts sit right after their label; checkboxes are small dark squares, not
+ * the green accent; status words and 重连 go to the right edge in faint ink. */
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__count {
+  margin-left: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-card {
+  position: relative;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__labelrow {
+  font-size: 11.5px;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__reconnect {
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__reconnect:hover {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__row {
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 9px;
+  min-height: 28px;
+  border-radius: var(--radius-ctl);
+  margin: 0 6px;
+  padding: 0 8px 0 6px;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__row:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__off {
+  margin-left: auto;
+  font-size: 11px;
+}
+
+/* Memory rows show the title only; the excerpt lives in the tooltip. */
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .memory-entry .context-lend__meta {
+  display: none;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border-radius: 3px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared input[type="checkbox"]:checked {
+  background: var(--dark, var(--text-strong));
+  box-shadow: var(--sh-dark, none);
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  top: 2px;
+  width: 3.5px;
+  height: 7px;
+  border: solid var(--on-dark, #fff);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 插件: its refresh / add buttons belong on the card's heading line. */
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-card > .plugin-block:not(:has(.context-lend__label)) > .context-lend__labelrow {
+  position: absolute;
+  top: 0;
+  right: 0;
+  margin: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-card__heading > .context-lend__count {
+  margin-left: 6px;
+  margin-right: auto;
+}
+
+/* One quiet list: no hairlines between rows, rows stay inside the panel. */
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__list li + li {
+  border-top: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__list > li {
+  overflow: hidden;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-lend__row {
+  width: auto;
+  max-width: none;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .panel-actions .pill-action {
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .panel-actions .pill-action:hover {
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-card__heading:has(> .context-lend__count) {
+  justify-content: flex-start;
+  gap: 0;
+}
+
+:root[data-style="soft"] .context-panel .rail-shared.rail-shared .context-card__heading:has(> .context-lend__count) > span:first-child {
+  flex: none;
+}
