@@ -40,7 +40,7 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
     height: relaxed ? 3 : 2,
     width,
     borderRadius: 1,
-    background: "color-mix(in srgb, var(--text-muted) 34%, transparent)",
+    background: classic ? "rgba(255,255,255,.28)" : "color-mix(in srgb, var(--text-muted) 34%, transparent)",
   });
   const painted = relaxed
     ? "radial-gradient(80% 90% at 0% 100%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%), radial-gradient(60% 70% at 30% 85%, color-mix(in srgb, var(--text-muted) 24%, transparent), transparent 70%), var(--panel)"
@@ -58,7 +58,10 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
       ? "0 1px 2px color-mix(in srgb, var(--text-strong) 14%, transparent)"
       : "none",
   };
-  const center: CSSProperties = { ...column, background: "var(--panel-raised)" };
+  const center: CSSProperties = { ...column, background: classic ? "#2a2f36" : "var(--panel-raised)" };
+  if (classic) {
+    column.background = "#1f2329";
+  }
   return (
     <span
       aria-hidden
@@ -67,12 +70,12 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
         gridTemplateColumns: "24% 1fr 24%",
         gap,
         padding: pad,
-        ...(fill ? { width: "100%", aspectRatio: "16 / 9" } : { height: 62 }),
+        ...(fill ? { width: "100%", aspectRatio: "16 / 10" } : { height: 62 }),
         boxSizing: "border-box",
         borderRadius: radius,
         overflow: "hidden",
         background: classic
-          ? "var(--panel-muted)"
+          ? "#15181c"
           : "color-mix(in srgb, var(--text-strong) 10%, var(--panel))",
         boxShadow: relaxed
           ? "inset 0 0 0 1px color-mix(in srgb, var(--text-strong) 8%, transparent)"
@@ -95,7 +98,7 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
             height: compact ? 8 : 9,
             borderRadius: compact ? 0 : "0 2px 2px 0",
             borderLeft: "2px solid var(--accent)",
-            background: "var(--panel-raised)",
+            background: classic ? "#3a4048" : "var(--panel-raised)",
           }}
         />
       </span>
@@ -159,7 +162,7 @@ export function AppearanceMenu({
 
   const trigger = document.querySelector<HTMLElement>("[data-appearance-trigger]");
   const rect = trigger?.getBoundingClientRect();
-  const width = 340;
+  const width = 320;
   const left = rect ? Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) : 16;
   const position: CSSProperties = rect
     ? rect.top > 380
@@ -216,20 +219,23 @@ export function AppearanceMenu({
                   boxShadow: "var(--sh-raise)",
                 }}
               >
-                <StyleThumb variant={option} />
+                <StyleThumb variant={option} fill />
                 <span
                   style={{
                     display: "flex",
                     alignItems: "center",
                     gap: 4,
                     minWidth: 0,
-                    fontSize: 11.5,
-                    fontWeight: selected ? 600 : 500,
-                    color: selected ? "var(--text-strong)" : "var(--text)",
+                    alignSelf: "stretch",
+                    justifyContent: "flex-start",
+                    padding: "0 2px 2px",
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    color: "var(--text-strong)",
                   }}
                 >
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
-                  {selected && <Check size={11} aria-hidden style={{ marginLeft: "auto", flex: "none", color: "var(--accent)" }} />}
+                  {selected && <Check size={11} aria-hidden style={{ marginLeft: "auto", flex: "none", color: "var(--text-strong)" }} />}
                 </span>
               </button>
             );
@@ -270,8 +276,8 @@ export function AppearanceMenu({
                   zIndex: 1,
                   flex: 1,
                   width: "auto",
-                  minHeight: 22,
-                  height: 22,
+                  minHeight: 26,
+                  height: 26,
                   padding: "0 6px",
                   justifyContent: "center",
                   gap: 5,
@@ -282,7 +288,6 @@ export function AppearanceMenu({
                   color: selected ? "var(--text-strong)" : "var(--text-muted)",
                 }}
               >
-                {schemeIcon(option)}
                 <span>{schemeLabel(t, option)}</span>
               </button>
             );

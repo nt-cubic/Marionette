@@ -644,6 +644,9 @@ export function transferEmptyDraft(toSessionId: string): void {
   if (text) draftBySessionId.set(toSessionId, text);
 }
 
+/** Tallest the model menu gets (canvas G); shorter panes shrink it further. */
+const MODEL_MENU_MAX_HEIGHT = 460;
+
 export function Composer({
   agent,
   agents,
@@ -3043,7 +3046,9 @@ export function Composer({
       const available = Math.floor(anchor.getBoundingClientRect().top - clipTop - 8);
       // No floor: a floor above `available` would re-clip the search box in
       // short panes. A tiny menu that still shows its search beats a cropped one.
-      menuEl.style.maxHeight = `${Math.max(available, 0)}px`;
+      // Cap at the design height too: this inline value overrides the stylesheet's
+      // max-height, so without the cap a tall pane got a menu to the top bar.
+      menuEl.style.maxHeight = `${Math.min(Math.max(available, 0), MODEL_MENU_MAX_HEIGHT)}px`;
     };
     apply();
     const ro = new ResizeObserver(apply);

@@ -32,7 +32,7 @@
 }
 
 :root[data-style="soft"] .appearance-card.is-selected {
-  outline: 1px solid color-mix(in srgb, var(--accent) 58%, transparent);
+  outline: 1.5px solid color-mix(in srgb, var(--text-strong) 22%, transparent);
   outline-offset: -1px;
 }
 
