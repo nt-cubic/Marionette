@@ -411,3 +411,56 @@
 :root[data-style="soft"][data-theme="dim"] .composer .composer-send-split .send-button--options.is-ready::before {
   background: rgba(15, 21, 29, 0.25);
 }
+
+/* Queue: while the agent runs and there is a draft, a quiet sunk "排队"
+   button sits 6px before the send split (send stays the one dark action). */
+:root[data-style="soft"] .composer .composer-menu-anchor--send {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:root[data-style="soft"] .composer .send-button.send-button--wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  height: 30px;
+  padding: 0 10px 0 9px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+    background-color var(--dur-fast, 120ms) var(--ease-out, ease-out);
+}
+
+:root[data-style="soft"] .composer .send-button.send-button--wait:hover {
+  color: var(--text-strong);
+  background: color-mix(in srgb, var(--text) 9%, var(--sunk));
+}
+
+/* Each mode keeps its own colour (modeTone → --mode-chip): the left bar and
+   the mode chip follow the selected mode again, not the agent's ink, so
+   switching Plan / Ask / Full access is visible at a glance. */
+:root[data-style="soft"] .composer[data-mode-tone] .composer__mode-rail {
+  background: var(--mode-chip, var(--text-faint));
+}
+
+:root[data-style="soft"] .composer .composer__controls .composer-mode-chip.composer-mode-chip.composer-mode-chip:not(.composer-mode-chip--perm, .composer-mode-chip--always-off, .composer-mode-chip--always-on) {
+  --tone: var(--mode-chip, var(--text-muted));
+  color: color-mix(in srgb, var(--tone) 82%, var(--text-strong));
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 30%, transparent);
+}
+
+:root[data-style="soft"] .composer .composer__controls .composer-mode-chip.composer-mode-chip.composer-mode-chip:not(.composer-mode-chip--perm, .composer-mode-chip--always-off, .composer-mode-chip--always-on):hover,
+:root[data-style="soft"] .composer .composer__controls .composer-mode-chip.composer-mode-chip.composer-mode-chip:not(.composer-mode-chip--perm, .composer-mode-chip--always-off, .composer-mode-chip--always-on)[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--tone) 20%, transparent);
+}

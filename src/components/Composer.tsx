@@ -4571,6 +4571,23 @@ export function Composer({
                 While the agent is running: non-empty draft → interrupt + send;
                 empty draft → interrupt. Right-click toggles Enter shortcut. */}
             <div className="composer-menu-anchor composer-menu-anchor--send">
+              {/* Queue (wait for the turn to end) sits before send as its own
+                  quiet button, not glued onto the send split. */}
+              {isBusy && hasComposerContent && (
+                <button
+                  className="send-button send-button--wait"
+                  type="button"
+                  title={t("composer.waitTurnTitle")}
+                  aria-label={t("composer.waitTurnTitle")}
+                  onClick={() => {
+                    setMenu(null);
+                    submitText(draft, undefined, "wait");
+                  }}
+                >
+                  <Clock size={12} aria-hidden />
+                  <span className="send-button__label">{t("composer.waitTurn")}</span>
+                </button>
+              )}
               <div className="composer-send-split">
                 <button
                   className={
@@ -4653,20 +4670,6 @@ export function Composer({
                   <ChevronDown size={10} aria-hidden />
                 </button>
               </div>
-              {isBusy && hasComposerContent && (
-                <button
-                  className="send-button send-button--wait"
-                  type="button"
-                  title={t("composer.waitTurnTitle")}
-                  aria-label={t("composer.waitTurnTitle")}
-                  onClick={() => {
-                    setMenu(null);
-                    submitText(draft, undefined, "wait");
-                  }}
-                >
-                  <Clock size={12} />
-                </button>
-              )}
               {menu === "send" && (
                 <div
                   className="composer-menu composer-menu--send"

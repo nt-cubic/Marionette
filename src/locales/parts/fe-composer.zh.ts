@@ -73,6 +73,7 @@ export const zh = {
   "composer.addCustomAgent": "+ 添加自定义 agent",
   "composer.agentDeletedNote": "已删除 {label}",
   "composer.interruptAndSendTitle": "打断当前回合并发送",
+  "composer.waitTurn": "排队",
   "composer.waitTurnTitle": "不打断，等当前回合结束后再发送",
   "composer.waitTurnMenu": "等待当前回合结束后发送",
   "composer.sendHint": "Send · 右键：快捷键 / 排队 / 定时发送",
