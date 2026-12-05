@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" alt="Marionette" width="180" />
+  <img src="docs/logo.png" alt="Marionette" width="160" />
 </p>
 
 <h1 align="center">Marionette</h1>
@@ -7,12 +7,8 @@
 <h3 align="center">Every model, in the environment it runs best</h3>
 
 <p align="center">
-  Claude belongs in Claude Code, Grok in Grok Build, GPT in Codex, DeepSeek in DeepSeek Harness.<br>
-  You don't need one agent that does everything — you need one window where each does what it's best at.
-</p>
-
-<p align="center">
-  Context, models, plugins and usage settle in one local place. One Windows executable, ready to run.
+  Claude belongs in Claude Code, GPT in Codex, Grok in Grok Build, DeepSeek in DeepSeek Harness.<br>
+  You don't need one agent that does everything. You need one window where each does what it's best at.
 </p>
 
 <p align="center">
@@ -24,132 +20,119 @@
   <a href="https://github.com/nt-cubic/Marionette/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/nt-cubic/Marionette/total?style=for-the-badge&logo=github&color=34D399&labelColor=20242D"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/nt-cubic/Marionette?style=for-the-badge&logo=opensourceinitiative&logoColor=white&color=5319E7&labelColor=20242D"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4?style=for-the-badge&logo=windows&labelColor=20242D">
-  <a href="docs/CURRENT.md"><img alt="docs" src="https://img.shields.io/badge/docs-read%20online-5319E7?style=for-the-badge&labelColor=20242D"></a>
 </p>
 
-If this project helps you, please **give it a star** in the top right.
+<p align="center">
+  <img src="docs/screenshots/main.webp" alt="Marionette main window" width="100%" />
+</p>
 
 ```powershell
 irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 | iex
 ```
 
----
+<p align="center"><sub>One Windows executable, about 6.5 MB, no admin rights. If it helps you, a ⭐ in the top right is appreciated.</sub></p>
 
-## Why this exists
-
-Every coding agent is strongest on its own turf: Claude in Claude Code, Grok in Grok Build, GPT in Codex. The moment you want several at once, the cost shows up:
-
-* **More windows than desktop**: terminals, an IDE, three or four chat windows. To ask two models the same question and compare, you copy and paste by hand.
-* **Sessions scatter everywhere**: the conversation from the CLI, the half-hour edit, the run you forgot about — all unfindable. Switch agent or machine and the thread is gone.
-* **Every agent configured from scratch**: keys, subscriptions, MCP, plugins, skills, preferences — each on its own, none shared.
-* **Leaving the desk breaks it**: a long task stalls on a permission prompt, so you don't dare walk away; you come back to a button waiting to be pressed.
-
-**Marionette does not implement agents and does not try to replace them. It explores a different way to use them: gather the agents into one window, and lay their context, quotas and memory out in one place.**
-
-* **Marionette handles**: starting, showing, switching, recording, handing off — who is running, which step, which files changed, what it cost.
-* **You handle**: judgement, decisions, and walking away from the desk when you want to.
+> The screenshots show the Chinese interface; every screen is also available in English (Ctrl K → Switch language).
 
 ---
 
-## Core features
+## What it is
 
-### 1. One window, every agent
+Every coding agent is strongest on its home ground. Use several at once and the costs show up: terminals and chat windows pile up, sessions scatter across each CLI's own history, keys, subscriptions, MCP servers and skills get configured once per agent, and a long task stalls on one permission prompt the moment you step away.
 
-* **Built-in agents**: OpenCode, Claude Code, Codex, Grok Build, ZCode, DeepSeek Harness, Pi, Antigravity — whatever is installed shows up in the list, and any other ACP-speaking agent joins through the custom-agent entry.
-* **Four panes**: different agents on the same job, answers side by side; sessions are tabs, Ctrl 1–9 to switch.
-* **On demand**: agents start when needed; whether closing the window stays resident is configurable from Ctrl K.
-* **Web agents too**: log into the ChatGPT or DeepSeek web app once and each becomes a plain chat agent.
+**Marionette does not implement an agent and does not replace any.** It brings them into one window and handles launching, showing, switching, recording and handing off: who is running, how far along, which files changed and how much quota went where, all in one place. The judgement calls stay with you.
+
+---
+
+## Design: Soft
+
+Marionette's interface is called **Soft**. We didn't want it to look like yet another chat box, or like a dashboard.
+
+- **The conversation is the design system.** Your messages, agent replies, thought and tool traces, and the per-turn change cards are each a kind of card, told apart by the colour of their left edge. The cards are the skeleton of the interface; there is no second component kit.
+- **Three panels, one desk.** Staff, projects and sessions on the left; the conversation in the middle; on the right, the environment, tasks, sub-agents, quota and changes right now. Panels sit apart with short, light shadows, and in the relaxed layout the window itself is transparent.
+- **Quiet status.** A running session's title carries a slow sweep of light; quota is a ring that only changes colour near the limit; anything waiting on you comes forward, and nothing else interrupts.
+- **Relaxed and compact, light and dark.** All four combinations are first-class, not skins added later.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/main-dark.webp" alt="Relaxed, dark" /></td>
+    <td width="50%"><img src="docs/screenshots/compact.webp" alt="Compact, light" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Relaxed · dark</sub></td>
+    <td align="center"><sub>Compact · light</sub></td>
+  </tr>
+</table>
+
+---
+
+## How you'll use it
+
+### One task, several agents
+
+Drag a session tab to the edge of the centre area to split it, up to four panes. Claude Code edits on the left, Codex writes tests on the right, OpenCode reads the docs below; each pane has its own tabs, conversation and composer, so answers sit side by side. When you hand work from one agent to another, Marionette writes a plain `handoff.md` and the context comes along.
 
 <p align="center">
-  <img src="docs/screenshots/main.png" alt="Marionette main window" width="90%" />
-  <br/>
-  <sub>Two agents on the same project: projects and sessions on the left, this turn's changes and quotas on the right</sub>
+  <img src="docs/screenshots/split.webp" alt="Three panes" width="100%" />
 </p>
 
-### 2. Hire a staff member
+### One account, any agent
 
-* **Always around**: a staff member has a name, a memory and a list of projects it may touch — not a throwaway session.
-* **Delegate and report**: say what you want in one line; it opens tasks, sends workers to change code, and reports back with conclusions — its own conversation holds decisions, not tool logs.
-* **Delegation stays observable**: each worker keeps its full goal, current tool, step count, output and elapsed time, and restores that trace after reopen.
-* **Read-only and approvals**: staff itself is read-only; writes wait for your approval, and one button halts the whole roster.
-* **Your phone stays in the loop**: finished turns, pending approvals and errors reach Telegram; reply there and it lands in that session.
+Keys for DeepSeek, GLM, Kimi, OpenRouter and OpenCode Go, and subscriptions for Claude, ChatGPT, Grok and Gemini: register them once and they show up in any agent's model menu. The quota rings on the right follow **the provider of the model you are using now**; open one for each window's usage and reset time.
 
-### 3. One source, any agent
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/models.webp" alt="Model menu" /></td>
+    <td width="50%"><img src="docs/screenshots/quota.webp" alt="Quota detail" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Shared models in any agent's model menu</sub></td>
+    <td align="center"><sub>Quota by model provider, not by agent</sub></td>
+  </tr>
+</table>
 
-* **Keys and subscriptions shared**: keys for OpenCode Go, DeepSeek, GLM, Kimi, OpenRouter and xAI, plus Grok and ChatGPT subscriptions, appear in every session's model menu.
-* **Install once, works everywhere**: MCP, Skills, plugins and long-term memory are scanned and managed in one place; your preferences follow you across agents.
-* **Helper model**: titles, branch names and commit summaries can use a separate small model without spending the main chat context.
-* **Our own Rust engine**: runs in-process with no separate engine process; 6.3 MB executable, with quotas, balances and usage booked in one ledger.
+### Collect first, then start
 
-### 4. Switch the agent, keep the brain
+A snippet, a link, a screenshot, a file: drop it into the **Memo Box** and it becomes a card you can tag and pin. Tick a few and start a new conversation; the material list goes straight into the composer.
 
-* **handoff.md**: switching agents produces a plain Markdown file — visible, editable, committable. No black magic.
-* **Reclaim CLI sessions**: each CLI's own history pulls into the list with one click, ordered by time, ready to continue.
-* **Fork and resend**: fork a new session from any reply; change a line you said and the rest of the conversation starts over.
-
-### 5. Roundtable: several models at one table
-
-* **Deliberate first, act later**: positions stated, cross-review, a chair distils the plan — nothing executes until you approve.
-* **Destructive commands stop it**: hit `git push` or `rm -rf` during verification and the whole deliberation parks for your ruling — never silently allowed.
-
-### 6. Token usage: an honest ledger
-
-* **Four buckets**: fresh input, cache reads, cache writes and output booked separately, by day and by model, with list prices turned into money.
-* **Where it went**: which tools, which commands, which skills, which files.
-* **Transparent provenance**: every number carries a measured / estimated / derived / list-price tag. Nothing invented.
-* **History backfill**: reads each CLI's own session store, so conversations that never went through Marionette count too.
-
-### 7. The strip at the screen edge
-
-* **Collapse to the edge**: drag it to a screen edge and it becomes a slim strip; touch it to slide out, it tucks itself away when you're done.
-* **Agents keep running**: who's running, which step, which files just changed — one glance; send work from the strip itself.
-* **Drop it in**: files, images, links and text land on the handle — the upper half goes to the Memo Box, the lower half to the composer.
-
-### 8. Everyday actions
-
-* **Ctrl K**: jump to chats, projects, usage and settings; frequent commands stay visible and the rest remain searchable.
-* **Daily flow**: find inside browser and diff pages; use bounded session references in the composer; turn large pastes into attachments; save project setup, dev, test and cleanup commands for one-click runs after the first confirmation.
+<p align="center">
+  <img src="docs/screenshots/memo.webp" alt="Memo Box" width="100%" />
+</p>
 
 ---
 
-## More screens
+## Features
 
-<details>
-<summary><b>Click to expand: Memo Box, built-in browser, document compare, Computer Use, image annotation</b></summary>
-<br/>
-
-#### Memo Box
-A paragraph, a link, an image, a folder — drop it in and it becomes a card. Pick a few, start a conversation, and the material lands in the composer.
-
-#### Built-in browser
-Browser tabs open beside the session. The agent reads the page's structure tree and clicks, fills and screenshots by element reference — no coordinate guessing.
-
-#### Document compare
-Open a `.md` right in the app. Long documents get compare mode: read on the left, let the agent edit on the right, drag the divider as you like.
-
-#### Computer Use
-Work beyond the browser window too: the agent can see the screen and drive the mouse and keyboard. Every control action passes a permission card first, and keystrokes go through a whitelist.
-
-#### Image annotation
-Paste a screenshot into the composer and the annotator opens: click to pin a point, drag to box a region, one sentence per mark.
-
-</details>
+| | |
+|---|---|
+| **Agents** | OpenCode, Claude Code, Codex, Grok Build, ZCode, DeepSeek Harness, Pi and Google Antigravity built in; the ChatGPT and DeepSeek web apps each act as a chat-only agent; add any other ACP agent yourself |
+| **Staff** | Long-lived assistants with a name, memory and project access. Give one a sentence and it opens tasks, sends workers to change code and comes back with a conclusion; writes need your approval, and one button stops them all |
+| **Delegation** | An agent in any session can hand a sub-task to another agent and model, never with more permission than the one delegating |
+| **Roundtable** | Several models state their views, review each other and agree on a plan, which runs only after you approve it; destructive commands always stop and wait for you |
+| **Shared models** | An in-process Rust engine routes keys and subscriptions; sharing a subscription is off by default and warns about account risk before you turn it on |
+| **Plugins and memory** | Install MCP servers, skills and plugins once and every agent gets them; long-term memory follows you across agents |
+| **Token usage** | Fresh input, cache reads and writes, and output are booked separately, priced by day and model; every number says whether it is measured, estimated or list-priced; history from each CLI's own session store can be backfilled |
+| **Built-in browser** | The browser is a pane tab; agents read the page's accessibility tree and act on elements; you can pick elements on the page, annotate them and send them to the chat |
+| **Computer Use** | Work outside the browser too: every control step goes through a permission card and keys go through an allow-list |
+| **Documents** | `.md` / `.txt` open inside the app, side by side with the conversation |
+| **Phone** | Link Telegram and finished turns, approvals and errors reach your phone; reply there to send a message into that session |
+| **Everyday** | Ctrl K command palette, Ctrl F find in conversation, tabs tear off into their own windows, idle sessions park to save memory, Chinese and English |
 
 ---
 
 ## Quick start
 
-**One-line install (recommended)** — installs into `%LOCALAPPDATA%\Programs\Marionette`, adds a Start menu entry and a `marionette` command on PATH; in-app updates replace it in place. No admin needed.
+**One-line install (recommended)**: installs into `%LOCALAPPDATA%\Programs\Marionette`, adds a Start menu entry and a `marionette` command for the terminal; in-app updates replace it in place. No admin rights needed.
 
 ```powershell
 irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 | iex
 ```
 
-> **Requirements**: Windows 10 / 11 x64 with the WebView2 Runtime (preinstalled on Win11 and updated Win10).
+> **Requirements**: Windows 10 / 11 x64 with the WebView2 Runtime (built into Windows 11 and updated Windows 10). Install and sign in to each agent yourself; the first-run guide shows which ones are ready.
 
 ### Portable build and uninstall
 
-Or [download](https://github.com/nt-cubic/Marionette/releases/latest) `Marionette.exe` and double-click it (portable, no Start menu entry).
+You can also [download](https://github.com/nt-cubic/Marionette/releases/latest) `Marionette.exe` and double-click it (no Start menu entry).
 
 To uninstall (quit the app first):
 
@@ -167,18 +150,19 @@ cd Marionette
 npm install && npm run tauri dev
 ```
 
-### Documentation
+### More docs
 
-| Want to know | Read |
+| To learn about | Read |
 |---|---|
-| Product status and per-capability details | [docs/CURRENT.md](docs/CURRENT.md) (Chinese) |
-| Full docs index | [docs/README.md](docs/README.md) (Chinese) |
-| How to edit UI strings (i18n) | [docs/guides/i18n-guide.md](docs/guides/i18n-guide.md) (Chinese) |
+| What the product does today, in detail | [docs/CURRENT.md](docs/CURRENT.md) |
+| Index of all docs | [docs/README.md](docs/README.md) |
+| Interface design rules | [docs/guides/ui-language.md](docs/guides/ui-language.md) |
+| Changing interface text (Chinese and English) | [docs/guides/i18n-guide.md](docs/guides/i18n-guide.md) |
+
+The README screenshots come from the browser preview scene via `node scripts/shoot-readme.mjs`; rerun it after the interface changes.
 
 ---
 
 ## License
 
 Released under the [MIT License](LICENSE).
-
-If Marionette helps your daily work, please give it a **⭐ Star** on GitHub.
