@@ -206,6 +206,15 @@
   gap: 22px;
 }
 
+/* Attachments are a content-sized row above the input. Keep the three-row
+   layout after the shorthand above: otherwise the attachment strip falls into
+   the flexible row, its ResizeObserver measures the growing composer, and the
+   height compensation feeds back into an endless upward expansion. */
+:root[data-style="soft"] .composer .composer__field.composer__field.has-attachments {
+  grid-template-rows: auto minmax(21px, 1fr) auto;
+  gap: 6px;
+}
+
 :root[data-style="soft"] .composer .composer__input-row,
 :root[data-style="soft"] .composer .composer__input-row textarea {
   min-height: 21px;
