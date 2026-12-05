@@ -104,83 +104,83 @@
 }
 
 /* ── Composer ring popover ────────────────────────────────────────────────
- * A few lines of text on a raised menu, the composer's own voice: who is
- * answering, how full the context is, then every figure as a label / value row under
- * small faint group headings. No grid, no boxes. */
+ * The right rail's own sections on a raised menu: bold heading with faint
+ * meta on the right, 26px rows, hairlines between sections. 上下文 (bar),
+ * 本会话 (two-column figures), Token (swatch rows: count + share). */
 :root[data-style="soft"] .composer .composer-menu.composer-menu--info {
   position: absolute;
-  width: 280px;
-  padding: 12px 14px 10px;
+  width: 300px;
+  padding: 4px 0 6px;
   border: 0;
   color: var(--text);
   font-size: 12px;
 }
 
-:root[data-style="soft"] .composer-menu--info .session-info__copy--soft {
-  position: absolute;
-  top: 6px;
-  right: 8px;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-faint);
+:root[data-style="soft"] .composer-menu--info .si-pop__sec + .si-pop__sec {
+  margin-top: 4px;
+  padding-top: 2px;
+  border-top: 1px solid var(--line);
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__who {
-  margin-right: 26px;
-  overflow: hidden;
+:root[data-style="soft"] .composer-menu--info .si-pop__sh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 14px;
   color: var(--text-strong);
   font-size: 12.5px;
   font-weight: 600;
-  line-height: 18px;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__sh > span:first-child {
+  flex: none;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 400;
+  text-align: right;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__ctx {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-top: 10px;
-  line-height: 18px;
-}
-
-:root[data-style="soft"] .composer-menu--info .si-pop__label {
-  margin-right: 5px;
+:root[data-style="soft"] .composer-menu--info .si-pop__copy {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: none;
   color: var(--text-faint);
+  cursor: pointer;
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__ctx .si-pop__label {
-  margin-right: 0;
-}
-
-:root[data-style="soft"] .composer-menu--info .si-pop__pair {
-  color: var(--text);
-}
-
-:root[data-style="soft"] .composer-menu--info .si-pop__ctx b {
-  margin-left: auto;
+:root[data-style="soft"] .composer-menu--info .si-pop__copy:hover {
+  background: var(--sunk);
   color: var(--text-strong);
-  font-weight: 600;
 }
 
 :root[data-style="soft"] .composer-menu--info .si-pop__bar {
-  height: 4px;
-  margin: 6px 0 10px;
+  height: 6px;
+  margin: 0 14px 8px;
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--sunk);
-  box-shadow: var(--sh-sunk);
 }
 
 :root[data-style="soft"] .composer-menu--info .si-pop__bar > span {
   display: block;
   height: 100%;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--agent-ink, var(--accent));
   transition: width var(--dur-slow) var(--ease-out);
 }
@@ -193,47 +193,37 @@
   background: var(--q-full);
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__group + .si-pop__group {
-  margin-top: 8px;
+:root[data-style="soft"] .composer-menu--info .si-pop__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  padding-bottom: 4px;
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__gh {
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 20px;
-}
-
-:root[data-style="soft"] .composer-menu--info .si-pop__row {
+:root[data-style="soft"] .composer-menu--info .si-pop__stat {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
-  line-height: 22px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 14px;
+  font-size: 11.5px;
 }
 
-:root[data-style="soft"] .composer-menu--info .si-pop__row .si-pop__label {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  color: var(--text-muted, var(--text-faint));
+:root[data-style="soft"] .composer-menu--info .si-pop__label {
+  flex: none;
+  color: var(--text-muted);
 }
 
 :root[data-style="soft"] .composer-menu--info .si-pop__val {
-  flex: none;
-  color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-:root[data-style="soft"] .composer-menu--info .si-pop__row.is-dim .si-pop__val {
-  color: var(--text-faint);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 :root[data-style="soft"] .composer-menu--info .si-pop__val i {
   font-style: normal;
-}
-
-:root[data-style="soft"] .composer-menu--info .si-pop__val i + i {
-  margin-left: 8px;
 }
 
 :root[data-style="soft"] .composer-menu--info .si-pop__val .is-add {
@@ -242,4 +232,56 @@
 
 :root[data-style="soft"] .composer-menu--info .si-pop__val .is-del {
   color: var(--red);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__tok {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 14px;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__tok .si-pop__label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__sw {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  background: var(--agent-ink, var(--accent));
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__sw.is-c1 {
+  background: var(--lane2);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__sw.is-c2 {
+  background: var(--lane);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__sw.is-c3 {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--lane2);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__num {
+  flex: none;
+  min-width: 42px;
+  color: var(--text-muted);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  text-align: right;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__pct {
+  flex: none;
+  min-width: 32px;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-align: right;
 }

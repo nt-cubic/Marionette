@@ -217,57 +217,54 @@ function InfoPopover({
     ? t("composer.info.turnsSteps", f.turnsSteps)
     : "—";
 
-  // Soft: every figure as a label / value row, grouped under small faint
-  // headings (the rail's own row language). Unknowns print a dash.
-  type Row = { key: string; label: string; value: ReactNode; dim?: boolean };
-  const row = (key: string, label: string, value: string | null | undefined): Row => ({
-    key,
-    label,
-    value: value || "—",
-    dim: !known(value),
-  });
-  const known = (value: string | null | undefined): value is string => !!value && value !== "—";
-  const softGroups: { key: string; label: string; rows: Row[] }[] = [
+  // Soft: the right rail's own sections (bold heading + faint meta on the
+  // right, 26px rows): 上下文 with its bar, 本会话 as a two-column figure
+  // grid, Token as swatch rows with count and share. Unknowns print a dash.
+  const softStats: { key: string; label: string; value: ReactNode }[] = [
+    { key: "decode", label: t("composer.info.decode"), value: f.decode },
+    { key: "ttft", label: t("composer.info.firstToken"), value: f.firstToken },
+    { key: "prefill", label: t("composer.info.prefill"), value: f.prefill },
+    { key: "hit", label: t("composer.info.cacheHit"), value: f.cacheHit },
     {
-      key: "speed",
-      label: t("composer.info.speed"),
-      rows: [
-        row("decode", t("composer.info.decode"), f.decode),
-        row("prefill", t("composer.info.prefill"), f.prefill),
-        row("ttft", t("composer.info.firstToken"), f.firstToken),
-      ],
+      key: "turns",
+      label: t("composer.info.turns"),
+      value: f.turnsSteps ? `${f.turnsSteps.turns} · ${f.turnsSteps.steps}` : "—",
     },
     {
-      key: "session",
-      label: t("composer.info.overview"),
-      rows: [
-        row("turns", t("composer.info.turns"), f.turnsSteps ? t("composer.info.turnsStepsShort", f.turnsSteps) : null),
-        row("hit", t("composer.info.cacheHit"), f.cacheHit),
-        f.changeAdd != null && f.changeDel != null
-          ? {
-              key: "changes",
-              label: t("composer.info.changes"),
-              value: (
-                <>
-                  <i className="is-add">{f.changeAdd}</i>
-                  <i className="is-del">{f.changeDel}</i>
-                </>
-              ),
-            }
-          : row("changes", t("composer.info.changes"), null),
-      ],
-    },
-    {
-      key: "tokens",
-      label: t("composer.info.tokens"),
-      rows: [
-        row("in", t("composer.info.uncachedInput"), f.uncachedInput),
-        row("out", t("composer.info.output"), f.output),
-        row("cr", t("composer.info.cacheRead"), f.cacheRead),
-        row("cw", t("composer.info.cacheWrite"), f.cacheWrite),
-      ],
+      key: "changes",
+      label: t("composer.info.changes"),
+      value:
+        f.changeAdd != null && f.changeDel != null ? (
+          <>
+            <i className="is-add">{f.changeAdd}</i> <i className="is-del">{f.changeDel}</i>
+          </>
+        ) : (
+          "—"
+        ),
     },
   ];
+  const st = data?.stats ?? null;
+  const tokenRaw = st
+    ? [
+        st.uncachedInputTokens,
+        st.outputTokens + st.liveOutputTokens,
+        st.cacheReadTokens,
+        st.cacheWriteTokens,
+      ]
+    : [0, 0, 0, 0];
+  const tokenTotal = tokenRaw.reduce((sum, n) => sum + n, 0);
+  const softTokens = [
+    { key: "in", label: t("composer.info.uncachedInput"), value: f.uncachedInput },
+    { key: "out", label: t("composer.info.output"), value: f.output },
+    { key: "cr", label: t("composer.info.cacheRead"), value: f.cacheRead },
+    { key: "cw", label: t("composer.info.cacheWrite"), value: f.cacheWrite },
+  ].map((item, index) => ({
+    ...item,
+    pct:
+      tokenTotal > 0 && (tokenRaw[index] ?? 0) > 0
+        ? `${Math.max(1, Math.round(((tokenRaw[index] ?? 0) / tokenTotal) * 100))}%`
+        : "",
+  }));
 
   const copy = () => {
     const lines = [
@@ -300,37 +297,56 @@ function InfoPopover({
     >
       {soft ? (
         <>
-          <button
-            type="button"
-            className="session-info__copy session-info__copy--soft"
-            aria-label={t("composer.info.copy")}
-            title={copied ? t("composer.info.copied") : t("composer.info.copy")}
-            onClick={copy}
-          >
-            {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
-          </button>
-          <div className="si-pop__who" title={headMeta}>
-            {headMeta}
-          </div>
-          <div className="si-pop__ctx">
-            <span className="si-pop__label">{t("composer.info.context")}</span>
-            <span className="si-pop__pair">{ctxPair}</span>
-            <b>{pctText}</b>
-          </div>
-          <div className={`si-pop__bar is-${tone}`} aria-hidden>
-            <span style={{ width: `${pct ?? 0}%` }} />
-          </div>
-          {softGroups.map((group) => (
-            <div className="si-pop__group" key={group.key}>
-              <div className="si-pop__gh">{group.label}</div>
-              {group.rows.map((item) => (
-                <div className={`si-pop__row${item.dim ? " is-dim" : ""}`} key={item.key}>
+          <section className="si-pop__sec">
+            <div className="si-pop__sh">
+              <span>{t("composer.info.context")}</span>
+              <span className="si-pop__meta">
+                {ctxPair}
+                {pct == null ? "" : ` · ${pctText}`}
+              </span>
+              <button
+                type="button"
+                className="si-pop__copy"
+                aria-label={t("composer.info.copy")}
+                title={copied ? t("composer.info.copied") : t("composer.info.copy")}
+                onClick={copy}
+              >
+                {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
+              </button>
+            </div>
+            <div className={`si-pop__bar is-${tone}`} aria-hidden>
+              <span style={{ width: `${pct ?? 0}%` }} />
+            </div>
+          </section>
+          <section className="si-pop__sec">
+            <div className="si-pop__sh">
+              <span>{t("composer.info.title")}</span>
+              <span className="si-pop__meta" title={headMeta}>
+                {headMeta}
+              </span>
+            </div>
+            <div className="si-pop__grid">
+              {softStats.map((item) => (
+                <div className="si-pop__stat" key={item.key}>
                   <span className="si-pop__label">{item.label}</span>
                   <span className="si-pop__val">{item.value}</span>
                 </div>
               ))}
             </div>
-          ))}
+          </section>
+          <section className="si-pop__sec">
+            <div className="si-pop__sh">
+              <span>{t("composer.info.tokens")}</span>
+            </div>
+            {softTokens.map((item, index) => (
+              <div className="si-pop__tok" key={item.key}>
+                <span className={`si-pop__sw is-c${index}`} aria-hidden />
+                <span className="si-pop__label">{item.label}</span>
+                <span className="si-pop__num">{item.value}</span>
+                <span className="si-pop__pct">{item.pct}</span>
+              </div>
+            ))}
+          </section>
         </>
       ) : (
       <>
