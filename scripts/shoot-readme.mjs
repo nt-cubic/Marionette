@@ -10,7 +10,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 const BASE = process.env.SHOOT_BASE ?? "http://127.0.0.1:5199/";
 const W = 1440;
@@ -182,9 +182,14 @@ async function shoot(shot) {
     console.log("shot", file);
     ws.close();
   } finally {
-    // edge.kill() ends only the launcher; its renderers and GPU process
-    // outlive it (a full run left ~1000 msedge.exe behind). Kill the tree.
-    spawnSync("taskkill", ["/pid", String(edge.pid), "/T", "/F"], { stdio: "ignore" });
+    // edge.kill() ends only the launcher; the browser it hands off to and
+    // that browser's renderers outlive it (a full run left ~1000
+    // msedge.exe behind). Every one of them names this shot's profile dir.
+    edge.kill();
+    const tag = basename(profile);
+    spawnSync("powershell", ["-NoProfile", "-Command",
+      `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${tag}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
+    ], { stdio: "ignore" });
     await sleep(600);
     try { rmSync(profile, { recursive: true, force: true }); } catch {}
   }
