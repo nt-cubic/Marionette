@@ -151,3 +151,214 @@
     animation: none;
   }
 }
+
+/* == Interaction pass (2026-12-05) ==========================================
+   Everything a click, a new item or a refresh changes gets a short, quiet move:
+   fades and 3-8px travel, 120-280ms, ease-out; only presses rebound.
+   @starting-style animates an element on its first frame (a new row, a new tab,
+   a page that just opened) without any script. All of it sits behind
+   prefers-reduced-motion: no-preference. */
+@media (prefers-reduced-motion: no-preference) {
+  /* Left rail: rows fade in when they appear, colours ease, a click presses in. */
+  :root[data-style="soft"] .project-tree .session-row.session-row,
+  :root[data-style="soft"] .project-tree .chat-row {
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      opacity var(--dur-slow) var(--ease-out),
+      transform var(--dur-slow) var(--ease-out);
+  }
+
+  @starting-style {
+    :root[data-style="soft"] .project-tree .session-row.session-row,
+    :root[data-style="soft"] .project-tree .chat-row {
+      opacity: 0;
+      transform: translateX(-6px);
+    }
+  }
+
+  :root[data-style="soft"] .project-tree .session-row.session-row:active,
+  :root[data-style="soft"] .project-tree .chat-row:active {
+    transform: scale(0.985);
+    transition-duration: var(--dur-press);
+    transition-timing-function: var(--ease-press);
+  }
+
+  /* Tab strip: a new tab drops in, a click presses it. */
+  :root[data-style="soft"] .editor-tab {
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      opacity var(--dur-base) var(--ease-out),
+      transform var(--dur-base) var(--ease-out);
+  }
+
+  @starting-style {
+    :root[data-style="soft"] .editor-tab {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  :root[data-style="soft"] .editor-tab:active {
+    transform: scale(0.97);
+    transition-duration: var(--dur-press);
+  }
+
+  /* Send split: colour cross-fades with the draft state; the new glyph pops in. */
+  :root[data-style="soft"] .composer .composer-send-split .send-button.send-button {
+    transition:
+      background-color var(--dur-base) var(--ease-out),
+      color var(--dur-base) var(--ease-out),
+      filter var(--dur-fast) var(--ease-standard),
+      transform var(--dur-press) var(--ease-press);
+  }
+
+  :root[data-style="soft"] .composer .composer-send-split {
+    transition: box-shadow var(--dur-base) var(--ease-out);
+  }
+
+  :root[data-style="soft"] .composer .send-button--send svg {
+    transition: transform var(--dur-base) var(--ease-settle), opacity var(--dur-fast) var(--ease-out);
+  }
+
+  @starting-style {
+    :root[data-style="soft"] .composer .send-button--send svg {
+      opacity: 0;
+      transform: scale(0.55);
+    }
+  }
+
+  :root[data-style="soft"] .composer .send-button--send.is-ready:hover:not(:disabled) svg {
+    transform: translateX(1px);
+  }
+
+  :root[data-style="soft"] .composer .composer-select,
+  :root[data-style="soft"] .composer .composer-mode-chip {
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
+  }
+
+  /* Transcript: a new unit rises and settles; an opened process card unfolds. */
+  :root[data-style="soft"] .event-list__virt-item.is-arriving {
+    animation: soft-arrive var(--dur-slow) var(--ease-out) backwards;
+  }
+
+  :root[data-style="soft"] .event-list .activity-group > .activity-trace,
+  :root[data-style="soft"] .event-list .activity-group > .activity-thought {
+    transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+  }
+
+  @starting-style {
+    :root[data-style="soft"] .event-list .activity-group > .activity-trace,
+    :root[data-style="soft"] .event-list .activity-group > .activity-thought {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  :root[data-style="soft"] .activity-timeline .activity-timeline__span {
+    transform-origin: left center;
+    transition: transform var(--dur-slow) var(--ease-out);
+  }
+
+  @starting-style {
+    :root[data-style="soft"] .activity-timeline .activity-timeline__span {
+      transform: scaleX(0);
+    }
+  }
+
+  /* Right rail: the view under the tabs fades across; rows and cards arrive. */
+  :root[data-style="soft"] .context-panel__view > *,
+  :root[data-style="soft"] .context-panel .rail-ln,
+  :root[data-style="soft"] .context-panel .rail-agent__card {
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      opacity var(--dur-base) var(--ease-out),
+      transform var(--dur-base) var(--ease-out);
+  }
+
+  @starting-style {
+    :root[data-style="soft"] .context-panel__view > *,
+    :root[data-style="soft"] .context-panel .rail-ln,
+    :root[data-style="soft"] .context-panel .rail-agent__card {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  /* Quota: a dial lifts on hover, presses on click, its detail unfolds;
+     arcs draw in on first paint and sweep to a refreshed value. */
+  :root[data-style="soft"] .quota-dial {
+    transition:
+      background-color var(--dur-base) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out),
+      transform var(--dur-base) var(--ease-out);
+  }
+
+  :root[data-style="soft"] .quota-dial:hover:not(.is-on) {
+    transform: translateY(-1px);
+  }
+
+  :root[data-style="soft"] .quota-dial:active {
+    transform: scale(0.97);
+    transition-duration: var(--dur-press);
+    transition-timing-function: var(--ease-press);
+  }
+
+  :root[data-style="soft"] .quota-dial__arc {
+    transition: stroke-dasharray 600ms var(--ease-out), stroke 280ms var(--ease-out);
+    animation: soft-arc-draw 700ms var(--ease-out) backwards;
+  }
+
+  :root[data-style="soft"] .quota-dials__detail {
+    transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+  }
+
+  @starting-style {
+    :root[data-style="soft"] .quota-dials__detail {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  /* Whole pages (usage, roundtable, memo box) rise in; usage blocks stagger. */
+  :root[data-style="soft"] .usage-page,
+  :root[data-style="soft"] .council-page {
+    animation: soft-page-in var(--dur-slow) var(--ease-out) backwards;
+  }
+
+  :root[data-style="soft"] .usage-page section {
+    animation: soft-arrive var(--dur-slow) var(--ease-out) backwards;
+  }
+
+  :root[data-style="soft"] .usage-page section:nth-of-type(2) { animation-delay: 40ms; }
+  :root[data-style="soft"] .usage-page section:nth-of-type(3) { animation-delay: 80ms; }
+  :root[data-style="soft"] .usage-page section:nth-of-type(4) { animation-delay: 120ms; }
+  :root[data-style="soft"] .usage-page section:nth-of-type(n + 5) { animation-delay: 160ms; }
+}
+
+@keyframes soft-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.995);
+  }
+}
+
+@keyframes soft-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes soft-arc-draw {
+  from {
+    stroke-dasharray: 0 400;
+  }
+}
