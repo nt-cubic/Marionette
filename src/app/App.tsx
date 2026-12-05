@@ -246,7 +246,7 @@ import {
 } from "../lib/imageAttachments";
 import { foldSessionStats, measureTurnDecodeMs } from "../lib/sessionStats";
 import { sessionChangeLines } from "../lib/sessionInfo";
-import { railContext, railEnvironment, railStats } from "../lib/sessionInfoRail";
+import { railEnvironment } from "../lib/sessionInfoRail";
 import { isRuntimeMetadataOnly } from "../lib/markdownText";
 import {
   isInjectedPromptText,
@@ -12598,18 +12598,6 @@ function AppMain() {
                   branch: gitBranch,
                   changeCount: changedFiles.length,
                 }),
-                sessionInfoContext: railContext(
-                  sessionUsageById[displaySession.id]?.contextUsed ?? null,
-                  sessionUsageById[displaySession.id]?.contextSize ?? null,
-                ),
-                sessionInfoStats: railStats(
-                  sessionStats,
-                  sessionChangeLines(currentEvents, displaySession.id),
-                  {
-                    agent: currentAgent.label,
-                    model: prettyModelTrigger(null, activeModelId ?? sessionCapabilities?.currentModel ?? null) || null,
-                  },
-                ),
               })}
           onOpenSessionProject={() => {
             if (currentProject?.rootPath) void revealInFileManager(currentProject.rootPath).catch(() => undefined);

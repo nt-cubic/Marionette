@@ -122,6 +122,7 @@ export const en = {
   "composer.info.changes": "Changes",
   "composer.info.turns": "Turns · steps",
   "composer.info.turnsSteps": "{turns} turns · {steps} steps",
+  "composer.info.turnsStepsShort": "{turns} turns, {steps} steps",
   "composer.info.cacheHit": "Cache hit",
   "composer.info.uncachedInput": "New input",
   "composer.info.output": "Output",

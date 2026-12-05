@@ -15,10 +15,8 @@ import { UniversalSkillsSection } from "./UniversalSkillsSection";
 import { useSoftStyle } from "./soft/softIcons";
 import { SessionInfoRail } from "./soft/SessionInfoRail";
 import type {
-  SessionInfoContext,
   SessionInfoDevServer,
   SessionInfoEnvironment,
-  SessionInfoStats,
 } from "../lib/scene/sessionInfoScene";
 import type { PlanEntry } from "../lib/acpPlan";
 import type { BackgroundTaskRow } from "../lib/backgroundTasks";
@@ -145,8 +143,6 @@ type ContextPanelProps = {
   onSendStaffTask?: (task: ChiefTask, message: string) => void | Promise<void>;
   /** Soft-only session info blocks at the top of the Current tab. */
   sessionInfoEnvironment?: SessionInfoEnvironment | null;
-  sessionInfoContext?: SessionInfoContext | null;
-  sessionInfoStats?: SessionInfoStats | null;
   onOpenSessionProject?: () => void;
   onOpenSessionChanges?: () => void;
   onStopSessionDevServer?: (server: SessionInfoDevServer) => void;
@@ -295,8 +291,6 @@ export const ContextPanel = memo(function ContextPanel({
   onOpenStaffDeliverable,
   onSendStaffTask,
   sessionInfoEnvironment,
-  sessionInfoContext,
-  sessionInfoStats,
   onOpenSessionProject,
   onOpenSessionChanges,
   onStopSessionDevServer,
@@ -445,8 +439,6 @@ export const ContextPanel = memo(function ContextPanel({
         {soft ? (
           <SessionInfoRail
             environment={sessionInfoEnvironment}
-            context={sessionInfoContext}
-            stats={sessionInfoStats}
             onOpenProject={onOpenSessionProject}
             onOpenChanges={onOpenSessionChanges}
             onStopDevServer={onStopSessionDevServer}

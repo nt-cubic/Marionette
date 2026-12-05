@@ -114,6 +114,7 @@ export const zh = {
   "composer.info.changes": "改动",
   "composer.info.turns": "轮 · 步",
   "composer.info.turnsSteps": "{turns} 轮 · {steps} 步",
+  "composer.info.turnsStepsShort": "{turns} 轮 {steps} 步",
   "composer.info.cacheHit": "缓存命中",
   "composer.info.uncachedInput": "新输入",
   "composer.info.output": "输出",

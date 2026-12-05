@@ -1,10 +1,10 @@
-/* Soft right rail: session info blocks (environment / context / this session). */
+/* Soft right rail: 环境 block; composer ring popover (上下文 + figures). */
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-sec {
+:root[data-style="soft"] .context-panel .si-sec {
   padding: 8px 0 10px;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-row {
+:root[data-style="soft"] .context-panel .si-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -22,22 +22,22 @@
   text-align: left;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) button.si-row {
+:root[data-style="soft"] .context-panel button.si-row {
   cursor: pointer;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) button.si-row:hover .si-env__name {
+:root[data-style="soft"] .context-panel button.si-row:hover .si-env__name {
   color: var(--text-strong);
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-ico {
+:root[data-style="soft"] .context-panel .si-ico {
   flex: none;
   width: 14px;
   height: 14px;
   color: var(--text);
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-env__name {
+:root[data-style="soft"] .context-panel .si-env__name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -46,7 +46,7 @@
   text-overflow: ellipsis;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-env__path {
+:root[data-style="soft"] .context-panel .si-env__path {
   display: flex;
   flex: none;
   max-width: 58%;
@@ -55,25 +55,25 @@
   font-size: 11px;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-env__dir {
+:root[data-style="soft"] .context-panel .si-env__dir {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-env__base {
+:root[data-style="soft"] .context-panel .si-env__base {
   flex: none;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-env__meta {
+:root[data-style="soft"] .context-panel .si-env__meta {
   flex: none;
   color: var(--text-faint);
   font-size: 11px;
   white-space: nowrap;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-env__dev .si-dev__label {
+:root[data-style="soft"] .context-panel .si-env__dev .si-dev__label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -81,7 +81,7 @@
   text-overflow: ellipsis;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-dev__stop {
+:root[data-style="soft"] .context-panel .si-dev__stop {
   display: flex;
   flex: none;
   align-items: center;
@@ -98,251 +98,28 @@
   cursor: pointer;
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-dev__stop:hover {
+:root[data-style="soft"] .context-panel .si-dev__stop:hover {
   background: var(--sunk);
   color: var(--text);
 }
 
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-bar {
-  height: 6px;
-  margin: 2px 14px 4px;
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--sunk);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-bar__fill {
-  height: 100%;
-  border-radius: 3px;
-  background: var(--agent-ink, var(--accent));
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-bar__fill.is-warn {
-  background: var(--q-warn);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-bar__fill.is-full {
-  background: var(--q-full);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 14px;
-  color: var(--text);
-  font-size: 12px;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__sw {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 1px;
-  background: var(--agent-ink, var(--accent));
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__sw.is-c1 {
-  background: var(--lane2);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__sw.is-c2 {
-  background: var(--lane);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__sw.is-c3 {
-  background: var(--line);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__sw.is-rest {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__tok {
-  flex: none;
-  min-width: 42px;
-  color: var(--text-muted);
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 10.5px;
-  text-align: right;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-cat__pct {
-  flex: none;
-  min-width: 32px;
-  color: var(--text-faint);
-  font-size: 11px;
-  text-align: right;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-note {
-  margin: 2px 14px 0;
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-empty {
-  margin: 0;
-  padding: 2px 14px;
-  color: var(--text-faint);
-  font-size: 11px;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-stat {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 14px;
-  font-size: 11.5px;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-stat__label {
-  flex: none;
-  color: var(--text-muted);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-stat__value {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-detail {
-  grid-column: 1 / -1;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-detail__toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  box-sizing: border-box;
-  width: 100%;
-  height: 26px;
-  padding: 0 14px;
-  border: 0;
-  background: none;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 11.5px;
-  text-align: left;
-  cursor: pointer;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-detail__toggle:hover {
-  color: var(--text);
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-detail__caret {
-  width: 10px;
-  flex: none;
-  color: var(--text-faint);
-  font-size: 9px;
-  line-height: 1;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-detail__body {
-  padding: 0 14px 4px;
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-/* Block headers (上下文 / 本会话): title left, figures right-aligned. Same
- * metrics as the rail's .rail-sh so the fold reads as part of the rail. */
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 28px;
-  padding: 0 14px;
-  color: var(--text-strong);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-head__meta {
-  min-width: 0;
-  margin-left: auto;
-  overflow: hidden;
-  color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 400;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-:root[data-style="soft"] :is(.context-panel, .composer-menu--info) .si-block + .si-block {
-  margin-top: 8px;
-}
-
-/* Rail fold: one row under 环境 that opens 上下文 + 本会话. */
-:root[data-style="soft"] .context-panel .si-fold .si-env__name {
-  color: var(--text-muted);
-}
-
-:root[data-style="soft"] .context-panel .si-fold__caret {
-  display: grid;
-  place-items: center;
-  color: var(--text-faint);
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-
-:root[data-style="soft"] .context-panel .si-fold.is-open .si-fold__caret {
-  transform: rotate(90deg);
-}
-
-:root[data-style="soft"] .context-panel .si-fold__body {
-  padding-top: 4px;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  @starting-style {
-    :root[data-style="soft"] .context-panel .si-fold__body {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
-  }
-
-  :root[data-style="soft"] .context-panel .si-fold__body {
-    transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
-  }
-}
-
-/* Composer ring popover: the rail's 上下文 / 本会话 blocks on a raised menu. */
+/* ── Composer ring popover ────────────────────────────────────────────────
+ * A few lines of text on a raised menu, the composer's own voice: who is
+ * answering, how full the context is, then the figures as two short lines.
+ * No grid, no dashes for unknowns (left out), token counts only in Copy. */
 :root[data-style="soft"] .composer .composer-menu.composer-menu--info {
   position: absolute;
-  width: 320px;
-  padding: 8px 0 6px;
+  width: 280px;
+  padding: 12px 14px 10px;
   border: 0;
+  color: var(--text);
   font-size: 12px;
 }
 
 :root[data-style="soft"] .composer-menu--info .session-info__copy--soft {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 9px;
+  right: 8px;
   display: grid;
   place-items: center;
   width: 24px;
@@ -353,13 +130,90 @@
   color: var(--text-faint);
 }
 
-/* The first header leaves room for the copy button. */
-:root[data-style="soft"] .composer-menu--info .si-block:first-of-type .si-head {
-  padding-right: 40px;
+:root[data-style="soft"] .composer-menu--info .si-pop__who {
+  margin-right: 26px;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-:root[data-style="soft"] .composer-menu--info .si-block + .si-block {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
+:root[data-style="soft"] .composer-menu--info .si-pop__ctx {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 10px;
+  line-height: 18px;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__label {
+  margin-right: 5px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__ctx .si-pop__label {
+  margin-right: 0;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__pair {
+  color: var(--text);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__ctx b {
+  margin-left: auto;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__bar {
+  height: 4px;
+  margin: 6px 0 10px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--agent-ink, var(--accent));
+  transition: width var(--dur-slow) var(--ease-out);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__bar.is-warn > span {
+  background: var(--q-warn);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__bar.is-full > span {
+  background: var(--q-full);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__line {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  line-height: 22px;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__part + .si-pop__part::before {
+  content: "·";
+  margin: 0 7px;
+  color: var(--text-faint);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__part i {
+  font-style: normal;
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__part .is-add {
+  color: var(--green);
+}
+
+:root[data-style="soft"] .composer-menu--info .si-pop__part .is-del {
+  color: var(--red);
 }

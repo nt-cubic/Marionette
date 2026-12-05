@@ -1,9 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { agentInkStyle } from "../lib/agentInk";
 import { useT } from "../lib/i18n";
-import { railContext, railStats } from "../lib/sessionInfoRail";
-import { SessionInfoBlocks } from "./soft/SessionInfoRail";
 import { useSoftStyle } from "./soft/softIcons";
 import {
   buildInfoFigures,
@@ -219,6 +217,34 @@ function InfoPopover({
     ? t("composer.info.turnsSteps", f.turnsSteps)
     : "—";
 
+  // Soft: the figures as two short lines; anything unknown is left out
+  // rather than printed as a dash.
+  const known = (value: string | null | undefined): value is string => !!value && value !== "—";
+  type Part = { key: string; label?: string; value: ReactNode };
+  const softLines: Part[][] = [
+    (
+    [
+      known(f.decode) ? { key: "decode", value: f.decode } : null,
+      known(f.firstToken) ? { key: "ttft", label: t("composer.info.firstToken"), value: f.firstToken } : null,
+      known(f.prefill) ? { key: "prefill", label: t("composer.info.prefill"), value: f.prefill } : null,
+    ] as (Part | null)[]).filter((part): part is Part => part != null),
+    (
+    [
+      known(f.cacheHit) ? { key: "hit", label: t("composer.info.cacheHit"), value: f.cacheHit } : null,
+      f.turnsSteps ? { key: "turns", value: t("composer.info.turnsStepsShort", f.turnsSteps) } : null,
+      f.changeAdd != null && f.changeDel != null
+        ? {
+            key: "changes",
+            value: (
+              <>
+                <i className="is-add">{f.changeAdd}</i> <i className="is-del">{f.changeDel}</i>
+              </>
+            ),
+          }
+        : null,
+    ] as (Part | null)[]).filter((part): part is Part => part != null),
+  ];
+
   const copy = () => {
     const lines = [
       `${t("composer.info.title")} · ${headMeta}`,
@@ -259,16 +285,29 @@ function InfoPopover({
           >
             {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
           </button>
-          <SessionInfoBlocks
-            context={railContext(contextUsed, contextSize)}
-            stats={railStats(
-              data?.stats ?? null,
-              data && (data.changeAdd != null || data.changeDel != null)
-                ? { add: data.changeAdd ?? 0, del: data.changeDel ?? 0 }
-                : null,
-              { agent: agentLabel, model: modelName },
-            )}
-          />
+          <div className="si-pop__who" title={headMeta}>
+            {headMeta}
+          </div>
+          <div className="si-pop__ctx">
+            <span className="si-pop__label">{t("composer.info.context")}</span>
+            <span className="si-pop__pair">{ctxPair}</span>
+            <b>{pctText}</b>
+          </div>
+          <div className={`si-pop__bar is-${tone}`} aria-hidden>
+            <span style={{ width: `${pct ?? 0}%` }} />
+          </div>
+          {softLines.map((line, index) =>
+            line.length > 0 ? (
+              <p className="si-pop__line" key={index}>
+                {line.map((part) => (
+                  <span className="si-pop__part" key={part.key}>
+                    {part.label ? <span className="si-pop__label">{part.label}</span> : null}
+                    {part.value}
+                  </span>
+                ))}
+              </p>
+            ) : null,
+          )}
         </>
       ) : (
       <>
