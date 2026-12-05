@@ -223,6 +223,18 @@ function SessionMoreMenu({
   const left = Math.max(8, Math.min(x - 176, window.innerWidth - 188));
   const top = Math.max(8, Math.min(y, window.innerHeight - 330));
 
+  // Three groups: keep / put away / edit. A hairline only between groups that both show.
+  const groupKeep =
+    Boolean(onPin) ||
+    (presentationState === "working" && Boolean(onSettle)) ||
+    ((presentationState === "settled" || presentationState === "archived") && Boolean(onRestore));
+  const groupAway =
+    (presentationState !== "archived" && presentationState !== "snoozed" && Boolean(onSnoozeHour || onSnoozeTomorrow)) ||
+    (presentationState === "snoozed" && Boolean(onWake)) ||
+    (presentationState !== "archived" && Boolean(onArchive));
+  const groupEdit = Boolean(onRename || onExport);
+  const sep = <div className="split-beside-menu__sep" role="separator" />;
+
   return createPortal(
     <div
       className="split-beside-menu"
@@ -269,6 +281,7 @@ function SessionMoreMenu({
           {t("shelf.restore")}
         </button>
       )}
+      {groupKeep && groupAway && sep}
       {presentationState !== "archived" && presentationState !== "snoozed" && onSnoozeHour && (
         <button
           type="button"
@@ -321,6 +334,7 @@ function SessionMoreMenu({
           {t("shelf.archive")}
         </button>
       )}
+      {(groupKeep || groupAway) && groupEdit && sep}
       {onRename && (
         <button
           type="button"

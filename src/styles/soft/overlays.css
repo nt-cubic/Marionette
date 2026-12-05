@@ -59,6 +59,61 @@
   animation: soft-overlay-menu-in 140ms var(--ease-out) backwards;
 }
 
+/* The rest of the floats were still classic (1px hard border, 3px corner, a
+ * flat black shadow): context menus, the shelf hover card, the message
+ * outline, the find bar, the browser share menu and chart tooltips. Same
+ * material as the composer menus. The appearance popover keeps its own 8px
+ * card corner from appearance.css. */
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu),
+:root[data-style="soft"] .link-menu,
+:root[data-style="soft"] .browser-share-menu,
+:root[data-style="soft"] .message-outline__panel,
+:root[data-style="soft"] .find-bar {
+  border-color: transparent;
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+}
+
+/* Hover card and chart tooltips: same material, no motion of their own here. */
+:root[data-style="soft"] .shelf-peek,
+:root[data-style="soft"] .uv2-trend__tip,
+:root[data-style="soft"] .usage-heat__tip {
+  border-color: transparent;
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--sh-float);
+}
+
+:root[data-style="soft"] .split-beside-menu__sep {
+  margin: 4px 8px;
+  background: var(--line, var(--border));
+}
+
+/* Menu rows: the composer-menu feel — a quiet tint on hover, sunk on press. */
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button,
+:root[data-style="soft"] .link-menu button {
+  border-radius: var(--radius-ctl);
+  transition:
+    transform var(--dur-press) var(--ease-press),
+    background-color 90ms var(--ease-standard),
+    color 90ms var(--ease-standard);
+}
+
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button:hover,
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button:focus-visible,
+:root[data-style="soft"] .link-menu button:hover,
+:root[data-style="soft"] .link-menu button:focus-visible {
+  background: color-mix(in srgb, var(--sunk) 55%, var(--raised));
+  color: var(--text-strong);
+}
+
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button:active,
+:root[data-style="soft"] .link-menu button:active {
+  background: var(--sunk);
+  box-shadow: var(--sh-sunk);
+}
+
 :root[data-style="soft"] .composer-menu__search {
   border-color: transparent;
   border-radius: var(--radius-ctl);

@@ -308,6 +308,10 @@ export function AppearanceMenu({
             position: "relative",
             width: 30,
             height: 18,
+            // The popover is a .link-menu, whose `button { min-height: 28px }`
+            // otherwise stretches this track into a 30x28 blob.
+            minHeight: 0,
+            flexShrink: 0,
             marginLeft: "auto",
             padding: 0,
             border: 0,

@@ -2544,6 +2544,12 @@ body.is-project-reordering .project-list {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
+.split-beside-menu__sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
 .editor-tab.is-dragging-out {
   opacity: 0.55;
 }
