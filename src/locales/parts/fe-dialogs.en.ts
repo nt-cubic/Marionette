@@ -390,7 +390,7 @@ export const en = {
   "prefs.language": "Language",
   "prefs.windowTitle": "Window",
   "prefs.closeToTray": "Keep running in the tray on close",
-  "prefs.closeToTrayHint": "× only hides the window and agents keep working; off quits the app.",
+  "prefs.closeToTrayHint": "Closing only hides the window and agents keep working; when off, closing quits the app.",
   "prefs.browserTitle": "Built-in browser",
   "prefs.devServer": "Dev server preview",
   "prefs.devServerHint": "When an agent starts a local server in its terminal: open a tab, just tell me, or ignore it.",
@@ -467,4 +467,7 @@ export const en = {
   "prefs.subPlugins": "MCP plugins and skills you install once for every agent",
   "prefs.subMemory": "Long-term memory Marionette brings to every agent",
   "prefs.pluginsProjectHint": "Lending a project's own MCP servers and skills is per project, in the rail's Shared tab.",
+  "models.softSubs": "Subscriptions",
+  "models.softShareLabel": "Share with other agents",
+  "models.softModels": "Models",
 } satisfies Record<keyof typeof zh, string>;

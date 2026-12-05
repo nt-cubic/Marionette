@@ -464,4 +464,7 @@ export const zh = {
   "prefs.subPlugins": "装一次、所有 Agent 都能用的 MCP 插件和技能",
   "prefs.subMemory": "Marionette 带给每个 Agent 的长期记忆",
   "prefs.pluginsProjectHint": "某个项目自己的 MCP 和技能借给哪个 Agent，在右栏「共享」里按项目开关。",
+  "models.softSubs": "订阅",
+  "models.softShareLabel": "共享给其他 agent",
+  "models.softModels": "模型",
 } as const;

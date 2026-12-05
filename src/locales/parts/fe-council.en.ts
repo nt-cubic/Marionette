@@ -204,4 +204,10 @@ export const en = {
   "council.role.researcher.duty": "Explores and evaluates alternative approaches",
   "council.role.verifier.name": "Math Verifier",
   "council.role.verifier.duty": "Owns mathematical derivation and proofs",
+  "council.soft.statusQuestioned": "Questioned",
+  "council.soft.statusWaiting": "Waiting",
+  "council.soft.statusFailed": "Failed",
+  "council.soft.budget": "Budget: {n} requests",
+  "council.soft.requests": "{n} requests",
+  "council.soft.speakingNow": "Speaking now",
 } as const;

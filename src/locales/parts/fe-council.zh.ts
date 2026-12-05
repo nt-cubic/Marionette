@@ -204,4 +204,10 @@ export const zh = {
   "council.role.researcher.duty": "负责探索并评估备选方案",
   "council.role.verifier.name": "数学验证",
   "council.role.verifier.duty": "负责数学推导与复杂度证明",
+  "council.soft.statusQuestioned": "已质询",
+  "council.soft.statusWaiting": "等待",
+  "council.soft.statusFailed": "失败",
+  "council.soft.budget": "预算 {n} 次请求",
+  "council.soft.requests": "{n} 次请求",
+  "council.soft.speakingNow": "正在发言",
 } as const;

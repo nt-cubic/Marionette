@@ -204,4 +204,5 @@ export const zh = {
   "staff.work.workerOnly": "审批卡在 worker 会话里。",
   "staff.deliverableRisky": "交付物在工作区之外，请到 worker 会话里打开。",
   "staff.deliverableOpenFailed": "打不开这个文件。",
+  "staff.saveFailed": "员工配置没有保存",
 } as const;

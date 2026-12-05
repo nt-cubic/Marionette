@@ -17,6 +17,7 @@ import {
 } from "../lib/api";
 import type { StaffHireDraft } from "../components/StaffHireDialog";
 import type { StaffRosterItem } from "../components/StaffRoster";
+import { t as tr } from "../lib/i18n";
 import { markStaffRead, staffReadAt } from "../lib/staffReadState";
 import {
   buildStaffRoster,
@@ -171,7 +172,7 @@ export function useStaffController({
       setError(null);
       try {
         const saved = await chiefStaffSave(profile);
-        if (!saved) throw new Error("员工配置没有保存");
+        if (!saved) throw new Error(tr("staff.saveFailed"));
         await refresh();
         if (!existing) {
           const sessionId = await chiefStaffEnsureSession(saved.staffId);

@@ -240,6 +240,9 @@ export function SettingsDialog({
   ...proxy
 }: Props) {
   const t = useT();
+  // `t` is a stable reference: without the locale the nav kept the language it
+  // first rendered in after a switch (the page beside it updated).
+  const navLocale = useLocale();
   const titleId = useId();
   const [query, setQuery] = useState("");
   const groups = useMemo(() => {
@@ -254,7 +257,7 @@ export function SettingsDialog({
           return words.includes(needle);
         }),
     })).filter((group) => group.items.length > 0);
-  }, [query, t]);
+  }, [query, t, navLocale]);
   const current = NAV.flatMap((group) => group.items).find((item) => item.key === section);
   const navRef = useRef<HTMLElement | null>(null);
   const navGlide = useSlidingIndicator(navRef, '[aria-current="page"]', [section, groups]);

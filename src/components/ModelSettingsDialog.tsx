@@ -48,7 +48,7 @@ import {
 } from "../lib/modelLibrary";
 import { splitModelMeta } from "../lib/modelMenu";
 import { pctLevel } from "../lib/quotaRail";
-import { useT } from "../lib/i18n";
+import { getLocale, t as tr, useT } from "../lib/i18n";
 import type { AgentConfig } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CustomSourceDialog, type CustomSourceDraft } from "./CustomSourceDialog";
@@ -360,7 +360,7 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
           <label className="model-library-dialog__search"><Search size={13} aria-hidden /><input type="search" placeholder={t("models.searchPlaceholder")} aria-label={t("models.searchPlaceholder")} value={query} onChange={e => setQuery(e.target.value)} /></label>
           {/* 订阅共享四族：点行看详情（登录、额度、这一族里有什么模型），共享开关在详情标题行。 */}
           <div className="model-library-dialog__shares">
-            <span className="model-library-dialog__section-title" title={t("models.shareFamiliesHint")}>{soft ? "订阅" : t("models.shareFamilies")}</span>
+            <span className="model-library-dialog__section-title" title={t("models.shareFamiliesHint")}>{soft ? t("models.softSubs") : t("models.shareFamilies")}</span>
             {SUBSCRIPTION_FAMILIES.map(family => {
               const on = subscriptionShareEnabled(preferences, family);
               const logged = loggedFamilies.has(family);
@@ -619,14 +619,14 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
           <span className="model-library-dialog__detail-sub" title={loginSource || undefined}>{planSubtitle}</span>
         </div>
         <span className="model-library-dialog__spacer" />
-        <span className={soft ? "model-settings__share-label" : "model-library-dialog__faint"}>{soft ? "共享给其他 agent" : t("models.shareSource")}</span>
+        <span className={soft ? "model-settings__share-label" : "model-library-dialog__faint"}>{soft ? t("models.softShareLabel") : t("models.shareSource")}</span>
         <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={shared} aria-label={t("models.shareSource")} disabled={shareBusy} onClick={onToggleShare}><i /></button>
       </div>
       {soft ? <div className="model-settings__quota-block">
         <div className="model-settings__section-head">
-          <b>额度</b>
+          <b>{t("rail.quota")}</b>
           <span className="model-library-dialog__spacer" />
-          <span className="model-settings__stamp">2 分钟前</span>
+          <span className="model-settings__stamp">{t("common.minutesAgo", { n: 2 })}</span>
           <button type="button" className="model-settings__refresh" aria-label={t("models.familyModelsRefresh")} onClick={onReload}><RefreshCw size={12} /></button>
         </div>
         <QuotaStrip quotas={quotas} t={t} soft />
@@ -656,7 +656,7 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
       </div>}
     </div>
     {soft ? <div className="model-library-dialog__models-head model-settings__models-head">
-      <b>模型</b>
+      <b>{t("models.softModels")}</b>
       <span className="model-library-dialog__spacer" />
       <span className="model-settings__count">{modelList ? modelList.length : null}</span>
     </div> : <div className="model-library-dialog__models-head">
@@ -947,8 +947,6 @@ function summarizeQuota(quota: SourceQuota | null, t: Translate, soft = false): 
   return { label: soft ? "" : "—", tone: "is-none" };
 }
 
-const SOFT_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-
 /** Soft canvas wording: "3h 40m 后重置" / "周四 09:00 重置". */
 function softResetNote(w: EngineQuotaWindow): string {
   if (!w.resetsAt) return "";
@@ -958,9 +956,10 @@ function softResetNote(w: EngineQuotaWindow): string {
   if (left < 48 * 3_600_000) {
     const hr = Math.floor(left / 3_600_000);
     const min = Math.round((left % 3_600_000) / 60_000);
-    return `${hr}h ${min}m 后重置`;
+    return tr("rail.resetIn", { when: `${hr}h ${min}m` });
   }
-  return `${SOFT_WEEKDAYS[at.getDay()]} ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")} 重置`;
+  const weekday = at.toLocaleDateString(getLocale(), { weekday: "short" });
+  return tr("rail.resetAt", { when: `${weekday} ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}` });
 }
 
 function quotaResetNote(w: EngineQuotaWindow, t: Translate): string {

@@ -6,6 +6,8 @@
  * path`. See plan-project-library.md 2.5.
  */
 
+import { t } from "./i18n";
+
 export type ProjectRef = {
   id: string;
   name: string;
@@ -51,8 +53,6 @@ export const SURFACE_GROUP_KEY = "group:surface";
 /** Mirrors `api::CHAT_PROJECT_ID` so this module stays pure. */
 const CHAT_PROJECT_ID = "project-chat";
 
-const DEFAULT_CHAT_LABEL = "聊天";
-const DEFAULT_OTHER_LABEL = "其它";
 
 export type GroupTabsOptions = {
   activeTabId?: string | null;
@@ -122,8 +122,8 @@ export function groupTabs(
   opts: GroupTabsOptions = {},
 ): TabGroup[] {
   const projects = opts.projects ?? [];
-  const chatLabel = opts.chatLabel ?? DEFAULT_CHAT_LABEL;
-  const otherLabel = opts.otherLabel ?? DEFAULT_OTHER_LABEL;
+  const chatLabel = opts.chatLabel ?? t("session.tabGroupChat");
+  const otherLabel = opts.otherLabel ?? t("session.tabGroupOther");
   const groups = new Map<string, TabGroup>();
   const surfaceTabs: string[] = [];
   const seen = new Set<string>();

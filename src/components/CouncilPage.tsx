@@ -157,10 +157,10 @@ function pickUnusedModel(models: CouncilModelInfo[], taken: Iterable<string>): s
 
 /** Soft 圆桌右侧席位状态(画布 L:等待 / 发言中 / 已质询)。 */
 function softMemberStatus(status: MemberRuntimeStatus | undefined): string {
-  if (status === "working") return "发言中";
-  if (status === "done") return "已质询";
-  if (!status || status === "idle") return "等待";
-  return "失败";
+  if (status === "working") return tr("council.member.working");
+  if (status === "done") return tr("council.soft.statusQuestioned");
+  if (!status || status === "idle") return tr("council.soft.statusWaiting");
+  return tr("council.soft.statusFailed");
 }
 
 /** 空态/页头的圆桌示意:椭圆桌面 + 绕桌席位。 */
@@ -1119,7 +1119,7 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
         <footer className="council-setup__footer">
           <span className="council-setup__summary">
             {soft
-              ? `预算 ${maxRequests} 次请求`
+              ? t("council.soft.budget", { n: maxRequests })
               : t("council.setup.summary", {
                   seats: drafts.length,
                   models: distinctModels,
@@ -1242,7 +1242,7 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
             </button>
             <div className="council-run__title">
               <strong>{spec.title}</strong>
-              {soft && <span className="council-run__requests">{`${requestsValue} 次请求`}</span>}
+              {soft && <span className="council-run__requests">{t("council.soft.requests", { n: requestsValue })}</span>}
               <span className={phaseBadgeClass(state.phase)}>
                 {phaseLabel(state.phase)}
                 {state.round > 1 ? ` · ${t("council.run.roundBadge", { n: state.round })}` : ""}
@@ -1299,7 +1299,7 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
                 style={agentInkStyle(memberAgentId(member.model))}
               >
                 <span className="council-member-chip__name">
-                  {`${member.displayName}${soft && member.isChair ? " · 主席" : ""}`}
+                  {`${member.displayName}${soft && member.isChair ? ` · ${t("council.setup.memberChair")}` : ""}`}
                 </span>
                 {member.isChair && !soft ? <span className="council-member-chip__chair">{t("council.setup.memberChair")}</span> : null}
                 <span className="council-member-chip__model">
@@ -1385,9 +1385,9 @@ function CouncilRunView(props: { detail: RunDetail; onBack: () => void; onReload
 }
 
 function softRelativeTime(timestamp: number, working?: boolean): string {
-  if (working) return "正在发言";
+  if (working) return tr("council.soft.speakingNow");
   const mins = Math.max(1, Math.round((Date.now() - timestamp) / 60_000));
-  return `${mins} 分钟前`;
+  return tr("common.minutesAgo", { n: mins });
 }
 
 function CouncilMessageCard(props: { msg: CouncilMessage; spec: RunDetail["spec"]; arriving?: boolean; working?: boolean }) {

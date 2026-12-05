@@ -202,4 +202,5 @@ export const en = {
   "staff.work.workerOnly": "The approval card lives in the worker session.",
   "staff.deliverableRisky": "The deliverable is outside the workspace; open it from the worker session.",
   "staff.deliverableOpenFailed": "Could not open this file.",
+  "staff.saveFailed": "Staff settings were not saved",
 } satisfies Record<keyof typeof zh, string>;

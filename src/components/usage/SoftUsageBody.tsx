@@ -1,26 +1,33 @@
 import { useMemo, useState, type ReactElement } from "react";
 import { aggregateInsights } from "../../lib/usageInsights";
 import { dayKeyOf, useUsageLedger } from "../../lib/usageLedger";
+import { getLocale, t as tr, useT } from "../../lib/i18n";
 
 type SoftRange = 7 | 30 | 90 | 180;
 
-const RANGES: readonly { value: SoftRange; label: string }[] = [
-  { value: 7, label: "7 天" },
-  { value: 30, label: "30 天" },
-  { value: 90, label: "90 天" },
-  { value: 180, label: "全部" },
-];
+function rangeOptions(): readonly { value: SoftRange; label: string }[] {
+  return [
+    { value: 7, label: tr("usoft.range7") },
+    { value: 30, label: tr("usoft.range30") },
+    { value: 90, label: tr("usoft.range90") },
+    { value: 180, label: tr("usoft.rangeAll") },
+  ];
+}
 
-const PROVIDERS: Record<string, string> = {
-  "GLM-5.4": "智谱",
-  "GLM-5.3": "智谱",
+function providerOf(model: string): string {
+  const zhipu = tr("usoft.providerZhipu");
+  const table: Record<string, string> = {
+  "GLM-5.4": zhipu,
+  "GLM-5.3": zhipu,
   "DeepSeek V4.1 Flash": "Ollama",
-  "opus-5.5": "Claude 订阅",
+  "opus-5.5": tr("bridge.claudeSubscription"),
   "qwen4-max": "Alibaba",
   "gemini-3-pro": "Google",
   "mistral-large": "Mistral",
   "llama4-scout": "Meta",
-};
+  };
+  return table[model] ?? "";
+}
 
 const LANE_COLORS = [
   "var(--text-strong)",
@@ -31,6 +38,12 @@ const LANE_COLORS = [
 ];
 
 function cn(n: number): string {
+  if (getLocale() !== "zh-CN") {
+    if (n >= 1e9) return `${Math.round((n / 1e9) * 100) / 100}B`;
+    if (n >= 1e6) return `${Math.round((n / 1e6) * 10) / 10}M`;
+    if (n >= 1e3) return `${Math.round(n / 1e3).toLocaleString("en-US")}K`;
+    return Math.round(n).toLocaleString("en-US");
+  }
   if (n >= 1e8) {
     const v = Math.round((n / 1e8) * 100) / 100;
     return `${v} 亿`;
@@ -66,6 +79,8 @@ const levelBg = [
 type DayBar = { label: string; total: number; segments: number[] };
 
 export function SoftUsageBody() {
+  const t = useT();
+  const ranges = rangeOptions();
   const ledger = useUsageLedger();
   const [range, setRange] = useState<SoftRange>(30);
 
@@ -185,9 +200,9 @@ export function SoftUsageBody() {
   return (
     <div className="usoft">
       <div className="usoft-top">
-        <h1>使用统计</h1>
-        <span className="usoft-seg" role="group" aria-label="区间">
-          {RANGES.map((r) => (
+        <h1>{t("usoft.title")}</h1>
+        <span className="usoft-seg" role="group" aria-label={t("usoft.rangeAria")}>
+          {ranges.map((r) => (
             <button
               key={r.value}
               type="button"
@@ -200,12 +215,12 @@ export function SoftUsageBody() {
           ))}
         </span>
         <span className="usoft-chip">
-          全部 agent
+          {t("usoft.allAgents")}
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
             <path d="M4 6l4 4 4-4" />
           </svg>
         </span>
-        <button type="button" className="usoft-more" aria-label="更多">
+        <button type="button" className="usoft-more" aria-label={t("usoft.more")}>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
             <circle cx="3.5" cy="8" r="1" />
             <circle cx="8" cy="8" r="1" />
@@ -221,31 +236,31 @@ export function SoftUsageBody() {
         </div>
         <div className="usoft-kpi">
           <span className="usoft-big">{ins.usd.value == null ? "—" : `$${ins.usd.value.toFixed(2)}`}</span>
-          <span className="usoft-cap">折算费用</span>
+          <span className="usoft-cap">{t("usoft.capCost")}</span>
         </div>
         <div className="usoft-kpi">
           <span className="usoft-big">{pct(view.hit)}</span>
-          <span className="usoft-cap">缓存命中</span>
+          <span className="usoft-cap">{t("usoft.capCache")}</span>
         </div>
         <div className="usoft-kpi">
           <span className="usoft-big">{view.peak ? cn(view.peak.total) : "—"}</span>
-          <span className="usoft-cap">{`峰值一天${view.peak ? ` · ${view.peak.label}` : ""}`}</span>
+          <span className="usoft-cap">{`${t("usoft.capPeak")}${view.peak ? ` · ${view.peak.label}` : ""}`}</span>
         </div>
         <div className="usoft-kpi">
-          <span className="usoft-big">{`${streak.current} 天`}</span>
-          <span className="usoft-cap">{`连续使用 · 最长 ${streak.longest} 天`}</span>
+          <span className="usoft-big">{t("usoft.days", { n: streak.current })}</span>
+          <span className="usoft-cap">{t("usoft.capStreak", { n: streak.longest })}</span>
         </div>
       </div>
 
       <div className="usoft-sections">
         <section className="usoft-sec">
           <div className="usoft-sechead">
-            <b>活动</b>
+            <b>{t("usoft.activity")}</b>
             <span className="usoft-headright">
-              <span className="usoft-meta">{`过去一年 · 共 ${heat.activeCount} 天有记录`}</span>
+              <span className="usoft-meta">{t("usoft.activityMeta", { n: heat.activeCount })}</span>
               <span className="usoft-seg">
                 <button type="button" className="is-on">Token</button>
-                <button type="button">轮次</button>
+                <button type="button">{t("usoft.turns")}</button>
               </span>
             </span>
           </div>
@@ -254,7 +269,7 @@ export function SoftUsageBody() {
               <i key={cell.key} style={cell.level < 0 ? { opacity: 0 } : { background: levelBg[cell.level] }} />
             ))}</div>
             <div className="usoft-hm-months">
-              {["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"].map((label, i) => (
+              {Array.from({ length: 12 }, (_, m) => new Date(2000, m, 1).toLocaleString(getLocale(), { month: "short" })).map((label, i) => (
                 <span key={label} style={{ left: `${(i / 12) * 100}%` }}>{label}</span>
               ))}
             </div>
@@ -263,7 +278,7 @@ export function SoftUsageBody() {
 
         <section className="usoft-sec">
           <div className="usoft-sechead">
-            <b>每日 Token</b>
+            <b>{t("usoft.dailyTokens")}</b>
             <span className="usoft-headright">
               <span className="usoft-legend">
                 {topModels.map((row, i) => (
@@ -271,12 +286,12 @@ export function SoftUsageBody() {
                 ))}
               </span>
               <span className="usoft-seg">
-                <button type="button" className="is-on">按模型</button>
-                <button type="button">按 agent</button>
+                <button type="button" className="is-on">{t("usoft.byModel")}</button>
+                <button type="button">{t("usoft.byAgent")}</button>
               </span>
             </span>
           </div>
-          <svg className="usoft-chart" viewBox={`0 0 ${width} ${height}`} width="100%" height={height} role="img" aria-label="每日 token，按模型堆叠">
+          <svg className="usoft-chart" viewBox={`0 0 ${width} ${height}`} width="100%" height={height} role="img" aria-label={t("usoft.chartAria")}>
             <line x1={0} x2={width} y1={52} y2={52} stroke="var(--line)" strokeDasharray="2 3" />
             {bars.map((bar, i) => {
               const x = i * (colW + gap);
@@ -303,17 +318,17 @@ export function SoftUsageBody() {
 
         <section className="usoft-sec">
           <div className="usoft-sechead">
-            <b>模型用量</b>
+            <b>{t("usoft.modelUsage")}</b>
             <span className="usoft-headright">
               <span className="usoft-seg">
                 <button type="button" className="is-on">Token</button>
-                <button type="button">费用</button>
+                <button type="button">{t("usoft.cost")}</button>
               </span>
             </span>
           </div>
           <div className="usoft-models">
             <span className="usoft-ring">
-              <svg width={196} height={196} viewBox="0 0 140 140" role="img" aria-label="模型用量占比">
+              <svg width={196} height={196} viewBox="0 0 140 140" role="img" aria-label={t("usoft.donutAria")}>
                 <circle cx="70" cy="70" r="52" fill="none" stroke="var(--sunk)" strokeWidth={16} />
                 {donutSlices.map((slice) => {
                   const share = view.total > 0 ? slice.total / view.total : 0;
@@ -345,7 +360,7 @@ export function SoftUsageBody() {
                 <div className="usoft-mrow" key={row.id}>
                   <i className="usoft-dot" style={{ background: LANE_COLORS[i] }} />
                   <span className="usoft-mname">{row.id}</span>
-                  <span className="usoft-msub">{PROVIDERS[row.id] ?? ""}</span>
+                  <span className="usoft-msub">{providerOf(row.id)}</span>
                   <span className="usoft-mval">{cn(row.total)}</span>
                   <span className="usoft-mpct">{`${view.total > 0 ? Math.round((row.total / view.total) * 100) : 0}%`}</span>
                 </div>
@@ -353,7 +368,7 @@ export function SoftUsageBody() {
               {restTotal > 0 && (
                 <div className="usoft-mrow">
                   <i className="usoft-dot" style={{ background: LANE_COLORS[4] }} />
-                  <span className="usoft-mname">{`其它 ${rest.length} 个`}</span>
+                  <span className="usoft-mname">{t("usoft.others", { n: rest.length })}</span>
                   <span className="usoft-msub" />
                   <span className="usoft-mval">{cn(restTotal)}</span>
                   <span className="usoft-mpct">{`${view.total > 0 ? Math.round((restTotal / view.total) * 100) : 0}%`}</span>
