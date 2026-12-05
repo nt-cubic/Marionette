@@ -891,6 +891,8 @@
 /* Staff chat is a person-to-person conversation, not the card stream: the 6px
    stream inset above put the avatar and the user's bubble against the panel. */
 :root[data-style="soft"] .session-view .event-list.event-list.event-list--staff-chat {
+  margin-top: 0;
+  padding-top: 18px;
   padding-left: clamp(24px, 4vw, 48px);
   padding-right: clamp(24px, 4vw, 48px);
 }
