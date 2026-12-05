@@ -1639,19 +1639,10 @@
   overflow-wrap: anywhere;
 }
 
-/* Antigravity has separate model families, each with its own quota windows. */
-.context-panel .quota-windows__legend {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 38px 40px;
-  gap: 6px;
-  padding: 0 12px 0 14px;
-  color: var(--text-faint);
-  font-size: 10.5px;
-  text-align: right;
-}
-
+/* Antigravity has separate model families, each with its own quota windows.
+ * The family name starts on the same edge as the row labels. */
 .context-panel .quota-family__name {
-  padding: 6px 12px 2px 14px;
+  padding: 6px 12px 2px;
   color: var(--text);
   font-size: 11.5px;
   font-weight: 500;

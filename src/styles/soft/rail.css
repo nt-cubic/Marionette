@@ -525,6 +525,14 @@
   padding: 0;
 }
 
+:root[data-style="soft"] .context-panel .quota-dials__detail .quota-family__name {
+  padding: 8px 0 2px;
+}
+
+:root[data-style="soft"] .context-panel .quota-dials__detail-head + .quota-family .quota-family__name {
+  padding-top: 0;
+}
+
 /* ── 共享 tab (canvas A · 右栏「共享」) ─────────────────────────────────
  * Counts sit right after their label; checkboxes are small dark squares, not
  * the green accent; status words and 重连 go to the right edge in faint ink. */

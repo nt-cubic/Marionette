@@ -66,18 +66,9 @@ function BalanceRow({ window: w, source, label }: { window: UsageWindow; source:
 }
 
 function GroupRows({ group, tight }: { group: UsageGroup; tight: UsageWindow | null }) {
-  const t = useT();
   const sections = quotaDisplaySections(group.windows);
-  const hasFamilies = sections.some((section) => section.heading !== null);
   return (
     <>
-      {hasFamilies && (
-        <div className="quota-windows__legend" aria-hidden="true">
-          <span />
-          <span>{t("rail.quotaUsed")}</span>
-          <span>{t("rail.quotaReset")}</span>
-        </div>
-      )}
       {sections.map((section) => {
         const rows = section.rows.map(({ window: w, label }) =>
           w.percentage != null ? (
