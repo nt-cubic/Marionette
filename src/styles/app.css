@@ -30,5 +30,7 @@
 @import "./soft/usage.css";
 @import "./soft/palette.css";
 @import "./soft/session-info.css";
+@import "./soft/annotator.css";
+@import "./soft/image-viewer.css";
 @import "./prefs-dialog.css";
 @import "./project-library.css";

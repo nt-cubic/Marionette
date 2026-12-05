@@ -1,0 +1,287 @@
+/* Soft skin for the image viewer (SeenImageViewer.tsx / ImageLightbox).
+   Dark scrim in both schemes (images read best on dark); chrome is glass. */
+
+:root[data-style="soft"] .seen-viewer,
+:root[data-style="soft"] .image-lightbox {
+  --sv-ink: rgba(240, 243, 248, 0.88);
+  --sv-ink-soft: rgba(240, 243, 248, 0.66);
+  --sv-ink-faint: rgba(240, 243, 248, 0.46);
+  --sv-glass: rgba(255, 255, 255, 0.08);
+  --sv-glass-hover: rgba(255, 255, 255, 0.14);
+  --sv-line: rgba(255, 255, 255, 0.16);
+  background: rgba(14, 18, 26, 0.78);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--sv-ink);
+}
+
+/* ── Top bar ──────────────────────────────────────────────────────────── */
+:root[data-style="soft"] .seen-viewer__top {
+  height: 52px;
+  gap: 12px;
+  padding: 0 16px 0 20px;
+}
+
+:root[data-style="soft"] .seen-viewer__n {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sv-ink);
+}
+
+:root[data-style="soft"] .seen-viewer__src {
+  color: var(--sv-ink-soft);
+  font-size: 11.5px;
+}
+
+:root[data-style="soft"] .seen-viewer__meta {
+  color: var(--sv-ink-faint);
+  font-size: 11px;
+}
+
+/* Round glass buttons: close + arrows */
+:root[data-style="soft"] .seen-viewer__x,
+:root[data-style="soft"] .seen-viewer__arrow,
+:root[data-style="soft"] .image-lightbox__close {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--sv-glass);
+  color: var(--sv-ink);
+  box-shadow: none;
+  transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .seen-viewer__x {
+  width: 34px;
+  height: 34px;
+  margin-left: auto;
+}
+
+:root[data-style="soft"] .image-lightbox__close {
+  top: 16px;
+  right: 18px;
+  width: 36px;
+  height: 36px;
+}
+
+:root[data-style="soft"] .seen-viewer__arrow {
+  width: 36px;
+  height: 36px;
+  align-self: center;
+}
+
+:root[data-style="soft"] .seen-viewer__x:hover,
+:root[data-style="soft"] .seen-viewer__arrow:hover:not(:disabled),
+:root[data-style="soft"] .image-lightbox__close:hover {
+  background: var(--sv-glass-hover);
+  color: #fff;
+}
+
+:root[data-style="soft"] .seen-viewer__x:active,
+:root[data-style="soft"] .seen-viewer__arrow:active:not(:disabled),
+:root[data-style="soft"] .image-lightbox__close:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .seen-viewer__arrow:disabled {
+  opacity: 0.25;
+}
+
+/* ── Stage ────────────────────────────────────────────────────────────── */
+:root[data-style="soft"] .seen-viewer__main {
+  gap: 20px;
+  padding: 0 24px;
+}
+
+:root[data-style="soft"] .seen-viewer__center {
+  gap: 12px;
+}
+
+:root[data-style="soft"] .seen-viewer__img {
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3), 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-style="soft"] .seen-viewer__img.is-broken,
+:root[data-style="soft"] .seen-viewer__img.is-loading {
+  border-radius: 6px;
+  background: var(--sv-glass);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .image-lightbox__img {
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3), 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-style="soft"] .seen-viewer__cap {
+  align-items: baseline;
+  justify-content: center;
+  gap: 10px;
+  width: min(720px, 90%);
+}
+
+:root[data-style="soft"] .seen-viewer__cap-name {
+  max-width: 50%;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(246, 248, 251, 0.96);
+}
+
+:root[data-style="soft"] .seen-viewer__cap-path {
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 11px;
+  color: var(--sv-ink-faint);
+}
+
+/* ── Bottom: filmstrip + actions ──────────────────────────────────────── */
+:root[data-style="soft"] .seen-viewer__bot {
+  padding: 10px 24px 18px;
+  border-top: 0;
+}
+
+:root[data-style="soft"] .seen-viewer__strip {
+  justify-content: safe center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 4px 4px 6px;
+  scrollbar-color: var(--sv-line) transparent;
+}
+
+:root[data-style="soft"] .seen-viewer__strip .seen-th {
+  width: 64px !important;
+  height: 44px !important;
+  contain-intrinsic-size: 64px 44px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  opacity: 0.55;
+  outline: 0;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .seen-viewer__strip button.seen-th:hover {
+  border: 0;
+  opacity: 0.85;
+}
+
+:root[data-style="soft"] .seen-viewer__strip .seen-th.is-active {
+  opacity: 1;
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+:root[data-style="soft"] .seen-viewer__strip button.seen-th:focus-visible {
+  box-shadow: none;
+  outline: 2px solid rgba(255, 255, 255, 0.7);
+  outline-offset: 2px;
+}
+
+:root[data-style="soft"] .seen-viewer__strip .seen-th__tick {
+  width: 2px;
+}
+
+:root[data-style="soft"] .seen-viewer__strip .seen-th__time {
+  right: 2px;
+  bottom: 2px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(14, 18, 26, 0.6);
+  color: var(--sv-ink-soft);
+  font-size: 9px;
+  line-height: 13px;
+}
+
+:root[data-style="soft"] .seen-viewer__acts {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+:root[data-style="soft"] .seen-viewer__btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: var(--sv-glass);
+  color: var(--sv-ink);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+  transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+:root[data-style="soft"] .seen-viewer__btn:hover {
+  border: 0;
+  background: var(--sv-glass-hover);
+  color: #fff;
+}
+
+:root[data-style="soft"] .seen-viewer__btn:active {
+  transform: scale(0.97);
+}
+
+:root[data-style="soft"] .seen-viewer__btn.is-main {
+  border: 0;
+  background: #f4f6f9;
+  color: #1b2331;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+:root[data-style="soft"] .seen-viewer__btn.is-main:hover {
+  background: #fff;
+  color: #1b2331;
+}
+
+:root[data-style="soft"] .seen-viewer__btn kbd {
+  min-width: 16px;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+  color: var(--sv-ink-soft);
+  font-family: inherit;
+  font-size: 10.5px;
+  text-align: center;
+}
+
+:root[data-style="soft"] .seen-viewer__btn.is-main kbd {
+  background: rgba(27, 35, 49, 0.1);
+  box-shadow: inset 0 1px 2px rgba(27, 35, 49, 0.2);
+  color: rgba(27, 35, 49, 0.7);
+}
+
+:root[data-style="soft"] .seen-viewer__keys {
+  margin-left: auto;
+  color: var(--sv-ink-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .seen-viewer :focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.7);
+  outline-offset: 2px;
+}
+
+/* ── ImageLightbox hint ───────────────────────────────────────────────── */
+:root[data-style="soft"] .image-lightbox__hint {
+  color: var(--sv-ink-faint);
+  font-size: 11px;
+}
+
+:root[data-style="soft"] .image-lightbox__caption {
+  color: var(--sv-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="soft"] .seen-viewer *,
+  :root[data-style="soft"] .image-lightbox * {
+    transition: none !important;
+  }
+}
