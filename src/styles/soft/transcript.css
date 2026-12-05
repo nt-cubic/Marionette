@@ -725,3 +725,37 @@
 :root[data-style="soft"] .session-view.session-view {
   border-bottom: 0;
 }
+
+/* Clipped bodies (thought preview, long tool output): the shared fades paint a
+   solid --panel-soft strip, which on Soft's cards reads as white bands above
+   and below the text. Soft fades the text itself instead, so whatever is under
+   the card shows through. */
+:root[data-style="soft"] .clipped-body__fade {
+  display: none;
+}
+
+:root[data-style="soft"] .clipped-body.is-clipped .clipped-body__content {
+  --clip-t: 0px;
+  --clip-b: 0px;
+  --clip-r: 0px;
+  -webkit-mask-image:
+    linear-gradient(to bottom, transparent, #000 var(--clip-t), #000 calc(100% - var(--clip-b)), transparent),
+    linear-gradient(to right, #000 calc(100% - var(--clip-r)), transparent);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to bottom, transparent, #000 var(--clip-t), #000 calc(100% - var(--clip-b)), transparent),
+    linear-gradient(to right, #000 calc(100% - var(--clip-r)), transparent);
+  mask-composite: intersect;
+}
+
+:root[data-style="soft"] .clipped-body.is-clip-top .clipped-body__content {
+  --clip-t: 18px;
+}
+
+:root[data-style="soft"] .clipped-body.is-clip-bottom .clipped-body__content {
+  --clip-b: 18px;
+}
+
+:root[data-style="soft"] .clipped-body.is-clip-right .clipped-body__content {
+  --clip-r: 32px;
+}

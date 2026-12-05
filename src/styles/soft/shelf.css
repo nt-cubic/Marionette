@@ -970,3 +970,29 @@
   background-size: 100vw 100vh;
   background-repeat: no-repeat;
 }
+
+/* "更多" under a clipped list: the shared fade paints a solid --panel strip
+   over the last rows. Soft's sidebar is see-through, so that strip reads as a
+   white band. Fade the last row itself instead. */
+:root[data-style="soft"] .shelf-clip__fade {
+  display: none;
+}
+
+:root[data-style="soft"] :not(.is-active, :has(.is-active)):has(+ .shelf-clip:not(.shelf-clip--expanded) > .shelf-clip__fade) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0, 0, 0, 0.3));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0, 0, 0, 0.3));
+}
+
+:root[data-style="soft"] .shelf-clip__more.shelf-clip__more:not(:hover) {
+  background: transparent;
+}
+
+:root[data-style="soft"] .shelf-clip__more.shelf-clip__more {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Line "更多" up with the session titles above it (text starts 50px in). */
+:root[data-style="soft"] .project-tree .shelf-clip--sessions .shelf-clip__more.shelf-clip__more {
+  padding-left: 50px;
+}

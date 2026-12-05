@@ -97,6 +97,9 @@ export function ClippedBody({
         "clipped-body",
         "clipped-body--hard",
         overflows ? "is-clipped" : "",
+        clip.top ? "is-clip-top" : "",
+        clip.bottom ? "is-clip-bottom" : "",
+        clip.right ? "is-clip-right" : "",
         stickToBottom ? "clipped-body--stick-bottom" : "",
         className ?? "",
       ]
