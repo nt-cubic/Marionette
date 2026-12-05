@@ -925,3 +925,48 @@
 :root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button.is-notify-off:hover {
   color: var(--text);
 }
+
+/* The grip sits inside the row's left padding, centred on the row, so it
+ * lines up with the chevron instead of hanging off the panel edge. */
+:root[data-style="soft"] .project-tree .project-row .project-row__grip {
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 10px;
+  height: 30px;
+  min-height: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-row .project-row__grip svg {
+  width: 10px;
+  height: 10px;
+}
+
+/* The whole sidebar scrolls as one column (projects and chats alike); the
+ * footer stays pinned at the bottom with the same viewport-fixed paint. */
+:root[data-style="soft"] .project-tree__body {
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-faint) 45%, transparent) transparent;
+}
+
+:root[data-style="soft"] .project-tree__body > * {
+  flex-shrink: 0;
+}
+
+:root[data-style="soft"] .project-tree__body > .project-list {
+  flex: none;
+  overflow: visible;
+}
+
+:root[data-style="soft"] .project-tree__body > .sidebar-bottom.sidebar-bottom {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--soft-paint-side);
+  background-attachment: fixed;
+  background-size: 100vw 100vh;
+  background-repeat: no-repeat;
+}
