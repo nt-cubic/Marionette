@@ -2966,12 +2966,17 @@ pub async fn trim_session_working_set(
 
 #[tauri::command(async)]
 pub fn append_debug_log(
+    window: tauri::Window,
     source: String,
     level: String,
     session_id: String,
     summary: String,
     detail: Option<String>,
 ) {
+    // 前端 60s 心跳同时喂 webview 自愈看门狗（webview_recovery）。
+    if source == "ui-heartbeat" {
+        crate::webview_recovery::note_heartbeat(window.label());
+    }
     crate::debug_log::append(&source, &level, &session_id, &summary, detail.as_deref());
 }
 

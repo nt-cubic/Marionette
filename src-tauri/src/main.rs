@@ -69,6 +69,7 @@ mod transcript_search;
 mod usage_backfill;
 mod usage_store;
 mod webview2_gate;
+mod webview_recovery;
 mod zcode_mcp_bridge;
 
 use acp::AcpService;
@@ -338,9 +339,12 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // WebView2 ProcessFailed → Reload（主窗 + 撕出小窗）；心跳看门狗在 setup。
+        .plugin(webview_recovery::plugin())
         .setup(|app| {
             use tauri::Manager;
             spawn_main_thread_watchdog(app.handle().clone());
+            webview_recovery::spawn_watchdog(app.handle().clone());
             // Antigravity（agy_acp_server）的 per-launch scratch：清掉上次
             // 崩溃留下的 %TEMP% 重定向目录（>24h 视为孤儿；新鲜的不碰，
             // 可能还属于交接过来的会话）。

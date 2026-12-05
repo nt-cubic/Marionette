@@ -1362,6 +1362,40 @@ bug 族），直到焦点被别的窗口洗一遍。旧代码的 `Focused(true)`
 `set_focus` → wry 补丁 #4 的 `focus()`（可见 + Resume + MoveFocus 三
 合一）。还原即把键盘焦点交回 WebView2，无需用户点别的窗口再回来。
 
+## WebView2 自愈：renderer 死/卡住只重载网页（2026-12-05）
+
+事故：系统提交内存被泄漏的 headless Edge 耗尽，主窗 renderer 阻塞（0% CPU、画面定格），
+Rust watchdog / ACP 全程健康，`ui alive` 心跳停更；最小化/还原救不回来，只能重启（会杀 agent）。
+现在 `src-tauri/src/webview_recovery.rs` 兜底，红线：
+
+- **两条触发线**：①ProcessFailed（tauri 插件 `on_webview_ready`，主窗 + 撕出小窗都挂）：
+  render-process-exited / unresponsive → `Reload()`，browser/gpu/子帧等只记日志；10 分钟内最多 3 次
+  （防崩溃循环）。②心跳看门狗（只看 `main`）：前端 60s `ui-heartbeat` 经 `append_debug_log`
+  命令（带 `tauri::Window` 取 label）进 `note_heartbeat`；该有心跳却静默 ≥200s 进入升级阶梯。
+- **升级阶梯**：Reload 是导航，要被同一个卡死的 renderer 处理，事故形态下多半无效，所以
+  stale(200s) → Reload → 90s 内心跳仍不回 → **终止主窗环境的 renderer 进程**（`GetProcessInfos`
+  只留 RENDERER，`TerminateProcess`，pid 进日志）→ ProcessFailed 触发既有 handler 重载 →
+  再 120s 仍无心跳才 `GiveUp`。90s = 前端首个心跳在挂载后 60s 才发 + 30s 冷载入余量，别缩到 60s 以下。
+  kill 引发的 ProcessFailed 重载**不受**失败重载上限/stale 退避拦截、也不重复计数（`kill_window_until`）。
+- **kill 只碰主窗环境**（`PlatformWebview::environment()`）：浏览器面板 child webview 用
+  `WebContext::new(browser-profiles/default)`，user data folder 不同 = 另一个环境/进程组，枚举不到。
+  撕出的 memo/doc 小窗与主窗同环境、renderer 很可能共用，会一起收到 ProcessFailed 重载，可接受。
+- **「该有心跳」= 窗口可见 ∧ 未最小化 ∧ `MINIMIZE_SUSPENDED` 为假 ∧ controller `IsVisible`**。
+  托盘隐藏 / 最小化 / TrySuspend 期间 JS 被冻结，心跳停是正常的，**绝不能触发重载或 kill**；重新具备资格后从
+  `eligible_since` 重新计时，系统睡眠醒来（tick 间隔 >60s）同样重置。新增任何「隐藏/挂起 webview」路径
+  都要确认仍落在这条资格判定里。
+- **退避**：心跳触发的重载 10 分钟 ≤1 次；kill 也失败 → `GiveUp`（`error` 日志，停手直到下一次心跳
+  到达才重新武装）。别改成无限重试：重载循环比冻结更糟。
+- **线程纪律**：看门狗线程（15s tick）只睡觉 + `run_on_main_thread`（`TICK_PENDING` 防堆积）；窗口读取、
+  Reload、kill 全在主线程；状态锁内零 IO。判定是纯函数 `decide`（`Decision::{Wait,Reload,KillRenderers,GiveUp}`）/
+  `failure_reload_allowed`，`cargo test --bin marionette webview_recovery`。
+- **不做的事**：不重启 Rust 进程、不碰 `requestUserAttention`、不销毁 WebView（paint-assert 红线）。
+  重载后前端冷载入，`start_acp_session` 对存活会话幂等返回 caps（会话重新接上）；内存态（Composer 草稿
+  `draftBySessionId`、浏览器批注草稿、重载窗口内丢失的流式分块）不保留，浏览器标签（child WebView）
+  按「browser 恒拒」不恢复。
+- **日志**（dev.log 已带 `[level] [window]` 前缀，摘要里不再重复）可 grep：`renderer <kind>: reloading` /
+  `ui heartbeat stale` / `terminated renderer pids` / `did NOT restore` / `heartbeat resumed after reload`。
+
 ## 模型共享引擎的凭据源（2026-10-23）
 
 引擎注册（`engine.rs` 的 `register_key_providers`）钥匙来源按优先级：**Marionette 凭据库
