@@ -76,6 +76,37 @@ Drag a session tab to the edge of the centre area to split it, up to four panes.
   <img src="docs/screenshots/split.webp" alt="Three panes" width="100%" />
 </p>
 
+### Hire a staff member and hand work off
+
+With an ordinary session you watch the agent work. A **staff member** is the one you brief and then walk away from.
+
+- **Brief it in a sentence.** Staff sit at the top of the sidebar, and the first time you open Marionette there is already an example assistant called Mari, with nothing to set up. Tell it "see what changed in this project lately and fill in the missing tests": it splits the work, sends workers into the right project, and comes back with a conclusion.
+- **Only decisions in the chat.** A staff chat has no wall of tool logs, just your messages, its replies and **work cards**. Every task it sends out gets a card that follows it from "accepted" through "working / waiting for you / delivered / failed", with confirm, resume, stop and open-result buttons right on the card.
+- **Staff don't touch your code themselves.** A staff member is read-only and must send a worker to change a project; you decide per project whether it may send workers to write and whether it may use Computer Use. Permissions come from what you grant, and the model cannot widen them.
+- **See who needs you.** Each staff row ends with "waiting · N"; the right rail sorts tasks into needs you, in progress and recently delivered, and opening one shows its timeline, where it is stuck and why it failed.
+- **It remembers.** Each staff member keeps its own memory and commitments: finished work goes into its journal, and a promise like "check again tomorrow" wakes it up when it falls due.
+- **Stop everything at once.** One button pauses all staff, cancelling running tasks and taking back their browser tabs and computer control; resuming is always your own click.
+
+### Let agents delegate to each other
+
+In any ordinary conversation you can say "hand this research to Codex on a cheap model", and the current agent sends the sub-task to another agent and model itself.
+
+- **Delegated work stays visible.** A delegation card appears in the parent conversation with the sub-task's live output; the sub-task itself is a normal session in the sidebar that you can open, question or take over.
+- **Delegate, sleep, get woken.** The parent agent doesn't keep asking "done yet?"; when the sub-task ends, Marionette delivers the result back to the parent. If the parent isn't open, the result waits until you open it, so nothing spends money behind your back.
+- **No permission escalation.** A sub-task runs at the parent's permission level: a read-only parent gets a read-only child, and a parent that skips approvals has a child that doesn't stop at every step either.
+- **The model you name is the model you get.** If the target agent doesn't know that model, the task fails at once and returns the list it does support; it never quietly falls back to the expensive default.
+- **Overnight-safe, and reversible.** Hitting a quota limit queues the task and resumes it after 5, 15 and 30 minutes; 20 minutes of silence counts as stuck, never as done. In a git project a checkpoint is taken before work starts, and the result card can roll the task's changes back in one click. You can also attach a JSON template the result has to follow.
+- **Isolate it on a branch.** With worktree isolation the sub-task works on its own branch, and merging is up to you.
+
+### Roundtable: talk first, then act
+
+Don't want an important change to rest on one model's opinion? Open a **Roundtable** and seat several:
+
+1. each states a plan, then they review each other and pick holes;
+2. the lead model merges it into one plan, and **nothing runs until you approve it**;
+3. parallel tasks each run in their own git worktree and merge in dependency order; conflicts are reported, never silently overwritten;
+4. if verification hits a dangerous command such as `git push` or `rm -rf`, the whole run pauses for your ruling.
+
 ### One account, any agent
 
 Keys for DeepSeek, GLM, Kimi, OpenRouter and OpenCode Go, and subscriptions for Claude, ChatGPT, Grok and Gemini: register them once and they show up in any agent's model menu. The quota rings on the right follow **the provider of the model you are using now**; open one for each window's usage and reset time.
@@ -106,16 +137,12 @@ A snippet, a link, a screenshot, a file: drop it into the **Memo Box** and it be
 | | |
 |---|---|
 | **Agents** | OpenCode, Claude Code, Codex, Grok Build, ZCode, DeepSeek Harness, Pi and Google Antigravity built in; the ChatGPT and DeepSeek web apps each act as a chat-only agent; add any other ACP agent yourself |
-| **Staff** | Long-lived assistants with a name, memory and project access. Give one a sentence and it opens tasks, sends workers to change code and comes back with a conclusion; writes need your approval, and one button stops them all |
-| **Delegation** | An agent in any session can hand a sub-task to another agent and model, never with more permission than the one delegating |
-| **Roundtable** | Several models state their views, review each other and agree on a plan, which runs only after you approve it; destructive commands always stop and wait for you |
 | **Shared models** | An in-process Rust engine routes keys and subscriptions; sharing a subscription is off by default and warns about account risk before you turn it on |
 | **Plugins and memory** | Install MCP servers, skills and plugins once and every agent gets them; long-term memory follows you across agents |
 | **Token usage** | Fresh input, cache reads and writes, and output are booked separately, priced by day and model; every number says whether it is measured, estimated or list-priced; history from each CLI's own session store can be backfilled |
 | **Built-in browser** | The browser is a pane tab; agents read the page's accessibility tree and act on elements; you can pick elements on the page, annotate them and send them to the chat |
 | **Computer Use** | Work outside the browser too: every control step goes through a permission card and keys go through an allow-list |
-| **Documents** | `.md` / `.txt` open inside the app, side by side with the conversation |
-| **Phone** | Link Telegram and finished turns, approvals and errors reach your phone; reply there to send a message into that session |
+| **Telegram** | Pair a bot and finished turns, approvals and errors are sent to it, with permission and question buttons you can tap there; reply to send a message into that session |
 | **Everyday** | Ctrl K command palette, Ctrl F find in conversation, tabs tear off into their own windows, idle sessions park to save memory, Chinese and English |
 
 ---
