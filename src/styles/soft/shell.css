@@ -11,8 +11,14 @@
   background: var(--bg);
 }
 
+:root[data-style="soft"]:not([data-density]),
+:root[data-style="soft"]:not([data-density]) body,
+:root[data-style="soft"]:not([data-density]) #root,
 :root[data-style="soft"]:not([data-density]) .app-shell {
+  /* tokens.css paints :root with --bg for every style; that was the grey
+     underlay still filling the gaps after .app-shell went transparent. */
   background: transparent;
+  box-shadow: none;
 }
 
 :root[data-style="soft"] .app-shell {
