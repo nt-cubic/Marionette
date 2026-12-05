@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { DialogShell } from "./DialogShell";
 import { useT } from "../lib/i18n";
 import { prettyModelLabel } from "../lib/modelLabel";
+import { previewDelegationSnapshot } from "../lib/scene/delegationScene";
 
 type AgentRule = {
   agentId: string;
@@ -95,7 +96,8 @@ export function DelegationRoutingBody({ onClose, embedded = false, onBusyChange 
 
   useEffect(() => {
     let alive = true;
-    void invoke<RoutingSnapshot>("delegation_routing_settings").then((result) => {
+    const preview = previewDelegationSnapshot<RoutingSnapshot>();
+    void (preview ? Promise.resolve(preview) : invoke<RoutingSnapshot>("delegation_routing_settings")).then((result) => {
       if (!alive) return;
       const agents = [...result.settings.agents];
       for (const row of result.agents) {

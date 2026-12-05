@@ -896,3 +896,306 @@
   background: var(--panel-raised, #fff);
   box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.2));
 }
+
+/* ---- 子代理 (delegation routing) inside 设置 ----
+ * Two columns like a settings page: the list on the left (search, agents and
+ * shared sources with their switches, then the two global rows), the chosen
+ * one on the right as labelled rows. Inputs use .prefs-input's sunk field. */
+.prefs-embed-top {
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--line, var(--hairline));
+}
+
+.prefs-embed-top .prefs-row {
+  padding: 0;
+  border: 0;
+}
+
+.prefs-dialog .delegation-routing-dialog .delegation-routing-dialog__body {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__sources {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line, var(--hairline));
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin: 12px 12px 6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+  color: var(--text-faint);
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.prefs-dialog .delegation-routing-dialog__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 0 8px;
+}
+
+.prefs-dialog .delegation-routing-dialog__list section + section {
+  margin-top: 6px;
+  border-top: 0;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__section-title {
+  padding: 10px 20px 4px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: 0 8px;
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share:hover {
+  background: color-mix(in srgb, var(--text-strong) 4%, transparent);
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share.is-selected {
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, none);
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share-pick {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share-name {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share-sub {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+/* The two global rows close the left column, one line each. */
+.prefs-dialog .delegation-routing-dialog__quota,
+.prefs-dialog .model-library-dialog__sources > .delegation-routing-dialog__field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 10px 16px 10px 20px;
+  border-top: 1px solid var(--line, var(--hairline));
+  color: var(--text-strong);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.prefs-dialog .model-library-dialog__sources > .delegation-routing-dialog__field > small {
+  grid-column: 1 / -1;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.prefs-dialog .model-library-dialog__sources > .delegation-routing-dialog__field input {
+  width: 64px;
+  flex: none;
+}
+
+/* Right column. */
+.prefs-dialog .delegation-routing-dialog__detail {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 0 16px;
+}
+
+.prefs-dialog .delegation-routing-dialog__detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--line, var(--hairline));
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__detail-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__detail-name {
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__spacer {
+  flex: 1;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__faint {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.prefs-dialog .delegation-routing-dialog__priority {
+  min-height: 26px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.prefs-dialog .delegation-routing-dialog__section {
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--line, var(--hairline));
+}
+
+.prefs-dialog .delegation-routing-dialog__section-head {
+  min-height: 26px;
+  margin-bottom: 4px;
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+.prefs-dialog .delegation-routing-dialog__detail .delegation-routing-dialog__field {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.prefs-dialog .delegation-routing-dialog__field input {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--sunk, var(--panel-soft));
+  box-shadow: var(--sh-sunk, inset 0 0 0 1px var(--border));
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.prefs-dialog .delegation-routing-dialog__field input:focus-visible {
+  box-shadow: var(--sh-sunk, none), 0 0 0 2px color-mix(in srgb, var(--text-strong) 22%, transparent);
+}
+
+.prefs-dialog .delegation-routing-dialog__detail > .model-library-dialog__model {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 24px 0 186px;
+  border: 0;
+  font-size: 12.5px;
+}
+
+.prefs-dialog .delegation-routing-dialog__detail > .model-library-dialog__model .model-library-dialog__order {
+  opacity: 1;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--panel-raised, var(--panel));
+  box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.12));
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__btn--primary {
+  background: var(--dark, var(--text-strong));
+  box-shadow: var(--sh-dark, none);
+  color: var(--on-dark, #fff);
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 24px;
+  border-top: 1px solid var(--line, var(--hairline));
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__sum {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.prefs-dialog .delegation-routing-dialog .delegation-routing-dialog__body {
+  grid-template-columns: 290px minmax(0, 1fr);
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__sources {
+  background: transparent;
+}
+
+.prefs-dialog .delegation-routing-dialog .model-library-dialog__share.is-selected {
+  background: var(--panel-raised, var(--panel));
+  box-shadow: var(--sh-raise, 0 1px 2px rgba(0, 0, 0, 0.12));
+}
