@@ -208,9 +208,9 @@ p { margin: 0; }
 /* The strike is a background on the inline text, so a chore that wraps is
  * struck on every line it occupies. */
 .minus { width: min(860px, calc(100% - 32px)); padding-top: 160px; }
-.minus__list { list-style: none; margin: 56px 0 0; padding: 0; display: grid; gap: 20px; }
-.minus__list li { color: var(--text-strong); font-size: clamp(20px, 2.6vw, 30px); line-height: 1.4; font-weight: 600; text-wrap: balance; transition: color .5s var(--ease) calc(var(--i) * .16s + .35s); }
-.minus__list li > span { background: linear-gradient(var(--accent), var(--accent)) no-repeat 0 58% / 0% 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-size .55s var(--ease) calc(var(--i) * .16s + .2s); }
+.minus__list { list-style: none; margin: 56px 0 0; padding: 0; display: grid; gap: 16px; }
+.minus__list li { color: var(--text-strong); font-size: clamp(20px, 2.6vw, 30px); line-height: 1.4; font-weight: 600; text-wrap: balance; transition: color .5s var(--ease) calc(var(--i) * .11s + .35s); }
+.minus__list li > span { background: linear-gradient(var(--accent), var(--accent)) no-repeat 0 58% / 0% 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-size .55s var(--ease) calc(var(--i) * .11s + .2s); }
 .minus__list.is-struck li { color: var(--text-muted); }
 .minus__list.is-struck li > span { background-size: 100% 3px; }
 .minus__end { margin-top: 64px; color: var(--accent); font-size: clamp(36px, 5.4vw, 72px); line-height: 1.1; font-weight: 800; letter-spacing: -.03em; text-wrap: balance; }
