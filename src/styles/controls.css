@@ -789,6 +789,32 @@
   overscroll-behavior: contain;
 }
 
+/* "More" means all chats, so the preview cap no longer applies. The rail body
+   becomes the single scroll owner; otherwise an unbounded list would be clipped
+   by the shelf's fixed-height flex column. */
+.chat-list.is-expanded {
+  max-height: none;
+  overflow: visible;
+}
+
+.project-tree__body.has-expanded-chats {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.project-tree__body.has-expanded-chats > .project-list {
+  flex: none;
+  max-height: none;
+  overflow: visible;
+}
+
+.project-tree__body.has-expanded-chats > .sidebar-bottom {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--panel);
+}
+
 .chat-list__empty {
   padding: 8px;
   font-size: 12px;

@@ -1439,10 +1439,11 @@ export function ProjectShelf({
     () => sortSessionsNewestFirst(visibleChatSessions),
     [visibleChatSessions],
   );
+  const chatPreviewCount = soft ? SOFT_CHAT_PREVIEW : SESSION_LIST_PREVIEW;
   const chatRows =
     searching || chatsExpanded
       ? sortedChatSessions
-      : sortedChatSessions.slice(0, soft ? SOFT_CHAT_PREVIEW : SESSION_LIST_PREVIEW);
+      : sortedChatSessions.slice(0, chatPreviewCount);
   const hiddenChatCount = Math.max(0, sortedChatSessions.length - chatRows.length);
   const visibleMemoSessions = useMemo(() => {
     const visible = memoSessions.filter((session) => !isHiddenByPresentation(session));
@@ -1715,7 +1716,9 @@ export function ProjectShelf({
         </label>
       </div>
 
-      <div className="project-tree__body">
+      <div
+        className={`project-tree__body custom-scrollbar scrollbar-autohide${chatsExpanded ? " has-expanded-chats" : ""}`}
+      >
       {staffPendingTotal > 0 && (
         <div className="shelf-status shelf-status--staff" role="toolbar" aria-label={t("staff.needsYou")}>
           <button
@@ -2296,9 +2299,9 @@ export function ProjectShelf({
             )}
           </div>
           <div
-            className="chat-list custom-scrollbar scrollbar-autohide"
+            className={`chat-list custom-scrollbar scrollbar-autohide${chatsExpanded ? " is-expanded" : ""}`}
             aria-label={t("v2shelf.chatListAria")}
-            style={{ ["--chat-list-preview" as string]: String(SESSION_LIST_PREVIEW) }}
+            style={{ ["--chat-list-preview" as string]: String(chatPreviewCount) }}
           >
             {chatRows.map(renderChatRow)}
           </div>
@@ -2310,6 +2313,17 @@ export function ProjectShelf({
               onClick={() => setChatsExpanded(true)}
             >
               {t("shelf.more")}
+            </button>
+          )}
+          {!searching && chatsExpanded && sortedChatSessions.length > chatPreviewCount && (
+            <button
+              className="shelf-clip__more shelf-clip__more--faint"
+              type="button"
+              title={t("v2shelf.showFewer")}
+              aria-label={t("v2shelf.showFewer")}
+              onClick={() => setChatsExpanded(false)}
+            >
+              {t("v2shelf.showLess")}
             </button>
           )}
         </section>

@@ -3542,6 +3542,7 @@ export function Composer({
         <div className="composer__input-row">
         <textarea
           ref={textareaRef}
+          className="custom-scrollbar scrollbar-autohide"
           aria-label="Prompt composer"
           autoFocus={autoFocus}
           placeholder={

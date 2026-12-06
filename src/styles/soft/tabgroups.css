@@ -168,7 +168,8 @@
  * crushed to an empty pill. Titles end in an ellipsis. */
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group {
   flex: 0 1 auto;
-  min-width: 0;
+  /* Do not let a group shrink below its tabs' combined minimum width. */
+  min-width: min-content;
 }
 
 :root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab {
@@ -227,9 +228,9 @@
    the active tab keeps a readable title; the other groups give way first. */
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group:has(> .editor-tab.is-active) {
   flex-shrink: 0.2;
-  /* min-content would measure every title at full width; a fixed floor fits
-     the folder label plus the active tab's 120px. */
-  min-width: 200px;
+  /* The active tab already has a 120px floor; keep the group at the combined
+     minimum so its contents cannot paint over the following surface tab. */
+  min-width: min-content;
 }
 
 :root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab.is-active {
