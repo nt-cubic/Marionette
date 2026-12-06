@@ -100,30 +100,45 @@
   transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease-out), box-shadow var(--dur-fast, 120ms) var(--ease-out, ease-out);
 }
 
-/* Hover tint on rows that are not the selected one. */
+/* Hover tint on rows that are not the selected one. Use background-color so
+   a running row keeps its diagonal hatch texture on hover. */
 :root[data-style="soft"] .project-tree .project-row.project-row:not(.is-active):hover,
 :root[data-style="soft"] .project-tree .session-row.session-row:not(.is-active):hover,
 :root[data-style="soft"] .project-tree .chat-row.chat-row:not(.is-active):hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
+  background-color: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
-/* Selected conversation: raised tile, hairline-free, like the canvas. */
+/* Selected conversation: raised tile + 3px left agent-ink bar + bold title.
+   Use background-color so an active+running row composes cleanly with the hatch. */
 :root[data-style="soft"] .project-tree .session-row.session-row.is-active,
 :root[data-style="soft"] .project-tree .chat-row.chat-row.is-active {
-  background: var(--raised);
+  position: relative;
+  background-color: var(--raised);
   box-shadow: var(--sh-raise);
   color: var(--text-strong);
 }
 
-/* Running conversation: raised tile plus the canvas diagonal hatch. */
+:root[data-style="soft"] .project-tree .session-row.session-row.is-active::before,
+:root[data-style="soft"] .project-tree .chat-row.chat-row.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--agent-ink, var(--accent));
+  pointer-events: none;
+}
+
+/* Running conversation: diagonal hatch texture only (no raised card) so
+   non-active running rows never impersonate the selected conversation. */
 :root[data-style="soft"] .project-tree .session-row.session-row.is-running,
 :root[data-style="soft"] .project-tree .session-row.session-row.is-starting,
-:root[data-style="soft"] .project-tree .chat-row.chat-row.is-running {
-  background-color: var(--raised);
+:root[data-style="soft"] .project-tree .chat-row.chat-row.is-running,
+:root[data-style="soft"] .project-tree .chat-row.chat-row.is-starting {
   background-image: repeating-linear-gradient(135deg, var(--hatch) 0 1px, transparent 1px 6px);
-  box-shadow: var(--sh-raise);
   border-radius: var(--radius-ctl);
-  color: var(--text-strong);
 }
 
 /* Press a row: darker than hover. */
@@ -459,8 +474,9 @@
 }
 
 :root[data-style="soft"] .project-tree .session-row.is-selected .session-row__content,
-:root[data-style="soft"] .project-tree .session-row.is-active .session-row__content {
-  font-weight: 500;
+:root[data-style="soft"] .project-tree .session-row.is-active .session-row__content,
+:root[data-style="soft"] .project-tree .chat-row.is-active .chat-row__content strong {
+  font-weight: 600;
   color: var(--text-strong);
 }
 
@@ -665,13 +681,11 @@
   color: var(--text-faint);
 }
 
-/* Canvas row text is --text (sb-text); strong is reserved for headings elsewhere. */
+/* Canvas row text is --text (sb-text); active rows stay --text-strong so the
+   selected conversation stands out clearly from non-active running rows. */
 :root[data-style="soft"] .project-tree .project-row .project-row__content strong,
-:root[data-style="soft"] .project-tree .session-row.session-row.is-active,
-:root[data-style="soft"] .project-tree .session-row.session-row.is-running,
-:root[data-style="soft"] .project-tree .session-row.is-active .session-row__content,
-:root[data-style="soft"] .project-tree .session-row.is-running .session-row__content,
-:root[data-style="soft"] .project-tree .chat-row.is-active .chat-row__content strong {
+:root[data-style="soft"] .project-tree .session-row.session-row.is-running:not(.is-active),
+:root[data-style="soft"] .project-tree .session-row.is-running:not(.is-active) .session-row__content {
   color: var(--text);
 }
 
@@ -768,9 +782,12 @@
   height: 15px;
 }
 
-:root[data-style="soft"] .project-tree .project-group.project-group,
-:root[data-style="soft"] .project-tree .project-sessions.project-sessions {
+:root[data-style="soft"] .project-tree .project-group.project-group {
   gap: 0;
+}
+
+:root[data-style="soft"] .project-tree .project-sessions.project-sessions {
+  gap: 2px;
 }
 
 :root[data-style="soft"] .project-tree .project-tree__body > .shelf-library-entry.shelf-library-entry {

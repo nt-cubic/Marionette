@@ -333,6 +333,19 @@
   background: var(--agent-ink, var(--text-faint));
 }
 
+:root[data-style="soft"] .composer-agent-row__logo {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+}
+
+:root[data-style="soft"] .composer-agent-row > button.is-selected .composer-agent-row__logo {
+  color: var(--text-strong);
+}
+
 :root[data-style="soft"] .composer-agent-row__name {
   flex: 0 1 auto;
 }

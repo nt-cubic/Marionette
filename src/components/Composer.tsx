@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { recallNativeModels, rememberNativeModels, withRememberedNativeModels } from "../lib/nativeModelCache";
 import { agentInkStyle } from "../lib/agentInk";
+import { BrandMark } from "./BrandMark";
 import { previewScene } from "../lib/mockScene";
 import { useSoftStyle } from "./soft/softIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -4467,7 +4468,9 @@ export function Composer({
                               onAgentChange(candidate.id);
                             }}
                           >
-                            <span className="composer-agent-row__dot" style={agentInkStyle(candidate.id)} aria-hidden />
+                            <span className="composer-agent-row__logo" aria-hidden="true">
+                              <BrandMark id={candidate.id} label={candidate.label} size={15} tone="mono" />
+                            </span>
                             <span className="composer-agent-row__name">{candidate.label}</span>
                             {!ready && (
                               <span className="composer-agent-row__tag">

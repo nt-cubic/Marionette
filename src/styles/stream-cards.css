@@ -2440,8 +2440,21 @@ body.is-composer-resizing .composer {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
+}
+
+.composer-agent-row__logo {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+}
+
+.composer-agent-row > button.is-selected .composer-agent-row__logo {
+  color: var(--text-strong);
 }
 
 .composer-agent-row__name {

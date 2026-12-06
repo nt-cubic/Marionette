@@ -1433,36 +1433,26 @@
    shade stronger. Centre = tightest % (or the balance). Under it: name, next reset.
    A picked dial shows a 2px accent underline and lays its windows out as bars below. */
 .context-panel .quota-dials {
-  padding: 2px 10px 6px;
+  padding: 6px 12px 6px;
 }
 
 .context-panel .quota-dials__grid {
   display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.context-panel .quota-dials__grid.is-three {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-
-/* "Show more" under the grid: the shared clip pulls up -2px and fades over the row above,
-   which swallowed the last row's 2px selected underline. Keep it clear of the dials. */
-.context-panel .quota-dials .shelf-clip {
-  margin-top: 4px;
-}
-
-.context-panel .quota-dials .shelf-clip__fade {
-  display: none;
-}
-
-.context-panel .quota-dials .shelf-clip__more.shelf-clip__more {
-  padding-left: 4px;
 }
 
 .context-panel .quota-dial {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
-  padding: 10px 2px 8px;
+  padding: 8px 2px 6px;
   border: 0;
   border-radius: var(--radius-card, 6px);
   background: transparent;
@@ -1488,14 +1478,9 @@
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
-/* The current billing source is the first cell, not a separate big card. */
+/* The current billing source is highlighted first. */
 .context-panel .quota-dial.is-primary {
   background: color-mix(in srgb, var(--accent) 6%, transparent);
-}
-
-.context-panel .quota-dial.is-primary .quota-dial__name {
-  color: var(--text-strong);
-  font-weight: 600;
 }
 
 .context-panel .quota-dial:focus-visible {
@@ -1507,8 +1492,13 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
+  width: 48px;
+  height: 48px;
+  transition: transform 180ms var(--ease-out, ease-out);
+}
+
+.context-panel .quota-dial:hover .quota-dial__ring {
+  transform: scale(1.05);
 }
 
 .context-panel .quota-dial__svg {
@@ -1517,31 +1507,24 @@
 }
 
 .context-panel .quota-dial__track {
-  fill: none;
+  fill: color-mix(in srgb, var(--panel-raised) 55%, transparent);
   stroke: var(--line, var(--border));
-  stroke-width: 4;
-}
-
-.context-panel .quota-dial__track.is-inner {
-  stroke-width: 3;
+  stroke-width: 3.5;
 }
 
 .context-panel .quota-dial__track.is-balance {
-  stroke: var(--line, var(--border));
-  stroke-width: 4;
+  fill: color-mix(in srgb, var(--panel-muted) 55%, transparent);
+  stroke: color-mix(in srgb, var(--accent) 42%, var(--border));
+  stroke-width: 1.75;
+  stroke-dasharray: 3 3;
 }
 
 .context-panel .quota-dial__arc {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 4;
+  stroke-width: 3.5;
   stroke-linecap: round;
   transition: stroke-dasharray var(--dur-slow, 280ms) var(--ease-out, ease-out);
-}
-
-.context-panel .quota-dial__arc.is-inner {
-  stroke-width: 3;
-  stroke-opacity: 0.45;
 }
 
 .context-panel .quota-dial__arc.is-warn {
@@ -1549,62 +1532,376 @@
 }
 
 .context-panel .quota-dial__arc.is-hot {
-  stroke: var(--q-full);
+  stroke: var(--q-full, var(--tone-hot));
 }
 
-.context-panel .quota-dial__value {
+.context-panel .quota-dial__logo {
   position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   color: var(--text-strong);
-  font-size: 13px;
+}
+
+.context-panel .quota-dial__num {
+  color: var(--text-strong);
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
-  line-height: 1;
+  line-height: 1.1;
   white-space: nowrap;
 }
 
-.context-panel .quota-dial__value.is-long {
-  font-size: 11.5px;
+.context-panel .quota-dial__num.is-warn {
+  color: var(--q-warn, var(--tone-warn));
 }
 
-.context-panel .quota-dial.is-warn .quota-dial__value {
-  color: var(--q-warn);
+.context-panel .quota-dial__num.is-hot {
+  color: var(--q-full, var(--tone-hot));
 }
 
-.context-panel .quota-dial.is-hot .quota-dial__value {
-  color: var(--q-full);
+.context-panel .quota-dial__pip {
+  width: 4px;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 50%;
+  background: transparent;
 }
 
-.context-panel .quota-dial__name {
-  max-width: 100%;
-  overflow: hidden;
+.context-panel .quota-dial.is-primary .quota-dial__pip {
+  background: var(--accent);
+}
+
+/* ---- Quota view 2: QuotaBar segmented tick cards ---- */
+.context-panel .quota-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.context-panel .quota-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card, 6px);
+  background: transparent;
   color: var(--text);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.2;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast, 120ms) var(--ease-standard, ease),
+    border-color var(--dur-fast, 120ms) var(--ease-standard, ease);
+}
+
+.context-panel .quota-card:hover {
+  background: var(--panel-soft);
+}
+
+.context-panel .quota-card.is-primary {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel-raised));
+}
+
+.context-panel .quota-card.is-on {
+  border-color: var(--accent);
+}
+
+.context-panel .quota-card:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.context-panel .quota-card__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.context-panel .quota-card__logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-strong);
+}
+
+.context-panel .quota-card__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.context-panel .quota-dial.is-on .quota-dial__name {
-  color: var(--text-strong);
+.context-panel .quota-card__tag {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm, 3px);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 10px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
-.context-panel .quota-dial__reset {
+.context-panel .quota-card__meter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  --quota-tick-fill: var(--accent);
+}
+
+.context-panel .quota-card__meter.is-warn {
+  --quota-tick-fill: var(--q-warn, var(--tone-warn));
+}
+
+.context-panel .quota-card__meter.is-hot {
+  --quota-tick-fill: var(--q-full, var(--tone-hot));
+}
+
+.context-panel .quota-card__meter-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-panel .quota-card__meter-label {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.context-panel .quota-card__meter-val {
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-panel .quota-ticks {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: 2px;
+  height: 7px;
+}
+
+.context-panel .quota-tick {
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.context-panel .quota-tick.is-on {
+  background: var(--quota-tick-fill);
+}
+
+.context-panel .quota-card__meter-sub {
   color: var(--text-faint);
   font-size: 10.5px;
-  line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+
+/* ---- Quota view 3: Compact paginated list with logos ---- */
+.context-panel .quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.context-panel .quota-lrow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--radius-card, 6px);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast, 120ms) var(--ease-standard, ease);
+}
+
+.context-panel .quota-lrow:hover {
+  background: var(--panel-soft);
+}
+
+.context-panel .quota-lrow.is-primary {
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel-raised));
+}
+
+.context-panel .quota-lrow.is-primary::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+
+.context-panel .quota-lrow.is-on {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.context-panel .quota-lrow:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.context-panel .quota-lrow__logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: var(--panel-muted);
+  color: var(--text-strong);
+}
+
+.context-panel .quota-lrow__mid {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.context-panel .quota-lrow__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-panel .quota-lrow__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.context-panel .quota-dial__reset.is-warn {
-  color: var(--q-warn);
+.context-panel .quota-lrow.is-primary .quota-lrow__name {
+  font-weight: 600;
 }
 
-.context-panel .quota-dial__reset.is-full {
-  color: var(--q-full);
+.context-panel .quota-lrow__val {
+  flex: none;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-panel .quota-lrow__val.is-warn {
+  color: var(--q-warn, var(--tone-warn));
+}
+
+.context-panel .quota-lrow__val.is-hot {
+  color: var(--q-full, var(--tone-hot));
+}
+
+.context-panel .quota-lrow__sub {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+.context-panel .quota-lrow__bar {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  overflow: hidden;
+}
+
+.context-panel .quota-lrow__bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.context-panel .quota-lrow.is-warn .quota-lrow__bar > i {
+  background: var(--q-warn, var(--tone-warn));
+}
+
+.context-panel .quota-lrow.is-hot .quota-lrow__bar > i {
+  background: var(--q-full, var(--tone-hot));
+}
+
+/* ---- Quota pagination dots ---- */
+.context-panel .quota-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 0 2px;
+}
+
+.context-panel .quota-pager__btn {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm, 3px);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.context-panel .quota-pager__btn:hover:not(:disabled) {
+  background: var(--panel-soft);
+  color: var(--text-strong);
+}
+
+.context-panel .quota-pager__btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.context-panel .quota-pager__dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.context-panel .quota-pager__dot {
+  width: 5px;
+  height: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border-strong, var(--border));
+  cursor: pointer;
+  transition: width 160ms var(--ease-out, ease-out), background-color 160ms ease;
+}
+
+.context-panel .quota-pager__dot.is-on {
+  width: 14px;
+  background: var(--text-strong);
 }
 
 .context-panel .quota-dials__detail {
@@ -1652,7 +1949,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .context-panel .quota-dial,
-  .context-panel .quota-dial__arc {
+  .context-panel .quota-dial__ring,
+  .context-panel .quota-dial__arc,
+  .context-panel .quota-card,
+  .context-panel .quota-lrow,
+  .context-panel .quota-pager__dot {
     transition: none;
   }
   .context-panel .quota-dials__detail {
