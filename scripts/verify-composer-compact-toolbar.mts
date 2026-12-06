@@ -1,20 +1,21 @@
 /**
- * verify-composer-compact-toolbar — 窄格/窄窗底栏收成贴边同款 hub
+ * verify-composer-compact-toolbar — 窄格/窄窗底栏收成紧凑 hub
  *
- * 分屏把某一格 composer 压窄时，模式/权限/模型/Agent 芯片叠在发送钮上。
- * 贴边窄条已经有 hub（滑杆 + 当前模型名）；普通窗口和分屏过窄时走同一套。
+ * 分屏把某一格 composer 压窄（<=580px）时，模式/权限/模型/Agent 芯片收进
+ * hub（滑杆 + 当前模型名）；回到 >=640px 再展开（60px 滞回）。容器查询保
+ * 分屏首帧，JS 滞回保稳定。贴边停靠 2026-12-03 已删：compact 只剩宽度
+ * 一条路（`compactByWidth`），`dock.css` 不存在了——别再把它读回来。
  *
  * 跑法：npx tsx scripts/verify-composer-compact-toolbar.mts
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const composer = readFileSync(join(root, "src/components/Composer.tsx"), "utf8");
 const css = readFileSync(join(root, "src/styles/stream-cards.css"), "utf8");
-const dock = readFileSync(join(root, "src/styles/dock.css"), "utf8");
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -40,8 +41,9 @@ check(
 );
 
 check(
-  "docked or compactByWidth sets is-compact",
-  composer.includes("const compactToolbar = docked || compactByWidth") &&
+  "compact is width-only (edge docking is gone)",
+  composer.includes("const compactToolbar = compactByWidth;") &&
+    !composer.includes("docked || compactByWidth") &&
     composer.includes('compactToolbar ? "is-compact" : ""'),
 );
 
@@ -49,7 +51,7 @@ check(
   "hub is always in the tree (container query first paint)",
   composer.includes("composer-menu-anchor--hub") &&
     !composer.includes("{compactToolbar && (") &&
-    composer.includes('className="composer-dock-hub"'),
+    composer.includes('className="composer-compact-hub"'),
 );
 
 check(
@@ -78,10 +80,10 @@ check(
 );
 
 check(
-  "dock.css no longer hides chips itself (shared is-compact path)",
-  !dock.includes(".dock-mode .composer-mode-chip,") &&
-    !dock.includes(".dock-mode .composer-select--model,") &&
-    !dock.includes(".dock-mode .composer-select--agent {"),
+  "no stylesheet re-introduces a dock-mode chip path (single is-compact route)",
+  readdirSync(join(root, "src/styles"))
+    .filter((file) => file.endsWith(".css"))
+    .every((file) => !readFileSync(join(root, "src/styles", file), "utf8").includes(".dock-mode")),
 );
 
 check(

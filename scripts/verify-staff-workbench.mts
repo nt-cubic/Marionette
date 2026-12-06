@@ -430,6 +430,10 @@ run("the roster row carries the pending count, unread deliveries and last activi
     false,
     new Map(),
     new Map(),
+    // Fixed clock: a running task two minutes ago is running, not stalled —
+    // the 20-minute stall line must be judged against the same anchor the
+    // fixtures use, not the real wall clock.
+    NOW,
   );
   const a = rows.find((row) => row.staffId === "staff_a")!;
   assert.equal(a.pendingCount, 2);
@@ -447,6 +451,7 @@ run("the old failure is still pending on the row after the display state cooled 
     false,
     new Map(),
     new Map(),
+    NOW,
   );
   // 名册的状态字 5 分钟后回到空闲（既有行为），但「等你」计数不受这个保留期约束。
   assert.equal(rows[0]!.displayState, "idle");
@@ -457,7 +462,7 @@ run("reading the chat clears the unread count but never the pending count", () =
     task("w", "waiting_user", { waitingReason: "permission", updatedAt: at(2) }),
     task("d", "completed", { updatedAt: at(1) }),
   ];
-  const read = buildStaffRoster([profile("staff_a", SESSION)], tasks, false, new Map(), new Map([["staff_a", NOW]]));
+  const read = buildStaffRoster([profile("staff_a", SESSION)], tasks, false, new Map(), new Map([["staff_a", NOW]]), NOW);
   assert.equal(read[0]!.unreadDeliveredCount, 0);
   assert.equal(read[0]!.pendingCount, 1);
 });

@@ -35,6 +35,11 @@ export function staffRowClock(lastEventAt: number | null | undefined, now = Date
 /**
  * 名册行是投影：状态与主任务来自 `projectStaffStatus`，「等你」与未读交付来自
  * `selectStaffWorkbench`（同一份账本行，同一个事实源）。
+ *
+ * `now` 必须同时喂给两个投影：卡死判定（running 超过 20 分钟没事件 →「等你」）
+ * 是时钟敏感的，一边用固定锚一边落回真实墙钟，夹具就会随日期漂移变红
+ * （2026-12-06 实锤：夹具锚在 11-30，真实日期一到 12 月，running 任务全被
+ * 判成卡死，`b.pendingCount 1 !== 0`）。
  */
 export function buildStaffRoster(
   staff: readonly StaffProfile[],
@@ -42,6 +47,7 @@ export function buildStaffRoster(
   globalPaused: boolean,
   commitmentsByStaff: ReadonlyMap<string, readonly StaffCommitment[]> = new Map(),
   readAtByStaff: ReadonlyMap<string, number> = new Map(),
+  now: number = Date.now(),
 ): StaffRosterItem[] {
   return staff.map((member) => {
     const memberTasks = member.sessionId
@@ -52,11 +58,13 @@ export function buildStaffRoster(
       : tasks.filter((task) => task.staffId === member.staffId);
     const projected = projectStaffStatus(memberTasks, {
       commitments: commitmentsByStaff.get(member.staffId) ?? [],
+      now,
     });
     const workbench = selectStaffWorkbench(memberTasks, {
       staffId: member.staffId,
       sessionId: member.sessionId,
       readAt: readAtByStaff.get(member.staffId) ?? 0,
+      now,
     });
     const primaryTask = projected.primaryTaskId
       ? memberTasks.find((task) => task.taskId === projected.primaryTaskId)
