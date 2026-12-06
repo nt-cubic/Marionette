@@ -472,7 +472,8 @@ magpie 120–160MB——前两个是「运行时入场费」，调不掉，能�
 4. **主窗最小化 → webview TrySuspend**（main.rs `MINIMIZE_SUSPENDED`）：Resized
    事件看 `is_minimized()`，最小化 webview 级 hide、还原 show；Focused(true) 兜底
    resume。**check-then-clear，绝不先 swap 再查最小化**（清了账本却没 resume =
-   白屏）。贴边窗口不会最小化，天然不进这条。
+   白屏）。贴边窗口不会最小化，天然不进这条。**挂起期间到达的 ACP 事件不丢**（WebView2 代为
+   排队，还原时原样送达——2026-12-06 实测）；真正会丢的是页面不在时发出的事件，见下文「投递持久性」。
 5. **冷淘汰免全量重写（X4）**：`useSessionRails` 新导出 `isPersistClean`
    （`lastPersistedRef` 前缀引用全等，与流式落盘同口径，**不得克隆事件**）；
    `pruneColdSessionMemory` 与撕窗隐藏 flush 干净即跳过 `persistRailsNow`
@@ -1365,39 +1366,119 @@ bug 族），直到焦点被别的窗口洗一遍。旧代码的 `Focused(true)`
 `set_focus` → wry 补丁 #4 的 `focus()`（可见 + Resume + MoveFocus 三
 合一）。还原即把键盘焦点交回 WebView2，无需用户点别的窗口再回来。
 
-## WebView2 自愈：renderer 死/卡住只重载网页（2026-12-05）
+## WebView2 自愈：JS 死了重载网页，JS 活着不出帧重启 GPU（2026-12-05 / 2026-12-06）
 
-事故：系统提交内存被泄漏的 headless Edge 耗尽，主窗 renderer 阻塞（0% CPU、画面定格），
-Rust watchdog / ACP 全程健康，`ui alive` 心跳停更；最小化/还原救不回来，只能重启（会杀 agent）。
-现在 `src-tauri/src/webview_recovery.rs` 兜底，红线：
+`src-tauri/src/webview_recovery.rs` 兜底两种事故。**两套信号、两套手段，别混用**（2026-12-06 实锤：拿 A 的
+手段救 B，重载网页、换渲染进程都做了，屏幕上照旧是旧画面）：
 
-- **两条触发线**：①ProcessFailed（tauri 插件 `on_webview_ready`，主窗 + 撕出小窗都挂）：
+- **形态 A：JS 死了**（2026-12-05：系统提交内存被泄漏的 headless Edge 耗尽，主窗 renderer 阻塞、0% CPU、
+  画面定格，`ui alive` 心跳停更）。手段：Reload → 杀渲染进程。
+- **形态 B：JS 活着但不出帧**（2026-12-06：GPU 进程一侧的合成/上屏停摆。心跳准点、ACP 照常收发、转录
+  照常落盘，合成帧 40 分钟一个像素不变；挪窗口/改尺寸/最小化还原/**重载网页**/**换渲染进程**全部无效——
+  重载后新页面照常跑，屏幕上还是旧画面；**只有终止 GPU 进程能恢复**，WebView2 随即自动重启它，页面状态
+  原样保留）。手段：**只重启 GPU 进程，不重载**（重载救不了它，只会白丢草稿和滚动位置）。发生时间与
+  熄屏/亮屏重合（双显卡 + 虚拟显示器的机器），Chromium 内部机制没有符号无从确认，**别把成因写死**。
+- **三条触发线**：①ProcessFailed（tauri 插件 `on_webview_ready`，主窗 + 撕出小窗都挂）：
   render-process-exited / unresponsive → `Reload()`，browser/gpu/子帧等只记日志；10 分钟内最多 3 次
-  （防崩溃循环）。②心跳看门狗（只看 `main`）：前端 60s `ui-heartbeat` 经 `append_debug_log`
-  命令（带 `tauri::Window` 取 label）进 `note_heartbeat`；该有心跳却静默 ≥200s 进入升级阶梯。
-- **升级阶梯**：Reload 是导航，要被同一个卡死的 renderer 处理，事故形态下多半无效，所以
+  （防崩溃循环）。②心跳看门狗（只看 `main`）：前端 60s `ui-heartbeat` 经 `append_debug_log` 命令
+  （带 `tauri::Window` 取 label）进 `note_heartbeat`；该有心跳却静默 ≥200s 进入形态 A 阶梯。
+  ③帧看门狗：前端 `lib/frameProbe.ts` 每 20s 要一帧（rAF ping，非常驻循环），10s 没回来经
+  `report_ui_frames` 命令上报「帧停摆」进 `note_frames`——**任何一次上报都是 JS 活着的证据，同时喂心跳**。
+- **形态 A 阶梯**：Reload 是导航，要被同一个卡死的 renderer 处理，事故形态下多半无效，所以
   stale(200s) → Reload → 90s 内心跳仍不回 → **终止主窗环境的 renderer 进程**（`GetProcessInfos`
   只留 RENDERER，`TerminateProcess`，pid 进日志）→ ProcessFailed 触发既有 handler 重载 →
   再 120s 仍无心跳才 `GiveUp`。90s = 前端首个心跳在挂载后 60s 才发 + 30s 冷载入余量，别缩到 60s 以下。
   kill 引发的 ProcessFailed 重载**不受**失败重载上限/stale 退避拦截、也不重复计数（`kill_window_until`）。
-- **kill 只碰主窗环境**（`PlatformWebview::environment()`）：浏览器面板 child webview 用
-  `WebContext::new(browser-profiles/default)`，user data folder 不同 = 另一个环境/进程组，枚举不到。
-  撕出的 memo/doc 小窗与主窗同环境、renderer 很可能共用，会一起收到 ProcessFailed 重载，可接受。
+  JS 死了时帧停摆只是下游症状，**永远先走这条阶梯**。
+- **形态 B 的闸门**（四道全开才计时，缺一道就清零）：窗口合资格（同心跳）∧ **人在**（`GetLastInputInfo`
+  空闲 ≤120s——熄屏时 rAF 本来就停，而页面的 `visibilityState` 仍是 visible，指不上）∧ **输入桌面是本进程
+  的桌面**（`OpenInputDesktop` 的名字对 `GetThreadDesktop`；锁屏的安全桌面打不开、屏保是另一张桌面）∧
+  **窗口没被完全盖住**（`WindowFromPoint` 按 8×6 网格采样，至少一点落回本窗；Chromium 对被完全遮挡的
+  窗口可以合法停帧）。闸门打开之后还要有**新的**停摆上报（`frames_stall_anchor`：刚从最小化/熄屏回来
+  头几秒不出帧是正常的），再持续 40s 才确认 → `kill_process_kind(GPU)`。
+- **不要用 `DwmGetCompositionTimingInfo` / `CallNtPowerInformation(SystemExecutionState)` 判断
+  「屏幕亮没亮」**：2026-12-06 屏幕明显亮着时前者回 `DWM_E_COMPOSITIONDISABLED`、后者
+  `ES_DISPLAY_REQUIRED` 位为 0。拿它们当闸门，看门狗永远不触发。
 - **「该有心跳」= 窗口可见 ∧ 未最小化 ∧ `MINIMIZE_SUSPENDED` 为假 ∧ controller `IsVisible`**。
   托盘隐藏 / 最小化 / TrySuspend 期间 JS 被冻结，心跳停是正常的，**绝不能触发重载或 kill**；重新具备资格后从
   `eligible_since` 重新计时，系统睡眠醒来（tick 间隔 >60s）同样重置。新增任何「隐藏/挂起 webview」路径
-  都要确认仍落在这条资格判定里。
+  都要确认仍落在这条资格判定里。前端帧探测同理：页面不可见时作废在途 ping、不上报。
+- **kill 只碰主窗环境**（`PlatformWebview::environment()`）：浏览器面板 child webview 用
+  `WebContext::new(browser-profiles/default)`，user data folder 不同 = 另一个环境/进程组，枚举不到。
+  撕出的 memo/doc 小窗与主窗同环境、renderer 很可能共用、GPU 一定共用，会一起收到 ProcessFailed
+  重载 / 闪一下，可接受。常量名是 `COREWEBVIEW2_PROCESS_KIND_GPU`（没有 `_GPU_PROCESS` 那个）。
 - **退避**：心跳触发的重载 10 分钟 ≤1 次；kill 也失败 → `GiveUp`（`error` 日志，停手直到下一次心跳
-  到达才重新武装）。别改成无限重试：重载循环比冻结更糟。
+  到达才重新武装）。GPU 重启 10 分钟 ≤1 次、同一轮停摆最多 3 次，用尽即 `FramesGiveUp`——**只由
+  「帧回来了」解除**（普通心跳证明不了画面在动）。别改成无限重试：重载/闪烁循环比冻结更糟。
 - **线程纪律**：看门狗线程（15s tick）只睡觉 + `run_on_main_thread`（`TICK_PENDING` 防堆积）；窗口读取、
-  Reload、kill 全在主线程；状态锁内零 IO。判定是纯函数 `decide`（`Decision::{Wait,Reload,KillRenderers,GiveUp}`）/
-  `failure_reload_allowed`，`cargo test --bin marionette webview_recovery`。
+  Reload、kill、闸门探测全在主线程；状态锁内零 IO。判定是纯函数 `decide`（`Decision::{Wait,Reload,
+  KillRenderers,KillGpu,GiveUp,FramesGiveUp}`）/ `failure_reload_allowed`，
+  `cargo test --bin marionette webview_recovery`（23 项；`gate_probes::gate_readings_on_this_desktop`
+  是 `#[ignore]` 的真机读数探针）。真机复现形态 B 的办法：隔离实例里把 `requestAnimationFrame` 换成
+  空函数（JS 活着、零帧的忠实替身）。
 - **不做的事**：不重启 Rust 进程、不碰 `requestUserAttention`、不销毁 WebView（paint-assert 红线）。
-  重载后前端冷载入，`start_acp_session` 对存活会话幂等返回 caps（会话重新接上）；内存态（Composer 草稿
-  `draftBySessionId`、浏览器批注草稿、重载窗口内丢失的流式分块）不保留，浏览器标签（child WebView）
-  按「browser 恒拒」不恢复。
+  形态 A 重载后前端冷载入，`start_acp_session` 对存活会话幂等返回 caps（会话重新接上）；内存态
+  （Composer 草稿 `draftBySessionId`、浏览器批注草稿）不保留，重载窗口内的流式分块由转录游标 +
+  投递日志补收（见下文「投递持久性」），浏览器标签
+  （child WebView）按「browser 恒拒」不恢复。
 - **日志**（dev.log 已带 `[level] [window]` 前缀，摘要里不再重复）可 grep：`renderer <kind>: reloading` /
-  `ui heartbeat stale` / `terminated renderer pids` / `did NOT restore` / `heartbeat resumed after reload`。
+  `ui heartbeat stale` / `terminated renderer pids` / `terminated GPU process pids` / `frames stalled for` /
+  `frames resumed` / `did NOT restore` / `heartbeat resumed after reload`。心跳摘要末尾带
+  `frames=alive|stalled`：`ui alive` + `frames=stalled` = 形态 B，别再去查 JS。
+
+**投递持久性：转录游标 + 投递日志 + 先装载再应用（2026-12-06）**——回复不丢、对话不会因为「回合结束
+时界面没在听」而永远显示运行中。改前先记一条**实测更正**：主窗最小化 → `TrySuspend`（X6）、托盘隐藏、
+撕窗隐藏期间，`emit_acp_event` 发出的事件**不丢**——被挂起的页面由 WebView2 代为排队，还原的瞬间原样
+送达（隔离实例实测 S1/S4：6/6、156/156、2608/2608，一条不少）。此前写的「挂起期间整批丢弃」是没实测的
+推断，**错的**。真正丢事件的只有一种情形：**发出时没有页面在听**——页面重载 / 渲染进程被杀的间隙、
+主线程冻住时的投递缺口、页面根本不在。回到可见时的 `reconcileOnResume`（App.tsx ACP listener effect）
+留着当兜底（没缺就是一次空 invoke），不是主力。
+
+- **转录游标与转录同一次写入盖在末行**（`storage.rs::TranscriptCursor`）：`appliedSeq` = 写入方已处理到
+  的 `acp-event` seq，`appliedRun` = `acp::run_id()`（seq 每次应用运行从 1 重数，所以游标只在同一次运行
+  内有效——run 不符一律当没有）。**只在末行**、只在尾部装载读回（历史翻页不带）。`persistSessionNow`
+  在与 rail 快照**同一个同步步骤**取 `env.appliedSeq(sessionId)`：快照和游标错开一拍 = 游标宣称
+  「处理到 N」而 N 还没进转录。
+- **内存里的事件永远不带戳**：`parseTranscriptEvents` 丢未知字段，fork / 编辑重发的 `writeTranscript`
+  不传游标 = 不盖戳。别给别的写盘点「顺手带上」游标。
+- **投递日志先记后发**（`acp_journal.rs`）：`emit_acp_event` → `record` → emit。文件
+  `~/.marionette/acp-journal/<sid>.jsonl`，行 `{"s","k","m","d"}`；每会话一个 writer 线程 + 有界队列
+  （4096，`try_send` 满了丢弃并计数）——**绝不反压事件派发线程**。8MB 轮转成 `<sid>.<gen>.seg.jsonl`；
+  转录每落盘一次 `note_applied(appliedSeq)` → 被追上的段整段删除（O(1)）；会话停掉且游标到末尾 → 全删；
+  **启动时整目录清空**（`clear_previous_run`，上一次运行的 seq 对这一次没有意义）。逃生门
+  `MARIONETTE_DISABLE_ACP_JOURNAL=1`。只存 RAW 事件拷贝，**不整理、不生成转录**（P0-2 sole-writer）。
+- **补收合并**（`acp::replay_events`）：内存环（每会话 2048 条）覆盖得到游标 → 零 IO；覆盖不到 → 日志补
+  (游标, 环最旧) 那一段再接环；日志也没有（关掉 / 队列溢出过）→ dev.log 的 replay 行 `gap=N`。不是本
+  窗口的会话（撕出中）直接回空，**环和日志都不读**。前端一次补发一页 2048，满页就在 inbox 排空后要
+  下一页（`drainAgain`）——回合已结束时不会再有「下一条事件」来触发缺口补收。`acp_replay_events`
+  是 `async` 命令：读盘不许占主线程。
+- **前端收件基线 = 游标**（App.tsx ACP listener）：装载转录拿到 `appliedSeq` → 播种 `acpSeqSeedRef` +
+  立即 `requestAcpReplay(sid, cursor)`，之后 `lastSeqBySession` 接手。没有游标（旧转录 / 上次运行留下的）
+  才退回旧规则「第一条到达的事件当基线」。
+- **先装载再应用**（`historyHold`）：一个对话的事件只在它的转录装进 rail 之后才应用——rail 里只有新
+  事件没有历史时，下一次落盘是整份重写，会把历史吃掉（后台对话在页面重载后收到事件、被冷淘汰后又来
+  事件的对话、装载途中恰好有事件的对话；S6 反向实测：转录 2 行 → 1 行，新旧两条回复都没了）。
+  **别为了「及时」去掉这道闸**；被扣住的事件在装载完成后原序放回 inbox。
+- **发送即落盘、回合结束即落盘**（学 codeg 的 record-before-emit）：`performSend` 把用户消息行放进
+  rail 的同一步就 `flushSessionTranscript`（不等 450ms 防抖——agent 的事件有日志，**用户自己那一行
+  没有**，页面在防抖窗口里没了，回来就是一条「上面没有问题」的回复；S7 反向实测：提问 0 条）；turn
+  边界处再 flush 一次——回合之间不再有「回复只在内存里」的窗口，游标也随之尽早前进（日志才回收得掉）。
+  每轮多一次追加写，别为了省这次写把防抖加回来。
+- **启动裁决只在页面装载时做**（`settle_stale_sessions` → `storage::settle_stale_running`）：存着
+  `running` ∧ 进程还活着 ∧ **没有 prompt 在途**（`acp::prompt_in_flight`）→ 改 `waiting`，三者缺一不改。
+  **运行期不做这个裁决**：发送有竞态、agent 再入（re-entry）没有 turn 边界，运行中改状态会误伤活回合。
+- **场景回归**：`node scripts/verify-durability-e2e.mjs`（真隔离实例 + 假 agent，S1–S7，见
+  `scripts/README.md`）。三个场景各有一条反向验证，证明对应的修复是吃重的：`--no-journal` 让 S5 只剩
+  环里的尾巴（1022/3000 个工具调用）；去掉 `historyHold` 的判定 S6 的转录 2 行 → 1 行；去掉发送时的
+  flush S7 的提问 0 条。单元：`cargo test --bin marionette acp_journal` + storage 的 cursor / settle
+  用例；日志测试走 `set_root_override_for_tests`，绝不碰真实 `~/.marionette`。
+- **没覆盖的，别宣称覆盖了**：①应用重启时正在跑的回合（进程随应用走，日志启动即清）；②会话注册前的
+  事件（`session/starting` 那几条不进日志）；③数小时级挂起的排队上限没测过；④`load_transcript`
+  失败时降级为只追加（不丢历史，但这次没有游标）。
+- 顺带修的测试互踩（2026-12-06）：`chief::tee` 的测试此前**自建**一把 `SANDBOX_LOCK`，而 delegation /
+  council 的测试拿的是 `store::SANDBOX_LOCK`、却同样会改 tee 的根目录 override——两把锁等于没锁，同跑
+  时 tee 用例随机失败（`open replay failed: os error 2` / 计数对不上）。现在 tee 测试 `use` store 的那把。
+  **凡是会改进程级 override 的测试，一律拿 `store::SANDBOX_LOCK`，别再建第二把。**
 
 ## 模型共享引擎的凭据源（2026-10-23）
 

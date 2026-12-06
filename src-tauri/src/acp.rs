@@ -1385,6 +1385,7 @@ impl AcpService {
         // Must exist before the readers start, or their first lines would be
         // dispatched inline on the reader thread — the exact thing to avoid.
         register_emitter(&session_id, &app);
+        crate::acp_journal::register(&session_id);
 
         let reader_app = app.clone();
         let reader_session = session_id.clone();
@@ -1886,6 +1887,15 @@ impl AcpService {
             .lock()
             .map(|map| map.contains_key(session_id))
             .unwrap_or(false)
+    }
+
+    /// Is a `session/prompt` for this dialog still awaiting its response?
+    /// `None` = no live process for it in this app run. This — not what any
+    /// page remembers — is whether a turn is in flight.
+    pub fn prompt_in_flight(&self, session_id: &str) -> Option<bool> {
+        let sessions = self.sessions.lock().ok()?;
+        let process = sessions.get(session_id)?;
+        Some(process.in_flight_prompt_id.load(Ordering::SeqCst) != 0)
     }
 
     pub fn agent_session_id(&self, session_id: &str) -> Option<String> {
@@ -7375,6 +7385,7 @@ fn unregister_emitter(session_id: &str) {
     if let Ok(mut interests) = stream_interests().lock() {
         interests.remove(session_id);
     }
+    crate::acp_journal::unregister(session_id);
 }
 
 // ── Stream interest (chunk deferral) ──────────────────────────────────────
@@ -7515,12 +7526,25 @@ fn acp_ui_target(session_id: &str) -> String {
 
 fn emit_acp_event(app: &AppHandle, mut payload: AcpEvent) {
     // Stamp the per-session delivery counter and file the event for replay
-    // BEFORE the emit: an emit that stalls (frozen main thread) or lands in a
-    // suspended webview is dropped silently, and 2026-11-18 that swallowed a
-    // whole finished reply — the UI never saw it and the transcript never got
-    // it. The ring is the UI's crash cart via `acp_replay_events`.
+    // BEFORE the emit: an emit that stalls (frozen main thread) or lands while
+    // the page is reloading / its renderer is being replaced is lost to the UI,
+    // and 2026-11-18 that swallowed a whole finished reply — the UI never saw
+    // it and the transcript never got it. The ring is the UI's crash cart via
+    // `acp_replay_events`. (A *suspended* webview is not one of those cases:
+    // WebView2 queues what it is handed and delivers it on resume — measured
+    // 2026-12-06, `verify-durability-e2e.mjs` S1/S4.)
     payload.seq = bump_session_seq(&payload.session_id);
     file_for_replay(&payload);
+    // Write-ahead copy for a UI that is not there to listen (reloading,
+    // renderer killed, frozen for longer than the ring holds). Never blocks
+    // and never fails the emit.
+    crate::acp_journal::record(
+        &payload.session_id,
+        payload.seq,
+        &payload.kind,
+        payload.method.as_deref(),
+        &payload.data,
+    );
     let target = acp_ui_target(&payload.session_id);
     let delegate_child = parent_of()
         .lock()
@@ -7549,9 +7573,10 @@ fn emit_acp_event(app: &AppHandle, mut payload: AcpEvent) {
 // emits thousands of chunks and a global ring would age out in seconds —
 // exactly the window a frozen main thread needs refilled.
 
-/// Events kept per session. Chunk payloads are small; ~2048 covers a long
-/// turn. This is a fallback for recent drops, not a durable log — anything
-/// older is gone for good.
+/// Events kept per session in memory. Chunk payloads are small; ~2048 covers
+/// the tail of a long turn. It is the first place a catch-up reads and the only
+/// one that costs no IO; when it no longer reaches back to the caller's cursor,
+/// `replay_events` reads the on-disk journal (`acp_journal`) for the older part.
 const REPLAY_RING_CAP_PER_SESSION: usize = 2048;
 /// Sessions whose rings are kept at once. Least-recently-touched session
 /// (first key of the map) is evicted wholesale past this.
@@ -7559,6 +7584,22 @@ const REPLAY_RING_MAX_SESSIONS: usize = 48;
 
 static REPLAY_RINGS: OnceLock<Mutex<HashMap<String, VecDeque<AcpEvent>>>> = OnceLock::new();
 static SESSION_SEQS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+/// Identifies this app run in delivery cursors. `seq` restarts at 1 in every
+/// run, so a cursor left behind by a previous run must never be read as if it
+/// belonged to this one: every event of the new run would look like a
+/// duplicate. Written next to each transcript's delivery cursor
+/// (`storage::TranscriptCursor`) and checked when it is read back.
+pub fn run_id() -> &'static str {
+    static RUN_ID: OnceLock<String> = OnceLock::new();
+    RUN_ID.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        format!("{nanos:x}-{:x}", std::process::id())
+    })
+}
 
 fn replay_rings() -> &'static Mutex<HashMap<String, VecDeque<AcpEvent>>> {
     REPLAY_RINGS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -7588,7 +7629,7 @@ fn file_for_replay(payload: &AcpEvent) {
         }
         if rings.len() > REPLAY_RING_MAX_SESSIONS {
             // HashMap has no recency order; evicting an arbitrary session is
-            // fine at 48 slots — replay is a best-effort crash cart.
+            // fine at 48 slots — the journal is the durable copy.
             if let Some(key) = rings.keys().next().cloned() {
                 rings.remove(&key);
             }
@@ -7596,26 +7637,112 @@ fn file_for_replay(payload: &AcpEvent) {
     }
 }
 
-/// Events for one session with `seq > since_seq`, oldest first, filtered to
-/// the window that would have received them live (`target`: "main" or
-/// "detached-<id>"). Never includes `since_seq` itself.
+/// `(events past the cursor, ring length, oldest seq the ring still holds,
+/// whether the asking window is the one this session is routed to)`. The ring
+/// is read only when its events would be routed to the asking window *now*:
+/// ownership can move (tear-off, merge-back) after the events landed.
+fn ring_events(
+    session_id: &str,
+    since_seq: u64,
+    target: &str,
+    limit: usize,
+) -> (Vec<AcpEvent>, usize, Option<u64>, bool) {
+    let Some(rings) = replay_rings().lock().ok() else {
+        return (Vec::new(), 0, None, true);
+    };
+    if acp_ui_target(session_id) != target {
+        // Routed to the other window; none of it is this caller's to apply —
+        // not from the ring, and not from the journal either.
+        return (Vec::new(), 0, None, false);
+    }
+    let Some(ring) = rings.get(session_id) else {
+        return (Vec::new(), 0, None, true);
+    };
+    let oldest = ring.front().map(|event| event.seq);
+    let events = ring
+        .iter()
+        .filter(|event| event.seq > since_seq)
+        .take(limit)
+        .cloned()
+        .collect();
+    (events, ring.len(), oldest, true)
+}
+
+/// Events for one session with `seq > since_seq`, oldest first, at most
+/// `limit`, for the window that would receive this session's events live
+/// (`target`: "main" or "detached-<id>"). Never includes `since_seq` itself.
+///
+/// Two sources, in seq order: the on-disk journal for the stretch the ring no
+/// longer holds, then the ring. When the ring's oldest row is at or before the
+/// cursor the ring is the whole answer and nothing touches the disk; the
+/// journal is read only when the cursor fell behind it — a page that was
+/// reloading, killed or frozen for longer than the ring's 2048 events — or
+/// when the ring has nothing for the session at all. (A suspended webview is
+/// not that case: it queues what it is handed and takes it on resume.)
+/// Whatever neither holds is gone, and the log line says how much.
 pub fn replay_events(
     session_id: &str,
     since_seq: u64,
     target: &str,
     limit: usize,
 ) -> Vec<AcpEvent> {
-    let Some(rings) = replay_rings().lock().ok() else {
+    let (mut events, ring_len, oldest, routed_here) =
+        ring_events(session_id, since_seq, target, limit);
+    if !routed_here {
         return Vec::new();
-    };
-    let Some(ring) = rings.get(session_id) else {
-        return Vec::new();
-    };
-    ring.iter()
-        .filter(|event| event.seq > since_seq && acp_ui_target(session_id) == target)
-        .take(limit)
-        .cloned()
-        .collect()
+    }
+    let limit = limit.max(1);
+    let ring_reaches_back = oldest.map_or(true, |oldest| oldest <= since_seq.saturating_add(1));
+    let journal_ahead = oldest.is_none()
+        && crate::acp_journal::highest_seq(session_id).is_some_and(|last| last > since_seq);
+    let mut from_journal = 0usize;
+    if !ring_reaches_back || journal_ahead {
+        // The ring supplies everything from its oldest row on; the journal is
+        // only asked for what lies between the cursor and that row.
+        let want = oldest
+            .map_or(limit as u64, |oldest| {
+                oldest.saturating_sub(since_seq.saturating_add(1))
+            })
+            .min(limit as u64) as usize;
+        let mut head: Vec<AcpEvent> = crate::acp_journal::replay(session_id, since_seq, want)
+            .into_iter()
+            .map(|row| AcpEvent {
+                session_id: session_id.to_string(),
+                kind: row.kind,
+                method: row.method,
+                data: row.data,
+                seq: row.seq,
+            })
+            .collect();
+        from_journal = head.len();
+        head.extend(events);
+        events = head;
+    }
+    events.sort_by_key(|event| event.seq);
+    events.dedup_by_key(|event| event.seq);
+    events.truncate(limit);
+
+    if !events.is_empty() {
+        // Missing seqs between the cursor and the last row returned. Only
+        // meaningful when the answer was not cut short by the limit.
+        let last = events.last().map_or(since_seq, |event| event.seq);
+        let gap = (events.len() < limit)
+            .then(|| last.saturating_sub(since_seq).saturating_sub(events.len() as u64))
+            .unwrap_or(0);
+        crate::debug_log::append(
+            "acp",
+            if gap > 0 { "warn" } else { "info" },
+            session_id,
+            &format!(
+                "replay since={since_seq} returned={} journal={from_journal} ring={ring_len} oldest={:?} gap={gap} journalDropped={}",
+                events.len(),
+                oldest.unwrap_or(0),
+                crate::acp_journal::dropped(session_id)
+            ),
+            None,
+        );
+    }
+    events
 }
 
 fn queue_event(session_id: &str, event: UiEvent) -> Result<(), UiEvent> {

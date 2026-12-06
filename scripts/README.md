@@ -6,6 +6,8 @@
 **聚合入口：`npm run verify`**（`scripts/verify-all.mjs`）跑全部离线脚本
 （`.mts` 自动经 `npx tsx` 起动，`.mjs` 直接 node）；需要活体环境的
 `check-ui.mjs`（CDP 窗口）、`verify-model-source-engine.mjs`（引擎二进制）、
+`verify-durability-e2e.mjs`（真隔离实例）、`shoot-readme.mjs`（驱动真实浏览器，且会重拍并
+覆盖 `docs/screenshots/` 下受版本管理的截图——只在确实要更新 README 配图时手动跑）、
 `patch-zcode-acp-personal-models.mjs`（改全局安装）不在此列。
 
 | 脚本 | 跑法 | 检查什么 |
@@ -20,6 +22,8 @@
 | `caps-smoke.mts` | `node scripts/caps-smoke.mts` | Composer 的能力合并：live `session/new` 数据优先、兜底表只在 live 为空时生效、档位标签不重复轴名、未知 agent 直通 |
 | `smoke-stream-merge.mts` | `npx tsx scripts/smoke-stream-merge.mts` | 流式合并：Grok Reply 逐 token、Codex Thought 不丢标点、多会话交错不串台；notice/retry 作为独立通知卡进入对话流并通过 JSONL 往返；OpenCode v2 子代理流进 Task 卡不进 Reply；OpenCode write 从 `rawInput.content` 合成 diff 并在 success note 后保留；逐字数字 `1000` 与重复字不丢；Grok `spawn_subagent` + `_x.ai/session/update` 收进并行子代理卡 |
 | `verify-memo-box.mts` | `npx tsx scripts/verify-memo-box.mts` | 收纳盒：origin `memo` 的 Chat 会话拆进侧栏「收纳盒」栏目、10-22 方案的 `~/.marionette/inbox` 幽灵项目在加载口被过滤（正/反斜杠、尾斜杠）、memoPrompt dialog/doc 预填契约、文字拖放通道（页内拖拽源 tracker 让路、单列帖子流（`groupMemosByDay` / 顶上写一条 / 四种卡，不再是 40px 文件行）、图片卡按横竖比 contain 完整显示；同时钉住单格完整 tab page、真实多格才用每格标签栏、surface 标签不串格、常驻复选框多选、单一更多菜单和窄格底栏不溢出 |
+| `verify-frame-probe.mts` | `npx tsx scripts/verify-frame-probe.mts` | 帧活性探测（`lib/frameProbe.ts`，手动时钟）：帧回来/超时才上报、同一时刻只有一个 ping、作废 ping 的迟到帧不算数、隐藏时作废不上报、周期 20s 而超时 10s（每个周期都能给出结论）；判定与 GPU 重启在 Rust 侧（`cargo test --bin marionette webview_recovery`） |
+| `verify-durability-e2e.mjs` | `node scripts/verify-durability-e2e.mjs [--exe <Marionette.exe>] [--only S1,S2] [--skip-build] [--keep] [--no-journal] [--probe]` | 投递持久性场景，跑**真隔离实例**（`%TEMP%\marionette-e2e-durability`，USERPROFILE / WebView2 目录都换掉，实例的 dev.log 不落在里面就中止）+ 假 agent（`scripts/e2e/fake-acp-agent.mjs`，stdio JSON-RPC，不花额度）+ 页内控制通道（`src/e2e/harness.ts`，只在 `VITE_MARIONETTE_E2E=1` 的构建里存在；正式产物不含）。断言读磁盘上的转录与会话索引。S1 回合在最小化（网页挂起）期间结束并报告网页是排队还是丢弃；S2 回合中途页面重载；S3 撕出小窗用完合并回来；S4 2600 个分块的长挂起；S5 页面不在时跑完 6000 条事件的回合，回来后补收必须够得着比内存环（2048）更早的事件；S6 后台对话在页面重载后继续流，历史不能被吃掉；S7 页面在发出提问的那一瞬重载，提问自己必须已经在盘上。每个回合都查提问行：回复回来了而上面没有问题，按丢失算。`--no-journal`（`MARIONETTE_DISABLE_ACP_JOURNAL=1`）是 S5 的反向验证：只剩环里的尾巴（1022/3000 个工具调用）。要 `cargo build` 过的 debug 版；需要 5173 / 9337 两个端口空闲，跑之前先停掉 `tauri dev` |
 | `verify-agent-reentry.mts` | `npx tsx scripts/verify-agent-reentry.mts` | 再次进入对话（post-turn 续跑）：waiting+优雅期才武装、迟到回声/运行中/无回合边界不武装；安静收尾只封本会话尾卡（Reply→durationMs、Thought→endedAt），已封卡与他窗事件不动；zcode 真实形状回放不被粘进前一张卡 |
 | `verify-staff-status.mts` | `npx tsx scripts/verify-staff-status.mts` | 员工模式纯逻辑：waiting_user > failed/interrupted > running > thinking > idle、终态保留与 stale、任务/承诺计数、channel-neutral 通知优先级与勿扰/冷却/小时额度、项目权限 round-trip、员工行 due commitment 徽标 |
 | `verify-staff-chat.mts` | `npx tsx scripts/verify-staff-chat.mts` | 员工聊天投影逻辑：chief 会话仅保留用户、员工、决策以及警告/错误事件。 thought、tool call、activity、model 和 token 元数据保持隐藏。 输入状态和身份解析具有回归覆盖率。 |

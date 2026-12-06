@@ -34,6 +34,12 @@ import {
 import { useSessionRails } from "./useSessionRails";
 import { planColdStartReplay } from "../lib/coldStartReplay";
 import {
+  createFrameProbe,
+  FRAME_PING_INTERVAL_MS,
+  type FrameProbe,
+  type FrameProbeState,
+} from "../lib/frameProbe";
+import {
   REENTRY_IDLE_MS,
   sealAgentSegmentForIdle,
   shouldArmAgentReentry,
@@ -53,7 +59,7 @@ import { useLatestCallback } from "../lib/useLatestCallback";
 import { getCachedAgentVersions } from "../lib/agentVersionCache";
 import { buildDiagnosticUiState, type DiagnosticUiState } from "../lib/diagnostics";
 import { lastCapturedUiError } from "../lib/diagnosticCapture";
-import { addProject, appendDebugLog, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, respondAcpPermission, respondAcpPlanApproval, respondAcpQuestion, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type PlanApprovalDecision, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
+import { addProject, appendDebugLog, loadTranscriptPageStrict, settleStaleSessions, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, respondAcpPermission, respondAcpPlanApproval, respondAcpQuestion, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type PlanApprovalDecision, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
 import {
   bindDetachedWindowReaper,
   DETACHED_HIDDEN_EVENT,
@@ -1082,6 +1088,21 @@ function AppMain() {
   const cancelWatchdogsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const transcriptSaveTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const transcriptLoadedRef = useRef<Set<string>>(new Set());
+  /** 转录装载进行中的 promise；事件入口等它完成后再把事件叠到转录上。 */
+  const transcriptLoadingRef = useRef<Map<string, Promise<void>>>(new Map());
+  /** 「这个对话的转录已在 rail 里」——不在就装载并返回其 promise。事件入口用。 */
+  const transcriptReadyRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
+  /**
+   * 投递基线（2026-12-06）：本窗口已按序处理到的 `acp-event` 序号，按会话。
+   * 首次装载转录时由末行携带的游标播种（`acpSeqSeedRef`），之后随事件推进；
+   * 落盘时原样写回（`useSessionRails` 的 `appliedSeq`）——页面重载 / 撕窗合并后，
+   * 「处理到哪了」以磁盘为准，不从第一条到达的事件重新猜。
+   */
+  const acpSeqBySessionRef = useRef<Map<string, number>>(new Map());
+  const acpSeqSeedRef = useRef<Map<string, number>>(new Map());
+  /** ACP 事件入口里的补发函数（`requestAcpReplay`），装载转录后由这里触发。 */
+  const acpReplayRef = useRef<((sessionId: string, sinceSeq: number) => void) | null>(null);
+  const startupSettleDoneRef = useRef(false);
   /** Chief tee 回填（后端驱动的 chief/worker 会话打开时重建离线跨度）。 */
   const chiefBackfillRef = useRef<
     (sessionId: string, baselineLen: number, transcriptMaxMs: number) => Promise<void>
@@ -1400,6 +1421,8 @@ function AppMain() {
     summary: string;
     detail?: string;
   }) => void>(() => undefined);
+  /** 帧活性探测（2026-12-06）：只给心跳摘要与看门狗喂数，不进 React 状态。 */
+  const frameProbeRef = useRef<FrameProbe | null>(null);
   sessionsRef.current = availableSessions;
   agentsRef.current = availableAgents;
   projectsRef.current = availableProjects;
@@ -1783,6 +1806,8 @@ function AppMain() {
     sendMetaRef,
     isHeadTruncated,
     ensureHeadForPersist,
+    appliedSeq: (sessionId: string) =>
+      acpSeqBySessionRef.current.get(sessionId) ?? acpSeqSeedRef.current.get(sessionId) ?? null,
   });
 
   /**
@@ -2391,6 +2416,13 @@ function AppMain() {
       setProxyConfigState(nextProxy);
 
       const loadAllSessions = async (projectList: Project[]) => {
+        // 页面加载时的冷裁决（2026-12-06）：必须在第一次 list_sessions 之前。
+        // 回合是在没有页面听的时候结束的对话（重载 / 渲染进程被杀），别再
+        // 以「运行中」的样子恢复出来——每次页面加载只做一次。
+        if (isTauriRuntime() && !startupSettleDoneRef.current) {
+          startupSettleDoneRef.current = true;
+          await settleStaleSessions();
+        }
         const [projectSessionGroups, chats] = await Promise.all([
           Promise.all(projectList.map((project) => listSessions(project.id))),
           listChatSessions(),
@@ -3439,6 +3471,10 @@ function AppMain() {
             );
           }, { publish: true });
         }
+        // 回合一结束就落盘（2026-12-06，学 codeg：回合边界不等 debounce）。
+        // 完成的回合立刻带着游标写到磁盘——崩溃丢的至多是正在生成的那一小截，
+        // 不会是一个已完成的回合；投递日志也随即可以回收这一段。
+        void flushSessionTranscript(payload.sessionId);
 
         setSessionUsageById((current) => {
           const base = current[payload.sessionId];
@@ -3944,14 +3980,24 @@ function AppMain() {
     let acpFlushTimer: number | undefined;
     // ── 投递缺口恢复（2026-11-18：主线程冻结静默吞掉一条完整回复）──
     // 后端给每条 acp-event 盖了按会话递增的 seq；看到 seq 跳跃 = 有投递被
-    // 丢（emit 卡死 / webview 挂起 / 主线程冻结）。处理方式：扣住该会话的
-    // 后续事件，从后端 ring 补齐缺口后按序回灌 inbox；重复投递（seq ≤ 已见）
-    // 直接丢弃。基线只会在第一次见到某会话事件时建立——窗口重载边界不做
-    // 对账（转录已从磁盘加载，回放会重文）。
-    const lastSeqBySession = new Map<string, number>();
+    // 丢（emit 卡死 / 主线程冻结 / 页面重载。**挂起不算**：被 TrySuspend 的页面
+    // 由 WebView2 代为排队，恢复时原样送达——2026-12-06 实测）。处理方式：扣住
+    // 该会话的后续事件，向后端补齐缺口后按序回灌 inbox；重复投递（seq ≤ 已见）
+    // 直接丢弃。
+    //
+    // 基线（2026-12-06）：第一次见到某会话的事件时，转录装载若留了游标
+    // （`acpSeqSeedRef`）就从游标起算——窗口重载 / 撕窗合并边界**要**对账：
+    // 「处理到哪了」以磁盘为准（转录末行带着游标），漏掉的是游标之后的那
+    // 一段，装载时已主动补收过一次。没有游标（旧转录）才退回「第一条到达
+    // 的事件」当基线。
+    const lastSeqBySession = acpSeqBySessionRef.current;
     const holdBySession = new Map<string, AcpEvent[]>();
     const replayInflight = new Set<string>();
     const replayAttempts = new Map<string, number>();
+    /** 一次补发要一页；页面是满的就说明后面可能还有。 */
+    const REPLAY_PAGE = 2048;
+    /** 等着要下一页的会话——上一页应用完（inbox 排空）再要。 */
+    const drainAgain = new Set<string>();
     const requestAcpReplay = (sessionId: string, sinceSeq: number) => {
       if (replayInflight.has(sessionId)) return;
       replayInflight.add(sessionId);
@@ -3963,15 +4009,17 @@ function AppMain() {
         sessionId,
         sinceSeq,
         target,
-        limit: 2048,
+        limit: REPLAY_PAGE,
       })
         .then((missed) => {
           const held = holdBySession.get(sessionId) ?? [];
           holdBySession.delete(sessionId);
           acpInbox.unshift(...(missed ?? []), ...held);
+          if ((missed ?? []).length >= REPLAY_PAGE) drainAgain.add(sessionId);
         })
         .catch(() => {
           // 后端拒绝（旧版本二进制等）：放行扣住的事件——宁可残缺不要卡死。
+          drainAgain.delete(sessionId);
           const held = holdBySession.get(sessionId) ?? [];
           holdBySession.delete(sessionId);
           acpInbox.unshift(...held);
@@ -3979,6 +4027,34 @@ function AppMain() {
         .finally(() => {
           replayInflight.delete(sessionId);
           scheduleAcpFlush();
+        });
+    };
+    acpReplayRef.current = requestAcpReplay;
+
+    // ── 转录未就绪的对话：先扣住，装完再叠上去（2026-12-06）──
+    // rail 里只有新事件、没有磁盘上的历史时，下一次落盘是「整份重写」，
+    // 会把历史吃掉——页面重载后在后台跑着的对话、被冷淘汰后又来事件的
+    // 对话、装载途中恰好有事件到达的对话都中招。所以一个对话的事件只在
+    // 它的转录装载完成之后才应用。
+    const historyHold = new Map<string, AcpEvent[]>();
+    const transcriptReady = (sessionId: string): boolean =>
+      transcriptLoadedRef.current.has(sessionId) &&
+      !transcriptLoadingRef.current.has(sessionId);
+    const holdForHistory = (sessionId: string, payload: AcpEvent) => {
+      let held = historyHold.get(sessionId);
+      if (!held) historyHold.set(sessionId, (held = []));
+      held.push(payload);
+      if (held.length > 1) return;
+      void transcriptReadyRef
+        .current(sessionId)
+        .catch(() => undefined)
+        .finally(() => {
+          const waiting = historyHold.get(sessionId);
+          historyHold.delete(sessionId);
+          if (waiting && waiting.length > 0) {
+            acpInbox.unshift(...waiting);
+            scheduleAcpFlush();
+          }
         });
     };
     const flushAcpInbox = () => {
@@ -4000,6 +4076,13 @@ function AppMain() {
           // ownership / reload state may flip while events sit in the inbox.
           if (payload.sessionId && !ownsAcpSession(payload.sessionId)) continue;
           if (payload.sessionId && reloadingSessionsRef.current.has(payload.sessionId)) continue;
+          // Its transcript is not in the rail (never loaded, still loading, or
+          // evicted): applying now would build a rail of events without the
+          // history under them — and the next flush rewrites the file from it.
+          if (payload.sessionId && !transcriptReady(payload.sessionId)) {
+            holdForHistory(payload.sessionId, payload);
+            continue;
+          }
           // Seq gap recovery — see the block comment above acpInbox.
           const seq =
             typeof payload.seq === "number" && payload.seq > 0 ? payload.seq : 0;
@@ -4010,19 +4093,22 @@ function AppMain() {
               holdBySession.get(sid)!.push(payload);
               continue;
             }
-            const last = lastSeqBySession.get(sid);
+            const last = lastSeqBySession.get(sid) ?? acpSeqSeedRef.current.get(sid);
             if (last === undefined) {
               lastSeqBySession.set(sid, seq);
             } else if (seq <= last) {
               continue; // duplicate delivery
             } else if (seq === last + 1) {
+              acpSeqSeedRef.current.delete(sid);
               lastSeqBySession.set(sid, seq);
             } else {
               const gapKey = `${sid}:${last}`;
               if ((replayAttempts.get(gapKey) ?? 0) >= 1) {
-                // One refill already tried and missed (ring aged out / backend
-                // restart). Accept the loss rather than wedge the session.
+                // One refill already tried and missed (neither the ring nor the
+                // journal reaches back that far). Accept the loss rather than
+                // wedge the session.
                 replayAttempts.delete(gapKey);
+                acpSeqSeedRef.current.delete(sid);
                 lastSeqBySession.set(sid, seq);
               } else {
                 replayAttempts.set(gapKey, 1);
@@ -4055,6 +4141,21 @@ function AppMain() {
       // 还有积压：下一片在事件循环里继续（0ms 让出主线程）。
       if (acpInbox.length > 0) {
         acpFlushTimer = window.setTimeout(flushAcpInbox, 0);
+      } else {
+        // 排空了：上一页补发是满页的会话可能还有下一页。回合若已经结束，
+        // 就不会再有「下一条事件」来触发缺口补收——这里主动要。
+        for (const sessionId of drainAgain) {
+          if (
+            replayInflight.has(sessionId) ||
+            holdBySession.has(sessionId) ||
+            historyHold.has(sessionId)
+          ) {
+            continue;
+          }
+          drainAgain.delete(sessionId);
+          const last = lastSeqBySession.get(sessionId);
+          if (last !== undefined) requestAcpReplay(sessionId, last);
+        }
       }
     };
     const scheduleAcpFlush = () => {
@@ -4081,6 +4182,17 @@ function AppMain() {
       }
     });
 
+    // 回到可见时主动对账（2026-12-06）：seq 缺口平时只会在该会话的**下一条**
+    // 事件到达时才被发现——回合若已经在缺口之后结束，就永远没有下一条。
+    // 最小化（TrySuspend）本身**不丢**事件：挂起期间的事件由 WebView2 排队、
+    // 恢复时原样送达（2026-12-06 实测，S1/S4：2608 条一条不少）。这里只兜
+    // 实测没覆盖的情况（极长挂起、队列溢出）；没缺就是一次空 invoke。
+    const reconcileOnResume = () => {
+      if (document.visibilityState !== "visible") return;
+      for (const [sessionId, last] of lastSeqBySession) requestAcpReplay(sessionId, last);
+    };
+    document.addEventListener("visibilitychange", reconcileOnResume);
+
     return () => {
       // Drain whatever is still in the inbox so teardown (unmount / detached
       // hide) cannot silently drop up to one flush window of stream. Also
@@ -4088,6 +4200,8 @@ function AppMain() {
       // no-op.
       flushAcpInbox();
       disposed = true;
+      if (acpReplayRef.current === requestAcpReplay) acpReplayRef.current = null;
+      document.removeEventListener("visibilitychange", reconcileOnResume);
       if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
         void setDetachedSessionOwner(DETACHED_SESSION_ID, false);
       }
@@ -4675,14 +4789,40 @@ function AppMain() {
       });
   }, [pushDebug]);
 
-  const loadSessionTranscript = useCallback(async (sessionId: string) => {
-    if (!isTauriRuntime() && previewScene() !== "ref") return;
-    if (transcriptLoadedRef.current.has(sessionId)) return;
-    transcriptLoadedRef.current.add(sessionId);
+  const loadSessionTranscriptOnce = useCallback(async (sessionId: string) => {
     // 尾部优先：只装载末尾 TRANSCRIPT_TAIL_EVENTS 行。曾经整个 JSONL 一次性
     // 跨 IPC 传回 + 全量同步 parse（24MB 会话 = 启动即秒级白屏，缺页风暴下
     // 数分钟——2026-10-31 事故）。头部留在盘上，SessionView 顶部按需翻页。
-    const page = await loadTranscriptPage(sessionId, TRANSCRIPT_TAIL_EVENTS);
+    let page: Awaited<ReturnType<typeof loadTranscriptPageStrict>>;
+    try {
+      // 桌面端用严格版：读失败必须表现为失败，不能冒充「没有历史」。
+      page = isTauriRuntime()
+        ? await loadTranscriptPageStrict(sessionId, TRANSCRIPT_TAIL_EVENTS)
+        : await loadTranscriptPage(sessionId, TRANSCRIPT_TAIL_EVENTS);
+    } catch (error) {
+      // 历史读不出来。给 append 账本播种「这条 rail 里什么都还没落盘」：
+      // 之后的每次落盘都只追加，永远不会用它没见过的转录去覆盖文件。
+      // 内存里的对话比磁盘上的短，等下次成功装载才补齐。
+      notePersisted(sessionId, []);
+      pushDebugRef.current({
+        sessionId,
+        level: "info",
+        source: "transcript",
+        summary: "transcript load failed; new events will be appended, not rewritten",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    // 投递基线以磁盘为准（2026-12-06）：末行带着游标就丢掉内存里的旧基线
+    // 改用游标，并立刻补收游标之后的事件——页面重载 / 渲染进程被杀 / 撕窗
+    // 合并期间漏掉的那一段在这里回灌（补发结果走 inbox，叠加在刚装载的转录
+    // 之上）；没有漏就是一次空往返。旧转录没有游标：退回「第一条到达的事件」。
+    acpSeqBySessionRef.current.delete(sessionId);
+    acpSeqSeedRef.current.delete(sessionId);
+    if (typeof page.appliedSeq === "number" && page.appliedSeq > 0) {
+      acpSeqSeedRef.current.set(sessionId, page.appliedSeq);
+      acpReplayRef.current?.(sessionId, page.appliedSeq);
+    }
     let parsed = parseTranscriptEvents(page.events);
     const truncated = page.firstLine > 0;
     writeOlderHead(sessionId, truncated ? { firstLine: page.firstLine, loading: false } : null);
@@ -4713,7 +4853,7 @@ function AppMain() {
         // P0-2: this load-time rewrite must land before tee replay starts.
         // Otherwise the older full rewrite can race the replay append and drop
         // the very cards the replay just materialized.
-        await writeTranscript(sessionId, marked).catch(() => undefined);
+        await writeTranscript(sessionId, marked, page.appliedSeq ?? null).catch(() => undefined);
       }
     }
     const existing = shadowBySessionRef.current.get(sessionId);
@@ -4779,7 +4919,30 @@ function AppMain() {
       );
     }
   }, []);
+  /**
+   * 装载一个对话的转录（每个页面生命周期至多一次），并把进行中的装载记在
+   * `transcriptLoadingRef` 上——ACP 事件入口靠它知道「历史已经在 rail 里
+   * 了」，在此之前到达的事件先扣住（见事件入口的 `holdForHistory`）。
+   * 永不 reject：失败在内部已经降级成「只追加」。
+   */
+  const loadSessionTranscript = useCallback((sessionId: string): Promise<void> => {
+    if (!isTauriRuntime() && previewScene() !== "ref") return Promise.resolve();
+    if (transcriptLoadedRef.current.has(sessionId)) {
+      return transcriptLoadingRef.current.get(sessionId) ?? Promise.resolve();
+    }
+    transcriptLoadedRef.current.add(sessionId);
+    const load = loadSessionTranscriptOnce(sessionId)
+      .catch(() => undefined)
+      .finally(() => {
+        if (transcriptLoadingRef.current.get(sessionId) === load) {
+          transcriptLoadingRef.current.delete(sessionId);
+        }
+      });
+    transcriptLoadingRef.current.set(sessionId, load);
+    return load;
+  }, [loadSessionTranscriptOnce]);
   loadSessionTranscriptRef.current = loadSessionTranscript;
+  transcriptReadyRef.current = (sessionId) => loadSessionTranscript(sessionId);
 
   /**
    * Chief tee 回填（docs/research/telegram-chief/ 02 §6）。
@@ -5274,7 +5437,11 @@ function AppMain() {
         if (events.length === 0) return;
       }
       notePersisted(sessionId, events);
-      await writeTranscript(sessionId, events);
+      await writeTranscript(
+        sessionId,
+        events,
+        acpSeqBySessionRef.current.get(sessionId) ?? null,
+      );
     },
     [isHeadTruncated, ensureFullTranscript],
   );
@@ -6365,15 +6532,54 @@ function AppMain() {
     return () => window.clearInterval(id);
   }, [sessionRunning]);
 
+  // 帧活性探测（2026-12-06）：JS 活着但 WebView2 不再出帧的事故形态，心跳看不见
+  // ——那次心跳每 60s 准点、Telegram 问答照常落盘，合成帧却 40 分钟一个像素没变。
+  // 每 20s 要一帧（requestAnimationFrame，不是常驻循环：空闲时只多一帧），10s 没
+  // 回来就是停摆。结果只报给 Rust 看门狗（webview_recovery），由它在「人在、桌面
+  // 没锁、窗口露出来」的闸门后面决定要不要重启 GPU 进程；这里不写日志（太吵）。
+  // 页面隐藏 / 被挂起时 rAF 本来就停：作废在途的 ping、不上报。
+  useEffect(() => {
+    if (!isTauriRuntime() || typeof requestAnimationFrame !== "function") return;
+    const report = (state: FrameProbeState) => {
+      void invoke("report_ui_frames", { framesAlive: !state.stalled }).catch(() => undefined);
+    };
+    const probe = createFrameProbe(
+      {
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (handle) => cancelAnimationFrame(handle as number),
+        now: () => performance.now(),
+        setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+        clearTimeout: (handle) => window.clearTimeout(handle as number),
+      },
+      report,
+    );
+    frameProbeRef.current = probe;
+    const tick = () => {
+      if (document.visibilityState === "visible") probe.poke();
+      else probe.reset();
+    };
+    const id = window.setInterval(tick, FRAME_PING_INTERVAL_MS);
+    document.addEventListener("visibilitychange", tick);
+    tick();
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+      probe.reset();
+      frameProbeRef.current = null;
+    };
+  }, []);
+
   // UI 心跳（60s）：下次事故 dev.log 直接可判「前端 JS 活没活」——2026-10-31
   // 事故里前端静默只能靠间接推断（context scan 是事件驱动、不是定时器）。
-  // 刻意用英文诊断串，与 dev.log 其它行一样可 grep。
+  // 刻意用英文诊断串，与 dev.log 其它行一样可 grep。frames= 是帧探测的最近结论：
+  // `alive` + 画面定格 = 形态 B（GPU 侧不出帧），别再去查 JS。
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const id = window.setInterval(() => {
+      const frames = frameProbeRef.current?.state().stalled;
       pushDebugRef.current({
         source: "ui-heartbeat",
-        summary: `ui alive | visibility=${document.visibilityState} sessions=${sessionsRef.current.length}`,
+        summary: `ui alive | visibility=${document.visibilityState} sessions=${sessionsRef.current.length} frames=${frames ? "stalled" : "alive"}`,
       });
     }, 60_000);
     return () => window.clearInterval(id);
@@ -10203,6 +10409,11 @@ function AppMain() {
         sentAt: new Date(turnSentAtRef.current[sid] ?? Date.now()).toISOString(),
       });
       updateSessionEvents(sid, (current) => [...current, um], { publish: true });
+      // The prompt goes to disk now, not 450ms later: a page that dies inside
+      // the debounce window would otherwise come back to a reply with no
+      // question above it (the agent's events are journaled, the user's own
+      // row is not). The turn-end flush is the other half of this.
+      void flushSessionTranscript(sid);
       // Shelf order is recency-only: bump lastActiveAt only when the user sends
       // (selecting a dialog must not jump it to the top).
       const activeAt = new Date().toISOString();

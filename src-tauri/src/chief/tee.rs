@@ -645,7 +645,10 @@ mod tests {
     use serde_json::json;
 
     /// tee 测试共用一把锁：registry 与 override 都是进程级静态，互踩。
-    static SANDBOX_LOCK: Mutex<()> = Mutex::new(());
+    /// 用 store 的那把、不另建：delegation / council 的测试也会改这里的
+    /// override，它们拿的是 `store::SANDBOX_LOCK`——两把锁等于没锁
+    /// （2026-12-06 实锤：与 delegation 同跑时 tee 用例随机失败）。
+    use crate::chief::store::SANDBOX_LOCK;
 
     fn sandbox(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

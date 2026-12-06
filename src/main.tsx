@@ -117,6 +117,14 @@ class RootErrorBoundary extends React.Component<
 installDiagnosticCapture();
 seedSceneUiRestore();
 
+// End-to-end durability scenarios (scripts/verify-durability-e2e.mjs) drive an
+// isolated instance through this opt-in control channel. A production build
+// defines no VITE_MARIONETTE_E2E, so the branch is dead code and the dynamic
+// chunk is not emitted.
+if (import.meta.env.VITE_MARIONETTE_E2E === "1") {
+  void import("./e2e/harness");
+}
+
 // tauri 2.11.5 注入的 `unregisterListener` 对「条目已不存在」直接读
 // `listeners[eventId].handlerId` 抛 TypeError——任何一次重复 unlisten /
 // once() 竞态都以 unhandled rejection 收场（dev.log 里成串的

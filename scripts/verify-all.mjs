@@ -14,6 +14,10 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 
 // Needs a running UI/engine, a real engine binary, real credentials, or an
 // npm-installed adapter. These stay explicit because the aggregate is offline.
+// (verify-durability-e2e launches an isolated instance of the app and binds
+// two local ports — it is run on its own, see scripts/README.md.
+// shoot-readme drives a real browser AND rewrites the tracked images under
+// docs/screenshots/ — on 2026-12-06 a failed run left five of them blank.)
 const EXCLUDE = new Set([
   "check-ui.mjs",
   "diag-snapshot.mts",
@@ -21,6 +25,8 @@ const EXCLUDE = new Set([
   "verify-engine-contract.mts",
   "verify-model-source-engine.mjs",
   "verify-rust-sku-e2e.mjs",
+  "verify-durability-e2e.mjs",
+  "shoot-readme.mjs",
   "patch-zcode-acp-personal-models.mjs",
   "verify-all.mjs",
 ]);

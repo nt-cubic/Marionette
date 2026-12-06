@@ -328,8 +328,21 @@ pub async fn agent_versions(
 /// Update every npm-managed agent that has a newer published version.
 ///
 /// Called once at startup — before any session exists — so an upgrade can never
-/// swap the binary out from under a running agent.
+/// swap the binary out from under a running agent. The npm packages are global:
+/// a second, throwaway instance (demo profile, a bug repro) would upgrade them
+/// under the *real* instance's feet, so `MARIONETTE_SKIP_AGENT_AUTO_UPDATE=1`
+/// turns the pass off for that launch.
 pub fn auto_update_agents_in_background() {
+    if std::env::var_os("MARIONETTE_SKIP_AGENT_AUTO_UPDATE").is_some() {
+        crate::debug_log::append(
+            "update",
+            "info",
+            "",
+            "agent auto-update skipped (MARIONETTE_SKIP_AGENT_AUTO_UPDATE is set)",
+            None,
+        );
+        return;
+    }
     std::thread::spawn(|| {
         for info in crate::agent_update::all_version_info(true) {
             if !info.update_available {
@@ -1299,10 +1312,25 @@ pub fn set_session_presentation(
     storage.set_session_presentation(&session_id, &state, snoozed_until.as_deref())
 }
 
+/// The frontend's `applied_seq` (highest `acp-event` seq whose effects are in
+/// the transcript being written) as a cursor bound to this app run. Absent for
+/// callers that do not track one — nothing is stamped then.
+fn transcript_cursor(
+    applied_seq: Option<u64>,
+) -> Option<crate::storage::TranscriptCursor<'static>> {
+    applied_seq
+        .filter(|seq| *seq > 0)
+        .map(|seq| crate::storage::TranscriptCursor {
+            seq,
+            run: crate::acp::run_id(),
+        })
+}
+
 #[tauri::command(async)]
 pub fn write_transcript(
     session_id: String,
     events: Vec<serde_json::Value>,
+    applied_seq: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let path = {
@@ -1312,7 +1340,14 @@ pub fn write_transcript(
             .map_err(|_| "Storage lock poisoned".to_string())?;
         storage.transcript_path_for(&session_id)?
     };
-    crate::storage::StorageService::write_transcript_file(&path, &events)
+    let cursor = transcript_cursor(applied_seq);
+    let result = crate::storage::StorageService::write_transcript_file(&path, &events, cursor);
+    if result.is_ok() {
+        if let Some(cursor) = &cursor {
+            crate::acp_journal::note_applied(&session_id, cursor.seq);
+        }
+    }
+    result
 }
 
 /// Detached SPA claims (or releases) ownership of a session's ACP event stream.
@@ -1352,6 +1387,9 @@ pub fn load_transcript(
             Ok(crate::storage::TranscriptPage {
                 total_lines: events.len(),
                 first_line: 0,
+                // This read reached the end of the file, so its last row can
+                // carry the delivery cursor.
+                applied_seq: crate::storage::applied_cursor_of(&events),
                 events,
             })
         }
@@ -1393,9 +1431,16 @@ pub fn load_transcript_window(
 pub fn append_transcript_events(
     session_id: String,
     events: Vec<serde_json::Value>,
+    applied_seq: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    let cursor = transcript_cursor(applied_seq);
+    // Nothing new to append still means the transcript on disk is complete up
+    // to the cursor: the journal may release what it holds for this dialog.
     if events.is_empty() {
+        if let Some(cursor) = &cursor {
+            crate::acp_journal::note_applied(&session_id, cursor.seq);
+        }
         return Ok(());
     }
     let path = {
@@ -1405,7 +1450,49 @@ pub fn append_transcript_events(
             .map_err(|_| "Storage lock poisoned".to_string())?;
         storage.transcript_path_for(&session_id)?
     };
-    crate::storage::StorageService::append_transcript_file(&path, &events)
+    let result = crate::storage::StorageService::append_transcript_file(&path, &events, cursor);
+    if result.is_ok() {
+        if let Some(cursor) = &cursor {
+            crate::acp_journal::note_applied(&session_id, cursor.seq);
+        }
+    }
+    result
+}
+
+/// Page-load repair (2026-12-06): a dialog stored as `running` whose agent
+/// process is alive with no prompt awaiting a response never saw its turn end
+/// — the boundary event arrived while no page was listening (reload, renderer
+/// kill). Demote it to `waiting`. Called once per page load, before the first
+/// `list_sessions`: while the app runs, `running` without a prompt in flight is
+/// legitimate for a moment (send clicked, prompt not yet written) and for
+/// agents that continue after the prompt response (re-entry).
+#[tauri::command(async)]
+pub fn settle_stale_sessions(state: State<'_, AppState>) -> Result<usize, String> {
+    let storage = state
+        .storage
+        .lock()
+        .map_err(|_| "Storage lock poisoned".to_string())?;
+    let acp = &state.acp;
+    let process_alive = |session_id: &str| Some(acp.is_live(session_id));
+    let prompt_in_flight = |session_id: &str| acp.prompt_in_flight(session_id);
+    let mut settled = storage.settle_stale_running(
+        crate::app_paths::CHAT_PROJECT_ID,
+        process_alive,
+        prompt_in_flight,
+    )?;
+    for project in storage.list_projects()? {
+        settled += storage.settle_stale_running(&project.id, process_alive, prompt_in_flight)?;
+    }
+    if settled > 0 {
+        crate::debug_log::append(
+            "storage",
+            "info",
+            "",
+            &format!("page load settled {settled} dialog(s) left running by a turn that already ended"),
+            None,
+        );
+    }
+    Ok(settled)
 }
 
 /// PyInstaller leftovers in the user's temp dir (from manual / IDE runs of
@@ -2333,11 +2420,15 @@ fn start_cli_login(
     }))
 }
 
-/// Replay ACP events the calling window missed (dropped delivery after a
-/// frozen main thread or a suspended webview). `since_seq` is the last seq
-/// the window processed; `target` is the caller's event target ("main" or
-/// "detached-<id>") so events owned by the other window are never handed out.
-#[tauri::command]
+/// Replay ACP events the calling window missed (a frozen main thread, a page
+/// that was reloading or had its renderer replaced — a merely suspended page
+/// loses nothing, WebView2 queues for it). `since_seq` is the last seq the
+/// window processed, normally the transcript's delivery cursor; `target` is
+/// the caller's event target ("main" or "detached-<id>") so events owned by
+/// the other window are never handed out. Off the main thread: a catch-up that
+/// falls back to the on-disk journal reads a file, and that must never stall
+/// the window.
+#[tauri::command(async)]
 pub fn acp_replay_events(
     session_id: String,
     since_seq: u64,
@@ -2978,6 +3069,13 @@ pub fn append_debug_log(
         crate::webview_recovery::note_heartbeat(window.label());
     }
     crate::debug_log::append(&source, &level, &session_id, &summary, detail.as_deref());
+}
+
+/// 前端帧活性探测的结果（`webview_recovery` 形态 B：JS 活着但网页不出帧）。
+/// 只喂看门狗，不写日志——前端每 20s 上报一次，状态翻转才由看门狗记一笔。
+#[tauri::command(async)]
+pub fn report_ui_frames(window: tauri::Window, frames_alive: bool) {
+    crate::webview_recovery::note_frames(window.label(), frames_alive);
 }
 
 #[tauri::command]

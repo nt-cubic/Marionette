@@ -25,6 +25,93 @@ pub struct TranscriptPage {
     pub total_lines: usize,
     /// 本次返回的首行行号（0 基）。> 0 表示头部还有未加载的历史。
     pub first_line: usize,
+    /// 末行携带的投递游标（见 [`TranscriptCursor`]），且只在其所属的
+    /// 应用运行就是本次运行时给出——否则 `seq` 空间对不上，读出来只会
+    /// 把新事件全判成重复。只有读到文件末尾的加载（`load_transcript`）
+    /// 才填；向上翻页的窗口恒为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_seq: Option<u64>,
+}
+
+/// 写在每次转录写入末行上的投递游标：写入方已经把这个对话的事件流
+/// 处理到哪一条（`acp-event` 的 `seq`），以及那个 `seq` 属于哪一次应用
+/// 运行（[`crate::acp::run_id`]，`seq` 每次启动从 1 重数）。
+///
+/// 它和转录数据是**同一次写入**落盘的：游标若另写一份，进程死在两次写
+///之间就会出现「转录比游标新」——重载后把漏掉的当成已处理，静默丢；
+/// 或者「游标比转录新」——重放已落盘的片段，正文重复。放在末行上，两者
+/// 要么一起在，要么一起不在。
+///
+/// 读取方（`applied_cursor_of`）只认末行；`parseTranscriptEvents` 变回
+/// SessionEvent 时会丢掉这两个字段，所以内存里的事件不会带着旧游标
+/// 再被写回去。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranscriptCursor<'a> {
+    pub seq: u64,
+    pub run: &'a str,
+}
+
+const APPLIED_SEQ_KEY: &str = "appliedSeq";
+const APPLIED_RUN_KEY: &str = "appliedRun";
+
+/// 末行若带本次运行的游标就返回它。`events` 必须是读到文件末尾的那批行。
+pub fn applied_cursor_of(events: &[serde_json::Value]) -> Option<u64> {
+    let last = events.last()?.as_object()?;
+    if last.get(APPLIED_RUN_KEY).and_then(serde_json::Value::as_str) != Some(crate::acp::run_id()) {
+        return None;
+    }
+    last.get(APPLIED_SEQ_KEY)
+        .and_then(serde_json::Value::as_u64)
+        .filter(|seq| *seq > 0)
+}
+
+/// 把一批事件序列化成 JSONL；给了游标就把它盖在末行上。
+fn serialize_transcript_rows(
+    events: &[serde_json::Value],
+    cursor: Option<TranscriptCursor<'_>>,
+) -> Result<String, String> {
+    let last = events.len().saturating_sub(1);
+    let mut body = String::new();
+    for (index, event) in events.iter().enumerate() {
+        let line = if index == last {
+            if let (Some(cursor), Some(object)) = (cursor, event.as_object()) {
+                let mut stamped = object.clone();
+                stamped.insert(APPLIED_SEQ_KEY.into(), serde_json::json!(cursor.seq));
+                stamped.insert(APPLIED_RUN_KEY.into(), serde_json::json!(cursor.run));
+                serde_json::to_string(&serde_json::Value::Object(stamped))
+            } else {
+                serde_json::to_string(event)
+            }
+        } else {
+            serde_json::to_string(event)
+        }
+        .map_err(|error| format!("Serialize transcript event failed: {error}"))?;
+        body.push_str(&line);
+        body.push('\n');
+    }
+    Ok(body)
+}
+
+/// 冷载入时的状态裁决（纯函数，供 [`StorageService::settle_stale_running`]）：
+/// 存成 `running`、进程活着、却没有 `session/prompt` 在等响应——回合是在
+/// 没有页面听的时候结束的。`None` = 不动。
+///
+/// - 进程已死归 `list_sessions_healed` 管（→ `exited`），这里不抢。
+/// - 只有 `running` 才裁：`starting` 可能真在握手中；`waiting` 本就对。
+/// - 「在途」拿不到（进程表读失败）时不动：宁可留着一个错的运行中，
+///   也不把一个真在跑的回合判成空闲。
+pub fn settled_status(
+    status: &str,
+    process_alive: Option<bool>,
+    prompt_in_flight: Option<bool>,
+) -> Option<&'static str> {
+    if status != "running" {
+        return None;
+    }
+    match (process_alive, prompt_in_flight) {
+        (Some(true), Some(false)) => Some("waiting"),
+        _ => None,
+    }
 }
 
 pub struct StorageService {
@@ -408,6 +495,54 @@ impl StorageService {
             ids.extend(chats.into_iter().map(|session| session.id));
         }
         ids
+    }
+
+    /// Cold-load repair (2026-12-06): a dialog stored as `running` whose
+    /// process is alive with no prompt awaiting a response never saw its turn
+    /// end — the boundary event arrived while no page was listening (page
+    /// reload, renderer kill). Demote it to `waiting` and write that back, so
+    /// the next page load does not restore a dialog that is "working" forever.
+    ///
+    /// Meant for startup only: while the app runs, `running` between
+    /// "send clicked" and "prompt written" is legitimate for a few
+    /// milliseconds. Returns how many rows changed.
+    pub fn settle_stale_running(
+        &self,
+        project_id: &str,
+        process_alive: impl Fn(&str) -> Option<bool>,
+        prompt_in_flight: impl Fn(&str) -> Option<bool>,
+    ) -> Result<usize, String> {
+        let settle = |sessions: &mut Vec<Session>| -> usize {
+            let mut changed = 0;
+            for session in sessions.iter_mut() {
+                let alive = match process_alive(&session.id) {
+                    Some(alive) => alive,
+                    None => continue,
+                };
+                if settled_status(&session.status, Some(alive), prompt_in_flight(&session.id))
+                    == Some("waiting")
+                {
+                    session.status = "waiting".to_string();
+                    changed += 1;
+                }
+            }
+            changed
+        };
+        if project_id == crate::app_paths::CHAT_PROJECT_ID {
+            let mut sessions = self.read_chat_sessions_all()?;
+            let changed = settle(&mut sessions);
+            if changed > 0 {
+                self.write_chat_sessions(&sessions)?;
+            }
+            return Ok(changed);
+        }
+        let mut sessions = self.list_sessions_all(project_id)?;
+        let changed = settle(&mut sessions);
+        if changed > 0 {
+            let project = self.project_by_id(project_id)?;
+            self.write_sessions(Path::new(&project.root_path), &sessions)?;
+        }
+        Ok(changed)
     }
 
     /// Sessions with the stored live status repaired.
@@ -1200,14 +1335,15 @@ impl StorageService {
     /// `write_transcript` / `append_transcript_events` commands, driven by the
     /// frontend `useSessionRails.persistSessionNow`. Rust never normalizes ACP
     /// events into this shape; the tee remains the raw ledger.
-    pub fn write_transcript_file(path: &Path, events: &[serde_json::Value]) -> Result<(), String> {
-        let mut body = String::new();
-        for event in events {
-            let line = serde_json::to_string(event)
-                .map_err(|error| format!("Serialize transcript event failed: {error}"))?;
-            body.push_str(&line);
-            body.push('\n');
-        }
+    ///
+    /// `cursor` (when given) is stamped on the last row in the same write — see
+    /// [`TranscriptCursor`].
+    pub fn write_transcript_file(
+        path: &Path,
+        events: &[serde_json::Value],
+        cursor: Option<TranscriptCursor<'_>>,
+    ) -> Result<(), String> {
+        let body = serialize_transcript_rows(events, cursor)?;
         let result =
             write_atomic(path, &body).map_err(|error| format!("Write transcript failed: {error}"));
         if result.is_ok() {
@@ -1223,17 +1359,15 @@ impl StorageService {
     /// （2026-10-31 事故主因之一）。与 `write_atomic` 共用进程级写锁防交错；
     /// 语义前提：调用方保证传入事件是**当前文件末尾之后**的新增（前端按
     /// 「前缀引用全等」判定纯追加后才走这里）。
-    pub fn append_transcript_file(path: &Path, events: &[serde_json::Value]) -> Result<(), String> {
+    pub fn append_transcript_file(
+        path: &Path,
+        events: &[serde_json::Value],
+        cursor: Option<TranscriptCursor<'_>>,
+    ) -> Result<(), String> {
         let _serial = WRITE_ATOMIC_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut body = String::new();
-        for event in events {
-            let line = serde_json::to_string(event)
-                .map_err(|error| format!("Serialize transcript event failed: {error}"))?;
-            body.push_str(&line);
-            body.push('\n');
-        }
+        let body = serialize_transcript_rows(events, cursor)?;
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -1257,7 +1391,7 @@ impl StorageService {
         events: &[serde_json::Value],
     ) -> Result<(), String> {
         let path = self.transcript_path_for(session_id)?;
-        Self::write_transcript_file(&path, events)
+        Self::write_transcript_file(&path, events, None)
     }
 
     pub fn load_transcript(&self, session_id: &str) -> Result<Vec<serde_json::Value>, String> {
@@ -1338,6 +1472,7 @@ impl StorageService {
                 events: Vec::new(),
                 total_lines: total,
                 first_line: first_line.unwrap_or(total),
+                applied_seq: None,
             });
         }
         let file = std::fs::File::open(path)
@@ -1389,10 +1524,18 @@ impl StorageService {
                 None,
             );
         }
+        // Only a read that reached the end of the file saw the row that
+        // carries the cursor; a page of older history never did.
+        let applied_seq = if first_line.is_none() {
+            applied_cursor_of(&events)
+        } else {
+            None
+        };
         Ok(TranscriptPage {
             events,
             total_lines: total,
             first_line: window_first,
+            applied_seq,
         })
     }
 
@@ -2533,7 +2676,7 @@ mod tests {
         };
         let events: Vec<_> = (0..10).map(mk).collect();
         let path = service.transcript_path_for(&session.id).unwrap();
-        StorageService::write_transcript_file(&path, &events).unwrap();
+        StorageService::write_transcript_file(&path, &events, None).unwrap();
 
         // tail 模式：末 3 行 + 全文件行数 + 窗口首行。
         let tail = service
@@ -2555,7 +2698,7 @@ mod tests {
 
         // 追加写：文件尾续 2 行，头部原样。
         let extra = vec![mk(10), mk(11)];
-        StorageService::append_transcript_file(&path, &extra).unwrap();
+        StorageService::append_transcript_file(&path, &extra, None).unwrap();
         let full = service.load_transcript(&session.id).unwrap();
         assert_eq!(full.len(), 12);
         assert_eq!(full[0]["text"], "m0", "append 不动头部");
@@ -2605,14 +2748,14 @@ mod tests {
         };
         let loaded = vec![mk(0, "user_message"), mk(1, "assistant_message")];
         let path = service.transcript_path_for(&session.id).unwrap();
-        StorageService::write_transcript_file(&path, &loaded).unwrap();
+        StorageService::write_transcript_file(&path, &loaded, None).unwrap();
 
         // Simulate a reopen: load the canonical tail, then append the replay
         // suffix the frontend computed from the reference-identical prefix.
         let reopened = service.load_transcript(&session.id).unwrap();
         assert_eq!(reopened.len(), 2);
         let replayed_suffix = vec![mk(2, "tool_call"), mk(3, "assistant_message")];
-        StorageService::append_transcript_file(&path, &replayed_suffix).unwrap();
+        StorageService::append_transcript_file(&path, &replayed_suffix, None).unwrap();
 
         let full = service.load_transcript(&session.id).unwrap();
         let texts: Vec<_> = full.iter().filter_map(|e| e["text"].as_str()).collect();
@@ -2621,7 +2764,7 @@ mod tests {
 
         // A repeated open that sees cursor == max plans `none`: appending an
         // empty suffix must not change the file.
-        StorageService::append_transcript_file(&path, &[]).unwrap();
+        StorageService::append_transcript_file(&path, &[], None).unwrap();
         assert_eq!(service.load_transcript(&session.id).unwrap().len(), 4);
 
         fs::remove_dir_all(root).unwrap();
@@ -2700,6 +2843,178 @@ mod tests {
             1
         );
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // ── Delivery cursor (2026-12-06) ────────────────────────────────────────
+
+    fn transcript_rows(count: u64) -> Vec<serde_json::Value> {
+        (1..=count)
+            .map(|n| {
+                serde_json::json!({
+                    "type": "assistant_message",
+                    "sessionId": "s",
+                    "text": format!("t{n}"),
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cursor_rides_on_the_last_row_of_the_same_write() {
+        let path = test_root().join("cursor-write.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rows = transcript_rows(2);
+        let cursor = super::TranscriptCursor { seq: 41, run: "run-a" };
+        StorageService::write_transcript_file(&path, &rows, Some(cursor)).unwrap();
+        let events = StorageService::load_transcript_file(&path, "s").unwrap();
+        assert_eq!(events[0].get("appliedSeq"), None, "only the last row is stamped");
+        assert_eq!(events[1]["appliedSeq"], 41);
+        assert_eq!(events[1]["appliedRun"], "run-a");
+        assert_eq!(events[1]["text"], "t2", "the row keeps its own fields");
+
+        // An append moves the stamp: it always describes the file's last row.
+        let more = transcript_rows(1);
+        StorageService::append_transcript_file(
+            &path,
+            &more,
+            Some(super::TranscriptCursor { seq: 42, run: "run-a" }),
+        )
+        .unwrap();
+        let events = StorageService::load_transcript_file(&path, "s").unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2]["appliedSeq"], 42);
+        assert_eq!(events[1]["appliedSeq"], 41, "rows already written are not rewritten");
+
+        // No cursor given: nothing is stamped, whatever earlier rows carry.
+        StorageService::append_transcript_file(&path, &more, None).unwrap();
+        let events = StorageService::load_transcript_file(&path, "s").unwrap();
+        assert_eq!(events[3].get("appliedSeq"), None);
+        fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn cursor_is_read_only_from_the_last_row_of_this_app_run() {
+        let this_run = crate::acp::run_id();
+        let row = |seq: Option<u64>, run: &str| {
+            let mut value = serde_json::json!({ "type": "assistant_message", "sessionId": "s", "text": "x" });
+            if let Some(seq) = seq {
+                value["appliedSeq"] = serde_json::json!(seq);
+                value["appliedRun"] = serde_json::json!(run);
+            }
+            value
+        };
+        assert_eq!(super::applied_cursor_of(&[row(Some(7), this_run)]), Some(7));
+        assert_eq!(
+            super::applied_cursor_of(&[row(Some(7), "an-earlier-run")]),
+            None,
+            "a cursor from the previous app run belongs to another seq space"
+        );
+        assert_eq!(
+            super::applied_cursor_of(&[row(Some(7), this_run), row(None, this_run)]),
+            None,
+            "only the last row counts"
+        );
+        assert_eq!(super::applied_cursor_of(&[row(Some(0), this_run)]), None);
+        assert_eq!(super::applied_cursor_of(&[]), None);
+    }
+
+    #[test]
+    fn tail_load_carries_the_cursor_and_a_history_page_does_not() {
+        let path = test_root().join("cursor-load.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rows = transcript_rows(5);
+        StorageService::write_transcript_file(
+            &path,
+            &rows,
+            Some(super::TranscriptCursor { seq: 9, run: crate::acp::run_id() }),
+        )
+        .unwrap();
+        let tail = StorageService::load_transcript_window_file(&path, "s", None, 3).unwrap();
+        assert_eq!((tail.total_lines, tail.first_line), (5, 2));
+        assert_eq!(tail.applied_seq, Some(9), "a read that reached the end saw the stamp");
+        let page = StorageService::load_transcript_window_file(&path, "s", Some(0), 3).unwrap();
+        assert_eq!(page.applied_seq, None, "a page of older history carries no cursor");
+        fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn stale_running_is_settled_only_when_the_backend_knows_the_turn_is_over() {
+        use super::settled_status;
+        assert_eq!(
+            settled_status("running", Some(true), Some(false)),
+            Some("waiting"),
+            "process alive, no prompt awaiting a response"
+        );
+        assert_eq!(settled_status("running", Some(true), Some(true)), None, "a turn is in flight");
+        assert_eq!(
+            settled_status("running", Some(false), Some(false)),
+            None,
+            "a dead process is list_sessions_healed's call"
+        );
+        assert_eq!(settled_status("running", None, None), None);
+        assert_eq!(
+            settled_status("running", Some(true), None),
+            None,
+            "in-flight state unknown: leave it alone"
+        );
+        for status in ["starting", "waiting", "exited", "error"] {
+            assert_eq!(settled_status(status, Some(true), Some(false)), None);
+        }
+    }
+
+    #[test]
+    fn page_load_settles_a_running_dialog_whose_turn_already_ended() {
+        let root = test_root();
+        let global_dir = root.join("global");
+        let project_dir = root.join("workspace");
+        fs::create_dir_all(&project_dir).unwrap();
+        let service = StorageService::from_global_dir(global_dir.clone()).unwrap();
+        let project = service
+            .add_project(project_dir.to_string_lossy().to_string())
+            .unwrap();
+        let ended = service.create_session(&project.id, "opencode".into(), "ended".into()).unwrap();
+        let busy = service.create_session(&project.id, "opencode".into(), "busy".into()).unwrap();
+        let warming = service.create_session(&project.id, "opencode".into(), "warming".into()).unwrap();
+        for session in [&ended, &busy, &warming] {
+            service.update_session_status(&session.id, "running").unwrap();
+        }
+
+        // Page load. `busy` still has a prompt awaiting its response; `warming`'s
+        // process is gone (that one is healed elsewhere, not here).
+        let settled = service
+            .settle_stale_running(
+                &project.id,
+                |id| Some(id == ended.id || id == busy.id),
+                |id| Some(id == busy.id),
+            )
+            .unwrap();
+        assert_eq!(settled, 1);
+        let sessions = service.list_sessions(&project.id).unwrap();
+        let status = |id: &str| {
+            sessions
+                .iter()
+                .find(|session| session.id == id)
+                .unwrap()
+                .status
+                .clone()
+        };
+        assert_eq!(status(&ended.id), "waiting");
+        assert_eq!(status(&busy.id), "running");
+        assert_eq!(status(&warming.id), "running");
+
+        // Written back: a fresh reader settles only what is still stored as
+        // running (`busy` and `warming`), never `ended` again.
+        let restarted = StorageService::from_global_dir(global_dir).unwrap();
+        let again = restarted
+            .settle_stale_running(&project.id, |_| Some(true), |_| Some(false))
+            .unwrap();
+        assert_eq!(again, 2);
+        assert_eq!(
+            restarted.settle_stale_running(&project.id, |_| Some(true), |_| Some(false)).unwrap(),
+            0,
+            "a third pass finds nothing left"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

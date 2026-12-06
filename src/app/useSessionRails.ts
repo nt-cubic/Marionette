@@ -74,6 +74,12 @@ export interface SessionRailsEnv {
   isHeadTruncated: (sessionId: string) => boolean;
   /** 全量回写前补齐头部（内部会再触发 debounce，本轮 flush 让位）。 */
   ensureHeadForPersist: (sessionId: string) => Promise<void>;
+  /**
+   * 写入方已经把这个对话的事件流处理到哪一条（`acp-event` 的 `seq`）；
+   * null = 没有基线（这个页面还没处理过它的事件）。随转录数据**同一次
+   * 写入**盖在末行上（Rust `TranscriptCursor`），重载后据此补收。
+   */
+  appliedSeq: (sessionId: string) => number | null;
 }
 
 /**
@@ -197,12 +203,15 @@ export function useSessionRails(env: SessionRailsEnv) {
       if (env.isHeadTruncated(sessionId)) return false;
       return persistSessionNow(sessionId, true);
     }
+    // Taken in the same synchronous step as the snapshot above: every event
+    // at or before this seq has already been folded into `events`.
+    const appliedSeq = env.appliedSeq(sessionId);
     lastPersistedRef.current.set(sessionId, events);
     try {
       if (plan.kind === "append") {
-        await appendTranscriptEvents(sessionId, plan.suffix);
+        await appendTranscriptEvents(sessionId, plan.suffix, appliedSeq);
       } else {
-        await writeTranscript(sessionId, plan.events);
+        await writeTranscript(sessionId, plan.events, appliedSeq);
       }
       return true;
     } catch (error) {

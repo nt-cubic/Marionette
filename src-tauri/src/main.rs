@@ -4,6 +4,7 @@
 
 mod acp;
 mod acp_catalog;
+mod acp_journal;
 mod agent_registry;
 mod agent_update;
 mod antigravity_bridge;
@@ -476,6 +477,14 @@ fn main() {
             // 门与空闲回收的计数随之变准。两条都幂等、fail-open。
             model_bridge::drop_auto_bindings();
             model_bridge::drop_dead_bindings();
+            // Delivery journal (2026-12-06): files from the previous app run
+            // belong to a seq space that no longer exists. Startup is the only
+            // moment no session is journaled yet. Escape hatch:
+            // MARIONETTE_DISABLE_ACP_JOURNAL=1 turns the journal off entirely.
+            if std::env::var_os("MARIONETTE_DISABLE_ACP_JOURNAL").is_some() {
+                acp_journal::set_enabled(false);
+            }
+            acp_journal::clear_previous_run();
             // Startup is the only safe moment: no session exists yet, so an
             // upgrade cannot replace a binary an agent is mid-turn on.
             commands::auto_update_agents_in_background();
@@ -747,6 +756,7 @@ fn main() {
             commands::start_grok_update,
             commands::start_acp_session,
             commands::acp_replay_events,
+            commands::settle_stale_sessions,
             commands::send_acp_prompt,
             commands::set_stream_interests,
             commands::read_image_data_url,
@@ -763,6 +773,7 @@ fn main() {
             commands::get_session_capabilities,
             commands::update_acp_session,
             commands::append_debug_log,
+            commands::report_ui_frames,
             commands::debug_log_path,
             diagnostics::save_diagnostic_report,
             diagnostics::build_diagnostic_bundle,

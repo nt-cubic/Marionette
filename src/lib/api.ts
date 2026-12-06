@@ -610,22 +610,51 @@ export async function transcriptSearch(
  * new suffix. No other layer -- broker, tee, delegation -- may write the
  * canonical `<sid>.jsonl`.
  */
-export async function writeTranscript(sessionId: string, events: unknown[]): Promise<void> {
+export async function writeTranscript(
+  sessionId: string,
+  events: unknown[],
+  appliedSeq?: number | null,
+): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("write_transcript", { sessionId, events });
+  await invoke("write_transcript", { sessionId, events, appliedSeq: appliedSeq ?? null });
 }
 
 /** 流式落盘快路径：只把纯新增事件追加到文件尾，不重写整文件。 */
-export async function appendTranscriptEvents(sessionId: string, events: unknown[]): Promise<void> {
+export async function appendTranscriptEvents(
+  sessionId: string,
+  events: unknown[],
+  appliedSeq?: number | null,
+): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("append_transcript_events", { sessionId, events });
+  await invoke("append_transcript_events", { sessionId, events, appliedSeq: appliedSeq ?? null });
 }
 
-/** 窗口化转录页：events + 全文件行数 + 窗口首行（0 基，> 0 表示头部截断）。 */
+/**
+ * 页面加载时的冷裁决（2026-12-06）：存成 `running`、agent 进程还活着、却
+ * 没有 `session/prompt` 在等响应的对话 → `waiting`。回合是在没有页面听的
+ * 时候结束的（重载 / 渲染进程被杀），界面上再没有人来收那条结束事件。
+ * 每次页面加载调一次；应用运行期间不要调（「运行中」在没有在途 prompt
+ * 时也可能是合法的瞬时态或 re-entry 续跑）。
+ */
+export async function settleStaleSessions(): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  try {
+    return await invoke<number>("settle_stale_sessions");
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 窗口化转录页：events + 全文件行数 + 窗口首行（0 基，> 0 表示头部截断）。
+ * `appliedSeq`：读到文件末尾时给出——末行携带的投递游标（写入方已处理到
+ * 的 `acp-event` 序号），且只在它属于本次应用运行时才有；向上翻页恒为空。
+ */
 export interface TranscriptPage {
   events: unknown[];
   totalLines: number;
   firstLine: number;
+  appliedSeq?: number | null;
 }
 
 /** 尾部优先加载：`tail` 行（默认见 App 的 TRANSCRIPT_TAIL_EVENTS）。 */
