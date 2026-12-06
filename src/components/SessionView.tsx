@@ -881,6 +881,35 @@ export function SessionTabs({
     if (activeGroup) lastTabByGroupRef.current.set(activeGroup.key, activeStripTabId);
   }, [activeStripTabId, groups]);
 
+  // Keep the selected tab reachable after switching surfaces or folding a
+  // group. Overflow stays on the strip; groups themselves never overlap.
+  useLayoutEffect(() => {
+    const list = tablistRef.current;
+    if (!list || !activeStripTabId) return;
+    const target = list.querySelector<HTMLElement>(
+      `[data-tab-id="${CSS.escape(activeStripTabId)}"]`,
+    );
+    if (!target) return;
+    const keepVisible = () => {
+      const listRect = list.getBoundingClientRect();
+      if (listRect.width <= 0) return;
+      const targetRect = target.getBoundingClientRect();
+      const padding = 8;
+      const leftEdge = listRect.left + padding;
+      const rightEdge = listRect.right - padding;
+      if (targetRect.left < leftEdge) {
+        list.scrollLeft -= leftEdge - targetRect.left;
+      } else if (targetRect.right > rightEdge) {
+        list.scrollLeft += targetRect.right - rightEdge;
+      }
+    };
+    keepVisible();
+    const observer = new ResizeObserver(keepVisible);
+    observer.observe(list);
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [activeStripTabId, collapsedKey]);
+
   const updateCollapsed = (next: string[]) => {
     setLocalCollapsed(next);
     onCollapsedGroupsChange?.(next);
@@ -1409,6 +1438,15 @@ export function SessionTabs({
       aria-label="Session tabs"
       ref={tablistRef}
       onPointerLeave={releaseCloseFreeze}
+      onWheel={(event) => {
+        const list = event.currentTarget;
+        if (
+          list.scrollWidth > list.clientWidth + 1 &&
+          Math.abs(event.deltaY) > Math.abs(event.deltaX)
+        ) {
+          list.scrollLeft += event.deltaY;
+        }
+      }}
       style={
         frozenTabWidth != null
           ? ({ "--frozen-tab-w": `${frozenTabWidth}px` } as CSSProperties)

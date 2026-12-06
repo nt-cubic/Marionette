@@ -167,13 +167,13 @@
  * readable minimum, instead of the one loose tab (Token 用量, 圆桌…) being
  * crushed to an empty pill. Titles end in an ellipsis. */
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group {
-  flex: 0 1 auto;
-  /* Do not let a group shrink below its tabs' combined minimum width. */
+  /* The strip owns overflow; a group must never shrink past its children. */
+  flex: none;
   min-width: min-content;
 }
 
 :root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab {
-  flex: 0 1 auto;
+  flex: none;
   min-width: 72px;
 }
 
@@ -192,7 +192,7 @@
 }
 
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab.editor-tab {
-  flex: 0 1 auto;
+  flex: none;
 }
 
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab .editor-tab__select {
@@ -227,14 +227,14 @@
 /* The group holding the active tab never shrinks under its tabs' minimums, and
    the active tab keeps a readable title; the other groups give way first. */
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group:has(> .editor-tab.is-active) {
-  flex-shrink: 0.2;
+  flex: none;
   /* The active tab already has a 120px floor; keep the group at the combined
      minimum so its contents cannot paint over the following surface tab. */
   min-width: min-content;
 }
 
 :root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab.is-active {
-  flex-shrink: 0.25;
+  flex: none;
   min-width: 120px;
 }
 
