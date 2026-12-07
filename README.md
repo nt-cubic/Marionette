@@ -213,3 +213,7 @@ README 里的截图由 `node scripts/shoot-readme.mjs` 从浏览器预览场景�
 ## 开源许可证
 
 本项目基于 [MIT License](LICENSE) 开源。
+
+## 友情链接
+
+- [LINUX DO](https://linux.do/) — 新的理想型社区
