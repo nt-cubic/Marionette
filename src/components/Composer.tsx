@@ -5,7 +5,7 @@ import { BrandMark } from "./BrandMark";
 import { previewScene } from "../lib/mockScene";
 import { useSoftStyle } from "./soft/softIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square, Star } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -136,11 +136,34 @@ import {
   type Suggestion,
 } from "../lib/suggestions";
 import {
-  applyDelegateCandidate,
+  appendSubagentTargetHints,
+  applySubagentMention,
   delegateQueryAtCursor,
-  filterDelegateCandidates,
-  type DelegateCandidate,
+  filterSubagentCandidates,
+  type SubagentCandidate,
 } from "../lib/delegate";
+import {
+  getEditorState,
+  hasSubstantialPromptText,
+  nextPillUid,
+  PILL_CHAR,
+  removePillCharAt,
+  renderEditorContent,
+  serializeDraftPlain,
+  setEditorCaret,
+  type InlineSubagentPill,
+} from "../lib/composerEditor";
+import {
+  DELEGATION_PRESETS_CHANGED_EVENT,
+  fetchDelegationSnapshot,
+  getCachedDelegationSnapshot,
+  loadRecentSubagents,
+  newPresetId,
+  recordRecentSubagent,
+  saveDelegationRoutingSettings,
+  type RecentSubagentPick,
+  type RoutingSnapshot,
+} from "../lib/subagentPresets";
 import { ProviderConfigDialog } from "./ProviderConfigDialog";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { SEND_ON_ENTER_STORAGE_KEY, subscribeSendOnEnter } from "../lib/composerPrefs";
@@ -621,6 +644,7 @@ function applyPinnedDisplay(
  * session only so draft follows the dialog, not the agent chip.
  */
 const draftBySessionId = new Map<string, string>();
+const pillsBySessionId = new Map<string, InlineSubagentPill[]>();
 
 function readDraftCache(sessionId: string): string {
   if (!sessionId) return "";
@@ -633,17 +657,36 @@ function writeDraftCache(sessionId: string, text: string) {
   else draftBySessionId.delete(sessionId);
 }
 
+function readPillCache(sessionId: string): InlineSubagentPill[] {
+  if (!sessionId) return [];
+  return pillsBySessionId.get(sessionId) ?? [];
+}
+
+function writePillCache(sessionId: string, pills: InlineSubagentPill[]) {
+  if (!sessionId) return;
+  if (pills.length > 0) pillsBySessionId.set(sessionId, pills);
+  else pillsBySessionId.delete(sessionId);
+}
+
 /** Carry unsent text from the empty placeholder composer onto a new Chat. */
 export function transferEmptyDraft(toSessionId: string): void {
   if (!toSessionId || toSessionId.startsWith("session-empty-")) return;
   let text = "";
+  let pills: InlineSubagentPill[] = [];
   for (const [key, value] of draftBySessionId) {
     if (key.startsWith("session-empty-") && value) text = value;
+  }
+  for (const [key, value] of pillsBySessionId) {
+    if (key.startsWith("session-empty-") && value.length > 0) pills = value;
   }
   for (const key of [...draftBySessionId.keys()]) {
     if (key.startsWith("session-empty-")) draftBySessionId.delete(key);
   }
+  for (const key of [...pillsBySessionId.keys()]) {
+    if (key.startsWith("session-empty-")) pillsBySessionId.delete(key);
+  }
   if (text) draftBySessionId.set(toSessionId, text);
+  if (pills.length > 0) pillsBySessionId.set(toSessionId, pills);
 }
 
 /** Tallest the model menu gets (canvas G); shorter panes shrink it further. */
@@ -767,6 +810,15 @@ export function Composer({
   const [scheduleCustom, setScheduleCustom] = useState("");
   const [modelQuery, setModelQuery] = useState("");
   const [draft, setDraft] = useState(() => readDraftCache(sessionId));
+  const [mentionBindings, setMentionBindings] = useState<InlineSubagentPill[]>(() =>
+    readPillCache(sessionId),
+  );
+  const mentionBindingsRef = useRef<InlineSubagentPill[]>(mentionBindings);
+  mentionBindingsRef.current = mentionBindings;
+  const pillRegistryRef = useRef<Map<string, InlineSubagentPill>>(new Map());
+  if (pillRegistryRef.current.size === 0 && mentionBindings.length > 0) {
+    for (const p of mentionBindings) pillRegistryRef.current.set(p.uid, p);
+  }
   /**
    * Explicit session references (P1-4). Same lifecycle as the draft cache:
    * keyed by this dialog, survives a Composer remount, cleared on send.
@@ -857,7 +909,9 @@ export function Composer({
   const bridgeCustomInputRef = useRef<HTMLInputElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const modelMenuAnchorRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastDomTextRef = useRef<string | null>(null);
+  const pendingCaretRef = useRef<{ start: number; end: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLElement>(null);
   const dropDepth = useRef(0);
@@ -922,10 +976,14 @@ export function Composer({
     pinsRef.current = Object.keys(pins).length > 0 ? { pins, until: current.until } : null;
   }, []);
 
-  // Persist unsent text across dialog switches (Composer remounts on key change).
+  // Persist unsent text + inline subagent pills across dialog switches.
   useEffect(() => {
     writeDraftCache(sessionId, draft);
   }, [sessionId, draft]);
+
+  useEffect(() => {
+    writePillCache(sessionId, mentionBindings);
+  }, [sessionId, mentionBindings]);
 
   // Same per-dialog lifecycle for explicit session references. Loading chips are
   // never cached: their promise belongs to the unmounted tree.
@@ -941,7 +999,7 @@ export function Composer({
 
   useEffect(() => {
     if (!autoFocus) return;
-    textareaRef.current?.focus();
+    editorRef.current?.focus();
   }, [autoFocus]);
 
   // Handoff / external prefill — never auto-send.
@@ -966,7 +1024,7 @@ export function Composer({
     ]);
     setDraftAfterDrop((current) => current ?? draft);
     onImageAttachmentInjectionApplied?.(injection.token);
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    requestAnimationFrame(() => editorRef.current?.focus());
   }, [draft, imageAttachmentInjection, onImageAttachmentInjectionApplied]);
 
   useEffect(() => {
@@ -1961,7 +2019,7 @@ export function Composer({
     (chip) => chip.status === "loading",
   );
   const hasComposerContent =
-    draft.trim().length > 0 ||
+    hasSubstantialPromptText(draft) ||
     imageAttachments.length > 0 ||
     readySessionReferences.length > 0;
 
@@ -1977,8 +2035,10 @@ export function Composer({
       const refs = sessionReferences.filter(
         (chip) => chip.status === "ready" && chip.snapshot != null,
       );
+      const activePills = mentionBindingsRef.current;
+      const plainText = serializeDraftPlain(text, activePills);
       // Allow send with only images / session references / empty text.
-      if (!text.trim() && imageAttachments.length === 0 && refs.length === 0) return;
+      if (!hasSubstantialPromptText(text) && imageAttachments.length === 0 && refs.length === 0) return;
       if (scheduleAtMs != null && !onScheduleSend) return;
       if (scheduleAtMs == null) onWarmAgent?.();
       // Chips are quoted in full after the user's own words. A failed chip is
@@ -1986,12 +2046,12 @@ export function Composer({
       if (refs.length < sessionReferences.length) {
         flash(t("composer.sessionReferenceSkipped"));
       }
-      const outgoingText = withSessionReferenceText(text, refs);
+      const outgoingText = withSessionReferenceText(plainText, refs);
       // Images go as ACP image blocks, not as files the agent must open.
       const dropped = [...droppedPathsRef.current].filter(
         (p, i, arr) => arr.indexOf(p) === i,
       );
-      const droppedInText = dropped.filter((p) => text.includes(p));
+      const droppedInText = dropped.filter((p) => plainText.includes(p));
       const sentWith = currentModel ?? (caps && caps.models.length > 0 ? caps.models[0]!.id : null);
       if (sentWith) recordModelUsage(sentWith);
 
@@ -2039,6 +2099,7 @@ export function Composer({
       // Keep draft text clean for the You card. Flush the cache now so an
       // in-flight empty→Chat create cannot resurrect the sent text.
       writeDraftCache(sessionId, "");
+      writePillCache(sessionId, []);
       const snap = {
         modeId,
         modeLabel,
@@ -2050,13 +2111,18 @@ export function Composer({
         effortLabel: effortLabelVal,
       };
       const images = imageAttachments.length > 0 ? imageAttachments : undefined;
+      const finalOutgoing = appendSubagentTargetHints(outgoingText, activePills);
       if (scheduleAtMs != null && onScheduleSend) {
-        onScheduleSend(scheduleAtMs, outgoingText, droppedInText, images, snap);
+        onScheduleSend(scheduleAtMs, finalOutgoing, droppedInText, images, snap);
       } else {
-        onSend(outgoingText, droppedInText, images, snap, undefined, sendIntent);
+        onSend(finalOutgoing, droppedInText, images, snap, undefined, sendIntent);
       }
       droppedPathsRef.current.clear();
+      lastDomTextRef.current = null;
+      pendingCaretRef.current = { start: 0, end: 0 };
       setDraft("");
+      setMentionBindings([]);
+      mentionBindingsRef.current = [];
       setImageAttachments([]);
       sessionReferencesRef.current = [];
       setSessionReferences([]);
@@ -2156,7 +2222,7 @@ export function Composer({
     if (others.length === 0) return;
     for (const path of others) droppedPathsRef.current.add(path);
     const chunk = others.join("\n");
-    const el = textareaRef.current;
+    const el = editorRef.current;
     if (!el) {
       setDraft((current) => {
         const next = current ? `${current}\n${chunk}` : chunk;
@@ -2166,21 +2232,23 @@ export function Composer({
       });
       return;
     }
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? start;
-    const before = el.value.slice(0, start);
-    const after = el.value.slice(end);
+    const domState = getEditorState(el);
+    const start = domState.caretStart;
+    const end = domState.caretEnd;
+    const before = domState.text.slice(0, start);
+    const after = domState.text.slice(end);
     const needsLead = before.length > 0 && !before.endsWith("\n") && !before.endsWith(" ");
     const needsTrail = after.length > 0 && !after.startsWith("\n") && !after.startsWith(" ");
     const inserted = `${needsLead ? "\n" : ""}${chunk}${needsTrail ? "\n" : ""}`;
     const next = `${before}${inserted}${after}`;
+    const nextCaret = before.length + inserted.length;
+    lastDomTextRef.current = null;
+    pendingCaretRef.current = { start: nextCaret, end: nextCaret };
     setDraft(next);
     setDraftAfterDrop(next);
     setSuggestDroppedPaths((prev) => [...new Set([...prev, ...others])]);
     requestAnimationFrame(() => {
-      const caret = before.length + inserted.length;
       el.focus();
-      el.setSelectionRange(caret, caret);
     });
   }, [draft]);
 
@@ -2188,24 +2256,26 @@ export function Composer({
   const insertDroppedText = useCallback((raw: string) => {
     const chunk = raw.trim();
     if (!chunk) return;
-    const el = textareaRef.current;
+    const el = editorRef.current;
     if (!el) {
       setDraft((current) => (current ? `${current}\n${chunk}` : chunk));
       return;
     }
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? start;
-    const before = el.value.slice(0, start);
-    const after = el.value.slice(end);
+    const domState = getEditorState(el);
+    const start = domState.caretStart;
+    const end = domState.caretEnd;
+    const before = domState.text.slice(0, start);
+    const after = domState.text.slice(end);
     const needsLead = before.length > 0 && !before.endsWith("\n") && !before.endsWith(" ");
     const needsTrail = after.length > 0 && !after.startsWith("\n") && !after.startsWith(" ");
     const inserted = `${needsLead ? "\n" : ""}${chunk}${needsTrail ? "\n" : ""}`;
     const next = `${before}${inserted}${after}`;
+    const nextCaret = before.length + inserted.length;
+    lastDomTextRef.current = null;
+    pendingCaretRef.current = { start: nextCaret, end: nextCaret };
     setDraft(next);
     requestAnimationFrame(() => {
-      const caret = before.length + inserted.length;
       el.focus();
-      el.setSelectionRange(caret, caret);
     });
   }, []);
 
@@ -2280,7 +2350,7 @@ export function Composer({
    * The composer keeps its text — this is stash-for-later, not send.
    */
   const saveDraftToMemo = useCallback(() => {
-    const text = draft.trim();
+    const text = serializeDraftPlain(draft, mentionBindingsRef.current).trim();
     const paths = imageAttachments.map((attachment) => attachment.path);
     if (!text && paths.length === 0) return;
     void (async () => {
@@ -2324,7 +2394,7 @@ export function Composer({
    * - Plain text keeps the default paste.
    */
   const onComposerPaste = useCallback(
-    (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    (event: ReactClipboardEvent<HTMLDivElement>) => {
       const dt = event.clipboardData;
       if (!dt) return;
       const inlineBypass = inlinePasteRef.current;
@@ -2356,49 +2426,59 @@ export function Composer({
         isTauriRuntime() && pastedFiles.length > 0 && imageItems.length === 0;
       if (!hasImagePayload && !wantsFileAttach) {
         const pastedText = dt.getData("text/plain");
-        // Ctrl+Shift+V is the explicit inline bypass: no staging, no chip.
-        if (!pastedText || inlineBypass) return;
+        // Always prevent rich HTML paste inside contenteditable.
+        event.preventDefault();
+        if (!pastedText) return;
 
         // A link-only paste is an explicit session reference, not draft text.
-        const sessionTarget = parseSessionReferenceText(pastedText);
-        if (sessionTarget) {
-          event.preventDefault();
-          addSessionReference(sessionTarget);
-          return;
+        if (!inlineBypass) {
+          const sessionTarget = parseSessionReferenceText(pastedText);
+          if (sessionTarget) {
+            addSessionReference(sessionTarget);
+            return;
+          }
         }
 
         const field = event.currentTarget;
-        const start = field.selectionStart ?? field.value.length;
-        const end = field.selectionEnd ?? start;
-        // Selection replacement counts toward the soft draft ceiling; the
-        // pasted payload's own size is measured in UTF-8 bytes (CJK included).
-        if (!shouldFoldPastedText(pastedText, field.value, start, end)) return;
+        const domState = getEditorState(field);
+        const start = domState.caretStart;
+        const end = domState.caretEnd;
+        const baseValue = domState.text;
+
+        if (inlineBypass || !shouldFoldPastedText(pastedText, baseValue, start, end)) {
+          const next = baseValue.slice(0, start) + pastedText + baseValue.slice(end);
+          const nextCaret = start + pastedText.length;
+          lastDomTextRef.current = null;
+          pendingCaretRef.current = { start: nextCaret, end: nextCaret };
+          setDraft(next);
+          setCaret(nextCaret);
+          return;
+        }
 
         if (!isTauriRuntime()) {
-          // Cannot stage here. Let the browser paste inline rather than
-          // swallowing the text, and say why folding did not happen.
+          const next = baseValue.slice(0, start) + pastedText + baseValue.slice(end);
+          const nextCaret = start + pastedText.length;
+          lastDomTextRef.current = null;
+          pendingCaretRef.current = { start: nextCaret, end: nextCaret };
+          setDraft(next);
+          setCaret(nextCaret);
           flash(t("composer.pasteTextNeedsDesktop"));
           return;
         }
-        event.preventDefault();
 
-        const baseValue = field.value;
         void (async () => {
           try {
             const saved = await savePastedText(pastedText);
-            // Keep the reference in the normal dropped-path bookkeeping so the
-            // path follows the same send / grant path as a dropped text file.
             droppedPathsRef.current.add(saved.path);
 
             const existing = findPastedTextReferenceCaret(baseValue, saved.path);
             if (existing >= 0) {
               flash(t("composer.pasteTextAlreadyAttached"));
-              requestAnimationFrame(() => {
-                const el = textareaRef.current;
-                if (!el) return;
+              const el = editorRef.current;
+              if (el) {
                 el.focus();
-                el.setSelectionRange(existing, existing);
-              });
+                setEditorCaret(el, existing, existing);
+              }
               return;
             }
 
@@ -2407,30 +2487,24 @@ export function Composer({
               path: saved.path,
             });
             const applied = insertReferenceAtSelection(baseValue, start, end, reference);
-            let caret = applied.caret;
+            let nextCaret = applied.caret;
+            lastDomTextRef.current = null;
             setDraft((current) => {
               if (current === baseValue) return applied.value;
-              // Another paste event may have landed while staging. Never append
-              // a second chip for the same content-addressed file.
               const already = findPastedTextReferenceCaret(current, saved.path);
               if (already >= 0) {
-                caret = already;
+                nextCaret = already;
                 return current;
               }
               const next = insertReferenceAtSelection(current, start, end, reference);
-              caret = next.caret;
+              nextCaret = next.caret;
               return next.value;
             });
+            pendingCaretRef.current = { start: nextCaret, end: nextCaret };
             requestAnimationFrame(() => {
-              const el = textareaRef.current;
-              if (!el) return;
-              const at = Math.min(caret, el.value.length);
-              el.focus();
-              el.setSelectionRange(at, at);
+              editorRef.current?.focus();
             });
           } catch (err) {
-            // Staging failed: the draft is untouched. Show a concrete,
-            // localized reason instead of silently swallowing the paste.
             const raw = err instanceof Error ? err.message : String(err);
             const reason = raw.length > 160 ? `${raw.slice(0, 160)}...` : raw;
             flash(t("composer.pasteTextFailed", { reason }));
@@ -2710,7 +2784,7 @@ export function Composer({
     if (!isTauriRuntime()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    const field = () => textareaRef.current?.closest(".composer__field") as HTMLElement | null;
+    const field = () => editorRef.current?.closest(".composer__field") as HTMLElement | null;
 
     void getCurrentWebview()
       .onDragDropEvent((event) => {
@@ -2766,7 +2840,7 @@ export function Composer({
     if (!isTauriRuntime()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    const field = () => textareaRef.current?.closest(".composer__field") as HTMLElement | null;
+    const field = () => editorRef.current?.closest(".composer__field") as HTMLElement | null;
 
     void onDragText((event) => {
       if (disposed || isPageDragSource()) return;
@@ -3253,69 +3327,197 @@ export function Composer({
   }, [slashCatalog, slashToken]);
   const showSlashMenu = !staffMode && slashMatches.length > 0 && slashToken != null;
 
-  // ── @ delegate autocomplete (line-start only; only when agent prefix matches) ──
+  // ── @ subagent mention autocomplete (anywhere in draft, fuzzy across presets/models/harnesses) ──
   const [delegateIndex, setDelegateIndex] = useState(0);
-  const [installedAgentIds, setInstalledAgentIds] = useState<Set<string>>(() => new Set());
+  const [routingSnapshot, setRoutingSnapshot] = useState<RoutingSnapshot | null>(
+    () => getCachedDelegationSnapshot(),
+  );
+  const [recentSubagents, setRecentSubagents] = useState<RecentSubagentPick[]>(
+    () => loadRecentSubagents(),
+  );
+
+
+  useLayoutEffect(() => {
+    const el = editorRef.current;
+    if (!el || composingRef.current) return;
+    if (lastDomTextRef.current === draft) {
+      lastDomTextRef.current = null;
+      return;
+    }
+    lastDomTextRef.current = null;
+    renderEditorContent(el, draft, mentionBindings, {
+      pillTag: t("delegationRouting.subagentPillTag"),
+      defaultModel: t("delegationRouting.presetModelDefault"),
+      removeLabel: (name) => t("delegationRouting.mentionChipRemove", { alias: name }),
+    });
+    const pending = pendingCaretRef.current;
+    if (pending) {
+      pendingCaretRef.current = null;
+      setEditorCaret(el, pending.start, pending.end);
+    }
+  }, [draft, mentionBindings, t]);
+
+  const syncFromEditorDom = useCallback(
+    (el: HTMLDivElement, updateSuggest: boolean) => {
+      const domState = getEditorState(el);
+      const next = domState.text;
+      const nextPills = domState.pillUids
+        .map((uid) => pillRegistryRef.current.get(uid))
+        .filter((p): p is InlineSubagentPill => p != null);
+      lastDomTextRef.current = next;
+      setMentionBindings(nextPills);
+      mentionBindingsRef.current = nextPills;
+      setDraft(next);
+      setCaret(domState.caretStart);
+      if (updateSuggest) {
+        if (draftAfterDrop == null || next !== draftAfterDrop) {
+          if (next.trim()) {
+            setDismissedSuggestKey(suggestRound);
+            if (draftAfterDrop != null && next !== draftAfterDrop) {
+              clearDropSuggest();
+            }
+          }
+        }
+      }
+    },
+    [clearDropSuggest, draftAfterDrop, suggestRound],
+  );
+
   const delegateToken = useMemo(
     () => delegateQueryAtCursor(draft, caret),
     [draft, caret],
   );
-  const recentModelIds = useMemo(() => {
-    // Best-effort: recent models across agents for ranking under a resolved agent.
-    try {
-      const raw = localStorage.getItem("marionette-recent-models");
-      if (!raw) return [] as string[];
-      const parsed = JSON.parse(raw) as Array<{ modelId?: string }>;
-      if (!Array.isArray(parsed)) return [];
-      return parsed.map((e) => e.modelId).filter((id): id is string => typeof id === "string");
-    } catch {
-      return [];
-    }
-  }, [draft]);
   const delegateMatches = useMemo(() => {
-    if (!delegateToken) return [] as DelegateCandidate[];
-    return filterDelegateCandidates(agents, installedAgentIds, delegateToken, recentModelIds);
-  }, [agents, installedAgentIds, delegateToken, recentModelIds]);
+    if (!delegateToken) return [] as SubagentCandidate[];
+    return filterSubagentCandidates(
+      routingSnapshot,
+      agents,
+      recentSubagents,
+      delegateToken.raw,
+    );
+  }, [routingSnapshot, agents, recentSubagents, delegateToken]);
   const showDelegateMenu =
-    !staffMode && delegateMatches.length > 0 && delegateToken != null && !showSlashMenu;
+    !staffMode && delegateToken != null && !showSlashMenu && delegateMatches.length > 0;
 
   useEffect(() => {
-    if (!showDelegateMenu && menu !== "agent") return;
-    void listAgentCommands().then((list) => {
-      setInstalledAgentIds(
-        new Set(list.filter((s) => s.status === "installed").map((s) => s.id)),
-      );
-    });
-  }, [showDelegateMenu, menu]);
+    if (!delegateToken) return;
+    let alive = true;
+    void fetchDelegationSnapshot()
+      .then((snap) => {
+        if (alive) setRoutingSnapshot(snap);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [delegateToken != null]);
+
+  useEffect(() => {
+    const onPresetsChanged = () => {
+      setRoutingSnapshot(getCachedDelegationSnapshot());
+      void fetchDelegationSnapshot(true)
+        .then((snap) => setRoutingSnapshot(snap))
+        .catch(() => {});
+    };
+    window.addEventListener(DELEGATION_PRESETS_CHANGED_EVENT, onPresetsChanged);
+    return () => {
+      window.removeEventListener(DELEGATION_PRESETS_CHANGED_EVENT, onPresetsChanged);
+    };
+  }, []);
 
   useEffect(() => {
     setDelegateIndex(0);
   }, [delegateToken?.raw, showDelegateMenu]);
 
   const pickDelegate = useCallback(
-    (candidate: DelegateCandidate) => {
+    (candidate: SubagentCandidate) => {
       if (!delegateToken) return;
-      const next = applyDelegateCandidate(
+      const { nextDraft, nextCaret, binding } = applySubagentMention(
         draft,
         delegateToken.start,
         delegateToken.end,
         candidate,
       );
-      setDraft(next);
+      const inlinePill: InlineSubagentPill = { ...binding, uid: nextPillUid() };
+      pillRegistryRef.current.set(inlinePill.uid, inlinePill);
+      const beforeToken = draft.slice(0, delegateToken.start);
+      let insertIdx = 0;
+      for (let i = 0; i < beforeToken.length; i += 1) {
+        if (beforeToken[i] === PILL_CHAR) insertIdx += 1;
+      }
+      const nextPills = [...mentionBindingsRef.current];
+      nextPills.splice(insertIdx, 0, inlinePill);
+      lastDomTextRef.current = null;
+      pendingCaretRef.current = { start: nextCaret, end: nextCaret };
+      mentionBindingsRef.current = nextPills;
+      setMentionBindings(nextPills);
+      setDraft(nextDraft);
+      setCaret(nextCaret);
+      recordRecentSubagent({
+        agentId: candidate.agentId,
+        modelId: candidate.modelId,
+        alias: candidate.alias,
+      });
+      setRecentSubagents(loadRecentSubagents());
       requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        const pos = delegateToken.start + (candidate.modelId
-          ? `@${candidate.agentId}/${candidate.modelId} `.length
-          : cachedCapabilitiesFor(candidate.agentId)?.models.length
-            ? `@${candidate.agentId}/`.length
-            : `@${candidate.agentId} `.length);
-        el.focus();
-        el.setSelectionRange(pos, pos);
-        setCaret(pos);
+        editorRef.current?.focus();
       });
     },
     [delegateToken, draft],
+  );
+
+  const pinCandidateAsDefault = useCallback(
+    async (candidate: SubagentCandidate) => {
+      try {
+        const snap = routingSnapshot ?? (await fetchDelegationSnapshot(true));
+        const presets = [...(snap.settings.presets ?? [])];
+        let presetId = candidate.presetId;
+        if (!presetId || !presets.some((p) => p.id === presetId)) {
+          const existing = presets.find(
+            (p) => p.agentId === candidate.agentId && (p.modelId ?? null) === candidate.modelId,
+          );
+          if (existing) {
+            presetId = existing.id;
+          } else {
+            presetId = newPresetId();
+            presets.push({
+              id: presetId,
+              alias: candidate.alias,
+              agentId: candidate.agentId,
+              modelId: candidate.modelId,
+            });
+          }
+        }
+        const nextSettings = {
+          ...snap.settings,
+          presets,
+          defaultPresetId: presetId,
+        };
+        await saveDelegationRoutingSettings(nextSettings);
+        setRoutingSnapshot({ ...snap, settings: nextSettings });
+      } catch {
+        // ignore pin errors in popover
+      }
+    },
+    [routingSnapshot],
+  );
+
+  const removeMentionChip = useCallback(
+    (uid: string) => {
+      const idx = mentionBindingsRef.current.findIndex((p) => p.uid === uid);
+      if (idx < 0) return;
+      const nextPills = mentionBindingsRef.current.filter((p) => p.uid !== uid);
+      const nextDraft = removePillCharAt(draft, idx);
+      lastDomTextRef.current = null;
+      const nextCaret = Math.min(caret, nextDraft.length);
+      pendingCaretRef.current = { start: nextCaret, end: nextCaret };
+      mentionBindingsRef.current = nextPills;
+      setMentionBindings(nextPills);
+      setDraft(nextDraft);
+      setCaret(nextCaret);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+    [caret, draft],
   );
 
   useEffect(() => {
@@ -3327,13 +3529,12 @@ export function Composer({
       if (!slashToken) return;
       const next = applySlashCommand(draft, slashToken.start, slashToken.end, cmd);
       const pos = slashToken.start + cmd.name.length + 2; // `/name `
+      lastDomTextRef.current = null;
+      pendingCaretRef.current = { start: pos, end: pos };
       setDraft(next);
       setCaret(pos);
       requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(pos, pos);
+        editorRef.current?.focus();
       });
     },
     [draft, slashToken],
@@ -3515,54 +3716,114 @@ export function Composer({
           </div>
         )}
         {showDelegateMenu && (
-          <div className="composer-slash" role="listbox" aria-label="Delegate to agent">
-            <div className="composer-slash__hint">{t("composer.delegateHint")}</div>
-            {delegateMatches.map((c, i) => (
-              <button
-                key={`${c.agentId}:${c.modelId ?? "_"}`}
-                type="button"
-                role="option"
-                aria-selected={i === delegateIndex}
-                className={i === delegateIndex ? "composer-slash__item is-active" : "composer-slash__item"}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pickDelegate(c)}
-              >
-                <span className="composer-slash__name">
-                  @{c.agentId}
-                  {c.modelId ? `/${c.modelId}` : ""}
-                </span>
-                <span className="composer-slash__desc">
-                  {c.modelLabel || c.agentLabel}
-                  {c.recent ? ` · ${t("composer.usedRecently")}` : ""}
-                  {c.installed ? ` · ${t("composer.installedMark")}` : ` · ${t("composer.notInstalledMark")}`}
-                </span>
-              </button>
-            ))}
+          <div className="composer-slash composer-mention" role="listbox" aria-label={t("palette.delegationRouting")}>
+            {delegateMatches.map((c, i) => {
+              const prevSection = i > 0 ? delegateMatches[i - 1]?.section : null;
+              const showSectionHead = c.section !== prevSection;
+              const detailParts = [
+                c.agentLabel,
+                c.modelLabel ?? t("delegationRouting.presetModelDefault"),
+                c.sourceLabel,
+              ].filter(Boolean);
+              return (
+                <Fragment key={c.key}>
+                  {showSectionHead && (
+                    <div className="composer-slash__hint">
+                      {c.section === "presets"
+                        ? t("delegationRouting.mentionSectionPresets")
+                        : t("delegationRouting.mentionSectionAll")}
+                    </div>
+                  )}
+                  <div
+                    role="option"
+                    aria-selected={i === delegateIndex}
+                    className={
+                      i === delegateIndex
+                        ? "composer-slash__item composer-mention__item is-active"
+                        : "composer-slash__item composer-mention__item"
+                    }
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setDelegateIndex(i)}
+                    onClick={() => pickDelegate(c)}
+                  >
+                    <span className="composer-slash__name composer-mention__alias">
+                      @{c.alias}
+                    </span>
+                    <span className="composer-slash__desc composer-mention__detail">
+                      {detailParts.join(" · ")}
+                    </span>
+                    <button
+                      type="button"
+                      className={
+                        c.isDefault
+                          ? "composer-mention__pin is-default"
+                          : "composer-mention__pin"
+                      }
+                      title={t("delegationRouting.mentionPinDefault")}
+                      aria-label={t("delegationRouting.mentionPinDefault")}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void pinCandidateAsDefault(c);
+                      }}
+                    >
+                      <Star
+                        size={12}
+                        strokeWidth={1.7}
+                        fill={c.isDefault ? "currentColor" : "none"}
+                      />
+                    </button>
+                  </div>
+                </Fragment>
+              );
+            })}
           </div>
         )}
         <div className="composer__input-row">
-        <textarea
-          ref={textareaRef}
-          className="custom-scrollbar scrollbar-autohide"
+        <div
+          ref={editorRef}
+          contentEditable
+          suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
           aria-label="Prompt composer"
-          autoFocus={autoFocus}
-          placeholder={
+          tabIndex={0}
+          spellCheck
+          data-placeholder={
             isWarming && !composingRef.current
               ? t("v2composer.warming")
               : staffMode
                 ? t("staff.chatPlaceholder", { name: staffName || agent.label })
                 : t("v2composer.placeholder", { agent: agent.label })
           }
-          rows={isTall ? 10 : 2}
-          value={draft}
+          className={
+            "composer__editor custom-scrollbar scrollbar-autohide" +
+            (!draft && mentionBindings.length === 0 ? " is-empty" : "") +
+            (isTall ? " is-tall" : "")
+          }
           onFocus={() => {
             activateEmpty();
             warmedThisFocusRef.current = false;
-            // Warm after focus settles — not on every keystroke.
             warmIfNeeded();
           }}
           onBlur={() => {
             warmedThisFocusRef.current = false;
+          }}
+          onMouseDown={(event) => {
+            const btn = (event.target as HTMLElement).closest("[data-pill-remove]");
+            if (btn) event.preventDefault();
+          }}
+          onClick={(event) => {
+            const btn = (event.target as HTMLElement).closest<HTMLElement>("[data-pill-remove]");
+            const uid = btn?.dataset.pillUid;
+            if (uid) {
+              event.preventDefault();
+              event.stopPropagation();
+              removeMentionChip(uid);
+              return;
+            }
+            const el = editorRef.current;
+            if (el) setCaret(getEditorState(el).caretStart);
           }}
           onCompositionStart={() => {
             composingRef.current = true;
@@ -3571,30 +3832,22 @@ export function Composer({
           onCompositionEnd={(event) => {
             composingRef.current = false;
             setIsComposing(false);
-            // Ensure final composed text is stored (some IMEs need this).
-            setDraft(event.currentTarget.value);
+            syncFromEditorDom(event.currentTarget, true);
             warmIfNeeded();
           }}
-          onChange={(event) => {
-            const next = event.target.value;
-            setDraft(next);
-            setCaret(event.target.selectionStart ?? next.length);
-            // Typing dismisses chips for this event-tail round (drop path-only is not typing).
-            if (
-              draftAfterDrop == null ||
-              next !== draftAfterDrop
-            ) {
-              if (next.trim()) {
-                setDismissedSuggestKey(suggestRound);
-                if (draftAfterDrop != null && next !== draftAfterDrop) {
-                  clearDropSuggest();
-                }
-              }
-            }
-            // Do not warm on every keypress — freezes IME while ACP handshake runs.
+          onInput={(event) => {
+            if (composingRef.current) return;
+            syncFromEditorDom(event.currentTarget, true);
           }}
-          onSelect={(event) => {
-            setCaret(event.currentTarget.selectionStart ?? 0);
+          onKeyUp={(event) => {
+            if (composingRef.current) return;
+            if (
+              event.key.startsWith("Arrow") ||
+              event.key === "Home" ||
+              event.key === "End"
+            ) {
+              setCaret(getEditorState(event.currentTarget).caretStart);
+            }
           }}
           onPaste={onComposerPaste}
           onKeyDown={(event) => {
@@ -3610,6 +3863,38 @@ export function Composer({
             ) {
               inlinePasteRef.current = false;
             }
+            if (
+              event.key === "Backspace" &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              !event.shiftKey &&
+              !composingRef.current
+            ) {
+              const el = event.currentTarget;
+              const domState = getEditorState(el);
+              if (
+                domState.caretStart === domState.caretEnd &&
+                domState.caretStart > 0 &&
+                domState.text[domState.caretStart - 1] === PILL_CHAR
+              ) {
+                event.preventDefault();
+                const pos = domState.caretStart - 1;
+                let pillIdx = 0;
+                for (let i = 0; i < pos; i += 1) {
+                  if (domState.text[i] === PILL_CHAR) pillIdx += 1;
+                }
+                const nextPills = mentionBindingsRef.current.filter((_, i) => i !== pillIdx);
+                const nextDraft = domState.text.slice(0, pos) + domState.text.slice(pos + 1);
+                lastDomTextRef.current = null;
+                pendingCaretRef.current = { start: pos, end: pos };
+                mentionBindingsRef.current = nextPills;
+                setMentionBindings(nextPills);
+                setDraft(nextDraft);
+                setCaret(pos);
+                return;
+              }
+            }
             if (showDelegateMenu && !composingRef.current) {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -3621,9 +3906,13 @@ export function Composer({
                 setDelegateIndex((i) => Math.max(0, i - 1));
                 return;
               }
-              // Spec: Tab/Enter only consume when selecting a candidate — but plain Enter
-              // with the menu open still **sends** (unlike slash). Tab always picks.
-              if (event.key === "Tab" && !event.altKey && !event.metaKey && !event.ctrlKey) {
+              if (
+                (event.key === "Enter" || event.key === "Tab") &&
+                !event.altKey &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.shiftKey
+              ) {
                 event.preventDefault();
                 const c = delegateMatches[delegateIndex];
                 if (c) pickDelegate(c);
@@ -3635,7 +3924,6 @@ export function Composer({
                 setCaret(-1);
                 return;
               }
-              // Enter: fall through to normal send handling below.
             }
             if (showSlashMenu && !composingRef.current) {
               if (event.key === "ArrowDown") {
@@ -3663,15 +3951,10 @@ export function Composer({
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                // Leave the token incomplete but close the menu (caret off token).
                 setCaret(-1);
                 return;
               }
             }
-            // Send trigger depends on the toggle: Enter (no modifiers) or
-            // Ctrl/Cmd+Enter. Shift+Enter always inserts a newline.
-            // In Ctrl+Enter mode the pre-toggle behaviour is kept verbatim,
-            // including Ctrl+Shift+Enter sending.
             const enterSends =
               sendOnEnter &&
               event.key === "Enter" &&
@@ -3684,22 +3967,34 @@ export function Composer({
               event.key === "Enter" &&
               (event.ctrlKey || event.metaKey);
             if (event.key === "Enter" && (enterSends || ctrlEnterSends)) {
-              // Do not swallow IME confirm keydowns — never preventDefault during
-              // an active composition (the submit guard is right below).
               if (composingRef.current) return;
               event.preventDefault();
               submit();
               return;
             }
-            // P2-UX-1: Tab cycles mode (OpenCode-like). Shift+Tab reverse.
+            if (event.key === "Enter") {
+              // Insert clean `\n` instead of browser `<div>`/`<p>` wrappers in contenteditable.
+              if (composingRef.current) return;
+              event.preventDefault();
+              const domState = getEditorState(event.currentTarget);
+              const next =
+                domState.text.slice(0, domState.caretStart) +
+                "\n" +
+                domState.text.slice(domState.caretEnd);
+              const nextCaret = domState.caretStart + 1;
+              lastDomTextRef.current = null;
+              pendingCaretRef.current = { start: nextCaret, end: nextCaret };
+              setDraft(next);
+              setCaret(nextCaret);
+              return;
+            }
             if (event.key === "Tab" && !event.altKey && !event.metaKey && !event.ctrlKey) {
               if (composingRef.current) return;
-              if (!hasModes || staffMode) return; // allow default focus move when no modes
+              if (!hasModes || staffMode) return;
               event.preventDefault();
               cycleMode(event.shiftKey ? -1 : 1);
               return;
             }
-            // Esc: close menus first; if tall with no menu, collapse height.
             if (event.key === "Escape") {
               if (menu) {
                 event.preventDefault();
@@ -3732,7 +4027,7 @@ export function Composer({
                   ? COMPOSER_HEIGHT_DEFAULT
                   : Math.min(COMPOSER_HEIGHT_MAX, Math.round(window.innerHeight * 0.36))
               );
-              requestAnimationFrame(() => textareaRef.current?.focus());
+              requestAnimationFrame(() => editorRef.current?.focus());
             }}
           >
             {isTall ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
@@ -3788,7 +4083,7 @@ export function Composer({
               type="button"
               title={t("composer.saveToMemoTitle")}
               aria-label={t("composer.saveToMemo")}
-              disabled={!draft.trim() && imageAttachments.length === 0}
+              disabled={!hasSubstantialPromptText(draft) && imageAttachments.length === 0}
               onClick={saveDraftToMemo}
             >
               <Inbox size={14} />
@@ -3879,7 +4174,7 @@ export function Composer({
                       type="button"
                       role="menuitem"
                       className="composer-menu__hub-row"
-                      disabled={!draft.trim() && imageAttachments.length === 0}
+                      disabled={!hasSubstantialPromptText(draft) && imageAttachments.length === 0}
                       onClick={() => {
                         setMenu(null);
                         saveDraftToMemo();

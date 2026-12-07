@@ -24,6 +24,15 @@ pub(crate) struct AgentRule {
     max_cost_per_task_usd: f64,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct WorkerPreset {
+    pub id: String,
+    pub alias: String,
+    pub agent_id: String,
+    pub model_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct RoutingSettings {
@@ -33,6 +42,8 @@ pub(crate) struct RoutingSettings {
     allow_unknown_quota: bool,
     /// Zero means unlimited. This is a scheduling policy, not a cost cap.
     max_concurrent_delegations: usize,
+    presets: Vec<WorkerPreset>,
+    default_preset_id: Option<String>,
 }
 
 impl Default for RoutingSettings {
@@ -43,6 +54,8 @@ impl Default for RoutingSettings {
             disabled_source_models: BTreeMap::new(),
             allow_unknown_quota: true,
             max_concurrent_delegations: 0,
+            presets: Vec::new(),
+            default_preset_id: None,
         }
     }
 }
@@ -109,7 +122,10 @@ pub(crate) fn save_delegation_routing_settings(settings: RoutingSettings) -> Res
     let _guard = SETTINGS_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if settings.agents.len() > 500 || settings.disabled_sources.len() > 1000 {
+    if settings.agents.len() > 500
+        || settings.disabled_sources.len() > 1000
+        || settings.presets.len() > 200
+    {
         return Err("Delegation routing settings are too large".into());
     }
     let body = serde_json::to_string_pretty(&settings).map_err(|error| error.to_string())?;
@@ -503,6 +519,127 @@ impl Routing {
         agents
     }
 
+    fn ordered_presets(&self) -> Vec<&WorkerPreset> {
+        let Some(default_id) = self.settings.default_preset_id.as_deref() else {
+            return Vec::new();
+        };
+        let Some(pos) = self.settings.presets.iter().position(|p| p.id == default_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(self.settings.presets.len());
+        out.push(&self.settings.presets[pos]);
+        for (idx, preset) in self.settings.presets.iter().enumerate() {
+            if idx != pos {
+                out.push(preset);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn preset_target_key(
+        agent_id: &str,
+        model: Option<&str>,
+        bridge: Option<&BridgeSelection>,
+    ) -> String {
+        let eff = bridge
+            .map(|b| b.model_id.as_str())
+            .or(model)
+            .unwrap_or("")
+            .trim();
+        format!("{agent_id}::{eff}")
+    }
+
+    fn preset_matches_target(
+        preset: &WorkerPreset,
+        agent_id: &str,
+        model: Option<&str>,
+        bridge: Option<&BridgeSelection>,
+    ) -> bool {
+        if preset.agent_id != agent_id {
+            return false;
+        }
+        let current_eff = bridge.map(|b| b.model_id.as_str()).or(model);
+        let (resolved_model, resolved_bridge) =
+            crate::delegation::resolve_delegate_model(&preset.agent_id, preset.model_id.as_deref());
+        let preset_eff = resolved_bridge
+            .as_ref()
+            .map(|b| b.model_id.as_str())
+            .or(resolved_model.as_deref());
+        match (preset.model_id.as_deref(), preset_eff, current_eff) {
+            (None, _, None) => true,
+            (Some(raw), eff, Some(cur)) => {
+                raw.eq_ignore_ascii_case(cur)
+                    || eff.is_some_and(|m| m.eq_ignore_ascii_case(cur))
+                    || resolved_model
+                        .as_deref()
+                        .is_some_and(|m| m.eq_ignore_ascii_case(cur))
+            }
+            _ => false,
+        }
+    }
+
+    /// Find the next healthy preset in the user's ordered list when the current
+    /// target fails due to quota/rate-limit or unavailability at runtime.
+    pub(crate) fn next_fallback_preset(
+        &self,
+        current_agent_id: &str,
+        current_model: Option<&str>,
+        current_bridge: Option<&BridgeSelection>,
+        tried_keys: &[String],
+        project_agents: &[String],
+    ) -> Option<(WorkerPreset, Target)> {
+        if self.settings.presets.is_empty() {
+            return None;
+        }
+        let current_key = Self::preset_target_key(current_agent_id, current_model, current_bridge);
+        // Build the candidate chain:
+        // 1) If a default preset is active, walk ordered_presets() from top to bottom.
+        // 2) If "Follow current session" is active, only fail over when the current target
+        //    belongs to a configured preset, walking the remaining presets after it.
+        let chain: Vec<&WorkerPreset> = if self.settings.default_preset_id.is_some() {
+            let ordered = self.ordered_presets();
+            if ordered.is_empty() {
+                return None;
+            }
+            ordered
+        } else if let Some(idx) = self.settings.presets.iter().position(|p| {
+            Self::preset_matches_target(p, current_agent_id, current_model, current_bridge)
+        }) {
+            self.settings.presets.iter().skip(idx + 1).collect()
+        } else {
+            return None;
+        };
+
+        for preset in chain {
+            if Self::preset_matches_target(preset, current_agent_id, current_model, current_bridge)
+            {
+                continue;
+            }
+            if !project_agents.is_empty() && !project_agents.contains(&preset.agent_id) {
+                continue;
+            }
+            let (model, bridge) = crate::delegation::resolve_delegate_model(
+                &preset.agent_id,
+                preset.model_id.as_deref(),
+            );
+            let candidate_key =
+                Self::preset_target_key(&preset.agent_id, model.as_deref(), bridge.as_ref());
+            if candidate_key == current_key || tried_keys.contains(&candidate_key) {
+                continue;
+            }
+            let target = Target {
+                agent_id: preset.agent_id.clone(),
+                model,
+                bridge,
+                reason: "fallbackPreset",
+            };
+            if self.check(&target, true).is_ok() {
+                return Some((preset.clone(), target));
+            }
+        }
+        None
+    }
+
     pub fn select(
         &self,
         project_agents: &[String],
@@ -528,6 +665,33 @@ impl Routing {
             "agent_unavailable",
             "No eligible ACP agent. Check the project and delegation settings.",
         );
+        if automatic && project_default.is_none() && project_model.is_none() {
+            for (idx, preset) in self.ordered_presets().into_iter().enumerate() {
+                let allowed_in_project = project_agents.is_empty()
+                    || project_agents.iter().any(|allowed| allowed == &preset.agent_id);
+                if !allowed_in_project {
+                    continue;
+                }
+                let (model, bridge) = crate::delegation::resolve_delegate_model(
+                    &preset.agent_id,
+                    preset.model_id.as_deref(),
+                );
+                let target = Target {
+                    agent_id: preset.agent_id.clone(),
+                    model,
+                    bridge,
+                    reason: if idx == 0 {
+                        "defaultPreset"
+                    } else {
+                        "fallbackPreset"
+                    },
+                };
+                match self.check(&target, true) {
+                    Ok(()) => return Ok(target),
+                    Err(error) => last_error = error,
+                }
+            }
+        }
         for agent in self.order(project_agents) {
             if chosen_agent.is_some_and(|id| id != agent.id) {
                 continue;
@@ -992,5 +1156,80 @@ mod tests {
             ..shared_target()
         };
         assert!(routing.check(&other, false).is_ok());
+    }
+
+    #[test]
+    fn default_preset_selects_configured_combo_and_respects_explicit_override() {
+        let mut routing = policy();
+        routing.settings.presets.push(WorkerPreset {
+            id: "preset-ds".into(),
+            alias: "ds-flash".into(),
+            agent_id: "claude-code".into(),
+            model_id: Some("claude-sonnet-4".into()),
+        });
+        routing.settings.default_preset_id = Some("preset-ds".into());
+
+        // Automatic selection picks the default preset even though codex is first in agents.
+        let auto = routing
+            .select(&[], None, None, None, None, None)
+            .expect("default preset should be chosen");
+        assert_eq!(auto.agent_id, "claude-code");
+        assert_eq!(auto.model.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(auto.reason, "defaultPreset");
+
+        // Explicit request overrides the default preset.
+        let explicit = routing
+            .select(&[], Some("codex"), Some("gpt-5"), None, None, None)
+            .expect("explicit target should override default preset");
+        assert_eq!(explicit.agent_id, "codex");
+        assert_eq!(explicit.model.as_deref(), Some("gpt-5"));
+        assert_eq!(explicit.reason, "explicit");
+    }
+
+    #[test]
+    fn exhausted_default_preset_falls_back_to_next_preset_and_runtime_failover() {
+        let mut routing = policy();
+        routing.settings.presets = vec![
+            WorkerPreset {
+                id: "preset-free".into(),
+                alias: "ds-free".into(),
+                agent_id: "claude-code".into(),
+                model_id: Some("source-a/model-x".into()),
+            },
+            WorkerPreset {
+                id: "preset-paid".into(),
+                alias: "ds-paid".into(),
+                agent_id: "codex".into(),
+                model_id: Some("source-b/model-x".into()),
+            },
+        ];
+        routing.settings.default_preset_id = Some("preset-free".into());
+        // Disable claude-code so preset-free cannot be used (simulates blocked/exhausted primary)
+        routing.settings.agents[1].disabled = true;
+
+        let selected = routing
+            .select(&[], None, None, None, None, None)
+            .expect("should fall back to preset-paid");
+        assert_eq!(selected.agent_id, "codex");
+        assert_eq!(selected.reason, "fallbackPreset");
+
+        // Re-enable claude-code to test runtime failover when preset-free hits 429 mid-run
+        routing.settings.agents[1].disabled = false;
+        let (fallback_preset, fallback_target) = routing
+            .next_fallback_preset("claude-code", Some("source-a/model-x"), None, &[], &[])
+            .expect("runtime failover should pick second preset");
+        assert_eq!(fallback_preset.alias, "ds-paid");
+        assert_eq!(fallback_target.agent_id, "codex");
+        assert_eq!(fallback_target.reason, "fallbackPreset");
+
+        // Once preset-paid is also tried, no further fallback exists
+        let tried = vec![Routing::preset_target_key(
+            &fallback_target.agent_id,
+            fallback_target.model.as_deref(),
+            fallback_target.bridge.as_ref(),
+        )];
+        assert!(routing
+            .next_fallback_preset("claude-code", Some("source-a/model-x"), None, &tried, &[])
+            .is_none());
     }
 }

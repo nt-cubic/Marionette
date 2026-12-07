@@ -12,13 +12,15 @@
   background: var(--composer-bg);
 }
 
-.composer textarea {
+.composer textarea,
+.composer .composer__editor {
   font-size: 13px;
   line-height: 1.5;
   color: var(--text-strong);
 }
 
-.composer textarea::placeholder {
+.composer textarea::placeholder,
+.composer .composer__editor.is-empty::before {
   color: var(--text-faint);
 }
 

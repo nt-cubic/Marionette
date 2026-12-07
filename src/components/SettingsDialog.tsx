@@ -221,7 +221,7 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
 ];
 
 /** Pages whose content brings its own two-column layout and scrolls itself. */
-const EMBED_PAGES = new Set<SettingsSection>(["models", "agents", "computer"]);
+const EMBED_PAGES = new Set<SettingsSection>(["models", "computer"]);
 
 export function SettingsDialog({
   section,
@@ -628,14 +628,12 @@ function AgentsPage({
   const t = useT();
   return (
     <>
-      <div className="prefs-embed-top">
+      <div className="prefs-master">
         <Row title={t("prefs.delegation")} hint={t("prefs.delegationHint")}>
           <Switch on={delegationOn} label={t("prefs.delegation")} onChange={onDelegationChange} />
         </Row>
       </div>
-      <div className="prefs-embed-fill">
-        <DelegationRoutingBody onClose={onClose} embedded />
-      </div>
+      <DelegationRoutingBody onClose={onClose} embedded />
     </>
   );
 }

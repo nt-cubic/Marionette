@@ -1339,7 +1339,8 @@
   min-height: 0;
 }
 
-.composer__input-row textarea {
+.composer__input-row textarea,
+.composer__input-row .composer__editor {
   flex: 1 1 auto;
 }
 
@@ -1676,7 +1677,8 @@ body.is-composer-resizing .composer {
   background: var(--mode-tone-loose);
 }
 
-.composer textarea {
+.composer textarea,
+.composer .composer__editor {
   display: block; /* kill inline-block baseline offset; own the flexible row */
   min-width: 0;
   height: 100%;
@@ -1688,8 +1690,21 @@ body.is-composer-resizing .composer {
   background: transparent;
 }
 
-.composer textarea::placeholder {
+.composer .composer__editor {
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+}
+
+.composer textarea::placeholder,
+.composer .composer__editor.is-empty::before {
   color: var(--text-faint);
+}
+
+.composer .composer__editor.is-empty::before {
+  content: attr(data-placeholder);
+  pointer-events: none;
 }
 
 .composer__toolbar {

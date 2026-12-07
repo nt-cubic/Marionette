@@ -29,6 +29,15 @@ export function previewDelegationSnapshot<T>(): T | null {
       disabledSourceModels: {},
       allowUnknownQuota: true,
       maxConcurrentDelegations: 0,
+      presets: [
+        {
+          id: "preset-preview-ds",
+          alias: "ds-flash",
+          agentId: "codex",
+          modelId: "source-deepseek/deepseek-v4.1-flash",
+        },
+      ],
+      defaultPresetId: "preset-preview-ds",
     },
     agents: AGENTS.map(([agentId, label], index) => ({
       agentId,

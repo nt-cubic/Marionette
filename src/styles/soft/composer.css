@@ -216,11 +216,13 @@
 }
 
 :root[data-style="soft"] .composer .composer__input-row,
-:root[data-style="soft"] .composer .composer__input-row textarea {
+:root[data-style="soft"] .composer .composer__input-row textarea,
+:root[data-style="soft"] .composer .composer__input-row .composer__editor {
   min-height: 21px;
 }
 
-:root[data-style="soft"] .composer .composer__input-row textarea {
+:root[data-style="soft"] .composer .composer__input-row textarea,
+:root[data-style="soft"] .composer .composer__input-row .composer__editor {
   font-size: 13px;
   line-height: 21px;
 }

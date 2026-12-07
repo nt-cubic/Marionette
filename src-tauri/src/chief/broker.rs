@@ -529,13 +529,20 @@ pub(crate) fn classify_turn_failure(
     const TRANSIENT_MARKERS: &[&str] = &[
         "quota",
         "usage limit",
+        "usage_limit",
         "rate limit",
+        "rate-limit",
         "ratelimit",
         "rate_limit",
         "overloaded",
         "temporarily",
         "try again",
         "too many requests",
+        "status 429",
+        "http 429",
+        "error 429",
+        "insufficient balance",
+        "free limit",
         "resource_exhausted",
     ];
     if TRANSIENT_MARKERS
@@ -1883,6 +1890,113 @@ fn prepare_worker_worktree_at(
     Ok(Some(path_text))
 }
 
+static TRIED_FALLBACK_KEYS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn clear_tried_fallback_keys(task_id: &str) {
+    if let Ok(mut map) = TRIED_FALLBACK_KEYS.lock() {
+        map.remove(task_id);
+    }
+}
+
+fn try_fallback_preset(
+    app: &AppHandle,
+    task_id: &str,
+    old_worker_session_id: Option<&str>,
+    _reason_detail: &str,
+) -> bool {
+    let Some(task) = store::find_task(task_id) else {
+        return false;
+    };
+    if task.staff_id.is_some() || task.status.is_terminal() {
+        return false;
+    }
+    let Ok(routing) = crate::delegation_routing::Routing::load() else {
+        return false;
+    };
+    let current_key = crate::delegation_routing::Routing::preset_target_key(
+        &task.agent_id,
+        task.model.as_deref(),
+        task.bridge.as_ref(),
+    );
+    let tried = {
+        let mut map = TRIED_FALLBACK_KEYS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(task_id.to_string()).or_default();
+        if !entry.contains(&current_key) {
+            entry.push(current_key);
+        }
+        entry.clone()
+    };
+    let Some((preset, target)) = routing.next_fallback_preset(
+        &task.agent_id,
+        task.model.as_deref(),
+        task.bridge.as_ref(),
+        &tried,
+        &[],
+    ) else {
+        return false;
+    };
+    let next_key = crate::delegation_routing::Routing::preset_target_key(
+        &target.agent_id,
+        target.model.as_deref(),
+        target.bridge.as_ref(),
+    );
+    if let Ok(mut map) = TRIED_FALLBACK_KEYS.lock() {
+        let entry = map.entry(task_id.to_string()).or_default();
+        if !entry.contains(&next_key) {
+            entry.push(next_key);
+        }
+    }
+    if let Some(worker_sid) = old_worker_session_id {
+        runner::stop_session(app, worker_sid);
+        with_storage(app, |storage| storage.update_session_status(worker_sid, "exited")).ok();
+        tee::unregister(worker_sid);
+    }
+    let routed_provider = target
+        .bridge
+        .as_ref()
+        .and_then(|bridge| bridge.model_id.split_once('/'))
+        .map(|(provider, _)| provider.to_string());
+    let summary = format!(
+        "原目标额度/服务受限，已自动替补为 @{}（{}）",
+        preset.alias, target.agent_id
+    );
+    let updated = store::with_tasks(|tasks| {
+        let Some(t) = tasks.iter_mut().find(|t| t.task_id == task_id) else {
+            return Ok(None);
+        };
+        if t.status.is_terminal() {
+            return Ok(None);
+        }
+        t.agent_id = target.agent_id;
+        t.model = target.model;
+        t.bridge = target.bridge;
+        t.target_provider_instance_id = routed_provider;
+        t.routing_reason = Some("fallbackPreset".to_string());
+        t.worker_session_id = None;
+        t.status = TaskStatus::Proposed;
+        t.retry_at = None;
+        t.waiting_reason = None;
+        t.error = None;
+        t.updated_at = now_ms();
+        t.last_event_at = now_ms();
+        t.last_summary = Some(summary.clone());
+        Ok(Some(t.clone()))
+    })
+    .ok()
+    .flatten();
+    if let Some(task) = updated {
+        let event = emit_event(&task, "task.progress", task.status, task.last_summary.clone());
+        let _ = store::append_events(&[event]);
+        crate::delegation::emit_delegate_ui_event(app, &task, "task.progress");
+        return true;
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_and_watch_worker(
     app: &AppHandle,
@@ -1892,8 +2006,32 @@ pub(crate) fn spawn_and_watch_worker(
     max_minutes: Option<u32>,
     self_modification: bool,
 ) {
+    loop {
+        if !spawn_and_watch_worker_once(
+            app,
+            chief_session_id,
+            task_id,
+            remote_mode,
+            max_minutes,
+            self_modification,
+        ) {
+            return;
+        }
+    }
+}
+
+/// 单次 worker 启动与观测。返回 true 表示触发了替补预设，外层循环立即按新目标重起。
+#[allow(clippy::too_many_arguments)]
+fn spawn_and_watch_worker_once(
+    app: &AppHandle,
+    chief_session_id: &str,
+    task_id: &str,
+    remote_mode: RemoteMode,
+    max_minutes: Option<u32>,
+    self_modification: bool,
+) -> bool {
     let Some(preview) = store::find_task(task_id) else {
-        return;
+        return false;
     };
     let spawn_profile = preview
         .staff_id
@@ -1928,10 +2066,10 @@ pub(crate) fn spawn_and_watch_worker(
             Some(reason),
             Some(note),
         );
-        return;
+        return false;
     }
     if reject_blocked_route(app, &preview) {
-        return;
+        return false;
     }
     // 1) Proposed → Starting
     let task = match store::with_tasks(|tasks| {
@@ -1949,7 +2087,7 @@ pub(crate) fn spawn_and_watch_worker(
         Ok(task.clone())
     }) {
         Ok(task) => task,
-        Err(_) => return,
+        Err(_) => return false,
     };
 
     // 1.5) 存档点（第五期「可反悔」）：真实 git 项目在 worker 动手前记
@@ -2006,7 +2144,7 @@ pub(crate) fn spawn_and_watch_worker(
                 Some("worktree_failed"),
                 Some(&error),
             );
-            return;
+            return false;
         }
     };
 
@@ -2071,7 +2209,7 @@ pub(crate) fn spawn_and_watch_worker(
                 None,
                 Some(&format!("创建 worker 会话失败：{error}")),
             );
-            return;
+            return false;
         }
     };
     // P0-2 ownership: the broker owns the worker lifecycle and the RAW tee
@@ -2102,11 +2240,14 @@ pub(crate) fn spawn_and_watch_worker(
             Some("policy_mapping_failed"),
             Some(&format!("worker 策略映射写入失败，拒绝启动 ACP：{error}")),
         );
-        return;
+        return false;
     }
 
     // 3) 启动 ACP + 应用任务的全部设置
     if let Err(error) = prepare_worker_bridge(app, &task, &worker.id) {
+        if try_fallback_preset(app, task_id, Some(&worker.id), &error) {
+            return true;
+        }
         runner::stop_session(app, &worker.id);
         tee::unregister(&worker.id);
         let _ = finalize_task(
@@ -2117,9 +2258,12 @@ pub(crate) fn spawn_and_watch_worker(
             Some("bridge_unavailable"),
             Some(&format!("跨用模型绑定失败：{error}")),
         );
-        return;
+        return false;
     }
     if let Err(error) = runner::ensure_session(app, &worker.id, &task.agent_id, &worker.cwd) {
+        if try_fallback_preset(app, task_id, Some(&worker.id), &error) {
+            return true;
+        }
         runner::stop_session(app, &worker.id);
         tee::unregister(&worker.id);
         let _ = finalize_task(
@@ -2130,11 +2274,15 @@ pub(crate) fn spawn_and_watch_worker(
             None,
             Some(&format!("Agent 启动失败：{error}")),
         );
-        return;
+        return false;
     }
     let settings = match apply_task_settings(app, &task, &worker.id, remote_mode) {
         Ok(settings) => settings,
         Err(error) => {
+            let verdict = error.verdict(&task.agent_id);
+            if try_fallback_preset(app, task_id, Some(&worker.id), &verdict) {
+                return true;
+            }
             runner::stop_session(app, &worker.id);
             tee::unregister(&worker.id);
             // 只读强制不了 / 点名的模型不被接受——两种都不启动，判词写清
@@ -2150,9 +2298,9 @@ pub(crate) fn spawn_and_watch_worker(
                 task_id,
                 TaskStatus::Failed,
                 Some(stop_reason),
-                Some(&error.verdict(&task.agent_id)),
+                Some(&verdict),
             );
-            return;
+            return false;
         }
     };
     with_storage(app, |storage| {
@@ -2198,6 +2346,9 @@ pub(crate) fn spawn_and_watch_worker(
     match runner::send_prompt(app, &worker.id, &prompt) {
         Ok(_) => {}
         Err(error) => {
+            if try_fallback_preset(app, task_id, Some(&worker.id), &error) {
+                return true;
+            }
             let _ = finalize_task(
                 app,
                 chief_session_id,
@@ -2206,7 +2357,7 @@ pub(crate) fn spawn_and_watch_worker(
                 None,
                 Some(&format!("目标下发失败：{error}")),
             );
-            return;
+            return false;
         }
     }
 
@@ -2241,11 +2392,10 @@ pub(crate) fn spawn_and_watch_worker(
         Ok(task.clone())
     }) {
         Ok(task) => task,
-        Err(_) => return,
+        Err(_) => return false,
     };
     if task.status != TaskStatus::Running {
-        watch_worker_loop(app, chief_session_id, task_id, &worker.id, max_minutes);
-        return;
+        return watch_worker_loop(app, chief_session_id, task_id, &worker.id, max_minutes);
     }
     let running_event = emit_event(
         &task,
@@ -2260,31 +2410,32 @@ pub(crate) fn spawn_and_watch_worker(
     crate::delegation::emit_delegate_ui_event(app, &task, "task.started");
 
     // 6) 观测直到空闲 / 超时 / 被取消
-    watch_worker_loop(app, chief_session_id, task_id, &worker.id, max_minutes);
+    watch_worker_loop(app, chief_session_id, task_id, &worker.id, max_minutes)
 }
 
 /// 观测循环（spawn 与 resume 共用）：任务状态驱动退出 + 超时停止 +
 /// 卡死解药 + 额度重试排程 + 回合结局分类收尾（二/三期）。
+/// 返回 true 表示需要切换到替补预设重起 worker。
 fn watch_worker_loop(
     app: &AppHandle,
     chief_session_id: &str,
     task_id: &str,
     worker_session_id: &str,
     max_minutes: Option<u32>,
-) {
+) -> bool {
     let deadline = max_minutes.map(|minutes| {
         std::time::Instant::now() + std::time::Duration::from_millis((minutes as u64) * 60_000)
     });
     loop {
         // 任务被外部取消/恢复：状态驱动退出。
         let Some(current) = store::find_task(task_id) else {
-            return;
+            return false;
         };
         match current.status {
             TaskStatus::Cancelled
             | TaskStatus::Failed
             | TaskStatus::Completed
-            | TaskStatus::Interrupted => return, // 终态已由相应路径落账
+            | TaskStatus::Interrupted => return false, // 终态已由相应路径落账
             _ => {}
         }
         // 额度/限流重试排程（第三期）：到点就重发目标（worker 死了先复活），
@@ -2295,7 +2446,7 @@ fn watch_worker_loop(
                 continue;
             }
             if !reissue_goal_for_retry(app, task_id, worker_session_id) {
-                return;
+                return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(2000));
             continue;
@@ -2314,7 +2465,7 @@ fn watch_worker_loop(
                 Some(reason),
                 Some(&summary),
             );
-            return;
+            return false;
         }
         if let Some(deadline) = deadline {
             if std::time::Instant::now() >= deadline {
@@ -2329,7 +2480,7 @@ fn watch_worker_loop(
                     Some("timeout"),
                     Some(&format!("任务超过 {max_minutes} 分钟上限，已停止。")),
                 );
-                return;
+                return false;
             }
             // 卡死解药（第三期，只对 AI 派活——员工任务有自己的「无进展」超时）：
             // Running 且 STALL_MS 无任何事件 → 中止这个回合；宽限期内仍不收尾
@@ -2357,7 +2508,7 @@ fn watch_worker_loop(
                 Some("stalled"),
                 Some("worker 连续 20 分钟没有任何动静，已中止。可以重新派活。"),
             );
-            return;
+            return false;
         }
         if current.status == TaskStatus::WaitingUser {
             // 等用户指示 / 权限卡：不判超时、不把回合结束当任务完成。
@@ -2368,6 +2519,9 @@ fn watch_worker_loop(
             // 沉默不证明完成（orca 铁律）：turn_idle 对缺席进程也返回 true，
             // 进程没了 = 失败，绝不猜「完成」。活着才走空闲收尾。
             if !runner::session_alive(app, worker_session_id) {
+                if try_fallback_preset(app, task_id, Some(worker_session_id), "worker_gone") {
+                    return true;
+                }
                 let _ = finalize_task(
                     app,
                     chief_session_id,
@@ -2376,29 +2530,35 @@ fn watch_worker_loop(
                     Some("worker_gone"),
                     Some("worker 进程退出，任务未完成——可重新派活。"),
                 );
-                return;
+                return false;
             }
             // 空闲即回合结束；worker 正文从 tee 折出。给 tee writer 一点
-            // 收尾时间再读回。收尾前先分类：额度类瞬时失败 → 排队重试，
-            // 本循环继续守；其余走终态收尾。
+            // 收尾时间再读回。收尾前先分类：有替补预设 → 立即换预设重起；
+            // 无替补的额度类瞬时失败 → 排队重试；其余走终态收尾。
             std::thread::sleep(std::time::Duration::from_millis(600));
-            if handle_turn_end(app, chief_session_id, task_id, worker_session_id) {
-                continue;
+            match handle_turn_end(app, chief_session_id, task_id, worker_session_id) {
+                TurnEndOutcome::ContinueRetry => continue,
+                TurnEndOutcome::FallbackSpawn => return true,
+                TurnEndOutcome::Done => return false,
             }
-            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(2000));
     }
 }
 
-/// 回合结束的分类收尾。返回 true = 已排程自动重试，watch 循环继续守；
-/// false = 终态已落（或收尾失败），循环退出。
+enum TurnEndOutcome {
+    Done,
+    ContinueRetry,
+    FallbackSpawn,
+}
+
+/// 回合结束的分类收尾。
 fn handle_turn_end(
     app: &AppHandle,
     chief_session_id: &str,
     task_id: &str,
     worker_session_id: &str,
-) -> bool {
+) -> TurnEndOutcome {
     let events = tee::replay(worker_session_id)
         .map(|(events, _)| events)
         .unwrap_or_default();
@@ -2428,7 +2588,10 @@ fn handle_turn_end(
                         worker_tail.as_deref(),
                     )),
                 );
-                return false;
+                return TurnEndOutcome::Done;
+            }
+            if try_fallback_preset(app, task_id, Some(worker_session_id), &detail) {
+                return TurnEndOutcome::FallbackSpawn;
             }
             enum RetryPlan {
                 Scheduled,
@@ -2469,7 +2632,7 @@ fn handle_turn_end(
                         );
                         let _ = store::append_events(&[event]);
                     }
-                    true
+                    TurnEndOutcome::ContinueRetry
                 }
                 RetryPlan::Exhausted => {
                     let _ = finalize_task(
@@ -2483,9 +2646,9 @@ fn handle_turn_end(
                             worker_tail.as_deref(),
                         )),
                     );
-                    false
+                    TurnEndOutcome::Done
                 }
-                RetryPlan::NotPossible => false,
+                RetryPlan::NotPossible => TurnEndOutcome::Done,
             }
         }
         TurnFailureClass::Cancelled => {
@@ -2500,7 +2663,7 @@ fn handle_turn_end(
                     worker_tail.as_deref(),
                 )),
             );
-            false
+            TurnEndOutcome::Done
         }
         TurnFailureClass::Refused => {
             let _ = finalize_task(
@@ -2514,7 +2677,7 @@ fn handle_turn_end(
                     worker_tail.as_deref(),
                 )),
             );
-            false
+            TurnEndOutcome::Done
         }
         TurnFailureClass::TurnError => {
             let reason = match (error_text.as_deref(), stop_reason.as_deref()) {
@@ -2535,11 +2698,11 @@ fn handle_turn_end(
                     worker_tail.as_deref(),
                 )),
             );
-            false
+            TurnEndOutcome::Done
         }
         TurnFailureClass::Clean => {
             finish_completed(app, chief_session_id, task_id, worker_session_id);
-            false
+            TurnEndOutcome::Done
         }
     }
 }
@@ -2834,6 +2997,7 @@ pub(crate) fn finalize_task(
     }
     // 终态任务把 worker 会话状态放回 exited（UI 列表不再显示运行中）。
     if status.is_terminal() {
+        clear_tried_fallback_keys(task_id);
         if let Some(worker_sid) = task.worker_session_id.as_deref() {
             with_storage(app, |storage| {
                 storage.update_session_status(worker_sid, "exited")
@@ -3464,13 +3628,22 @@ fn resume_and_watch(
         runner::cancel_turn(app, worker_session_id);
         return;
     }
-    watch_worker_loop(
+    if watch_worker_loop(
         app,
         chief_session_id,
         task_id,
         worker_session_id,
         Some(max_minutes),
-    );
+    ) {
+        spawn_and_watch_worker(
+            app,
+            chief_session_id,
+            task_id,
+            remote_mode,
+            Some(max_minutes),
+            self_modification,
+        );
+    }
 }
 
 /// 确保 Chief 会话存在并返回其 id（供 E2E 入口用；产品路径走

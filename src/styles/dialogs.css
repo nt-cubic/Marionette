@@ -595,6 +595,78 @@
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 
+.composer-inline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  max-width: 100%;
+  vertical-align: middle;
+  margin: -2px 2px 0 0;
+  padding: 0 2px 0 3px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-soft);
+  user-select: none;
+  line-height: 1;
+}
+
+.composer-inline-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--panel);
+}
+
+.composer-inline-pill__kind {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--agent-ink, var(--accent)) 14%, transparent);
+  color: var(--agent-ink, var(--text-strong));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.composer-inline-pill__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.composer-inline-pill__agent {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.composer-inline-pill__x {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  color: var(--text-faint);
+  background: transparent;
+  font-size: 9.5px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.composer-inline-pill__x:hover {
+  color: var(--text-strong);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
 /* ── Image lightbox (Weibo / Twitter-style viewer) ────────────────────── */
 .image-lightbox {
   position: fixed;

@@ -1716,3 +1716,57 @@
 .session-info-ring[aria-expanded="true"] {
   background: var(--panel-soft);
 }
+
+/* ── @ subagent mention popover & resolved chips ── */
+.composer-mention__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.composer-mention__alias {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.composer-mention__detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-mention__pin {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm, 2px);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast, 120ms), color var(--dur-fast, 120ms), background var(--dur-fast, 120ms);
+}
+
+.composer-mention__item:hover .composer-mention__pin,
+.composer-mention__item.is-active .composer-mention__pin,
+.composer-mention__pin.is-default,
+.composer-mention__pin:focus-visible {
+  opacity: 1;
+}
+
+.composer-mention__pin.is-default {
+  color: var(--accent);
+}
+
+.composer-mention__pin:hover {
+  background: var(--panel);
+  color: var(--accent);
+}

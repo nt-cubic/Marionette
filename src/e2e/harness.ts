@@ -73,7 +73,7 @@ async function findSession(sessionId: string): Promise<Session> {
 }
 
 const composerArea = () =>
-  document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt composer"]');
+  document.querySelector<HTMLElement>('[aria-label="Prompt composer"]');
 const sendButtons = () =>
   Array.from(document.querySelectorAll<HTMLButtonElement>("button.send-button")).map(
     (button) => `${button.className} | ${button.title} | ${button.getAttribute("aria-label")}`,
@@ -87,8 +87,10 @@ async function sendFromComposer(text: string): Promise<boolean> {
     5000,
   );
   if (!button) {
+    const area = composerArea();
+    const hasVal = area instanceof HTMLTextAreaElement ? Boolean(area.value) : Boolean(area?.textContent);
     throw new Error(
-      `composer never became ready to send (textarea=${composerArea()?.value ? "has text" : composerArea() ? "empty" : "absent"}; buttons: ${sendButtons().join(" ; ") || "none"})`,
+      `composer never became ready to send (textarea=${hasVal ? "has text" : area ? "empty" : "absent"}; buttons: ${sendButtons().join(" ; ") || "none"})`,
     );
   }
   button.click();
@@ -171,13 +173,18 @@ const OPS: Record<string, Op> = {
     setTimeout(() => window.location.reload(), 100);
     return "reloading";
   },
-  dom: () => ({
-    href: window.location.href,
-    textarea: Boolean(composerArea()),
-    composerValue: composerArea()?.value ?? null,
-    sendButtons: sendButtons(),
-    bodyHead: document.body.innerText.slice(0, 1200),
-  }),
+  dom: () => {
+    const area = composerArea();
+    const composerValue =
+      area instanceof HTMLTextAreaElement ? area.value : (area?.textContent ?? null);
+    return {
+      href: window.location.href,
+      textarea: Boolean(area),
+      composerValue,
+      sendButtons: sendButtons(),
+      bodyHead: document.body.innerText.slice(0, 1200),
+    };
+  },
   bodyHas: ({ text }) => {
     const body = document.body.innerText;
     return typeof text === "string" ? countOccurrences(body, text) : 0;

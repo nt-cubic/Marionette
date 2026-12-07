@@ -239,7 +239,6 @@ import {
   previewMergeFromAi,
   type TodoItem,
 } from "../lib/todos";
-import { parseDelegateLine } from "../lib/delegate";
 import {
   clampEffortIdToLiveMenu,
   expandAcpConfigAttempts,
@@ -9964,20 +9963,8 @@ function AppMain() {
     const sess = sessionsRef.current.find((s) => s.id === sid) ?? row;
     const projectId = sess?.projectId || currentProjectId;
 
-    // @-delegate: line-start @agent task — does not block the parent dialog.
-    // Images on a delegate line are ignored for now (depth=1, simple task text).
-    const knownIds = availableAgents.map((a) => a.id);
-    const delegated = parseDelegateLine(text, knownIds);
-    if (delegated) {
-      setQuotePinsById((current) => {
-        if (!(sid in current)) return current;
-        const next = { ...current };
-        delete next[sid];
-        return next;
-      });
-      await handleDelegate(sid, projectId, delegated);
-      return;
-    }
+    // `@alias` mentions are resolved as structured subagent target hints by Composer
+    // and passed to the active conversation's agent (unified delegation UX).
 
     // Merge quote pins + image mark text + free Composer text.
     const pins = quotePinsById[sid] ?? [];
