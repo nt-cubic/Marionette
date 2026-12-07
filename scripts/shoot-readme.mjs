@@ -74,7 +74,23 @@ const SHOTS = [
     // Mari's chat: work cards in three states + the staff workbench on the right.
     name: "staff",
     q: "pstyle=relaxed&pscheme=light",
-    steps: [`document.querySelector('.project-tree button.staff-row').click()`],
+    steps: [
+      `new Promise((resolve, reject) => {
+        const deadline = Date.now() + 8000;
+        let lastClick = 0;
+        const tick = () => {
+          if (document.querySelector('.project-tree button.staff-row.is-active')) return resolve(true);
+          if (Date.now() > deadline) return reject(new Error('staff-row did not become active'));
+          const btn = document.querySelector('.project-tree button.staff-row');
+          if (btn && Date.now() - lastClick >= 500) {
+            lastClick = Date.now();
+            btn.click();
+          }
+          setTimeout(tick, 100);
+        };
+        tick();
+      })`,
+    ],
   },
   {
     // A parent conversation that delegated two tasks (one done, one running).
