@@ -519,11 +519,11 @@
   color: var(--text-strong);
 }
 
-/* Quota detail under the dials: an inset card aligned with the section's
- * text edge, with room inside, instead of a strip running to both edges. */
+/* Quota detail under the dials: an inset card aligned with the dials/cards
+ * edge above it (parent .quota-dials already provides 12px horizontal padding). */
 :root[data-style="soft"] .context-panel .quota-dials__detail {
-  margin: 10px 12px 2px;
-  padding: 10px 12px 8px;
+  margin: 10px 0 2px;
+  padding: 10px 12px 10px;
   border-top: 0;
   border-radius: 6px;
   background: color-mix(in srgb, var(--sunk) 55%, transparent);
@@ -531,8 +531,12 @@
 }
 
 :root[data-style="soft"] .context-panel .quota-dials__detail-head {
-  padding: 0 0 6px;
+  padding: 0 0 2px;
   font-size: 12px;
+}
+
+:root[data-style="soft"] .context-panel .quota-dials__detail .quota-card__meter {
+  padding: 0;
 }
 
 :root[data-style="soft"] .context-panel .quota-dials__detail .quota-wr {

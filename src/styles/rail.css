@@ -1905,6 +1905,9 @@
 }
 
 .context-panel .quota-dials__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin: 6px -8px 0;
   padding: 6px 0 4px;
   border-top: 1px solid var(--hairline);
@@ -1912,10 +1915,20 @@
 }
 
 .context-panel .quota-dials__detail-head {
-  padding: 0 12px 4px;
+  padding: 0 12px;
   color: var(--text-strong);
   font-size: 11.5px;
   font-weight: 600;
+}
+
+.context-panel .quota-dials__detail .quota-card__meter {
+  padding: 0 12px;
+}
+
+.context-panel .quota-dials__detail .quota-family {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 @keyframes quota-detail-in {

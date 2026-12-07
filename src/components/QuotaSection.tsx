@@ -1,4 +1,4 @@
-import { BarChart3, ChevronLeft, ChevronRight, CircleGauge, List, MoreHorizontal, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, MoreHorizontal, RefreshCw } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import { useT } from "../lib/i18n";
 import { openModelSettings } from "../lib/modelSettings";
@@ -8,11 +8,8 @@ import {
   formatPct,
   groupBalance,
   isExhausted,
-  pctLevel,
-  periodHours,
   periodLabel,
   quotaDisplaySections,
-  quotaSlotKey,
   resetHint,
   tightestWindow,
   usagePeriod,
@@ -33,48 +30,31 @@ type QuotaSectionProps = {
   refreshing?: boolean;
 };
 
-type QuotaViewMode = "rings" | "bars" | "list";
-
-const QUOTA_VIEW_KEY = "marionette-quota-view";
-const QUOTA_VIEW_ORDER: readonly QuotaViewMode[] = ["rings", "bars", "list"];
+const RINGS_PER_PAGE = 12;
 const DIAL_WARN_PCT = 80;
 const TICK_COUNT = 20;
 
-function readSavedQuotaView(): QuotaViewMode {
-  try {
-    const raw = window.localStorage.getItem(QUOTA_VIEW_KEY);
-    if (raw === "rings" || raw === "bars" || raw === "list") return raw;
-  } catch {
-    // ignore storage errors
-  }
-  return "rings";
-}
-
-function saveQuotaView(mode: QuotaViewMode) {
-  try {
-    window.localStorage.setItem(QUOTA_VIEW_KEY, mode);
-  } catch {
-    // ignore storage errors
-  }
-}
-
-/** One window: period · bar · used % · when it resets (today = time only). */
+/** One window: period · percentage · 20-segment tick bar · reset caption. */
 function MeterRow({ window: w, source, tight, label }: { window: UsageWindow; source: string; tight: boolean; label?: string }) {
   const t = useT();
-  const pct = w.percentage as number;
-  const level = tight ? pctLevel(pct) : "ok";
+  const pct = Math.min(100, Math.max(0, w.percentage as number));
+  const tone = dialTone(pct);
+  const lit = Math.round((pct / 100) * TICK_COUNT);
   const full = resetHint(w);
-  const reset = compactReset(full);
+  const reset = formatResetCaption(full, t);
+  const title = w.detail ?? (full ? t("rail.resetAt", { when: full }) : undefined);
   return (
-    <div className={`quota-wr${tight ? " is-tight" : ""} is-${level}`} title={w.detail ?? undefined}>
-      <span>{periodLabel(label ?? usagePeriod(w, source))}</span>
-      <i>
-        <span style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
-      </i>
-      <em>{formatPct(pct)}</em>
-      <small className="quota-wr__reset" title={full ? t("rail.resetAt", { when: full }) : undefined}>
-        {reset ?? ""}
-      </small>
+    <div className={`quota-card__meter is-${tone}${tight ? " is-tight" : ""}`} title={title}>
+      <div className="quota-card__meter-top">
+        <span className="quota-card__meter-label">{periodLabel(label ?? usagePeriod(w, source))}</span>
+        <span className="quota-card__meter-val">{formatPct(pct)}</span>
+      </div>
+      <div className="quota-ticks" aria-hidden="true">
+        {Array.from({ length: TICK_COUNT }, (_, idx) => (
+          <span key={idx} className={`quota-tick${idx < lit ? " is-on" : ""}`} />
+        ))}
+      </div>
+      {reset && <span className="quota-card__meter-sub">{reset}</span>}
     </div>
   );
 }
@@ -84,9 +64,11 @@ function BalanceRow({ window: w, source, label }: { window: UsageWindow; source:
   const money = windowBalance(w);
   if (!money) return null;
   return (
-    <div className="quota-wr quota-wr--balance" title={w.detail ?? undefined}>
-      <span>{periodLabel(label ?? usagePeriod(w, source))}</span>
-      <em>{money}</em>
+    <div className="quota-card__meter" title={w.detail ?? undefined}>
+      <div className="quota-card__meter-top">
+        <span className="quota-card__meter-label">{periodLabel(label ?? usagePeriod(w, source))}</span>
+        <span className="quota-card__meter-val">{centreMoney(money)}</span>
+      </div>
     </div>
   );
 }
@@ -162,43 +144,6 @@ function dialTitle(
       ? t("rail.quotaVia", { agent: agentLabel })
       : null;
   return [group.name, note, groupTitle(group)].filter(Boolean).join("\n") || undefined;
-}
-
-/**
- * Summarise a group's percentage windows by semantic period slot (e.g. merging
- * Antigravity's multiple 5h / 7d model families into one 5h peak + one 7d peak)
- * and ensure the tightest window (which drives the headline %) is always included.
- */
-function summarisedWindows(group: UsageGroup, maxCount = 2): UsageWindow[] {
-  const pctWindows = group.windows.filter((w) => w.percentage != null);
-  if (pctWindows.length === 0) return [];
-
-  const bySlot = new Map<string, { w: UsageWindow; h: number }>();
-  for (const w of pctWindows) {
-    const period = usagePeriod(w, group.name);
-    const slot = quotaSlotKey(period) || w.id;
-    const h = periodHours(period) ?? 9999;
-    const prev = bySlot.get(slot);
-    if (!prev || (w.percentage as number) > (prev.w.percentage as number)) {
-      bySlot.set(slot, { w, h });
-    }
-  }
-
-  const slots = Array.from(bySlot.values()).sort((a, b) => a.h - b.h);
-  if (slots.length <= maxCount) return slots.map((s) => s.w);
-
-  // Keep the tightest slot plus the shortest remaining slot(s), then sort by span.
-  let tightIdx = 0;
-  for (let i = 1; i < slots.length; i++) {
-    if ((slots[i]!.w.percentage as number) > (slots[tightIdx]!.w.percentage as number)) {
-      tightIdx = i;
-    }
-  }
-  const picked = [slots[tightIdx]!];
-  for (let i = 0; i < slots.length && picked.length < maxCount; i++) {
-    if (i !== tightIdx) picked.push(slots[i]!);
-  }
-  return picked.sort((a, b) => a.h - b.h).map((s) => s.w);
 }
 
 /** A reset inside the next 24h reads as a countdown, "1:42". */
@@ -315,19 +260,17 @@ function QuotaPager({
 }
 
 /**
- * Three paginated QuotaBar-inspired views (Rings / Segmented Bars / Compact List)
- * sharing one underlying dataset and click-to-expand window detail drawer.
+ * Paginated QuotaBar-inspired ring grid with a click-to-expand segmented-bar
+ * detail slot underneath.
  */
 function QuotaBody({
   primary,
   groups,
   agentLabel,
-  mode,
 }: {
   primary: QuotaPrimary | null;
   groups: UsageGroup[];
   agentLabel: string;
-  mode: QuotaViewMode;
 }) {
   const t = useT();
   const [picked, setPicked] = useState<string | null>(null);
@@ -338,146 +281,40 @@ function QuotaBody({
     ...groups.map((group) => ({ group, isPrimary: false })),
   ];
 
-  const perPage = mode === "bars" ? 2 : 4;
-  const totalPages = Math.max(1, Math.ceil(allEntries.length / perPage));
+  const totalPages = Math.max(1, Math.ceil(allEntries.length / RINGS_PER_PAGE));
   const safePage = Math.min(page, totalPages - 1);
-
-  useEffect(() => {
-    setPage(0);
-  }, [mode]);
 
   useEffect(() => {
     if (page >= totalPages) setPage(Math.max(0, totalPages - 1));
   }, [page, totalPages]);
 
-  const slice = allEntries.slice(safePage * perPage, (safePage + 1) * perPage);
+  const slice = allEntries.slice(safePage * RINGS_PER_PAGE, (safePage + 1) * RINGS_PER_PAGE);
   const currentEntry = picked ? allEntries.find((e) => e.group.key === picked) ?? null : null;
 
   return (
-    <div className={`quota-dials quota-dials--${mode}`}>
-      {mode === "rings" && (
-        <div
-          className={`quota-dials__grid${allEntries.length <= 3 ? " is-three" : ""}`}
-          role="list"
-        >
-          {slice.map(({ group, isPrimary }) => {
-            const { tone } = dialValue(group, t);
-            const on = group.key === picked;
-            return (
-              <button
-                key={group.key}
-                type="button"
-                role="listitem"
-                className={`quota-dial${isPrimary ? " is-primary" : ""}${on ? " is-on" : ""} is-${tone}`}
-                aria-pressed={on}
-                title={dialTitle(group, isPrimary ? primary : null, t, agentLabel)}
-                onClick={() => setPicked(on ? null : group.key)}
-              >
-                <ProviderRing group={group} />
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {mode === "bars" && (
-        <div className="quota-cards" role="list">
-          {slice.map(({ group, isPrimary }) => {
-            const on = group.key === picked;
-            const wins = summarisedWindows(group, 2);
-            const balance = group.peak == null ? groupBalance(group) : null;
-            return (
-              <button
-                key={group.key}
-                type="button"
-                role="listitem"
-                className={`quota-card${isPrimary ? " is-primary" : ""}${on ? " is-on" : ""}`}
-                aria-pressed={on}
-                title={dialTitle(group, isPrimary ? primary : null, t, agentLabel)}
-                onClick={() => setPicked(on ? null : group.key)}
-              >
-                <div className="quota-card__head">
-                  <span className="quota-card__logo">
-                    <BrandMark id={group.key} label={group.name} size={15} tone="brand" />
-                  </span>
-                  <span className="quota-card__name">{group.name}</span>
-                  {isPrimary && <span className="quota-card__tag">{t("rail.quotaCurrent")}</span>}
-                </div>
-                {balance ? (
-                  <div className="quota-card__meter">
-                    <div className="quota-card__meter-top">
-                      <span className="quota-card__meter-label">{t("rail.balance")}</span>
-                      <span className="quota-card__meter-val">{centreMoney(balance)}</span>
-                    </div>
-                  </div>
-                ) : (
-                  wins.map((w) => {
-                    const pct = Math.min(100, Math.max(0, w.percentage as number));
-                    const tone = dialTone(pct);
-                    const lit = Math.round((pct / 100) * TICK_COUNT);
-                    const reset = formatResetCaption(resetHint(w), t);
-                    return (
-                      <div className={`quota-card__meter is-${tone}`} key={w.id}>
-                        <div className="quota-card__meter-top">
-                          <span className="quota-card__meter-label">{periodLabel(usagePeriod(w, group.name))}</span>
-                          <span className="quota-card__meter-val">{`${Math.round(pct)}%`}</span>
-                        </div>
-                        <div className="quota-ticks" aria-hidden="true">
-                          {Array.from({ length: TICK_COUNT }, (_, idx) => (
-                            <span key={idx} className={`quota-tick${idx < lit ? " is-on" : ""}`} />
-                          ))}
-                        </div>
-                        {reset && <span className="quota-card__meter-sub">{reset}</span>}
-                      </div>
-                    );
-                  })
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {mode === "list" && (
-        <div className="quota-list" role="list">
-          {slice.map(({ group, isPrimary }) => {
-            const { text, tone } = dialValue(group, t);
-            const on = group.key === picked;
-            const isBalance = group.peak == null;
-            const pct = isBalance ? 0 : Math.min(100, Math.max(0, group.peak as number));
-            const tight = tightestWindow(group);
-            const reset = !isBalance ? formatResetCaption(resetHint(tight), t) : null;
-            return (
-              <button
-                key={group.key}
-                type="button"
-                role="listitem"
-                className={`quota-lrow${isPrimary ? " is-primary" : ""}${on ? " is-on" : ""} is-${tone}`}
-                aria-pressed={on}
-                title={dialTitle(group, isPrimary ? primary : null, t, agentLabel)}
-                onClick={() => setPicked(on ? null : group.key)}
-              >
-                <span className="quota-lrow__logo">
-                  <BrandMark id={group.key} label={group.name} size={14} tone="brand" />
-                </span>
-                <span className="quota-lrow__mid">
-                  <span className="quota-lrow__top">
-                    <span className="quota-lrow__name">{group.name}</span>
-                    <span className={`quota-lrow__val is-${tone}`}>{text}</span>
-                  </span>
-                  {isBalance ? (
-                    <span className="quota-lrow__sub">{t("rail.balance")}</span>
-                  ) : (
-                    <span className="quota-lrow__bar" title={reset ?? undefined}>
-                      <i style={{ width: `${pct}%` }} />
-                    </span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+    <div className="quota-dials">
+      <div
+        className={`quota-dials__grid${allEntries.length <= 3 ? " is-three" : ""}`}
+        role="list"
+      >
+        {slice.map(({ group, isPrimary }) => {
+          const { tone } = dialValue(group, t);
+          const on = group.key === picked;
+          return (
+            <button
+              key={group.key}
+              type="button"
+              role="listitem"
+              className={`quota-dial${isPrimary ? " is-primary" : ""}${on ? " is-on" : ""} is-${tone}`}
+              aria-pressed={on}
+              title={dialTitle(group, isPrimary ? primary : null, t, agentLabel)}
+              onClick={() => setPicked(on ? null : group.key)}
+            >
+              <ProviderRing group={group} />
+            </button>
+          );
+        })}
+      </div>
 
       <QuotaPager page={safePage} totalPages={totalPages} onChange={setPage} />
 
@@ -512,7 +349,6 @@ export const QuotaSection = memo(function QuotaSection({
   refreshing = false,
 }: QuotaSectionProps) {
   const t = useT();
-  const [viewMode, setViewMode] = useState<QuotaViewMode>(readSavedQuotaView);
   const view = buildQuotaView({ windows: usage.windows, agentLabel: usage.agentLabel, agentId, modelId });
   const empty = !view.primary && view.others.length === 0;
   // 懒启动配套（2026-11-06）：引擎停着时配额行来自上次快照——标注出来，
@@ -538,43 +374,11 @@ export const QuotaSection = memo(function QuotaSection({
     .filter(Boolean)
     .join("\n");
 
-  const modeLabel =
-    viewMode === "rings"
-      ? t("rail.quotaViewRings")
-      : viewMode === "bars"
-        ? t("rail.quotaViewBars")
-        : t("rail.quotaViewList");
-
-  const cycleViewMode = () => {
-    setViewMode((cur) => {
-      const next = QUOTA_VIEW_ORDER[(QUOTA_VIEW_ORDER.indexOf(cur) + 1) % QUOTA_VIEW_ORDER.length]!;
-      saveQuotaView(next);
-      return next;
-    });
-  };
-
   return (
     <section className="rail-sec" id="context-usage" aria-label={t("rail.quota")}>
       <div className="rail-sh">
         <span>{t("rail.quota")}</span>
         <span className="rail-act">
-          {!empty && (
-            <button
-              type="button"
-              className="rail-ib"
-              title={t("rail.quotaSwitchView", { mode: modeLabel })}
-              aria-label={t("rail.quotaSwitchView", { mode: modeLabel })}
-              onClick={cycleViewMode}
-            >
-              {viewMode === "rings" ? (
-                <CircleGauge size={12} strokeWidth={1.6} />
-              ) : viewMode === "bars" ? (
-                <BarChart3 size={12} strokeWidth={1.6} />
-              ) : (
-                <List size={12} strokeWidth={1.6} />
-              )}
-            </button>
-          )}
           <button
             type="button"
             className={`rail-ib${refreshing ? " is-spinning" : ""}`}
@@ -602,7 +406,6 @@ export const QuotaSection = memo(function QuotaSection({
           primary={view.primary}
           groups={view.others}
           agentLabel={usage.agentLabel}
-          mode={viewMode}
         />
       )}
       {empty && <p className="rail-empty">{t("rail.quotaEmpty")}</p>}
