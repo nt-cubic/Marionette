@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/main.webp" alt="Marionette 主界面" width="100%" />
+  <img src="docs/screenshots/hero.webp" alt="Marionette 主界面" width="100%" />
 </p>
 
 ```powershell
