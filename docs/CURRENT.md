@@ -245,25 +245,30 @@ Claude 的 pick+notes 分流、ZCode 哨兵过滤）+ `npx tsc --noEmit`。
 
 ## 内置浏览器 Workspace Surface + agent 工具通道（2026-11-17 P1–P4；2026-11-18 起为分屏树窗格标签）
 
-app 内置浏览器，agent 通过工具通道读写它。普通窗口里 Browser、Document、Memo 都是
-分屏树里的窗格标签（点开落在聚焦窗格，可拖拽分屏/跨窗格移动）。单格时页面占满该标签页，
-标题栏仍是正常标签栏；多格时每个窗格只列出自己拥有的标签。浏览器面板不可撕出主窗
+app 内置浏览器，agent 通过工具通道读写它。**浏览器自成一个标签组**：每个网页是组里
+的一等 tab（`browser:<pageId>`），与会话标签共用同一条标签条、同一套折叠/拖动/分屏/
+键盘/关闭语义；Document、Memo 仍是普通 surface 窗格标签。单格时页面占满该标签页，
+标题栏仍是正常标签栏；多格时每个窗格只列出自己拥有的标签。浏览器页不可撕出主窗
 ——child WebView 钉在主窗。
 
-- **入口**：标签条「浏览器」chip、Ctrl K「新建浏览器标签」、贴边态整页。agent 的
-  `browser_open_tab(display:"background"|"workspace")` 默认把 tab 留在后台；只有
-  `workspace` 才进入工作区，且只用于用户明确要求查看/操作页面的情况。开发服务器发现默认**只通知**；
-  自动打开必须在 Ctrl K 显式 opt in。Agent 自己启动 localhost 不会因此获得 workspace 权限。
+- **入口**：Ctrl K「新建浏览器标签」、转录链接、handoff、dev server `workspace` 打开。
+  显式手势会物化整个浏览器组并选中目标页；组**不存在**时 agent 的
+  `browser_open_tab(display:"background")` 只把页留在后端，不往标签条里塞；组已存在时
+  后台页静默成长组内 tab，不抢焦点。开发服务器发现默认**只通知**；自动打开必须在 Ctrl K
+  显式 opt in。Agent 自己启动 localhost 不会因此获得 workspace 权限。
   地址栏接受无 scheme 的 `localhost:5173` / `127.0.0.1:3000`（走 http），`http://localhost`
   导航改写为 `127.0.0.1` 避开 WebView2 先连 `::1`；`file:///D:/…/index.html` 和绝对
   Windows 路径直接作为本地文件打开，不会再被补成 `https://file…`。
-- **窗格标签（2026-11-18）**：Browser / Document / Memo 标签在窗格标签条里（child
-  WebView2 host 之外），与会话标签同一套拖拽/分屏/键盘管线。单格继续用顶部正常标签栏，
-  不额外画一条空的首格标签栏；真实多格才切成每格标签栏。surface 标签位置随
-  `splitLayout` 快照恢复，但 **Browser 标签冷启动不恢复**（绝不自动创建 child
+- **浏览器组（2026-12-08）**：固定组头「浏览器」+ 组内每页一张 tab，组头可折叠/拖动/
+  溢出自动折叠；页 tab 显示页面标题、状态、授权点、pinned，可拖拽分屏或跨窗格移动
+  （不可撕独立窗）。关闭 ×/中键/Ctrl+W 关后端页，最后一页关闭组消失；树里一个 tab 都
+  不剩才回落到占位对话。**浏览器页与组壳冷启动都不恢复**（绝不自动创建 child
   WebView2——否则一个卡死的 demo 页会形成「启动自动恢复 → UI 卡住 → 强杀 → 再恢复」循环）；
   旧快照里的浏览器字段一律忽略。拖任何标签期间 BrowserPage 暂时隐藏 child WebView，
   让 DOM 的拖拽幽灵、分屏高亮和落点命中不被原生 surface 抢走；放下或取消后立即恢复。
+- **Document / Memo（2026-11-18）**：仍是分屏树里的普通窗格标签，与会话标签同一套
+  拖拽/分屏/键盘管线；单格继续用顶部正常标签栏，真实多格才切成每格标签栏。surface 标签
+  位置随 `splitLayout` 快照恢复（memo 看快照、document 看文件存在）。
 - **运行状态（P2）**：Agent 打开的 tab 记录 `ownerSessionId`、`busy`、
   `status: idle|running|waiting_user|failed` 与最近使用时间；并发调用用计数，避免一个
   调用结束时把仍在工作的 tab 误报为空闲。删除会话/项目会关闭该会话拥有的 tabs，
@@ -408,11 +413,20 @@ agent 可以看/操作**其它 Windows 应用**的窗口（浏览器之外的原
 **安装一个插件，所有 agent 都生效**（设计稿 `docs/plans/plan-plugin-layer.md`）：
 
 - **登记处**：`~/.marionette/plugins/index.json`（Marionette 自有，不写任何 agent
-  的配置）；安装即全局默认启用。入口：右栏「共享」标签里的「插件」卡片（「所有
-  agent」MCP 块 +「技能」块；2026-11-06 起 **DSH 专属插件块已删**，统一入口只此
-  一处）+ Ctrl K「插件」（自动切到「共享」标签并滚到位）。
+  的配置）；安装即全局默认启用。**入口（2026-12-08）**：设置 →「扩展」组
+  「插件」页，以及右栏「共享」的**独立插件卡**（只放插件，不再捆技能）。两处是同一
+  个 `UniversalPluginsSection`、同一份 index.json，改动通过 `marionette:plugins-changed`
+  互相重拉；右键 Ctrl K「插件」切到共享标签并滚到卡。全局技能只在设置 › 技能，右栏
+  不再重复「技能」。
   stdio 型填 command/args/env，http 型填 url/headers；安装时自动**探活**
   （initialize + tools/list，探活失败不拦安装，结果记在 `lastProbe`）。
+- **设置里的三套扩展（2026-12-08）**：「扩展」组分成 `MCP` / `技能` / `插件` 三个
+  入口。MCP 页列出各 Agent 自己配置的全局 MCP（`scan_global_context`，含
+  Unity/Photoshop 这类 server 的来源与加载方），**每行开关是借出总闸**：关 =
+  Marionette 不再把它借给任何 Agent（`~/.marionette/mcp-prefs.json` 的 `disabled`），
+  但配置它的 Agent 仍从自己配置加载，Agent 文件不改；项目级借贷仍在右栏「共享」按
+  项目勾选。技能页管全局 `plugins/skills`；插件页是本层（装一次、跨 harness 生效）。
+  不要把 MCP 页做成安装器——跨 Agent 安装走插件层。
 - **生效方式**：每个启用插件在 `session/new` 时以 **url 型**条目注入（与
   marionette-tools 同形，挂在同一个 localhost server 的 `/mcp/p/<id>` 路由）——
   这是唯一被全部 adapter 接受的形状，**zcode 也吃**；不支持 http 但收 stdio 的

@@ -21,6 +21,13 @@ import type { UniversalPlugin, UniversalPluginSpec } from "../lib/types";
 
 type Transport = "stdio" | "http";
 
+/** Both management surfaces (settings + rail) listen and refetch. */
+const PLUGINS_CHANGED_EVENT = "marionette:plugins-changed";
+
+function notifyPluginsChanged() {
+  window.dispatchEvent(new CustomEvent(PLUGINS_CHANGED_EVENT));
+}
+
 function parseArgs(raw: string): string[] {
   return raw.trim().split(/\s+/).filter(Boolean);
 }
@@ -96,6 +103,13 @@ export function UniversalPluginsSection({
     void refresh();
   }, [refresh]);
 
+  // The other surface (settings page or rail card) changed the list.
+  useEffect(() => {
+    const onChange = () => void refresh();
+    window.addEventListener(PLUGINS_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(PLUGINS_CHANGED_EVENT, onChange);
+  }, [refresh]);
+
   const resetForm = () => {
     setSpecId("");
     setTransport("stdio");
@@ -141,6 +155,7 @@ export function UniversalPluginsSection({
       resetForm();
       setFormOpen(false);
       await refresh();
+      notifyPluginsChanged();
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
@@ -154,6 +169,7 @@ export function UniversalPluginsSection({
       await universalPluginRemove(id);
       setNote(t("allPlugins.removed", { name: id }));
       await refresh();
+      notifyPluginsChanged();
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
@@ -166,6 +182,7 @@ export function UniversalPluginsSection({
     try {
       await universalPluginSetEnabled(plugin.id, !plugin.enabled);
       await refresh();
+      notifyPluginsChanged();
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
@@ -184,6 +201,7 @@ export function UniversalPluginsSection({
           : `${id}: ${t("allPlugins.probeFailed")} · ${probe.note}`,
       );
       await refresh();
+      notifyPluginsChanged();
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
@@ -229,7 +247,7 @@ export function UniversalPluginsSection({
     <>
       {heading}
 
-      {list.length === 0 && !formOpen && !embedded ? (
+      {list.length === 0 && !formOpen ? (
         <p className="context-card__empty" style={{ marginTop: 8 }}>
           {t("allPlugins.empty")}
         </p>

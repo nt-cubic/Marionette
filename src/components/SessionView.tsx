@@ -1,4 +1,4 @@
-import { BarChart3, Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, Folder, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Plus, Search, Split, Square, UsersRound, X, FileDiff } from "lucide-react";
+import { BarChart3, Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, Folder, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Pin, Plus, Search, Split, Square, UsersRound, X, FileDiff } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -253,6 +253,24 @@ function pointerOutsideTabStrip(
   return outsideStrip || outsideWindow;
 }
 
+/** One built-in browser page rendered as a first-class pane tab. */
+export type BrowserPageTab = {
+  /** Split-tree tab id: `browser:<pageId>`. */
+  tabId: string;
+  pageId: string;
+  title: string;
+  /** Extra tooltip detail (URL, owner session). */
+  titleHint?: string;
+  status: "idle" | "running" | "waiting_user" | "failed";
+  grant: "none" | "read" | "control";
+  pinned: boolean;
+  openedByAgent: boolean;
+  lastActiveAtMs: number;
+  active: boolean;
+  onSelect: () => void;
+  onClose: () => void;
+};
+
 /** Tabs-only for the shared workspace-titlebar (rendered by App.tsx). */
 export function SessionTabs({
   openSessions,
@@ -277,7 +295,7 @@ export function SessionTabs({
   usageTab,
   diffTab,
   docTabs,
-  browserTab,
+  browserPages,
   onSurfaceTabDragPreview,
   onSurfaceTabDragEnd,
   onSurfaceTabPopOut,
@@ -372,15 +390,10 @@ export function SessionTabs({
     onClose: () => void;
   }[];
   /**
-   * Browser pseudo-tab: the built-in browser page (its own inner tab strip
-   * lives inside the page, so the outer chip is one entry with a count).
+   * Built-in browser pages (2026-12-08): one first-class tab per page, shown
+   * inside the fixed 浏览器 group. Absent = no browser tab in this pane.
    */
-  browserTab?: {
-    active: boolean;
-    count: number;
-    onSelect: () => void;
-    onClose: () => void;
-  };
+  browserPages?: BrowserPageTab[];
   /**
    * Surface tab drag (2026-11-18): memo / document:<path> / browser tabs
    * live in the split tree and drag exactly like session tabs. Absent = the
@@ -770,7 +783,7 @@ export function SessionTabs({
         councilTab?.active ||
         usageTab?.active ||
         diffTab?.active ||
-        browserTab?.active ||
+        (browserPages ?? []).some((tab) => tab.active) ||
         (docTabs ?? []).some((tab) => tab.active),
     );
     for (const openSession of openSessions) {
@@ -799,12 +812,14 @@ export function SessionTabs({
     councilTab?.active,
     usageTab?.active,
     diffTab?.active,
-    browserTab?.active,
+    browserPages,
     docTabs,
   ]);
 
   const documentTabs = docTabs ?? [];
-  const groupingEnabled = !detachedMode && (projects?.length ?? 0) > 0;
+  const pageTabs = browserPages ?? [];
+  const groupingEnabled =
+    !detachedMode && ((projects?.length ?? 0) > 0 || pageTabs.length > 0);
   const [localCollapsed, setLocalCollapsed] = useState<string[]>(collapsedGroups ?? []);
   // Group order only changes when the user drags a group header (browser-style).
   const [groupOrder, setGroupOrder] = useState<string[]>(() => {
@@ -827,14 +842,20 @@ export function SessionTabs({
     ...(councilTab ? ["council"] : []),
     ...(usageTab ? ["usage"] : []),
     ...(diffTab ? ["diff"] : []),
-    ...(browserTab ? ["browser"] : []),
   ];
   const docTabIds = documentTabs.map((tab) => documentSurfaceTabId(tab.path));
-  const stripTabIds = [...openSessions.map((item) => item.id), ...docTabIds, ...surfaceTabIds];
+  const pageTabIds = pageTabs.map((tab) => tab.tabId);
+  const stripTabIds = [
+    ...openSessions.map((item) => item.id),
+    ...docTabIds,
+    ...pageTabIds,
+    ...surfaceTabIds,
+  ];
   const sessionById = new Map(openSessions.map((item) => [item.id, item]));
   const docByTabId = new Map(
     documentTabs.map((tab) => [documentSurfaceTabId(tab.path), tab]),
   );
+  const pageByTabId = new Map(pageTabs.map((tab) => [tab.tabId, tab]));
   const lookupTab = (tabId: string): TabLookupEntry | undefined => {
     const sessionTab = sessionById.get(tabId);
     if (sessionTab) {
@@ -847,9 +868,18 @@ export function SessionTabs({
     }
     const docTab = docByTabId.get(tabId);
     if (docTab) return { kind: "document", path: docTab.path, label: docTab.title };
+    const pageTab = pageByTabId.get(tabId);
+    if (pageTab) {
+      return {
+        kind: "browser",
+        lastActiveAt: pageTab.lastActiveAtMs,
+        label: pageTab.title,
+      };
+    }
     if (surfaceTabIds.includes(tabId)) return { kind: "surface" };
     return undefined;
   };
+  const activePageTab = pageTabs.find((tab) => tab.active);
   const activeStripTabId =
     memoTab?.active
       ? "memo"
@@ -861,8 +891,8 @@ export function SessionTabs({
             ? "diff"
             : documentTabs.find((tab) => tab.active)
               ? documentSurfaceTabId(documentTabs.find((tab) => tab.active)!.path)
-              : browserTab?.active
-                ? "browser"
+              : activePageTab
+                ? activePageTab.tabId
                 : session.id;
   const groups = groupingEnabled
     ? groupTabs(stripTabIds, lookupTab, {
@@ -871,6 +901,8 @@ export function SessionTabs({
         projects,
         chatLabel: t("session.tabGroupChat"),
         otherLabel: t("session.tabGroupOther"),
+        browserLabel: t("browser.tabTitle"),
+        groupProjects: (projects?.length ?? 0) > 0,
       })
     : [];
   const collapsedSet = new Set(localCollapsed);
@@ -927,8 +959,9 @@ export function SessionTabs({
     // so the real row is measured; Classic squeezes tabs, so it estimates.
     let estimate = 0;
     for (const group of groups) {
-      if (group.kind !== "surface") estimate += 92;
-      if (group.kind === "surface" || !collapsedSet.has(group.key)) {
+      const headless = group.kind === "surface" || group.kind === "flat";
+      if (!headless) estimate += 92;
+      if (headless || !collapsedSet.has(group.key)) {
         estimate += group.tabIds.length * 104;
       }
     }
@@ -953,11 +986,15 @@ export function SessionTabs({
       docTab.onSelect();
       return;
     }
+    const pageTab = pageByTabId.get(tabId);
+    if (pageTab) {
+      pageTab.onSelect();
+      return;
+    }
     if (tabId === "memo") memoTab?.onSelect();
     else if (tabId === "council") councilTab?.onSelect();
     else if (tabId === "usage") usageTab?.onSelect();
     else if (tabId === "diff") diffTab?.onSelect();
-    else if (tabId === "browser") browserTab?.onSelect();
   };
 
   /** Drag a group header sideways to move the whole group; a plain click
@@ -984,7 +1021,9 @@ export function SessionTabs({
       const listEl = tablistRef.current;
       const rect = groupEl.getBoundingClientRect();
       const center = rect.left + rect.width / 2;
-      const keys = groups.filter((item) => item.kind !== "surface").map((item) => item.key);
+      const keys = groups
+        .filter((item) => item.kind !== "surface" && item.kind !== "flat")
+        .map((item) => item.key);
       const others = keys.filter((key) => key !== group.key);
       let index = 0;
       for (const key of others) {
@@ -1343,63 +1382,90 @@ export function SessionTabs({
       </div>
     ) : null;
 
-  const renderBrowserTab = () =>
-    browserTab && !detachedMode ? (
-      <div
-        key="browser"
-        data-tab-id="browser"
-        className={`editor-tab is-browser${browserTab.active ? " is-active" : ""}${draggingTabId === "browser" ? " is-dragging-out" : ""}`}
-        role="tab"
-        aria-selected={browserTab.active}
-        data-tauri-drag-region="false"
+  const renderBrowserPageTab = (tab: BrowserPageTab) => (
+    <div
+      key={tab.tabId}
+      data-tab-id={tab.tabId}
+      className={`editor-tab is-browser${tab.active ? " is-active" : ""}${draggingTabId === tab.tabId ? " is-dragging-out" : ""}`}
+      role="tab"
+      aria-selected={tab.active}
+      data-tauri-drag-region="false"
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          tab.onClose();
+        }
+      }}
+    >
+      <button
+        className="editor-tab__select"
+        type="button"
+        title={tab.titleHint ?? tab.title}
+        onClick={onSurfaceTabDragEnd ? undefined : tab.onSelect}
+        onPointerDown={(e) => onSurfaceTabPointerDown(tab.tabId, tab.title, tab.onSelect, e)}
+        onPointerMove={onSurfaceTabPointerMove}
+        onPointerUp={onSurfaceTabPointerUp}
+        onPointerCancel={onSurfaceTabPointerCancel}
       >
-        <button
-          className="editor-tab__select"
-          type="button"
-          title={t("browser.tabTitle")}
-          onClick={onSurfaceTabDragEnd ? undefined : browserTab.onSelect}
-          onPointerDown={(e) => onSurfaceTabPointerDown("browser", t("browser.tabTitle"), browserTab.onSelect, e)}
-          onPointerMove={onSurfaceTabPointerMove}
-          onPointerUp={onSurfaceTabPointerUp}
-          onPointerCancel={onSurfaceTabPointerCancel}
-        >
-          <Globe size={12} />
-          <span>{t("browser.tabTitle")}</span>
-          {browserTab.count > 0 && <b className="editor-tab__memo-count">{browserTab.count}</b>}
-        </button>
-        <button
-          className="pill-action pill-action--icon pill-action--sm editor-tab__close"
-          type="button"
-          title={t("browser.closeTab")}
-          aria-label={t("browser.closeTab")}
-          data-tauri-drag-region="false"
-          onClick={(e) => {
-            e.stopPropagation();
-            browserTab.onClose();
-          }}
-        >
-          <X size={12} />
-        </button>
-      </div>
-    ) : null;
+        <Globe size={12} />
+        <span>{tab.title}</span>
+        {tab.pinned && (
+          <i className="editor-tab__pinned" title={t("browser.pinned")}>
+            <Pin size={10} />
+          </i>
+        )}
+        {tab.status !== "idle" && (
+          <small
+            className={`editor-tab__browser-status is-${tab.status}`}
+            title={t(`browser.status.${tab.status}` as never)}
+          >
+            {t(("browser.statusShort." + tab.status) as never)}
+          </small>
+        )}
+        {tab.grant !== "none" && (
+          <i
+            className={`editor-tab__grant is-${tab.grant}`}
+            title={t(`browser.shareLabel.${tab.grant}` as never)}
+          />
+        )}
+      </button>
+      <button
+        className="pill-action pill-action--icon pill-action--sm editor-tab__close"
+        type="button"
+        title={t("browser.closeTab")}
+        aria-label={t("browser.closeTab")}
+        data-tauri-drag-region="false"
+        onClick={(e) => {
+          e.stopPropagation();
+          tab.onClose();
+        }}
+      >
+        <X size={12} />
+      </button>
+    </div>
+  );
 
   const renderStripTab = (tabId: string): ReactNode => {
     const sessionTab = sessionById.get(tabId);
     if (sessionTab) return renderSessionTab(sessionTab);
     const docTab = docByTabId.get(tabId);
     if (docTab) return renderDocTab(docTab);
+    const pageTab = pageByTabId.get(tabId);
+    if (pageTab) return renderBrowserPageTab(pageTab);
     if (tabId === "memo") return renderMemoTab();
     if (tabId === "council") return renderCouncilTab();
     if (tabId === "usage") return renderUsageTab();
     if (tabId === "diff") return renderDiffTab();
-    if (tabId === "browser") return renderBrowserTab();
     return null;
   };
 
   const renderGroupedTabs = (): ReactNode => {
     if (!groupingEnabled) return stripTabIds.map(renderStripTab);
     return groups.map((group) => {
-      if (group.kind === "surface") {
+      if (group.kind === "surface" || group.kind === "flat") {
         return group.tabIds.map(renderStripTab);
       }
       const collapsed = collapsedSet.has(group.key);
@@ -1420,7 +1486,11 @@ export function SessionTabs({
             onPointerDown={(event) => startGroupDrag(event, group)}
             onClick={() => toggleGroup(group)}
           >
-            <Folder size={12} aria-hidden />
+            {group.kind === "browser" ? (
+              <Globe size={12} aria-hidden />
+            ) : (
+              <Folder size={12} aria-hidden />
+            )}
             <span className="editor-tab-group__name">{group.label}</span>
             {collapsed && <b className="editor-tab-group__count">{group.tabIds.length}</b>}
           </button>

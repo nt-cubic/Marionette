@@ -5,7 +5,9 @@
  */
 import assert from "node:assert/strict";
 import {
+  BROWSER_GROUP_KEY,
   CHAT_GROUP_KEY,
+  FLAT_GROUP_KEY,
   OTHER_GROUP_KEY,
   SURFACE_GROUP_KEY,
   groupForTab,
@@ -48,8 +50,11 @@ const lookup = (tabId: string): TabLookupEntry | undefined => {
       return { kind: "document", path: "D:\\Projects\\Marionette\\docs\\a.md" };
     case "doc2":
       return { kind: "document", path: "D:\\Elsewhere\\readme.md" };
+    case "browser:page-1":
+      return { kind: "browser", lastActiveAt: 400 };
+    case "browser:page-2":
+      return { kind: "browser", lastActiveAt: 410 };
     case "memo":
-    case "browser":
     case "council":
     case "usage":
       return { kind: "surface" };
@@ -65,8 +70,9 @@ const allTabIds = [
   "sC",
   "doc1",
   "doc2",
+  "browser:page-1",
+  "browser:page-2",
   "memo",
-  "browser",
   "council",
   "usage",
 ];
@@ -79,7 +85,14 @@ check("path prefix is boundary-safe and case-insensitive", () => {
 });
 
 check("groups keep the order they were opened in, whatever is active", () => {
-  const expected = ["project:p2", "project:p1", CHAT_GROUP_KEY, OTHER_GROUP_KEY, SURFACE_GROUP_KEY];
+  const expected = [
+    "project:p2",
+    "project:p1",
+    CHAT_GROUP_KEY,
+    OTHER_GROUP_KEY,
+    BROWSER_GROUP_KEY,
+    SURFACE_GROUP_KEY,
+  ];
   for (const activeTabId of ["sA", "sB", "chat", undefined]) {
     const groups = groupTabs(allTabIds, lookup, { activeTabId, projects });
     assert.deepEqual(groups.map((group) => group.key), expected);
@@ -93,7 +106,14 @@ check("a dragged group order wins; unlisted groups follow in open order", () => 
   });
   assert.deepEqual(
     groups.map((group) => group.key),
-    [CHAT_GROUP_KEY, "project:p1", "project:p2", OTHER_GROUP_KEY, SURFACE_GROUP_KEY],
+    [
+      CHAT_GROUP_KEY,
+      "project:p1",
+      "project:p2",
+      OTHER_GROUP_KEY,
+      BROWSER_GROUP_KEY,
+      SURFACE_GROUP_KEY,
+    ],
   );
 });
 
@@ -120,11 +140,35 @@ check("documents join their project, unknown paths go to Other", () => {
   );
 });
 
-check("surface tabs stay ungrouped at the very end", () => {
-  const groups = groupTabs(allTabIds, lookup, { activeTabId: "sA", projects });
+check("browser pages form one fixed group before the ungrouped surfaces", () => {
+  const groups = groupTabs(allTabIds, lookup, {
+    activeTabId: "sA",
+    projects,
+    browserLabel: "Browser",
+  });
+  const browser = groups.find((group) => group.key === BROWSER_GROUP_KEY);
+  assert.equal(browser?.kind, "browser");
+  assert.equal(browser?.label, "Browser");
+  assert.deepEqual(browser?.tabIds, ["browser:page-1", "browser:page-2"]);
   const last = groups[groups.length - 1];
   assert.equal(last?.key, SURFACE_GROUP_KEY);
-  assert.deepEqual(last?.tabIds, ["memo", "browser", "council", "usage"]);
+  assert.deepEqual(last?.tabIds, ["memo", "council", "usage"]);
+});
+
+check("no project library: sessions/docs stay headless, browser keeps its header", () => {
+  const groups = groupTabs(allTabIds, lookup, {
+    activeTabId: "sA",
+    projects: [],
+    groupProjects: false,
+  });
+  assert.deepEqual(
+    groups.map((group) => group.kind),
+    ["flat", "browser", "surface"],
+  );
+  assert.equal(groups[0]?.key, FLAT_GROUP_KEY);
+  assert.equal(groups[0]?.label, "");
+  assert.deepEqual(groups[0]?.tabIds, ["sB", "sA", "chat", "sC", "doc1", "doc2"]);
+  assert.equal(groups[1]?.key, BROWSER_GROUP_KEY);
 });
 
 check("custom chat / other labels are honoured", () => {
@@ -140,6 +184,7 @@ check("custom chat / other labels are honoured", () => {
 check("groupForTab finds the owner", () => {
   const groups = groupTabs(allTabIds, lookup, { projects });
   assert.equal(groupForTab(groups, "doc1")?.key, "project:p1");
+  assert.equal(groupForTab(groups, "browser:page-1")?.key, BROWSER_GROUP_KEY);
   assert.equal(groupForTab(groups, "missing"), undefined);
 });
 
@@ -152,8 +197,9 @@ check("keyboard order follows visual order and skips collapsed groups", () => {
     "doc1",
     "chat",
     "doc2",
+    "browser:page-1",
+    "browser:page-2",
     "memo",
-    "browser",
     "council",
     "usage",
   ]);
@@ -162,11 +208,16 @@ check("keyboard order follows visual order and skips collapsed groups", () => {
     "sC",
     "doc1",
     "doc2",
+    "browser:page-1",
+    "browser:page-2",
     "memo",
-    "browser",
     "council",
     "usage",
   ]);
+  assert.deepEqual(
+    keyboardTabOrder(groups, ["project:p2", CHAT_GROUP_KEY, BROWSER_GROUP_KEY]),
+    ["sA", "sC", "doc1", "doc2", "memo", "council", "usage"],
+  );
 });
 
 check("auto-collapse picks the least recently used non-active group", () => {
@@ -176,8 +227,18 @@ check("auto-collapse picks the least recently used non-active group", () => {
     nextAutoCollapseKey(groups, "sA", [OTHER_GROUP_KEY, CHAT_GROUP_KEY]),
     "project:p2",
   );
+  // The browser group folds like a project group (unlike surface/flat).
   assert.equal(
     nextAutoCollapseKey(groups, "sA", [OTHER_GROUP_KEY, CHAT_GROUP_KEY, "project:p2"]),
+    BROWSER_GROUP_KEY,
+  );
+  assert.equal(
+    nextAutoCollapseKey(groups, "sA", [
+      OTHER_GROUP_KEY,
+      CHAT_GROUP_KEY,
+      "project:p2",
+      BROWSER_GROUP_KEY,
+    ]),
     null,
   );
 });

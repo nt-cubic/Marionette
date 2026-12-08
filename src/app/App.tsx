@@ -201,6 +201,8 @@ import type {
   BrowserPickRowsByTab,
 } from "../lib/browserPick";
 import {
+  browserPageTabId,
+  browserTabPageId,
   browserTabToOpenInWorkspace,
   documentSurfaceTabId,
 } from "../lib/workspaceSurface";
@@ -326,11 +328,9 @@ import {
   type UiRestoreSnapshot,
 } from "../lib/uiRestore";
 import {
-  BROWSER_TAB_ID,
   MAX_PANES,
   MEMO_TAB_ID,
   activateTab,
-  activateTabInPlaceOrFocused,
   addTabToPane,
   adoptExternalSession,
   closeTab,
@@ -897,7 +897,6 @@ function AppMain() {
   const browserTabsRef = useRef<BrowserTab[]>(browserTabs);
   browserTabsRef.current = browserTabs;
   const devServerSeenRef = useRef<Map<string, number>>(new Map());
-  const [activeBrowserTabId, setActiveBrowserTabId] = useState<string | null>(null);
   /** Annotation drafts live above BrowserPage so switching pages cannot drop
    * them and a remount cannot strand an active in-page picker. */
   const [browserPickModes, setBrowserPickModes] = useState<BrowserPickModes>({});
@@ -916,21 +915,19 @@ function AppMain() {
   const browserActive = focusedActiveTabKind === "browser";
   const activeDocPath =
     focusedActiveTabKind === "document" ? documentTabPath(focusedActiveTabId) : null;
-  /** A browser tab may live in an unfocused pane; it is still visibly mounted. */
-  const browserVisible = collectLeaves(splitState.root).some(
-    (leaf) => leaf.activeTabId === BROWSER_TAB_ID,
-  );
-  /** Ref mirror of browser visibility for timer closures (idle cleanup keep-alive). */
-  const browserVisibleRef = useRef(false);
-  browserVisibleRef.current = browserVisible;
+  /** Active browser pages across panes — they are visibly mounted native surfaces. */
+  const visibleBrowserPageIds = collectLeaves(splitState.root)
+    .map((leaf) => browserTabPageId(leaf.activeTabId))
+    .filter((id): id is string => Boolean(id));
+  /** Ref mirror for timer closures (idle cleanup keep-alive). */
+  const visibleBrowserPageIdsRef = useRef<string[]>(visibleBrowserPageIds);
+  visibleBrowserPageIdsRef.current = visibleBrowserPageIds;
   /** A Control-level action is waiting for the user's answer. */
   const [browserPermission, setBrowserPermission] = useState<BrowserPermissionRequest | null>(null);
   const [browserHandoffs, setBrowserHandoffs] = useState<
     Record<string, BrowserHandoffRequest>
   >({});
   const browserHandoffTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const activeBrowserTabIdRef = useRef(activeBrowserTabId);
-  activeBrowserTabIdRef.current = activeBrowserTabId;
   const browserHandoffsRef = useRef(browserHandoffs);
   browserHandoffsRef.current = browserHandoffs;
   /** P1-9: a prompt link handed over at launch, applied once sessions land. */
@@ -1434,8 +1431,6 @@ function AppMain() {
     !IS_DETACHED_WINDOW &&
     leafCount(splitState) > 1;
   /** Full-page takeovers and single-pane surfaces both replace the two-row chat grid. */
-  const activeBrowserHandoff =
-    Object.values(browserHandoffs).find((request) => request.tabId === activeBrowserTabId) ?? null;
   const centerUsesSingleSurface = workspaceSplit || focusedActiveTabKind !== "session";
   const commitSplit = useLatestCallback((next: SplitWorkspaceState) => {
     splitStateRef.current = next;
@@ -1501,6 +1496,11 @@ function AppMain() {
 
   /** Id-based select (keyboard): sessions open the normal way, surfaces pane-local. */
   const selectTabById = useLatestCallback((paneId: string, tabId: string) => {
+    const pageId = browserTabPageId(tabId);
+    if (pageId) {
+      activateBrowserPage(pageId);
+      return;
+    }
     if (isSurfaceTabId(tabId)) {
       selectSurfaceTabInPane(paneId, tabId);
       return;
@@ -1516,17 +1516,44 @@ function AppMain() {
     if (mutation.needPlaceholderChat) void handleCreateChatSession();
   });
 
-  /** Browser surface wins the center explicitly; the caller's gesture decides. */
-  const activateBrowserSurface = useLatestCallback(() => {
-    activateSurfaceTabInFocusedPane("browser");
+  /**
+   * Grow a pane's browser group with every live page, without activating any
+   * of them. The group only materializes on an explicit gesture, so a closed
+   * browser stays out of the strip while background pages accumulate.
+   */
+  const ensureBrowserGroupInPane = useLatestCallback(
+    (
+      tree: SplitWorkspaceState,
+      paneId: string,
+      pages: readonly BrowserTab[] = browserTabsRef.current,
+    ): SplitWorkspaceState => {
+      let next = tree;
+      for (const page of pages) {
+        const tabId = browserPageTabId(page.id);
+        if (!openTabIds(next).includes(tabId)) {
+          next = addTabToPane(next, paneId, tabId, undefined, { activate: false });
+        }
+      }
+      return next;
+    },
+  );
+
+  /** Explicit browser gesture: materialize the group (if needed) and show one page. */
+  const activateBrowserPage = useLatestCallback((pageId: string) => {
+    if (!pageId) return;
+    leaveWholePageTabs();
+    const tabId = browserPageTabId(pageId);
+    const base = surfaceTreeBase();
+    const hostPane = paneOfSession(base, tabId) ?? null;
+    const paneId = hostPane?.id ?? base.focusedPaneId;
+    let next = ensureBrowserGroupInPane(base, paneId);
+    if (!openTabIds(next).includes(tabId)) {
+      next = addTabToPane(next, paneId, tabId, undefined, { activate: false });
+    }
+    commitSplit(activateTab(next, paneId, tabId));
+    void browserTouchTab(pageId).catch(() => undefined);
   });
-  const activateBrowserSurfaceInPlace = useLatestCallback(() => {
-    commitSplit(activateTabInPlaceOrFocused(surfaceTreeBase(), "browser"));
-  });
-  const selectBrowserTab = useLatestCallback((tabId: string) => {
-    setActiveBrowserTabId(tabId);
-    void browserTouchTab(tabId).catch(() => undefined);
-  });
+
   /** Return to the chat flow without discarding any surface tab. */
   const leaveWorkspaceSurface = useLatestCallback(() => {
     const tree = splitStateRef.current;
@@ -2580,6 +2607,8 @@ function AppMain() {
                     (tab) => tab.path === tabId.slice("document:".length),
                   );
                 }
+                // Browser pages (and the legacy singleton) never restore.
+                if (tabId === "browser" || browserTabPageId(tabId) !== null) return false;
                 return false;
               },
             });
@@ -6925,13 +6954,11 @@ function AppMain() {
     removeTabFromTree(MEMO_TAB_ID);
   }, [removeTabFromTree]);
 
-  /** Close the browser strip chip: same posture as before — the × closes the
-   * active inner tab; the chip itself goes away with the last inner tab. */
-  const closeBrowserSurfaceTab = useCallback(() => {
-    const target = activeBrowserTabId ?? browserTabs[0]?.id ?? null;
-    if (target) void browserCloseTab(target);
-    if (browserTabs.length <= 1) removeTabFromTree("browser");
-  }, [activeBrowserTabId, browserTabs, removeTabFromTree]);
+  /** A page tab's × / middle click / Ctrl+W: close the backend page. The
+   * tab event removes the tree tab; the last page takes the group with it. */
+  const closeBrowserPage = useCallback((pageId: string) => {
+    void browserCloseTab(pageId).catch(() => undefined);
+  }, []);
 
   // The doc-tab opener serves deep components (transcript links, delivery
   // card, context panel, memo box). Detached windows never install it, so
@@ -6947,11 +6974,10 @@ function AppMain() {
     setBrowserLinkOpener(async (url) => {
       const result = await browserOpenTab(url);
       if (!result) throw new Error("Could not open the browser tab.");
-      selectBrowserTab(result.tabId);
-      activateBrowserSurfaceInPlace();
+      activateBrowserPage(result.tabId);
     });
     return () => setBrowserLinkOpener(null);
-  }, [activateBrowserSurfaceInPlace, selectBrowserTab]);
+  }, [activateBrowserPage]);
 
   // Built-in browser tabs: the backend owns the list and emits it whole.
   // Opening a tab is not permission to steal the current workspace. A fresh
@@ -7001,32 +7027,46 @@ function AppMain() {
         }
         return next;
       });
-      if (tabs.length > 0) {
-        setActiveBrowserTabId((current) =>
-          current && live.has(current) ? current : tabs[0]!.id,
-        );
+      // Tree reconciliation: page tabs whose backend page vanished leave the
+      // strip (the group goes with the last one). Missing ids are closed one
+      // by one so the normal next-tab/placeholder-chat rules apply.
+      const tree = splitStateRef.current;
+      for (const tabId of openTabIds(tree)) {
+        const pageId = browserTabPageId(tabId);
+        if (pageId && !live.has(pageId)) removeTabFromTree(tabId);
       }
+
       const fresh = tabs.filter((tab) => !known.has(tab.id));
       known = new Set(tabs.map((tab) => tab.id));
-      const workspaceTabId = browserTabToOpenInWorkspace(
+      const workspacePageId = browserTabToOpenInWorkspace(
         fresh,
         browserAutoOpenSuppressActivate,
       );
-      if (workspaceTabId) {
-        setActiveBrowserTabId(workspaceTabId);
-        activateBrowserSurfaceInPlace();
-      }
-      if (tabs.length === 0) {
-        // Last inner tab gone → drop the browser pane tab as well.
-        removeTabFromTree("browser");
-        setActiveBrowserTabId(null);
+      if (workspacePageId) {
+        activateBrowserPage(workspacePageId);
+      } else if (fresh.length > 0) {
+        // The browser group is already open somewhere: background pages grow
+        // it silently. A closed browser leaves them in the backend only.
+        const current = splitStateRef.current;
+        const host =
+          collectLeaves(current.root).find(
+            (leaf) => leaf.id === current.focusedPaneId && leaf.tabIds.some((id) => browserTabPageId(id)),
+          ) ??
+          collectLeaves(current.root).find((leaf) =>
+            leaf.tabIds.some((id) => browserTabPageId(id)),
+          ) ??
+          null;
+        if (host) {
+          const next = ensureBrowserGroupInPane(current, host.id, tabs);
+          if (next !== current) commitSplit(next);
+        }
       }
     });
     return () => {
       disposed = true;
       void stop.then((unlisten) => unlisten());
     };
-  }, [activateBrowserSurfaceInPlace, removeTabFromTree]);
+  }, [activateBrowserPage, removeTabFromTree]);
 
   // Restore content surfaces only after the focused chat is back. Surface tab
   // POSITIONS come back with the pane tree (restoreSplitFromSnapshot +
@@ -7058,8 +7098,7 @@ function AppMain() {
     void onBrowserHandoff((request) => {
       const source = sessionsRef.current.find((session) => session.id === request.sessionId);
       if (source) openSessionRef.current(source);
-      setActiveBrowserTabId(request.tabId);
-      activateBrowserSurface();
+      activateBrowserPage(request.tabId);
       setBrowserHandoffs((current) => ({ ...current, [request.requestId]: request }));
       const oldTimer = browserHandoffTimersRef.current.get(request.requestId);
       if (oldTimer) clearTimeout(oldTimer);
@@ -7085,7 +7124,7 @@ function AppMain() {
       for (const timer of browserHandoffTimersRef.current.values()) clearTimeout(timer);
       browserHandoffTimersRef.current.clear();
     };
-  }, [activateBrowserSurface]);
+  }, [activateBrowserPage]);
 
   // Dev-server discovery: terminal output is only a claim. Probe the
   // loopback socket before offering anything, then honor the explicit
@@ -7101,15 +7140,15 @@ function AppMain() {
         (tab) => tab.url === service.url || tab.origin === service.origin,
       );
       if (existing) {
-        setActiveBrowserTabId(existing.id);
-        activateBrowserSurface();
+        activateBrowserPage(existing.id);
         return;
       }
-      // Let the backend tab event activate a fresh display=workspace tab. Never
-      // paint an empty BrowserPage before WebView2 creation has succeeded.
+      // The backend tab event also activates a fresh display=workspace page;
+      // calling again after the open returns is idempotent and covers the
+      // event/promise race. Never paint a BrowserPage before WebView2 exists.
       void browserOpenTab(service.url, "workspace")
         .then((result) => {
-          if (result) setActiveBrowserTabId(result.tabId);
+          if (result) activateBrowserPage(result.tabId);
         })
         .catch((error) => {
           pushDebugRef.current({
@@ -7171,7 +7210,7 @@ function AppMain() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [activateBrowserSurface, t]);
+  }, [activateBrowserPage, t]);
 
   // Idle cleanup is a frontend timer over backend-owned timestamps. Backend
   // eligibility also checks busy/waiting/ownership, so a stale render can
@@ -7182,9 +7221,7 @@ function AppMain() {
       const minutes = readBrowserIdleMinutes();
       if (minutes === 0) return;
       const keep = [
-        browserVisibleRef.current
-          ? activeBrowserTabIdRef.current
-          : null,
+        ...visibleBrowserPageIdsRef.current,
         ...Object.values(browserHandoffsRef.current).map(
           (request) => request.tabId,
         ),
@@ -7225,12 +7262,9 @@ function AppMain() {
     });
     void listen<{ noActivate: boolean; url?: string | null }>("marionette-dev-open-browser", (event) => {
       browserAutoOpenSuppressActivate = event.payload?.noActivate === true;
-      if (!browserAutoOpenSuppressActivate) {
-        activateBrowserSurface();
-      }
       void browserOpenTab(event.payload?.url || "https://example.com").then((result) => {
         if (result) {
-          setActiveBrowserTabId(result.tabId);
+          if (!browserAutoOpenSuppressActivate) activateBrowserPage(result.tabId);
           for (const delay of [3000, 9000]) {
             setTimeout(() => {
               void invoke("browser_debug_state", { tabId: result.tabId }).catch(() => undefined);
@@ -7242,7 +7276,7 @@ function AppMain() {
     return () => {
       void stop.then((unlisten) => unlisten());
     };
-  }, [activateBrowserSurface]);
+  }, [activateBrowserPage]);
 
   const openSession = (nextSession: Session) => {
     if (!IS_DETACHED_WINDOW && detachedOwnedIdsRef.current.has(nextSession.id)) {
@@ -8266,6 +8300,18 @@ function AppMain() {
     if (rightCollapsed) return; // nothing on screen to feed
     void refreshProjectContext(currentProjectId);
   }, [currentProjectId, rightCollapsed, refreshProjectContext]);
+
+  // Settings › MCP global switches filter the project inventory too.
+  useEffect(() => {
+    const refresh = () => {
+      if (currentProjectId && currentProjectId !== CHAT_PROJECT_ID) {
+        void refreshProjectContext(currentProjectId);
+      }
+    };
+    window.addEventListener("marionette:project-context-changed", refresh);
+    return () =>
+      window.removeEventListener("marionette:project-context-changed", refresh);
+  }, [currentProjectId, refreshProjectContext]);
 
   // Project todos — load when project changes.
   useEffect(() => {
@@ -9407,12 +9453,9 @@ function AppMain() {
         const activeTab = focusedPane?.activeTabId ?? "";
         if (activeTab && isSurfaceTabId(activeTab)) {
           event.preventDefault();
-          if (activeTab === "browser") {
-            // Same posture as before: the strip chip closes the active inner tab.
-            const target = activeBrowserTabId ?? browserTabs[0]?.id ?? null;
-            if (target) void browserCloseTab(target);
-            else removeTabFromTree("browser");
-            if (browserTabs.length <= 1) removeTabFromTree("browser");
+          const pageId = browserTabPageId(activeTab);
+          if (pageId) {
+            closeBrowserPage(pageId);
           } else if (focusedActiveTabKind === "document" && activeDocPath) {
             closeDocTab(activeDocPath);
           } else {
@@ -9478,15 +9521,13 @@ function AppMain() {
     councilActive,
     focusedActiveTabKind,
     activeDocPath,
-    activeBrowserTabId,
-    browserTabs,
+    closeBrowserPage,
     closeDocTab,
     closeMemoSurface,
     closeSessionTab,
     handleCreateChatSession,
     diffTabActive,
     usageActive,
-    removeTabFromTree,
     selectTabById,
   ]);
 
@@ -11843,6 +11884,48 @@ function AppMain() {
     );
   };
 
+  /** Browser page tabs owned by one pane, in tree order. */
+  const browserPagesForPane = (
+    leaf: import("../lib/splitWorkspace").PaneLeaf,
+  ) =>
+    leaf.tabIds
+      .map((id) => browserTabPageId(id))
+      .filter((id): id is string => Boolean(id))
+      .map((pageId) => {
+        const page = browserTabs.find((tab) => tab.id === pageId);
+        if (!page) return null;
+        const owner = page.ownerSessionId
+          ? availableSessions.find((s) => s.id === page.ownerSessionId)?.label ??
+            page.ownerSessionId
+          : null;
+        return {
+          tabId: browserPageTabId(page.id),
+          pageId: page.id,
+          title:
+            page.chosenId ||
+            page.title ||
+            page.origin ||
+            page.url ||
+            t("browser.tabTitle"),
+          titleHint: [
+            owner ? t("browser.ownerSession", { id: owner }) : null,
+            page.title || page.url,
+            page.url,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          status: page.status,
+          grant: page.grant,
+          pinned: page.pinned,
+          openedByAgent: page.openedByAgent,
+          lastActiveAtMs: page.lastUsedAtMs,
+          active: leaf.activeTabId === browserPageTabId(page.id),
+          onSelect: () => activateBrowserPage(page.id),
+          onClose: () => closeBrowserPage(page.id),
+        };
+      })
+      .filter((page): page is NonNullable<typeof page> => Boolean(page));
+
   const renderPaneTabs = (
     leaf: import("../lib/splitWorkspace").PaneLeaf,
     session: Session,
@@ -11854,6 +11937,7 @@ function AppMain() {
     const paneDocTabs = docTabs.filter((tab) =>
       leaf.tabIds.includes(documentSurfaceTabId(tab.path)),
     );
+    const paneBrowserPages = browserPagesForPane(leaf);
     return (
       <SessionTabs
         openSessions={tabs}
@@ -11903,16 +11987,7 @@ function AppMain() {
                 onClose: () => closeDocTab(tab.path),
               }))
         }
-        browserTab={
-          !leaf.tabIds.includes(BROWSER_TAB_ID)
-            ? undefined
-            : {
-                active: leaf.activeTabId === BROWSER_TAB_ID,
-                count: browserTabs.length,
-                onSelect: () => selectSurfaceTabInPane(leaf.id, BROWSER_TAB_ID),
-                onClose: () => closeBrowserSurfaceTab,
-              }
-        }
+        browserPages={paneBrowserPages.length > 0 ? paneBrowserPages : undefined}
         projects={shelfProjects}
         collapsedGroups={leaf.collapsedGroups}
         onCollapsedGroupsChange={(keys) =>
@@ -11972,27 +12047,37 @@ function AppMain() {
     />
   );
 
-  /** Hide native child WebViews during a tab drag so the DOM drop target stays hit-testable. */
-  const renderBrowserPage = (embedded: boolean) => (
-    <BrowserPage
-      tabs={browserTabs}
-      activeTabId={activeBrowserTabId}
-      onSelectTab={selectBrowserTab}
-      visible={tabDropPreview === null}
-      embedded={embedded}
-      onExit={leaveWorkspaceSurface}
-      onSendToChat={sendBrowserPicksToChat}
-      handoff={activeBrowserHandoff}
-      onHandoffRespond={respondBrowserHandoff}
-      ownerSessionLabel={(sessionId) =>
-        availableSessions.find((session) => session.id === sessionId)?.label ?? sessionId
-      }
-      pickModes={browserPickModes}
-      picksByTab={browserPicksByTab}
-      setPickModes={setBrowserPickModes}
-      setPicksByTab={setBrowserPicksByTab}
-    />
-  );
+  /** One browser page body; the pane tab id carries the backend page id. */
+  const renderBrowserPage = (tabId: string, embedded: boolean) => {
+    const pageId = browserTabPageId(tabId);
+    const page = pageId ? browserTabs.find((tab) => tab.id === pageId) : null;
+    if (!page) return null;
+    const pageHandoff =
+      Object.values(browserHandoffs).find((request) => request.tabId === page.id) ??
+      null;
+    return (
+      <BrowserPage
+        key={page.id}
+        tab={page}
+        visible={tabDropPreview === null}
+        embedded={embedded}
+        onExit={leaveWorkspaceSurface}
+        onSendToChat={sendBrowserPicksToChat}
+        onClosePage={closeBrowserPage}
+        onNewPage={(url) => {
+          void browserOpenTab(url ?? "https://www.bing.com").then((result) => {
+            if (result) activateBrowserPage(result.tabId);
+          });
+        }}
+        handoff={pageHandoff}
+        onHandoffRespond={respondBrowserHandoff}
+        pickModes={browserPickModes}
+        picksByTab={browserPicksByTab}
+        setPickModes={setBrowserPickModes}
+        setPicksByTab={setBrowserPicksByTab}
+      />
+    );
+  };
 
   /** One dispatcher for session and surface tabs; single / split mounts differ only in scoping. */
   const renderPaneBody = (tabId: string, fallback: Session, embedded: boolean) => {
@@ -12004,7 +12089,7 @@ function AppMain() {
         ? renderDocPage(path, () => closeDocTab(path, true), !embedded)
         : renderConversation(fallback);
     }
-    if (kind === "browser") return renderBrowserPage(embedded);
+    if (kind === "browser") return renderBrowserPage(tabId, embedded);
     const session = availableSessions.find((item) => item.id === tabId);
     return renderConversation(session ?? fallback);
   };
@@ -12208,8 +12293,8 @@ function AppMain() {
               { id: "new-chat", label: t("palette.newChat"), primary: true, group: "create", run: () => void handleCreateChatSession() },
               {
                 // 插件：装一次全 agent 生效（docs/plans/plan-plugin-layer.md）。
-                // 派发事件让 ContextPanel 切到「共享」标签并滚到插件卡；
-                // 贴边态先切 context 整页，普通态再展开右栏。
+                // 右栏「共享」的插件卡与设置 › 插件是同一份；Ctrl K 先切到
+                // 共享标签再滚到卡片（折叠区直接 scrollTo 会落空）。
                 id: "open-universal-plugins",
                 label: t("allPlugins.paletteOpen"),
                 hint: t("allPlugins.paletteOpenHint"),
@@ -12329,9 +12414,8 @@ function AppMain() {
                 label: t("palette.newBrowserTab"),
                 group: "workspace",
                 run: () => {
-                  activateBrowserSurface();
                   void browserOpenTab("https://www.bing.com").then((result) => {
-                    if (result) setActiveBrowserTabId(result.tabId);
+                    if (result) activateBrowserPage(result.tabId);
                   });
                 },
               },
@@ -12387,9 +12471,7 @@ function AppMain() {
                   const configured = readBrowserIdleMinutes();
                   const minutes = configured === 0 ? 10 : configured;
                   const keep = [
-                    browserVisibleRef.current
-                      ? activeBrowserTabIdRef.current
-                      : null,
+                    ...visibleBrowserPageIdsRef.current,
                     ...Object.values(browserHandoffsRef.current).map(
                       (request) => request.tabId,
                     ),
@@ -12629,15 +12711,13 @@ function AppMain() {
                       onClose: () => closeDocTab(tab.path),
                     }))
             }
-            browserTab={
-              IS_DETACHED_WINDOW || !focusedPane?.tabIds.includes(BROWSER_TAB_ID)
+            browserPages={
+              IS_DETACHED_WINDOW || !focusedPane
                 ? undefined
-                : {
-                    active: browserActive,
-                    count: browserTabs.length,
-                    onSelect: activateBrowserSurface,
-                    onClose: closeBrowserSurfaceTab,
-                  }
+                : (() => {
+                    const pages = browserPagesForPane(focusedPane);
+                    return pages.length > 0 ? pages : undefined;
+                  })()
             }
             projects={shelfProjects}
             collapsedGroups={focusedPane?.collapsedGroups}
@@ -12815,7 +12895,7 @@ function AppMain() {
           ) : browserActive ? (
             <>
               <div className="browser-tab-page" aria-label={t("browser.tabTitle")}>
-                {renderBrowserPage(false)}
+                {renderBrowserPage(focusedActiveTabId, false)}
               </div>
               {singlePaneDropOverlay}
             </>

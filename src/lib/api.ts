@@ -1284,6 +1284,31 @@ export async function scanProjectContext(
   }
 }
 
+export type GlobalMcpInventory = {
+  inventory: import("./types").ContextInventory;
+  /** Server ids turned off for Marionette lending (global switch). */
+  disabled: string[];
+};
+
+/** Machine-level MCP + skill inventory (settings › MCP; no project files). */
+export async function scanGlobalContext(): Promise<GlobalMcpInventory | null> {
+  if (!isTauriRuntime()) {
+    const { projectContext } = await import("./mockData");
+    return { inventory: projectContext.inventory, disabled: [] };
+  }
+  try {
+    return await invoke<GlobalMcpInventory>("scan_global_context");
+  } catch {
+    return null;
+  }
+}
+
+/** Global lending switch: off = never lend this server, owning agents keep it. */
+export async function setMcpServerEnabled(id: string, enabled: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("mcp_server_set_enabled", { id, enabled });
+}
+
 export async function setProjectContextEnabled(
   projectId: string,
   kind: "mcp" | "skill",

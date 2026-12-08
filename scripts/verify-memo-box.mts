@@ -229,9 +229,11 @@ function session(partial: Partial<Session> & { id: string }): Session {
       panel.includes("shelf-clip--lend"),
   );
   check(
-    "插件卡只剩统一入口（DSH 专属块已删，2026-11-06）",
+    "右栏插件卡只放插件、不再捆全局技能（DSH 专属块已删）",
+    // 2026-12-08：全局技能只在设置 › 技能；右栏卡片不再出现第二个「技能」。
     panel.includes('id="context-plugins"') &&
       panel.includes("UniversalPluginsSection embedded") &&
+      !panel.includes("UniversalSkillsSection") &&
       // 词边界：UniversalPluginsSection 不算命中。
       !/\bPluginsSection\b/.test(panel),
   );
@@ -440,7 +442,8 @@ function session(partial: Partial<Session> & { id: string }): Session {
     "分屏时每种 surface 只出现在自己的窗格标签栏",
     app.includes("leaf.tabIds.includes(MEMO_TAB_ID)") &&
       app.includes("leaf.tabIds.includes(documentSurfaceTabId(tab.path))") &&
-      app.includes("leaf.tabIds.includes(BROWSER_TAB_ID)"),
+      // 浏览器页签是组内一等 tab：按本窗格 tabIds 取 page id。
+      app.includes("const paneBrowserPages = browserPagesForPane(leaf);"),
   );
   check(
     "拖浏览器标签时先藏 child WebView，DOM 分屏落点仍可命中和显示",

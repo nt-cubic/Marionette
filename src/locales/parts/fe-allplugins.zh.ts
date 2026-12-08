@@ -1,7 +1,7 @@
 /** 共通插件层(fe-allplugins 批次)：装一次、所有 agent 生效的插件面板文案。 */
 export const zh = {
   "allPlugins.title": "共通插件",
-  "allPlugins.empty": "还没有共通插件。装一个，所有 agent 都能用。",
+  "allPlugins.empty": "还没有插件。装一个，所有 Agent 都能用。",
   "allPlugins.refresh": "刷新插件",
   "allPlugins.add": "添加插件",
   "allPlugins.install": "安装（先探活）",

@@ -25,12 +25,17 @@ export type SplitAxis = "vertical" | "horizontal";
 export type SplitTabKind = "session" | "memo" | "browser" | "document";
 
 export const MEMO_TAB_ID = "memo";
+/** Legacy singleton browser tab. Kept only so old snapshots classify sanely;
+ *  cold start still drops it. Live pages use `browser:<pageId>`. */
 export const BROWSER_TAB_ID = "browser";
+export const BROWSER_PAGE_TAB_PREFIX = "browser:";
 export const DOCUMENT_TAB_PREFIX = "document:";
 
 export function splitTabKind(tabId: string): SplitTabKind {
   if (tabId === MEMO_TAB_ID) return "memo";
-  if (tabId === BROWSER_TAB_ID) return "browser";
+  if (tabId === BROWSER_TAB_ID || tabId.startsWith(BROWSER_PAGE_TAB_PREFIX)) {
+    return "browser";
+  }
   if (tabId.startsWith(DOCUMENT_TAB_PREFIX)) return "document";
   return "session";
 }
@@ -597,15 +602,23 @@ export function setPaneCollapsedGroups(
   return { ...state, root };
 }
 
+/**
+ * Add a tab to a pane. `activate:false` (browser background pages) only grows
+ * `tabIds`: the pane's active tab and the global pane focus stay put. An id
+ * that already lives in another pane is never moved silently.
+ */
 export function addTabToPane(
   state: SplitWorkspaceState,
   paneId: string,
   sessionId: string,
   index?: number,
+  opts?: { activate?: boolean },
 ): SplitWorkspaceState {
   if (!sessionId) return state;
+  const activate = opts?.activate !== false;
   const existing = paneOfSession(state, sessionId);
   if (existing && existing.id !== paneId) {
+    if (!activate) return state;
     return moveTab(state, sessionId, {
       kind: "insert-tab",
       paneId,
@@ -615,12 +628,16 @@ export function addTabToPane(
   const leaf = findPane(state, paneId);
   if (!leaf) return state;
   if (leaf.tabIds.includes(sessionId)) {
-    return activateTab(state, paneId, sessionId);
+    return activate ? activateTab(state, paneId, sessionId) : state;
   }
   const at = index == null ? leaf.tabIds.length : Math.max(0, Math.min(index, leaf.tabIds.length));
   const tabIds = [...leaf.tabIds.slice(0, at), sessionId, ...leaf.tabIds.slice(at)];
-  const root = replaceNode(state.root, paneId, { ...leaf, tabIds, activeTabId: sessionId });
-  return normalize({ root, focusedPaneId: paneId });
+  const root = replaceNode(state.root, paneId, {
+    ...leaf,
+    tabIds,
+    activeTabId: activate ? sessionId : leaf.activeTabId,
+  });
+  return normalize({ root, focusedPaneId: activate ? paneId : state.focusedPaneId });
 }
 
 /** Automatic opens reuse an existing tab's pane instead of moving it. */
@@ -754,6 +771,20 @@ export function closeTab(state: SplitWorkspaceState, sessionId: string): SplitMu
   // last session while surface tabs remain is fine (2026-11-18).
   const empty = openTabIds(next).length === 0;
   return { state: next, needPlaceholderChat: empty };
+}
+
+/** Batch close (browser pages disappear together when the backend closes them). */
+export function closeTabs(state: SplitWorkspaceState, ids: readonly string[]): SplitMutation {
+  let root = state.root;
+  let removed = false;
+  for (const id of ids) {
+    if (!openTabIds({ root, focusedPaneId: state.focusedPaneId }).includes(id)) continue;
+    root = removeSessionFromTree(root, id);
+    removed = true;
+  }
+  if (!removed) return { state, needPlaceholderChat: false };
+  const next = normalize({ root, focusedPaneId: state.focusedPaneId });
+  return { state: next, needPlaceholderChat: openTabIds(next).length === 0 };
 }
 
 export function popOutTab(state: SplitWorkspaceState, sessionId: string): SplitMutation {

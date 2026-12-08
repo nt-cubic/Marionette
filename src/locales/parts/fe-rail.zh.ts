@@ -81,7 +81,7 @@ export const zh = {
   "rail.sharedPlugins": "插件 {count}",
   "rail.sharedMemory": "记忆 {count}",
   "rail.sharedTo": "勾选的会在下次连接时借给 {agent}",
-  "rail.pluginsEmpty": "还没有装插件",
+  "rail.pluginsEmpty": "还没有全局插件或技能",
   "rail.quotaEngineOffline": "引擎未运行 · 配额为 {when} 的快照",
   "rail.quotaEngineStale": "额度获取失败 · 显示 {when} 的快照",
   "rail.memoryRefresh": "刷新记忆",

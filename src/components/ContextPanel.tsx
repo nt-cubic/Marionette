@@ -11,7 +11,6 @@ import { TasksSection } from "./TasksSection";
 import { AgentsSection } from "./AgentsSection";
 import { UniversalPluginsSection } from "./UniversalPluginsSection";
 import { StaffSection } from "./StaffSection";
-import { UniversalSkillsSection } from "./UniversalSkillsSection";
 import { useSoftStyle } from "./soft/softIcons";
 import { SessionInfoRail } from "./soft/SessionInfoRail";
 import type {
@@ -300,17 +299,10 @@ export const ContextPanel = memo(function ContextPanel({
   const [activeTab, setActiveTab] = useState<ContextTab>(readStoredContextTab);
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
-  // Plugin / memory counts are only known once their sections mounted (memory syncs on
-  // mount); null = not loaded yet, so the summary leaves them out instead of showing 0.
+  // Counts are only known once their sections mounted; null = not loaded yet,
+  // so the summary leaves them out instead of showing 0.
   const [memoryCount, setMemoryCount] = useState<number | null>(null);
-  const [universalPluginCount, setUniversalPluginCount] = useState<number | null>(null);
-  const [skillCount, setSkillCount] = useState<number | null>(null);
-  const pluginCount =
-    universalPluginCount == null && skillCount == null
-      ? null
-      : (universalPluginCount ?? 0) + (skillCount ?? 0);
-  const pluginsLoaded = universalPluginCount != null && skillCount != null;
-  const pluginsEmpty = pluginCount === 0;
+  const [pluginCount, setPluginCount] = useState<number | null>(null);
 
   const selectTab = useCallback((tab: ContextTab) => {
     setActiveTab(tab);
@@ -336,6 +328,7 @@ export const ContextPanel = memo(function ContextPanel({
     window.addEventListener("marionette:reveal-plugins", reveal);
     return () => window.removeEventListener("marionette:reveal-plugins", reveal);
   }, [selectTab]);
+
   const mcpServers = projectContext?.inventory.mcpServers ?? [];
   const mcpSlice = previewSlice(mcpServers, mcpExpanded);
   const skillItems = projectContext?.inventory.skills ?? [];
@@ -664,16 +657,7 @@ export const ContextPanel = memo(function ContextPanel({
             <span className="context-lend__count">{pluginCount}</span>
           ) : null}
         </div>
-        {pluginsLoaded && pluginsEmpty ? (
-          <p className="context-card__empty" style={{ marginTop: 8 }}>
-            {t("rail.pluginsEmpty")}
-          </p>
-        ) : null}
-        <UniversalPluginsSection embedded onCount={setUniversalPluginCount} />
-        <UniversalSkillsSection embedded onCount={setSkillCount} />
-        <p className="panel-note panel-note--hint" title={t("allPlugins.applyHint")}>
-          {t("allPlugins.applyHint")}
-        </p>
+        <UniversalPluginsSection embedded onCount={setPluginCount} />
       </section>
 
       <MemorySection activeSessionId={activeSessionId} onCount={setMemoryCount} />

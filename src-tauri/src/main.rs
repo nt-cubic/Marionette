@@ -794,6 +794,8 @@ fn main() {
             commands::download_app_update,
             commands::apply_app_update_and_relaunch,
             commands::scan_project_context,
+            commands::scan_global_context,
+            commands::mcp_server_set_enabled,
             commands::set_project_context_enabled,
             commands::project_context_prompt,
             commands::list_todos,

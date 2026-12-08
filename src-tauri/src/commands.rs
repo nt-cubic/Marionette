@@ -3538,6 +3538,21 @@ pub fn scan_project_context(
     }))
 }
 
+/// Machine-level MCP/skill inventory for the settings pages (no project files).
+/// `disabled` is the global lending switch state (settings › MCP).
+#[tauri::command(async)]
+pub fn scan_global_context() -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "inventory": crate::context_inventory::scan_global(),
+        "disabled": crate::context_inventory::disabled_mcp_ids(),
+    }))
+}
+
+#[tauri::command]
+pub fn mcp_server_set_enabled(id: String, enabled: bool) -> Result<(), String> {
+    crate::context_inventory::set_mcp_enabled(&id, enabled)
+}
+
 #[tauri::command]
 pub fn set_project_context_enabled(
     project_id: String,

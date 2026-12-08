@@ -22,6 +22,8 @@ export type SettingsSection =
   | "remote"
   | "proxy"
   | "shortcuts"
+  | "mcp"
+  | "skills"
   | "plugins"
   | "memory"
   | "archived"

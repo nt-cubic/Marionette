@@ -4,12 +4,17 @@ import { pickFolder, skillInstall, skillRemove, skillSetEnabled, universalSkills
 import { useT } from "../lib/i18n";
 import type { UniversalSkill } from "../lib/types";
 
+/** Global skills also feed the project inventory (`marionette` source). */
+function notifyProjectContextChanged() {
+  window.dispatchEvent(new CustomEvent("marionette:project-context-changed"));
+}
+
 /**
- * 插件卡的「技能」子块（2026-11-06 并入插件层）。技能 = ~/.marionette/
- * plugins/skills/ 下含 SKILL.md 的文件夹：装进来 → context_inventory 按
- * 同一口径扫到、「项目上下文→技能」与注入同步出现；停用（.disabled 标记）
- * /删除 → 同步消失。两个入口看同一份真相。与 UniversalPluginsSection
- * 同形态（自取数，App 不需要新 props）。
+ * 全局技能块（设置 › 扩展 › 技能；2026-12-08 起不再并进插件卡）。技能 =
+ * ~/.marionette/plugins/skills/ 下含 SKILL.md 的文件夹：装进来 →
+ * context_inventory 按同一口径扫到、「项目上下文→技能」与注入同步出现；
+ * 停用（.disabled 标记）/删除 → 同步消失（项目上下文会收到刷新事件）。
+ * 与 UniversalPluginsSection 同形态（自取数，App 不需要新 props）。
  */
 
 export function UniversalSkillsSection({
@@ -53,6 +58,7 @@ export function UniversalSkillsSection({
       const installed = await skillInstall(sourcePath);
       setNote(t("allPlugins.skillInstalled", { name: installed.name || installed.id }));
       await refresh();
+      notifyProjectContextChanged();
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
@@ -65,6 +71,7 @@ export function UniversalSkillsSection({
     try {
       await skillSetEnabled(skill.id, !skill.enabled);
       await refresh();
+      notifyProjectContextChanged();
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {
@@ -78,6 +85,7 @@ export function UniversalSkillsSection({
       await skillRemove(skill.id);
       setNote(t("allPlugins.skillRemoved", { name: skill.name || skill.id }));
       await refresh();
+      notifyProjectContextChanged();
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error));
     } finally {

@@ -83,7 +83,7 @@ export const en = {
   "rail.sharedPlugins": "Plugins {count}",
   "rail.sharedMemory": "Memory {count}",
   "rail.sharedTo": "Checked items are lent to {agent} on the next connection",
-  "rail.pluginsEmpty": "No plugins installed",
+  "rail.pluginsEmpty": "No global plugins or skills yet",
   "rail.quotaEngineOffline": "Engine offline · quota snapshot from {when}",
   "rail.quotaEngineStale": "Quota fetch failed · snapshot from {when}",
   "rail.memoryRefresh": "Refresh memory",
