@@ -3798,7 +3798,7 @@ export function Composer({
           }
           className={
             "composer__editor custom-scrollbar scrollbar-autohide" +
-            (!draft && mentionBindings.length === 0 ? " is-empty" : "") +
+            (!draft && mentionBindings.length === 0 && !isComposing ? " is-empty" : "") +
             (isTall ? " is-tall" : "")
           }
           onFocus={() => {
@@ -3825,9 +3825,12 @@ export function Composer({
             const el = editorRef.current;
             if (el) setCaret(getEditorState(el).caretStart);
           }}
-          onCompositionStart={() => {
+          onCompositionStart={(event) => {
             composingRef.current = true;
             setIsComposing(true);
+            // Drop the hint before the IME paints its preedit; a React re-render
+            // alone can land a frame late on continuous composition events.
+            event.currentTarget.classList.remove("is-empty");
           }}
           onCompositionEnd={(event) => {
             composingRef.current = false;

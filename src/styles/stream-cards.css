@@ -1691,6 +1691,7 @@ body.is-composer-resizing .composer {
 }
 
 .composer .composer__editor {
+  position: relative;
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1702,8 +1703,15 @@ body.is-composer-resizing .composer {
   color: var(--text-faint);
 }
 
+/* Keep the hint out of the editor's inline flow. An in-flow ::before paints
+   ahead of the caret, so IME preedit (Chinese/Japanese) lands after the
+   placeholder; absolute positioning keeps typed text at the caret's left.
+   Right inset mirrors the editor's 28px padding so the hint wraps like text. */
 .composer .composer__editor.is-empty::before {
   content: attr(data-placeholder);
+  position: absolute;
+  inset: 0 28px auto 0;
+  white-space: pre-wrap;
   pointer-events: none;
 }
 
