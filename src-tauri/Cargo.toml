@@ -1,6 +1,6 @@
 [package]
 name = "marionette"
-version = "1.0.3"
+version = "1.0.4"
 description = "Marionette — agent harness, all in one. Lightweight local shell for multiple agent CLIs."
 authors = ["Marionette"]
 edition = "2021"
