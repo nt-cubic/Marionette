@@ -3866,6 +3866,14 @@ pub fn model_library_check_source(id: String) -> serde_json::Value {
     crate::model_sources::check_source(&id)
 }
 
+/// Toggle the shared engine's active Codex account. With two signed-in accounts
+/// this flips Plus ↔ Business; when only one is signed in it reports
+/// `needsLogin` so the caller can open the Codex login window to add the other.
+#[tauri::command(async)]
+pub fn codex_switch_account() -> Result<serde_json::Value, String> {
+    crate::engine::codex_switch_account()
+}
+
 #[tauri::command(async)]
 pub fn model_library_preferences() -> Result<serde_json::Value, String> {
     crate::model_sources::load_preferences()

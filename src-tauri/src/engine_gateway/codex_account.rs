@@ -152,6 +152,9 @@ pub(crate) struct Account {
     plan: String,
     /// access token 的 JWT `exp`（unix 秒）；读不出 = None。
     exp: Option<i64>,
+    /// 这份登录来自 Codex CLI 自己的 `auth.json`（用户最近一次登录的那个账号），
+    /// 不是引擎 `logins.json` 里保存的历史账号。
+    from_cli: bool,
 }
 
 impl Account {
@@ -194,6 +197,7 @@ fn account_from_auth(
     id: &str,
     fallback_user: &str,
     fallback_plan: &str,
+    from_cli: bool,
 ) -> Option<Account> {
     if auth.get("auth_mode").and_then(|m| m.as_str()) == Some("apikey") {
         return None;
@@ -241,6 +245,7 @@ fn account_from_auth(
         account_id,
         email,
         plan,
+        from_cli,
     })
 }
 
@@ -265,7 +270,7 @@ pub(crate) fn discover_all() -> Vec<Account> {
                 let id = entry.get("id").and_then(|u| u.as_str()).unwrap_or("");
                 let user = entry.get("user").and_then(|u| u.as_str()).unwrap_or("");
                 let plan = entry.get("plan").and_then(|u| u.as_str()).unwrap_or("");
-                if let Some(a) = account_from_auth(auth, id, user, plan) {
+                if let Some(a) = account_from_auth(auth, id, user, plan, false) {
                     found.push(a);
                 }
             }
@@ -276,7 +281,7 @@ pub(crate) fn discover_all() -> Vec<Account> {
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         {
-            if let Some(a) = account_from_auth(&auth, "", "", "") {
+            if let Some(a) = account_from_auth(&auth, "", "", "", true) {
                 found.push(a);
             }
         }
@@ -291,10 +296,13 @@ pub(crate) fn discover_all() -> Vec<Account> {
                 } else {
                     o.id.clone()
                 };
+                // 同一账号若在 CLI auth.json 里也出现，合并后的那份仍算「最近登录」。
+                let from_cli = o.from_cli || a.from_cli;
                 if a.exp.unwrap_or(0) > o.exp.unwrap_or(0) {
                     *o = a;
                 }
                 o.id = keep_id;
+                o.from_cli = from_cli;
             }
             None => out.push(a),
         }
@@ -302,18 +310,37 @@ pub(crate) fn discover_all() -> Vec<Account> {
     out
 }
 
-/// 未过期的优先，再取到期最晚的；全过期仍返回一份（让调用方报「登录过期」
-/// 而不是「没登录」）。平局先出现的赢。
+/// Whether this login is on a ChatGPT Plus plan. `plan` comes from the logins
+/// entry or the JWT's `chatgpt_plan_type`.
+fn is_plus_plan(plan: &str) -> bool {
+    plan.to_ascii_lowercase().contains("plus")
+}
+
+/// Account preference: a live account beats an expired one, a Plus account
+/// beats any other plan (spend the Plus quota before a Pro/Team one), then the
+/// later expiry wins. Ties keep the earlier entry (callers compare strictly).
+fn account_is_better(a: &Account, b: &Account) -> bool {
+    match (a.expired(), b.expired()) {
+        (false, true) => return true,
+        (true, false) => return false,
+        _ => {}
+    }
+    match (is_plus_plan(&a.plan), is_plus_plan(&b.plan)) {
+        (true, false) => return true,
+        (false, true) => return false,
+        _ => {}
+    }
+    a.exp.unwrap_or(0) > b.exp.unwrap_or(0)
+}
+
+/// 未过期的优先，再取 Plus 账号（有的话），再取到期最晚的；全过期仍返回
+/// 一份（让调用方报「登录过期」而不是「没登录」）。平局先出现的赢。
 fn pick_best(list: Vec<Account>) -> Option<Account> {
     let mut best: Option<Account> = None;
     for a in list {
         let better = match &best {
             None => true,
-            Some(b) => match (a.expired(), b.expired()) {
-                (false, true) => true,
-                (true, false) => false,
-                _ => a.exp.unwrap_or(0) > b.exp.unwrap_or(0),
-            },
+            Some(b) => account_is_better(&a, b),
         };
         if better {
             best = Some(a);
@@ -322,8 +349,123 @@ fn pick_best(list: Vec<Account>) -> Option<Account> {
     best
 }
 
+/// 用户显式切换过账号后记下的偏好，存在引擎数据目录（与 logins.json 同层）。
+const ACTIVE_PREF_FILE: &str = "codex-active-account.json";
+/// 偏好值 `@cli` = 「用 Codex CLI 最近登录的那个账号」（auth.json 来的那份）。
+/// 用户点「切换账号」但只有一个已登录账号时先记这个，等他在登录窗口里换号后
+/// 新账号自动生效，不会被 Plus 优先规则挡回去。
+const ACTIVE_PREF_CLI: &str = "@cli";
+
+fn active_pref_path() -> Option<PathBuf> {
+    logins_dir().map(|dir| dir.join(ACTIVE_PREF_FILE))
+}
+
+fn read_active_pref() -> String {
+    let Some(path) = active_pref_path() else {
+        return String::new();
+    };
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| {
+            value
+                .get("pin")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
+fn write_active_pref(pin: &str) {
+    let Some(path) = active_pref_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({ "pin": pin });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
+/// 用户显式切换选中的账号（未过期才认）；没有偏好或偏好失效 = None。
+fn chosen_account(all: &[Account]) -> Option<Account> {
+    let pref = read_active_pref();
+    if pref.is_empty() {
+        return None;
+    }
+    if pref == ACTIVE_PREF_CLI {
+        return all
+            .iter()
+            .find(|account| account.from_cli && !account.expired())
+            .cloned();
+    }
+    pick_best(
+        all.iter()
+            .filter(|account| !account.expired() && matches_ref(account, &pref))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// 默认账号：用户显式切换过的优先，否则沿用 Plus 优先的最优账号。
+fn active_account(all: Vec<Account>) -> Option<Account> {
+    chosen_account(&all).or_else(|| pick_best(all))
+}
+
 pub(crate) fn discover() -> Option<Account> {
-    pick_best(discover_all())
+    active_account(discover_all())
+}
+
+/// 一次「切换账号」的结果：`needs_login` 表示已登录账号不足两个，前端应打开
+/// Codex 登录窗口去加另一个（此时已记下 `@cli`，登录完成后新账号自动生效）。
+pub(crate) struct SwitchOutcome {
+    pub needs_login: bool,
+    pub active: String,
+}
+
+/// 在已登录的 Codex 账号之间来回切。两个账号时就是 Plus ↔ Business 的互补
+/// 切换；更多账号时按发现顺序推进。只有一个账号时无号可切，记下 `@cli` 让
+/// 下一次登录的账号接管。
+pub(crate) fn switch_active() -> Result<SwitchOutcome, String> {
+    let live: Vec<Account> = discover_all()
+        .into_iter()
+        .filter(|account| !account.expired())
+        .collect();
+    if live.is_empty() {
+        return Err("no signed-in Codex account to switch".to_string());
+    }
+    if live.len() == 1 {
+        write_active_pref(ACTIVE_PREF_CLI);
+        return Ok(SwitchOutcome {
+            needs_login: true,
+            active: pin_for(&live[0], &live),
+        });
+    }
+    let current = active_account(live.clone()).unwrap_or_else(|| live[0].clone());
+    let current_pin = pin_for(&current, &live);
+    let pins: Vec<String> = live.iter().map(|account| pin_for(account, &live)).collect();
+    let index = pins
+        .iter()
+        .position(|pin| pin == &current_pin)
+        .unwrap_or(0);
+    let next = &live[(index + 1) % live.len()];
+    let pref = if next.from_cli {
+        ACTIVE_PREF_CLI.to_string()
+    } else {
+        let pin = pin_for(next, &live);
+        if pin.is_empty() {
+            return Err("the next Codex account has no stable identity to pin".to_string());
+        }
+        pin
+    };
+    write_active_pref(&pref);
+    Ok(SwitchOutcome {
+        needs_login: false,
+        active: pin_for(next, &live),
+    })
 }
 
 fn same_identity(a: &Account, b: &Account) -> bool {
@@ -355,7 +497,7 @@ fn pin_for(account: &Account, all: &[Account]) -> String {
 /// from the same read-only discovery used by routing and quota rows.
 pub(crate) fn subscription_accounts() -> Vec<super::SubscriptionAccount> {
     let all = discover_all();
-    let default = pick_best(all.clone());
+    let default = active_account(all.clone());
     all.iter()
         .map(|account| super::SubscriptionAccount {
             email: account.email.clone(),
@@ -412,22 +554,30 @@ fn account_scoped_rows(rows: &[VendorRow]) -> Vec<VendorRow> {
     out
 }
 
-/// 轮换账号序（Go codexFallBack 的账号轮换半边）：未过期的账号、最优的
-/// 提到队首（默认请求与旧行为一致），其余按发现序跟在后面——上一个
-/// 账号被额度类错误拒了就换下一个。
+/// 轮换账号序（Go codexFallBack 的账号轮换半边）：未过期的账号、当前生效的
+/// 账号提到队首（用户显式切换过就是它，否则是 Plus 优先的最优账号），其余按
+/// 发现序跟在后面——上一个账号被额度类错误拒了就换下一个。
 fn ordered_live(all: Vec<Account>) -> Vec<Account> {
-    let mut all: Vec<Account> = all.into_iter().filter(|a| !a.expired()).collect();
-    if all.len() > 1 {
-        // pick_best 在「全未过期」集合上的选择 = 到期最晚、平局先出现的赢。
-        let mut best = 0;
-        for i in 1..all.len() {
-            if all[i].exp.unwrap_or(0) > all[best].exp.unwrap_or(0) {
-                best = i;
+    let mut live: Vec<Account> = all.into_iter().filter(|a| !a.expired()).collect();
+    if live.len() > 1 {
+        let leader = chosen_account(&live).unwrap_or_else(|| {
+            let mut best = 0;
+            for i in 1..live.len() {
+                if account_is_better(&live[i], &live[best]) {
+                    best = i;
+                }
             }
+            live[best].clone()
+        });
+        let leader_pin = pin_for(&leader, &live);
+        if let Some(index) = live
+            .iter()
+            .position(|account| pin_for(account, &live) == leader_pin)
+        {
+            live.rotate_left(index);
         }
-        all.rotate_left(best);
     }
-    all
+    live
 }
 
 /// 账号引用（`#` 后的串）命中哪些账号：logins 条目 id（精确）/ 邮箱（不分
@@ -458,7 +608,7 @@ fn select_account(pin: Option<&str>) -> Selected {
                 None => Selected::UnknownPin(want.to_string()),
             }
         }
-        None => match pick_best(all) {
+        None => match active_account(all) {
             Some(a) => Selected::Ok(a),
             None => Selected::NoAccount,
         },
@@ -3240,13 +3390,17 @@ mod tests {
     }
 
     fn auth_json(access: &str, email: &str) -> Value {
+        auth_json_plan(access, email, "pro")
+    }
+
+    fn auth_json_plan(access: &str, email: &str, plan: &str) -> Value {
         json!({
             "auth_mode": "chatgpt",
             "tokens": {
                 "access_token": access,
                 "id_token": fake_jwt(json!({
                     "email": email,
-                    "https://api.openai.com/auth": { "chatgpt_plan_type": "pro" }
+                    "https://api.openai.com/auth": { "chatgpt_plan_type": plan }
                 })),
                 "refresh_token": "never-used-refresh",
                 "account_id": "acct-test",
@@ -4699,12 +4853,20 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     }
 
     fn write_logins_multi(world: &World, rows: &[(&str, &str, &str, &str)]) {
+        let rows: Vec<(&str, &str, &str, &str, &str)> = rows
+            .iter()
+            .map(|(id, email, token, account_id)| (*id, *email, *token, *account_id, "pro"))
+            .collect();
+        write_logins_planned(world, &rows);
+    }
+
+    fn write_logins_planned(world: &World, rows: &[(&str, &str, &str, &str, &str)]) {
         let list: Vec<Value> = rows
             .iter()
-            .map(|(id, email, token, account_id)| {
-                let mut auth = auth_json(token, email);
+            .map(|(id, email, token, account_id, plan)| {
+                let mut auth = auth_json_plan(token, email, plan);
                 auth["tokens"]["account_id"] = json!(account_id);
-                json!({ "id": id, "agent": "codex", "user": email, "plan": "pro", "auth": auth })
+                json!({ "id": id, "agent": "codex", "user": email, "plan": plan, "auth": auth })
             })
             .collect();
         std::fs::write(
@@ -4712,6 +4874,120 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             serde_json::to_vec(&list).unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn plus_account_is_the_default_even_with_an_earlier_expiry() {
+        let mock = Mock::start();
+        mock.route(
+            "/backend-api/codex/responses",
+            200,
+            "text/event-stream",
+            &sse(&text_events()),
+        );
+        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
+        let plus = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "plus" }));
+        let pro = fake_jwt(json!({ "exp": now_secs() + 9000, "who": "pro" }));
+        write_logins_planned(
+            &w,
+            &[
+                (
+                    "acc-pro",
+                    "pro@example.test",
+                    &pro,
+                    "acct-pro",
+                    "pro",
+                ),
+                (
+                    "acc-plus",
+                    "plus@example.test",
+                    &plus,
+                    "acct-plus",
+                    "plus",
+                ),
+            ],
+        );
+        let chat =
+            |model: &str| json!({"model": model, "messages":[{"role":"user","content":"x"}]});
+        // 默认：Plus 优先，即使另一账号的令牌到期更晚
+        let _ = super::super::routes::route(
+            &post("/v1/chat/completions", &chat("codex/gpt-6-luna")),
+            &gateway,
+        );
+        let h = mock.last("/backend-api/codex/responses").0;
+        assert_eq!(h["authorization"], format!("Bearer {plus}"));
+        assert_eq!(h["chatgpt-account-id"], "acct-plus");
+        // 显式钉 Pro 账号仍然照钉
+        let _ = super::super::routes::route(
+            &post("/v1/chat/completions", &chat("codex/gpt-6-luna#acc-pro")),
+            &gateway,
+        );
+        let h = mock.last("/backend-api/codex/responses").0;
+        assert_eq!(h["authorization"], format!("Bearer {pro}"));
+        assert_eq!(h["chatgpt-account-id"], "acct-pro");
+    }
+
+    #[test]
+    fn switch_toggles_between_two_codex_accounts() {
+        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
+        let plus = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "plus" }));
+        let business = fake_jwt(json!({ "exp": now_secs() + 2000, "who": "business" }));
+        write_logins_planned(
+            &w,
+            &[
+                (
+                    "acc-plus",
+                    "plus@example.test",
+                    &plus,
+                    "acct-plus",
+                    "plus",
+                ),
+                (
+                    "acc-bus",
+                    "bus@example.test",
+                    &business,
+                    "acct-bus",
+                    "business",
+                ),
+            ],
+        );
+        // 没切换过：仍是 Plus 优先
+        assert_eq!(super::discover().unwrap().email, "plus@example.test");
+        // 第一次切换 → Business，第二次又切回 Plus
+        let first = super::switch_active().unwrap();
+        assert!(!first.needs_login);
+        assert_eq!(super::discover().unwrap().email, "bus@example.test");
+        let second = super::switch_active().unwrap();
+        assert!(!second.needs_login);
+        assert_eq!(super::discover().unwrap().email, "plus@example.test");
+    }
+
+    #[test]
+    fn switch_with_one_account_arms_the_next_cli_login() {
+        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
+        let plus = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "plus" }));
+        write_logins_planned(
+            &w,
+            &[("acc-plus", "plus@example.test", &plus, "acct-plus", "plus")],
+        );
+        // 只有一个账号：切换 = 打开登录去加另一个
+        let outcome = super::switch_active().unwrap();
+        assert!(outcome.needs_login);
+        // 用户在登录窗口里换成 Business（Codex CLI 写 auth.json）
+        let business = fake_jwt(json!({ "exp": now_secs() + 2000, "who": "business" }));
+        let mut auth = auth_json_plan(&business, "bus@example.test", "business");
+        auth["tokens"]["account_id"] = json!("acct-bus");
+        std::fs::write(
+            w.dir.join("home").join("auth.json"),
+            serde_json::to_vec(&auth).unwrap(),
+        )
+        .unwrap();
+        // 刚登录的账号接管，不会被 Plus 优先挡回去
+        assert_eq!(super::discover().unwrap().email, "bus@example.test");
+        // 再点一次切回 Plus
+        let back = super::switch_active().unwrap();
+        assert!(!back.needs_login);
+        assert_eq!(super::discover().unwrap().email, "plus@example.test");
     }
 
     #[test]
@@ -5199,6 +5475,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             email: "e@t.test".into(),
             plan: "pro".into(),
             exp: Some(now_secs() + 3600),
+            from_cli: false,
         };
         let body =
             json!({"model":"gpt-6-luna","stream":true,"input":"hi","prompt_cache_key":"thread-1"});
@@ -5245,6 +5522,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             email: String::new(),
             plan: String::new(),
             exp: None,
+            from_cli: false,
         };
         // 非流式 / 顶层带 type：不合 WS 形状（Go codexSocketMessage :247）。
         assert!(super::ws_plan(&account, "v", &json!({"model":"m","stream":false})).is_none());
@@ -5598,6 +5876,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
                 email: String::new(),
                 plan: String::new(),
                 exp: Some(now_secs() + 3600),
+                from_cli: false,
             };
             let body = json!({"model":"m","stream":true,"input":"hi","prompt_cache_key":conv});
             super::ws_plan(&account, "v", &body).unwrap()
@@ -5617,6 +5896,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             email: String::new(),
             plan: String::new(),
             exp: None,
+            from_cli: false,
         };
         let plan = super::ws_plan(
             &account,

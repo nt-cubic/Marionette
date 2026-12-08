@@ -758,6 +758,16 @@ export async function startAgentLogin(agentId: string): Promise<{ started: boole
   }
 }
 
+/**
+ * Toggle the shared engine’s active Codex account. Returns `needsLogin` when
+ * fewer than two accounts are signed in (the caller should open the Codex
+ * login window, after which the new account becomes active).
+ */
+export async function codexSwitchAccount(): Promise<{ needsLogin: boolean; active: string } | null> {
+  if (!isTauriRuntime()) return null;
+  return await invoke("codex_switch_account");
+}
+
 /** Open `grok update` in its own console. The running session keeps the old binary. */
 export async function startGrokUpdate(): Promise<{ started: boolean; message?: string } | null> {
   if (!isTauriRuntime()) return null;

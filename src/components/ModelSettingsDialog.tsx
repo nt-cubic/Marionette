@@ -8,6 +8,7 @@ import {
   bridgeListEntries,
   bridgeListModels,
   bridgeScan,
+  codexSwitchAccount,
   engineFamilyModels,
   engineQuota,
   engineStatus,
@@ -299,6 +300,30 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
     setLoginBusy(null);
     if (result?.started) window.setTimeout(() => void refresh(), 8000);
   }
+  /** Codex「切换账号」：两个已登录账号时在 Plus ↔ Business 间直接来回切；只有
+   *  一个账号时打开 Codex 登录窗口去加另一个（加完后新账号自动生效）。 */
+  async function switchCodexAccount() {
+    setLoginBusy("codex");
+    setLoginNote(previous => ({ ...previous, codex: "" }));
+    try {
+      const outcome = await codexSwitchAccount();
+      if (outcome?.needsLogin) {
+        const agentId = FAMILY_AGENT_ID["codex"];
+        const result = await startAgentLogin(agentId);
+        setLoginNote(previous => ({
+          ...previous,
+          codex: result?.started ? t("models.familyLoginStarted") : result?.message || t("models.familyLoginFailed"),
+        }));
+        if (result?.started) window.setTimeout(() => void refresh(), 8000);
+      } else {
+        await refresh();
+      }
+    } catch (error) {
+      setLoginNote(previous => ({ ...previous, codex: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setLoginBusy(null);
+    }
+  }
   const checkSource = async (id: string) => {
     setChecks(previous => ({ ...previous, [id]: { state: t("creds.checking") } }));
     try {
@@ -437,6 +462,7 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
               agent={agents.find(candidate => candidate.id === FAMILY_AGENT_ID[current.family]) ?? null}
               loginBusy={loginBusy === current.family} loginNote={loginNote[current.family] ?? ""}
               onLogin={() => void loginFamily(current.family)}
+              onSwitch={() => void switchCodexAccount()}
               onToggleShare={() => { const on = subscriptionShareEnabled(preferences, current.family); if (on) void applyShare(current.family, false); else setPendingShare(current.family); }}
               onReload={() => { setFamilyModels(previous => { const next = { ...previous }; delete next[current.family]; return next; }); void refresh(); }} />
           : current.kind === "add"
@@ -591,13 +617,14 @@ function QuotaStrip({ quotas, t, soft = false }: { quotas: SourceQuota[]; t: Tra
 }
 
 /** 订阅族详情：登录、额度、共享开关、这一族里有什么模型（只读 peek）。 */
-function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas, shareBusy, agent, loginBusy, loginNote, onLogin, onToggleShare, onReload }: {
+function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas, shareBusy, agent, loginBusy, loginNote, onLogin, onSwitch, onToggleShare, onReload }: {
   family: SubscriptionFamily; signedIn: boolean; shared: boolean;
   accounts: FamilyAccount[];
   models: EngineFamilyModel[] | "loading" | "error" | undefined;
   note: string | null; quotas: SourceQuota[]; shareBusy: boolean;
   agent: AgentConfig | null; loginBusy: boolean; loginNote: string;
   onLogin: () => void;
+  onSwitch: () => void;
   onToggleShare: () => void; onReload: () => void;
 }) {
   const t = useT();
@@ -650,9 +677,9 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
         })}
       </div>}
       {family === "codex" && accounts.length > 1 && <p className="model-library-dialog__hint">{t("models.accountPinHint")}</p>}
-      {!signedIn && <div className="model-library-dialog__login">
-        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={onLogin}>{loginBusy ? t("models.familyLoginStarting") : t("models.familyLogin")}</button>
-        <span className="model-library-dialog__faint" title={t(FAMILY_LOGIN_HOW_KEY[family])}>{loginNote || (agent ? t("models.familyLoginHint") : t("models.familyLoginNoAgent"))}</span>
+      {(!signedIn || family === "codex" || family === "gemini") && <div className="model-library-dialog__login">
+        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={signedIn && family === "codex" ? onSwitch : onLogin}>{loginBusy ? t("models.familyLoginStarting") : signedIn ? t("models.familySwitchAccount") : t("models.familyLogin")}</button>
+        <span className="model-library-dialog__faint" title={t(FAMILY_LOGIN_HOW_KEY[family])}>{loginNote || (!agent ? t("models.familyLoginNoAgent") : t(signedIn ? FAMILY_SWITCH_HINT_KEY[family] : "models.familyLoginHint"))}</span>
       </div>}
     </div>
     {soft ? <div className="model-library-dialog__models-head model-settings__models-head">
@@ -786,6 +813,14 @@ const FAMILY_LOGIN_HOW_KEY = {
   codex: "models.familyLoginHow_codex",
   grok: "models.familyLoginHow_grok",
   gemini: "models.familyLoginHow_gemini",
+} as const;
+
+/** 已登录时「切换账号」的说明；只有 codex / gemini 显示切换按钮，其余键保持映射完整。 */
+const FAMILY_SWITCH_HINT_KEY = {
+  claude: "models.familySwitchHint",
+  codex: "models.familySwitchHint",
+  grok: "models.familySwitchHint",
+  gemini: "models.familySwitchHint_gemini",
 } as const;
 
 function isShown(group: LibraryGroup, row: LibraryRow, prefs: ModelLibraryPreferences): boolean {

@@ -2098,6 +2098,23 @@ pub fn subscription_family_accounts() -> serde_json::Value {
     })
 }
 
+/// Cycle the shared engine's active Codex account (Plus ↔ Business with two
+/// signed-in accounts). Persists the choice next to the engine's logins file,
+/// so subsequent default requests and the quota row follow it.
+#[cfg(engine_rust_active)]
+pub fn codex_switch_account() -> Result<serde_json::Value, String> {
+    let outcome = crate::engine_gateway::codex_account::switch_active()?;
+    Ok(serde_json::json!({
+        "needsLogin": outcome.needs_login,
+        "active": outcome.active,
+    }))
+}
+
+#[cfg(not(engine_rust_active))]
+pub fn codex_switch_account() -> Result<serde_json::Value, String> {
+    Err("Switching shared accounts needs the built-in engine".to_string())
+}
+
 /// 引擎数据目录里的 providers.json（读不到 = None）。
 #[cfg(engine_rust_active)]
 fn engine_data_providers() -> Option<Vec<crate::engine_gateway::store::Provider>> {
