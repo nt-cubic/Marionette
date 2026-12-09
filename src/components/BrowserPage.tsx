@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import {
-  Bot,
   Check,
   ChevronDown,
   ChevronUp,
-  Globe,
   MonitorSmartphone,
   MoreHorizontal,
   Pin,
@@ -21,11 +19,9 @@ import {
 } from "lucide-react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
-  browserCloseTab,
   browserClaimTab,
   browserFind,
   browserNavigateTab,
-  browserOpenTab,
   browserPickClear,
   browserPickFinalize,
   browserPickResolve,
@@ -58,25 +54,28 @@ import { useT } from "../lib/i18n";
 import { browserHostCovered } from "../lib/browserOverlay";
 
 /**
- * The built-in browser page: a strip of tabs over a native surface host.
- * The page itself is DOM; each tab's web content is a wry child webview the
- * Rust side positions to match the host's rectangle (ResizeObserver →
+ * The built-in browser page: ONE backend page over a native surface host
+ * (2026-12-08). The page itself is DOM; its web content is a wry child webview
+ * the Rust side positions to match the host's rectangle (ResizeObserver →
  * browser_set_tab_bounds — logical CSS px, the same space WebView2 bounds
- * use). Only the active tab is visible, and none are while the page is
- * covered by a conversation.
+ * use). The page tab lives in the workspace strip; the surface hides while
+ * the page is not the pane's active tab or is covered by a conversation.
  */
 type BrowserPageProps = {
-  tabs: BrowserTab[];
-  activeTabId: string | null;
-  onSelectTab: (tabId: string) => void;
+  /** One backend browser page. Pane tab id = `browser:<tab.id>`. */
+  tab: BrowserTab;
   /** The page is the visible center page — surfaces show only when true. */
   visible: boolean;
   /** Esc only belongs to browser chrome when embedded beside a chat pane. */
   embedded?: boolean;
-  /** Esc: leave the page while keeping its tabs open. */
+  /** Esc: leave the page while keeping its tab open. */
   onExit?: () => void;
   /** 批注抽屉的「发给对话」：成功后才允许 drawer 丢弃草稿。 */
   onSendToChat?: (prompt: string, imagePaths: string[]) => Promise<boolean>;
+  /** Close this page (backend close; the tree tab goes with the tab event). */
+  onClosePage: (pageId: string) => void;
+  /** Open a new browser page (defaults to the blank/Bing new-tab page). */
+  onNewPage: (url?: string) => void;
   pickModes: BrowserPickModes;
   picksByTab: BrowserPickRowsByTab;
   setPickModes: Dispatch<SetStateAction<BrowserPickModes>>;
@@ -87,7 +86,6 @@ type BrowserPageProps = {
     requestId: string,
     outcome: "continue" | "denied",
   ) => Promise<boolean>;
-  ownerSessionLabel?: (sessionId: string) => string;
 };
 
 const FINALIZE_RETRIES = 6;
@@ -130,20 +128,19 @@ async function clearPickerBackend(tabId: string): Promise<boolean> {
 }
 
 export function BrowserPage({
-  tabs,
-  activeTabId,
-  onSelectTab,
+  tab,
   visible,
   embedded = false,
   onExit,
   onSendToChat,
+  onClosePage,
+  onNewPage,
   pickModes,
   picksByTab,
   setPickModes,
   setPicksByTab,
   handoff = null,
   onHandoffRespond,
-  ownerSessionLabel,
 }: BrowserPageProps) {
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -151,17 +148,19 @@ export function BrowserPage({
   const [covered, setCovered] = useState(false);
   const [address, setAddress] = useState("");
   const [shareMenuFor, setShareMenuFor] = useState<string | null>(null);
-  const [tabMenuFor, setTabMenuFor] = useState<string | null>(null);
-  const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
-  const menuTab = tabs.find((tab) => tab.id === tabMenuFor) ?? null;
+  const [pageMenuOpen, setPageMenuOpen] = useState(false);
+  /** This component renders exactly one page; `active` keeps the old holes. */
+  const active = tab;
   const [resolving, setResolving] = useState(false);
   const [pickerNotice, setPickerNotice] = useState<string | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
-  const pickerMode = active ? (pickModes[active.id] ?? null) : null;
-  const pickRows = active ? (picksByTab[active.id] ?? []) : [];
+  const pickerMode = pickModes[active.id] ?? null;
+  const pickRows = picksByTab[active.id] ?? [];
   const pendingScreenshots = pickRows.some((row) => row.screenshotPending);
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const pageIdRef = useRef(active.id);
+  pageIdRef.current = active.id;
   const picksRef = useRef(picksByTab);
   picksRef.current = picksByTab;
   const pickModesRef = useRef(pickModes);
@@ -197,12 +196,6 @@ export function BrowserPage({
   useEffect(() => {
     setPickerNotice(null);
   }, [active?.id]);
-
-  useEffect(() => {
-    if (tabMenuFor && !tabs.some((tab) => tab.id === tabMenuFor)) {
-      setTabMenuFor(null);
-    }
-  }, [tabMenuFor, tabs]);
 
   useEffect(() => {
     setHandoffBusy(false);
@@ -288,30 +281,17 @@ export function BrowserPage({
     [],
   );
 
-  // The native page survives while this React page unmounts. Stop every
-  // active in-page picker before dropping the UI that could turn it off; the
-  // annotation rows themselves live in App and survive the remount.
+  // Unmounting this page must stop ITS picker only — split panes can mount a
+  // different BrowserPage at the same time, and older drafts must survive the
+  // remount (they live in App keyed by page id).
   useEffect(
     () => () => {
-      const tabIds = new Set([
-        ...Object.keys(pickModesRef.current),
-        ...Object.keys(pickerRequestSeq.current),
-      ]);
-      for (const tabId of tabIds) {
-        pickerRequestSeq.current[tabId] = (pickerRequestSeq.current[tabId] ?? 0) + 1;
-        void setPickerBackend(tabId, null);
-      }
-      setPickModes((prev) => {
-        let changed = false;
-        const next: BrowserPickModes = { ...prev };
-        for (const tabId of Object.keys(next)) {
-          if (next[tabId]) {
-            next[tabId] = null;
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
+      const tabId = pageIdRef.current;
+      pickerRequestSeq.current[tabId] = (pickerRequestSeq.current[tabId] ?? 0) + 1;
+      void setPickerBackend(tabId, null);
+      setPickModes((prev) => (prev[tabId] ? { ...prev, [tabId]: null } : prev));
+      // The native page outlives this component; drop its find highlights.
+      void browserFind(tabId, "clear").catch(() => undefined);
     },
     [setPickModes],
   );
@@ -331,37 +311,7 @@ export function BrowserPage({
     return () => observer.disconnect();
   }, [active?.id, visible]);
 
-  const openNewTab = () => {
-    const url = address.trim() || "https://www.bing.com";
-    void browserOpenTab(url).then((result) => {
-      if (result) onSelectTab(result.tabId);
-    });
-  };
-
-  const closeTab = (tabId: string) => {
-    if (tabMenuFor === tabId) setTabMenuFor(null);
-    const remaining = tabs.filter((tab) => tab.id !== tabId);
-    if (remaining[0]) onSelectTab(remaining[0].id);
-    setPickModes((prev) => {
-      if (!(tabId in prev)) return prev;
-      const next = { ...prev };
-      delete next[tabId];
-      return next;
-    });
-    setPicksByTab((prev) => {
-      if (!(tabId in prev)) return prev;
-      const next = { ...prev };
-      delete next[tabId];
-      return next;
-    });
-    void browserCloseTab(tabId);
-  };
-
   const submitAddress = () => {
-    if (!active) {
-      openNewTab();
-      return;
-    }
     const url = address.trim();
     if (url) void browserNavigateTab(active.id, url);
   };
@@ -381,7 +331,7 @@ export function BrowserPage({
       }
       const result = await setPickerBackend(tabId, mode);
       if (pickerRequestSeq.current[tabId] !== request) return false;
-      if (!tabsRef.current.some((tab) => tab.id === tabId)) return false;
+      if (tabId !== pageIdRef.current) return false;
       if (!result.ok) {
         if (mode === null && previousMode) {
           setPickModes((prev) => ({ ...prev, [tabId]: previousMode }));
@@ -458,6 +408,9 @@ export function BrowserPage({
     let disposed = false;
     void onBrowserPick((event: BrowserPickEvent) => {
       const { tabId, message } = event;
+      // Split panes can mount another BrowserPage simultaneously: each
+      // instance only consumes picks for its own page.
+      if (tabId !== pageIdRef.current) return;
       if (message.kind === "cancel") {
         pickerRequestSeq.current[tabId] = (pickerRequestSeq.current[tabId] ?? 0) + 1;
         setPickModes((prev) => (prev[tabId] ? { ...prev, [tabId]: null } : prev));
@@ -474,9 +427,7 @@ export function BrowserPage({
         void setPickerMode(tabId, null);
         return;
       }
-      const tab = tabsRef.current.find((entry) => entry.id === tabId);
-      if (!tab) return;
-      const url = message.url || tab.url;
+      const url = message.url || tabRef.current.url;
       const row: BrowserPickRow =
         message.kind === "pick"
           ? {
@@ -517,20 +468,18 @@ export function BrowserPage({
 
   // A navigation stops the page picker on the backend; mirror that here so
   // the crosshair stops glowing on a page that no longer picks.
-  const urlsRef = useRef<Record<string, string>>({});
+  const lastUrlRef = useRef<string | null>(null);
   useEffect(() => {
-    for (const tab of tabs) {
-      if (urlsRef.current[tab.id] !== undefined && urlsRef.current[tab.id] !== tab.url) {
-        pickerRequestSeq.current[tab.id] = (pickerRequestSeq.current[tab.id] ?? 0) + 1;
-        if (active?.id === tab.id) setPickerNotice(null);
-        setPickModes((prev) => (prev[tab.id] ? { ...prev, [tab.id]: null } : prev));
-        void setPickerBackend(tab.id, null).then((result) => {
-          if (!result.ok) setPickerNotice(t("picker.stopFailed"));
-        });
-      }
-      urlsRef.current[tab.id] = tab.url;
+    if (lastUrlRef.current !== null && lastUrlRef.current !== active.url) {
+      pickerRequestSeq.current[active.id] = (pickerRequestSeq.current[active.id] ?? 0) + 1;
+      setPickerNotice(null);
+      setPickModes((prev) => (prev[active.id] ? { ...prev, [active.id]: null } : prev));
+      void setPickerBackend(active.id, null).then((result) => {
+        if (!result.ok) setPickerNotice(t("picker.stopFailed"));
+      });
     }
-  }, [active?.id, setPickModes, t, tabs]);
+    lastUrlRef.current = active.url;
+  }, [active.id, active.url, setPickModes, t]);
 
   const sendToChat = async () => {
     const tab = active;
@@ -815,154 +764,7 @@ export function BrowserPage({
   return (
     <div ref={rootRef} className="browser-page">
       <div className="browser-page__bar">
-        <div className="browser-page__tabs" role="tablist">
-          {tabs.map((tab) => (
-            <div
-              key={tab.id}
-              className={`browser-tab${tab.id === active?.id ? " is-active" : ""}`}
-              role="tab"
-              aria-selected={tab.id === active?.id}
-            >
-              <button
-                type="button"
-                className="browser-tab__select"
-                title={[
-                  tab.chosenId ? t("browser.chosenTab", { id: tab.chosenId }) : null,
-                  tab.title || tab.url,
-                  tab.url,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                onClick={() => {
-                  setTabMenuFor(null);
-                  onSelectTab(tab.id);
-                }}
-              >
-                <Globe size={11} />
-                <span>{tab.chosenId || tab.title || tab.origin || tab.url}</span>
-                {tab.pinned && (
-                  <i className="browser-tab__pinned" title={t("browser.pinned")}>
-                    <Pin size={10} />
-                  </i>
-                )}
-                {tab.openedByAgent && (
-                  <i
-                    className="browser-tab__agent"
-                    title={
-                      tab.ownerSessionId
-                        ? t("browser.ownerSession", {
-                            id:
-                              ownerSessionLabel?.(tab.ownerSessionId) ??
-                              tab.ownerSessionId,
-                          })
-                        : t("browser.openedByAgent")
-                    }
-                  >
-                    <Bot size={10} />
-                  </i>
-                )}
-                {tab.status !== "idle" && (
-                  <small
-                    className={`browser-tab__status is-${tab.status}`}
-                    title={t(`browser.status.${tab.status}` as never)}
-                  >
-                    {t(("browser.statusShort." + tab.status) as never)}
-                  </small>
-                )}
-                {tab.grant !== "none" && (
-                  <i
-                    className={`browser-tab__grant is-${tab.grant}`}
-                    title={t(`browser.shareLabel.${tab.grant}` as never)}
-                  />
-                )}
-              </button>
-              <button
-                type="button"
-                className="pill-action pill-action--icon pill-action--sm browser-tab__more"
-                title={t("browser.tabActions")}
-                aria-label={t("browser.tabActions")}
-                aria-expanded={tabMenuFor === tab.id}
-                onClick={() =>
-                  setTabMenuFor((current) => (current === tab.id ? null : tab.id))
-                }
-              >
-                <MoreHorizontal size={11} />
-              </button>
-              <button
-                type="button"
-                className="pill-action pill-action--icon pill-action--sm browser-tab__close"
-                title={t("browser.closeTab")}
-                onClick={() => closeTab(tab.id)}
-              >
-                <X size={11} />
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            className="pill-action pill-action--icon pill-action--sm browser-page__new"
-            title={t("browser.newTab")}
-            onClick={openNewTab}
-          >
-            <Plus size={12} />
-          </button>
-        </div>
-        {menuTab && (
-          <div className="browser-tab-actions" role="menu">
-            <div className="browser-tab-actions__identity">
-              <b>{menuTab.chosenId || menuTab.title || menuTab.url}</b>
-              <span>
-                {menuTab.ownerSessionId
-                  ? t("browser.ownerSession", {
-                      id:
-                        ownerSessionLabel?.(menuTab.ownerSessionId) ??
-                        menuTab.ownerSessionId,
-                    })
-                  : t("browser.userOwned")}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="menuitem"
-              className={menuTab.pinned ? "is-active" : ""}
-              onClick={() => {
-                void browserSetTabPinned(menuTab.id, !menuTab.pinned).catch(
-                  () => undefined,
-                );
-                setTabMenuFor(null);
-              }}
-            >
-              <Pin size={12} />
-              {menuTab.pinned ? t("browser.unpin") : t("browser.pin")}
-            </button>
-            {menuTab.openedByAgent && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  void browserClaimTab(menuTab.id).catch(() => undefined);
-                  setTabMenuFor(null);
-                }}
-              >
-                <UserRound size={12} />
-                {t("browser.claim")}
-              </button>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setTabMenuFor(null);
-                closeTab(menuTab.id);
-              }}
-            >
-              <X size={12} />
-              {t("browser.closeTab")}
-            </button>
-          </div>
-        )}
-        {active && (
-          <div className="browser-page__nav">
+        <div className="browser-page__nav">
             <input
               className="browser-page__address"
               value={address}
@@ -1019,7 +821,10 @@ export function BrowserPage({
               <button
                 type="button"
                 className={`pill-action pill-action--sm browser-page__share-btn is-${activeGrant}`}
-                onClick={() => setShareMenuFor((value) => (value ? null : active.id))}
+                onClick={() => {
+                  setPageMenuOpen(false);
+                  setShareMenuFor((value) => (value ? null : active.id));
+                }}
               >
                 <Share2 size={12} />
                 <span>{t(`browser.shareLabel.${activeGrant}` as never)}</span>
@@ -1062,9 +867,77 @@ export function BrowserPage({
                 </>
               )}
             </div>
+            <div className="browser-page__share">
+              <button
+                type="button"
+                className="pill-action pill-action--icon pill-action--sm"
+                title={t("browser.tabActions")}
+                aria-label={t("browser.tabActions")}
+                aria-expanded={pageMenuOpen}
+                onClick={() => {
+                  setShareMenuFor(null);
+                  setPageMenuOpen((value) => !value);
+                }}
+              >
+                <MoreHorizontal size={12} />
+              </button>
+              {pageMenuOpen && (
+                <>
+                  <div className="popover-scrim" onClick={() => setPageMenuOpen(false)} />
+                  <div className="browser-share-menu browser-page__menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={active.pinned ? "is-active" : ""}
+                      onClick={() => {
+                        setPageMenuOpen(false);
+                        void browserSetTabPinned(active.id, !active.pinned).catch(
+                          () => undefined,
+                        );
+                      }}
+                    >
+                      <Pin size={12} />
+                      {active.pinned ? t("browser.unpin") : t("browser.pin")}
+                    </button>
+                    {active.openedByAgent && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPageMenuOpen(false);
+                          void browserClaimTab(active.id).catch(() => undefined);
+                        }}
+                      >
+                        <UserRound size={12} />
+                        {t("browser.claim")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPageMenuOpen(false);
+                        onClosePage(active.id);
+                      }}
+                    >
+                      <X size={12} />
+                      {t("browser.closeTab")}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              className="pill-action pill-action--icon pill-action--sm"
+              title={t("browser.newTab")}
+              aria-label={t("browser.newTab")}
+              onClick={() => onNewPage(address.trim() || undefined)}
+            >
+              <Plus size={12} />
+            </button>
           </div>
-        )}
-        {active && findOpen && (
+        {findOpen && (
           <div className="find-bar find-bar--inline browser-page__find" role="search">
             <Search size={12} aria-hidden />
             <input
@@ -1380,8 +1253,7 @@ export function BrowserPage({
         </div>
       )}
       <div ref={hostRef} className="browser-page__host">
-        {/* Native webviews attach here (positioned by the Rust side). */}
-        {tabs.length === 0 && <div className="browser-page__empty">{t("browser.empty")}</div>}
+        {/* This page's native webview attaches here (positioned by Rust). */}
       </div>
     </div>
   );

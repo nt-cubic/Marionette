@@ -21,6 +21,16 @@ const SELECTION_VERSION: u32 = 1;
 
 // ─── Model ──────────────────────────────────────────────────────────────────
 
+/// Machine-level MCP prefs (settings › MCP). Today only the global lending
+/// switch: disabling a server stops Marionette from lending it to agents; the
+/// agent that owns it keeps loading it from its own config.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPrefs {
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerSpec {
@@ -649,6 +659,16 @@ fn scan_skills_dir(dir: &Path, source: &str, agent: Option<&str>, out: &mut Coll
 
 /// Everything this machine + project can offer, deduped by name/id.
 pub fn scan(project_root: &Path) -> ContextInventory {
+    scan_impl(Some(project_root), true)
+}
+
+/// Global-only pass: the agents' own configs, without any project files.
+/// Backs the settings > MCP page, which is a machine-level inventory.
+pub fn scan_global() -> ContextInventory {
+    scan_impl(None, false)
+}
+
+fn scan_impl(project_root: Option<&Path>, filter_disabled: bool) -> ContextInventory {
     let mut out = Collector {
         servers: Vec::new(),
         skills: Vec::new(),
@@ -727,38 +747,47 @@ pub fn scan(project_root: &Path) -> ContextInventory {
     }
 
     // Project: these travel with the repo, so they win on relevance.
-    scan_mcp_json(&project_root.join(".mcp.json"), "project", None, &mut out);
-    scan_opencode_config(
-        &project_root.join("opencode.jsonc"),
-        "project",
-        None,
-        &mut out,
-    );
-    scan_opencode_config(
-        &project_root.join("opencode.json"),
-        "project",
-        None,
-        &mut out,
-    );
-    scan_skills_dir(
-        &project_root.join(".claude/skills"),
-        "project",
-        Some("claude-code"),
-        &mut out,
-    );
-    scan_skills_dir(
-        &project_root.join(".agents/skills"),
-        "project",
-        None,
-        &mut out,
-    );
-    scan_skills_dir(
-        &crate::app_paths::project_dir(project_root).join("skills"),
-        "project",
-        None,
-        &mut out,
-    );
+    if let Some(project_root) = project_root {
+        scan_mcp_json(&project_root.join(".mcp.json"), "project", None, &mut out);
+        scan_opencode_config(
+            &project_root.join("opencode.jsonc"),
+            "project",
+            None,
+            &mut out,
+        );
+        scan_opencode_config(
+            &project_root.join("opencode.json"),
+            "project",
+            None,
+            &mut out,
+        );
+        scan_skills_dir(
+            &project_root.join(".claude/skills"),
+            "project",
+            Some("claude-code"),
+            &mut out,
+        );
+        scan_skills_dir(
+            &project_root.join(".agents/skills"),
+            "project",
+            None,
+            &mut out,
+        );
+        scan_skills_dir(
+            &crate::app_paths::project_dir(project_root).join("skills"),
+            "project",
+            None,
+            &mut out,
+        );
+    }
 
+    if filter_disabled {
+        let disabled = disabled_mcp_ids_for_runtime();
+        if !disabled.is_empty() {
+            out.servers
+                .retain(|server| !disabled.iter().any(|id| id == &server.id));
+        }
+    }
     out.servers
         .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out.skills.sort_by(|a, b| a.id.cmp(&b.id));
@@ -824,6 +853,60 @@ pub fn set_enabled(
     }
     save_selection(project_root, &selection)?;
     Ok(selection)
+}
+
+// ─── Machine-level MCP prefs (settings › MCP) ───────────────────────────────
+
+fn mcp_prefs_path() -> Option<PathBuf> {
+    crate::app_paths::global_dir()
+        .ok()
+        .map(|dir| dir.join("mcp-prefs.json"))
+}
+
+pub fn load_mcp_prefs() -> McpPrefs {
+    let Some(path) = mcp_prefs_path() else {
+        return McpPrefs::default();
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return McpPrefs::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_mcp_prefs(prefs: &McpPrefs) -> Result<(), String> {
+    let path = mcp_prefs_path().ok_or_else(|| {
+        "Unable to determine the user home directory".to_string()
+    })?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Create prefs dir failed: {error}"))?;
+    }
+    let body = serde_json::to_string_pretty(prefs)
+        .map_err(|error| format!("Serialize MCP prefs failed: {error}"))?;
+    fs::write(&path, format!("{body}\n"))
+        .map_err(|error| format!("Write MCP prefs failed: {error}"))
+}
+
+pub fn set_mcp_enabled(id: &str, enabled: bool) -> Result<(), String> {
+    let mut prefs = load_mcp_prefs();
+    prefs.disabled.retain(|existing| existing != id);
+    if !enabled {
+        prefs.disabled.push(id.to_string());
+    }
+    save_mcp_prefs(&prefs)
+}
+
+/// Hidden from project lending/injection. Tests never read the real prefs file.
+pub fn disabled_mcp_ids() -> Vec<String> {
+    load_mcp_prefs().disabled
+}
+
+fn disabled_mcp_ids_for_runtime() -> Vec<String> {
+    if cfg!(test) {
+        Vec::new()
+    } else {
+        disabled_mcp_ids()
+    }
 }
 
 // ─── Workspace roots (paths outside the project) ────────────────────────────

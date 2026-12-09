@@ -123,78 +123,9 @@
   background: var(--panel);
 }
 
-.browser-page .browser-page__tabs {
-  gap: 2px;
-}
-
-/* Mini tab strip: 34px full-height tabs; active = --panel-muted + 2px top bar. */
-.browser-page .browser-tab {
-  position: relative;
-  height: 34px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.browser-page .browser-tab.is-active {
-  border: 0;
-  background: var(--panel-muted);
-}
-
-.browser-page .browser-tab.is-active::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--accent);
-}
-
-.browser-page .browser-tab__select {
-  height: 34px;
-  padding: 0 6px 0 10px;
-}
-
-.browser-page .browser-tab__select span {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.browser-page .browser-tab.is-active .browser-tab__select span {
-  color: var(--text-strong);
-  font-weight: 500;
-}
-
-.browser-page .browser-tab__close {
-  margin-right: 4px;
-}
-
-/* Grant badge: an 18px chip, status colour only. */
-.browser-page .browser-tab__grant {
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  background: transparent;
-}
-
-.browser-page .browser-tab__grant.is-read {
-  border-color: color-mix(in srgb, var(--green) 35%, transparent);
-  background: color-mix(in srgb, var(--green) 14%, transparent);
-}
-
-.browser-page .browser-tab__grant.is-control {
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-/* Address row: flush, hairline-separated — no boxed input. */
+/* Address row: the bar's only row now that page tabs live in the strip. */
 .browser-page .browser-page__nav {
   height: 34px;
-  margin: 0 -8px;
-  padding: 0 8px;
-  border-top: 1px solid var(--hairline);
 }
 
 .browser-page .browser-page__address {
@@ -282,11 +213,6 @@
 
 .browser-page .browser-share-menu button:last-child {
   border-radius: 0 0 var(--radius-sm) var(--radius-sm);
-}
-
-.browser-page .browser-page__empty {
-  font-size: 12.5px;
-  color: var(--text-faint);
 }
 
 /* ── 3 · Code blocks ────────────────────────────────────────────────────── */

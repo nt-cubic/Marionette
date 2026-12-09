@@ -13,6 +13,7 @@ import {
 import {
   MAX_PANES,
   MAX_PANES_V1,
+  addTabToPane,
   assertInvariants,
   collectLeaves,
   focusSession,
@@ -20,6 +21,7 @@ import {
   leafCount,
   migrateFromFlat,
   openSessionIds,
+  openTabIds,
   paneOfSession,
   serialize,
   splitPane,
@@ -290,6 +292,25 @@ check("four-pane snapshot restores with maxLeaves=4", () => {
   assertInvariants(tree, MAX_PANES);
   assert.equal(leafCount(tree), 4);
   assert.equal(focusedSessionId(tree), "C");
+});
+
+check("split snapshot drops browser page tabs on cold start", () => {
+  const tree = addTabToPane(
+    addTabToPane(migrateFromFlat(["A"], "A"), "pane-1", "browser:page-1"),
+    "pane-1",
+    "memo",
+  );
+  const saved: UiRestoreSnapshot = {
+    sessionId: "A",
+    projectId: "p",
+    openSessionIds: ["A", "browser:page-1", "memo"],
+    updatedAt: 1,
+    splitLayout: serialize(tree),
+  };
+  const restored = restoreSplitFromSnapshot(saved, new Set(["A"]), {
+    isKnownTab: (id) => id === "memo",
+  });
+  assert.deepEqual(openTabIds(restored), ["A", "memo"]);
 });
 
 console.log(`\n${passed} checks passed`);

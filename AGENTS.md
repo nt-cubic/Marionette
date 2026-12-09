@@ -864,17 +864,32 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
   （标签筛选纯函数/拖拽契约/存盒入口）+ `npx tsx scripts/verify-split-workspace.mts`
   （tab 编解码/openSessionIds 过滤/纯 surface 树/恢复闸门）。
 
-## 浏览器窗格标签（2026-11-17 P1–P4；2026-11-18 起为分屏树窗格标签）
+## 浏览器窗格标签（2026-11-17 P1–P4；2026-11-18 起为分屏树窗格标签；2026-12-08 起浏览器是标签组）
 
 Browser / Document / Memo 不再有独立布局组件（`SurfaceWorkspace` 已删）：三者是
-分屏树里的窗格标签（`"browser"` / `"document:<路径>"` / `"memo"` 进 `PaneLeaf.tabIds`），
-点开默认在聚焦窗格内切标签，可拖拽分屏/上下分/跨窗格移动，与会话标签同一套管线。
+分屏树里的窗格标签，点开默认在聚焦窗格内切标签，可拖拽分屏/上下分/跨窗格移动，
+与会话标签同一套管线。**Browser 是固定的「浏览器」组**：每个网页是一个一等 tab
+（`browser:<pageId>`，`splitTabKind` → `"browser"`），组头在 `tabGroups.ts`
+（`BROWSER_GROUP_KEY`，可折叠/拖动/自动折叠）；旧的单例 `"browser"` 只留给旧快照，
+冷启动照样丢弃。Document 是 `"document:<路径>"`、Memo 是 `"memo"`。
 
 - **状态模型**：surface 的存在性与 `memoActive` / `browserActive` / `activeDocPath` 全部**从树派生**
   （聚焦窗格的 activeTabId 经 `splitTabKind` 判别），**不要重新引入平行的布尔
-  state**。`memoOpen = openTabIds(tree).includes("memo")`；`docTabs` / `browserTabs`
-  只管标题、dirty 追踪和徽标。`commitSplit` 焦点推送只认 session 种类（`focusedSessionTabIndex`），
-  surface 聚焦保持上一会话的 ACP 管道不动。
+  state**。`memoOpen = openTabIds(tree).includes("memo")`；`docTabs` 只管标题与 dirty，
+  `browserTabs` 是后端页列表（标题/状态/授权/最近使用），树是页 tab 的存在性。
+  `commitSplit` 焦点推送只认 session 种类（`focusedSessionTabIndex`），surface 聚焦保持
+  上一会话的 ACP 管道不动。页面 id 永远不会污染 `currentSessionId`。
+- **页 tab 规则（2026-12-08）**：`SessionTabs` 的 `browserPages` 每页一张 chip（Globe +
+  标题 + 状态/grant/pin），`BrowserPage` 单页化（`tab` prop，无内部页签条），地址栏右侧
+  菜单承担固定/转为我的/关闭，`+` 新建页。页 tab 可拖拽分屏/跨窗格（走 surface 协议），
+  不可撕独立窗；× / 中键 / Ctrl+W 都只调 `browserCloseTab(pageId)`，树 tab 由
+  `marionette-browser-tabs` 事件对账删除（最后一页关掉组消失；树全空才建占位对话）。
+  组内顺序 = 树内插入顺序；物化时先按后端列表 `addTabToPane(..., {activate:false})` 补齐。
+- **物化规则**：显式手势（链接、Ctrl K、handoff、dev server `workspace`、点页 tab）→
+  `activateBrowserPage(pageId)`：在目标窗格补齐组内所有现存页并激活目标页。组**已存在**
+  时，agent 新开的后台页静默插进宿主窗格、不激活、不改焦点；组**不存在**时后台页只留在
+  后端 `browserTabs`，不物化（`display` 仍是打开时的一次性指令，不是持久可见性）。
+  idle 清理的 keep 集是**所有窗格当前 active 的浏览器页**（`visibleBrowserPageIdsRef`）。
 - **标签生命周期**：Agent 可给 `browser_open_tab` 传稳定 `id`（小写 slug）；同名再次打开返回
   现有 tab。`pinned` / `chosenId` / claimed 用户 tab 不参加 idle cleanup；pinned 和 user-owned
   也不能被 Agent close 或会话删除。用户切 tab、导航、分享必须 touch `lastUsedAtMs`。自动清理只
@@ -887,8 +902,8 @@ Browser / Document / Memo 不再有独立布局组件（`SurfaceWorkspace` 已�
 - **共同标签必须在原生 host 外**：顶部 Browser / Document / Memo 标签条是 DOM，
   BrowserPage 的 child WebView2 host 在它下方；不要把标签塞进 host 或让 native webview
   覆盖标签。拖任何标签时把 BrowserPage 的 `visible` 暂时置 false（child WebView 会盖住
-  DOM 幽灵/落点，也会抢 native hit test），放下或取消后恢复。Browser 内部标签仍按后台
-  Rust 创建顺序稳定排序。
+  DOM 幽灵/落点，也会抢 native hit test），放下或取消后恢复。页 tab 不经过原生 host：
+  它们就在 DOM 标签条里，组内顺序随树。
 - **打开不是抢工作区授权**：`browser_open_tab` 默认 `background`，fresh tab 只有
   `display:"workspace"` 才激活 surface，而且只有用户明确要求查看/操作页面时才能传。
   Agent 自己起 localhost / dev server 不等于获得 workspace 权限，预览默认留后台。
@@ -1113,15 +1128,34 @@ application/json`——流式 only 的服务要响亮失败）。全局 skills �
 原样保留服务旧借贷，插件层不碰它。回归：`cargo test --bin marionette plugins
 plugin_host tools_mcp zcode_mcp_bridge` + `npx tsc --noEmit`。
 
+**设置 IA（2026-12-08）**：三套东西分开，设置 →「扩展」组三个入口：
+`MCP`（各 Agent 自己配置的全局 MCP 清单 + 全局借出总闸）、`技能`（全局
+`plugins/skills`）、`插件`（本层，装一次全 agent）。`SettingsSection` 的 `plugins`
+仍指插件层，新增 `mcp` / `skills`。右栏「共享」= **项目上下文**（MCP 服务 + 技能）
++ **独立插件卡**（只放插件，不再捆技能）+ 记忆 + 交接；全局技能只在设置 › 技能。
+Ctrl K「插件」仍切到共享标签并滚到插件卡（`marionette:reveal-plugins` 保留）。
+右栏插件卡与设置 › 插件是**同一个 `UniversalPluginsSection`**，两侧用
+`marionette:plugins-changed` 事件互相重拉（组件只在挂载时取数，不加事件会显示旧列表）；
+技能增删/停用发 `marionette:project-context-changed`，App 重扫当前项目。
+**别把 MCP 页做成安装器**——跨 Agent 安装的入口是插件层；MCP 页只负责让用户看见
+Unity/Photoshop 这类原生 server 在不在、由谁加载。
+
+**MCP 全局开关（2026-12-08）**：MCP 页每行开关 = **借出总闸**，存
+`~/.marionette/mcp-prefs.json`（`disabled: [id]`，fail-open 读）。关 = Marionette
+不再把它借给任何 Agent，但配置它的 Agent 仍从自己配置加载，**绝不写 agent 配置**。
+`scan(project_root)` 会过滤 disabled（右栏项目清单与 `mcp_payload_for_agent` 都看不
+到它）；设置页走**不过滤**的 `scan_global()` 才能显示并重新打开。测试期
+`disabled_mcp_ids_for_runtime()` 恒空，cargo test 不读真实 prefs。
+
 **2026-11-06 收口**：右栏「DeepSeek Harness」插件块整体删除（前端
 `PluginsSection.tsx`/`pluginBadges.ts`/`api.ts` 三函数 + Rust `dsh_plugins.rs`
-及其命令——**别把它加回来**，统一入口只有插件卡）；**技能可从界面装**
+及其命令——**别把它加回来**，统一入口是右栏独立插件卡 + 设置 › 扩展 › 插件，2026-12-08 起两处共用同一个 `UniversalPluginsSection`）；**技能可从界面装**
 （`UniversalSkillsSection`：`pick_folder` → `skill_install` 复制整树进
 `plugins/skills/<id>/`，登记处就是目录、不进 index.json；**全局停用 = 目录内
 `.disabled` 标记文件**，`context_inventory::scan_skills_dir` 跳过带标记目录，
 「项目上下文→技能」与注入同步消失——别给 index.json 加技能记录类）。Ctrl K
-「插件」派发 `marionette:reveal-plugins`（ContextPanel 展开共享卡再滚——插件卡
-在折叠区内，直接 scrollTo 会落空）。dsh 跨用桥与 spawn 链不动。
+「插件」派发 `marionette:reveal-plugins`（ContextPanel 切共享标签再滚到插件卡；
+卡片在折叠区，直接 scrollTo 会落空）。dsh 跨用桥与 spawn 链不动。
 
 ## DeepSeek Harness 接入（@openma/deepseek-harness-acp，2026-10-19 起）
 

@@ -1,8 +1,10 @@
 import {
+  browserPageTabId,
+  browserTabPageId,
   browserTabToOpenInWorkspace,
   documentSurfaceTabId,
 } from "../src/lib/workspaceSurface";
-import { documentTabPath } from "../src/lib/splitWorkspace";
+import { documentTabPath, splitTabKind } from "../src/lib/splitWorkspace";
 
 function ok(condition: unknown, label: string) {
   if (!condition) throw new Error(label);
@@ -34,6 +36,17 @@ ok(
 ok(
   documentTabPath("memo") === null,
   "non-document surface ids do not parse as document paths",
+);
+ok(
+  browserTabPageId(browserPageTabId("5f2a")) === "5f2a" &&
+    splitTabKind(browserPageTabId("5f2a")) === "browser",
+  "browser page surface id round-trips and classifies as a browser tab",
+);
+ok(
+  browserTabPageId("browser") === null &&
+    browserTabPageId("memo") === null &&
+    browserTabPageId("session-1") === null,
+  "non-browser-page ids do not parse as page ids",
 );
 
 console.log("\nall checks passed");

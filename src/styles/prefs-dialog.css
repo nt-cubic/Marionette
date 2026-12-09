@@ -263,6 +263,105 @@
   line-height: 17px;
 }
 
+/* Settings › MCP: machine-level inventory of the agents' own servers. */
+.prefs-mcp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.prefs-mcp-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.prefs-mcp-row {
+  padding: 9px 0;
+  border-top: 1px solid var(--line, var(--border));
+}
+
+.prefs-mcp-row:first-child {
+  padding-top: 4px;
+  border-top: 0;
+}
+
+.prefs-mcp-rowhead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.prefs-mcp-rowhead .prefs-mcp-line {
+  flex: 1;
+  min-width: 0;
+}
+
+.prefs-mcp-row.is-off .prefs-mcp-name,
+.prefs-mcp-row.is-off .prefs-mcp-detail {
+  color: var(--text-faint);
+}
+
+.prefs-mcp-row.is-off .prefs-mcp-detail {
+  opacity: 0.6;
+}
+
+.prefs-mcp-off {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.prefs-mcp-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.prefs-mcp-name {
+  flex: none;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.prefs-mcp-transport {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 16px;
+  text-transform: uppercase;
+}
+
+.prefs-mcp-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-family: var(--font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prefs-mcp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 3px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
 .prefs-result {
   margin: 10px 0 0;
   font-size: 12px;

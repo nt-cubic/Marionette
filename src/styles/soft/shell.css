@@ -89,6 +89,17 @@
   padding-top: 46px;
 }
 
+/* Pseudo-tab pages are absolutely positioned, and absolute children are
+ * offset from the padding box — the centre's padding-top does not push them
+ * below the floating tab row. Start them at 46px so their own bar (browser
+ * page tabs, doc toolbar) never hides under the workspace tabs. */
+:root[data-style="soft"] .center-workspace > .memo-tab-page,
+:root[data-style="soft"] .center-workspace > .browser-tab-page,
+:root[data-style="soft"] .center-workspace > .doc-tab-page,
+:root[data-style="soft"] .center-workspace > .diff-tab-page {
+  top: 46px;
+}
+
 :root[data-style="soft"] .context-panel {
   grid-column: 3;
   grid-row: 1 / -1;

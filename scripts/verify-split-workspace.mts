@@ -18,6 +18,7 @@ import {
   assertInvariants,
   clientPointFromScreen,
   closeTab,
+  closeTabs,
   collectLeaves,
   deserialize,
   emptyWorkspace,
@@ -629,16 +630,54 @@ check("open-beside only-tab of the target pane is a no-op", () => {
 });
 
 // ── Surface tabs in the tree (2026-11-18) ─────────────────────────────────
-check("splitTabKind encodes memo/browser/document/session", () => {
+check("splitTabKind encodes memo/browser pages/document/session", () => {
   assert.equal(splitTabKind("memo"), "memo");
   assert.equal(splitTabKind("browser"), "browser");
+  assert.equal(splitTabKind("browser:5f2a"), "browser");
   assert.equal(splitTabKind("document:D:/notes/a.md"), "document");
   assert.equal(splitTabKind("session-1792813095629"), "session");
   assert.equal(splitTabKind("session-empty-1"), "session");
-  assert.ok(isSurfaceTabId("memo") && isSurfaceTabId("browser") && isSurfaceTabId("document:x"));
+  assert.ok(
+    isSurfaceTabId("memo") &&
+      isSurfaceTabId("browser") &&
+      isSurfaceTabId("browser:5f2a") &&
+      isSurfaceTabId("document:x"),
+  );
   assert.ok(!isSurfaceTabId("session-1"));
   assert.equal(documentTabPath("document:C:/a/b.md"), "C:/a/b.md");
   assert.equal(documentTabPath("memo"), null);
+});
+
+check("addTabToPane(activate:false) grows the pane without stealing focus", () => {
+  const tree = migrateFromFlat(["A"], "A");
+  const grown = addTabToPane(tree, "pane-1", "browser:b1", undefined, {
+    activate: false,
+  });
+  assert.deepEqual(openTabIds(grown), ["A", "browser:b1"]);
+  assert.equal(findPane(grown, "pane-1")!.activeTabId, "A");
+  assert.equal(grown.focusedPaneId, "pane-1");
+  // Already elsewhere: a silent add never moves it.
+  const split = splitPane(grown, "pane-1", "right", "browser:b1");
+  const other = findPane(split, "pane-2")!;
+  const silent = addTabToPane(split, "pane-1", "browser:b1", undefined, {
+    activate: false,
+  });
+  assert.deepEqual(silent, split);
+  assert.ok(other.tabIds.includes("browser:b1"));
+});
+
+check("closeTabs removes a batch and reports a truly empty tree", () => {
+  const tree = addTabToPane(
+    addTabToPane(migrateFromFlat(["A"], "A"), "pane-1", "browser:b1"),
+    "pane-1",
+    "browser:b2",
+  );
+  const closed = closeTabs(tree, ["browser:b1", "browser:b2", "missing"]);
+  assert.deepEqual(openTabIds(closed.state), ["A"]);
+  assert.equal(closed.needPlaceholderChat, false);
+  const empty = closeTabs(closed.state, ["A"]);
+  assert.equal(empty.needPlaceholderChat, true);
+  assert.equal(openTabIds(empty.state).length, 0);
 });
 
 check("openSessionIds / visibleSessionIds only count sessions; openTabIds counts all", () => {
@@ -657,9 +696,13 @@ check("openSessionIds / visibleSessionIds only count sessions; openTabIds counts
 check("pure-surface tree is legal; placeholder chat only when the tree is truly empty", () => {
   let tree = emptyWorkspace();
   tree = addTabToPane(tree, "pane-1", "memo");
-  assertInvariants(tree);
-  const closed = closeTab(tree, "memo");
-  assert.equal(closed.needPlaceholderChat, true);
+  const withPage = addTabToPane(tree, "pane-1", "browser:page-1");
+  assertInvariants(withPage);
+  const closed = closeTab(withPage, "memo");
+  assert.equal(closed.needPlaceholderChat, false);
+  assert.deepEqual(openTabIds(closed.state), ["browser:page-1"]);
+  const closedAll = closeTabs(withPage, ["memo", "browser:page-1"]);
+  assert.equal(closedAll.needPlaceholderChat, true);
   const mixed = addTabToPane(migrateFromFlat(["A"], "A"), "pane-1", "memo");
   const closedSession = closeTab(mixed, "A");
   assert.equal(closedSession.needPlaceholderChat, false);
@@ -672,7 +715,13 @@ check("deserialize: surface gate keeps memo/document, never browser by default",
     root: {
       type: "leaf" as const,
       id: "pane-1",
-      tabIds: ["session-1", "memo", "document:C:/x.md", "browser"],
+      tabIds: [
+        "session-1",
+        "memo",
+        "document:C:/x.md",
+        "browser",
+        "browser:page-1",
+      ],
       activeTabId: "memo",
     },
     focusedPaneId: "pane-1",

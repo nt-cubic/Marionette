@@ -1,8 +1,16 @@
 import { useEffect, useState } from "react";
-import { getDebugLogPath, isTauriRuntime, revealInFileManager } from "../lib/api";
+import { RefreshCw } from "lucide-react";
+import {
+  getDebugLogPath,
+  isTauriRuntime,
+  revealInFileManager,
+  scanGlobalContext,
+  setMcpServerEnabled,
+} from "../lib/api";
+import type { ContextInventory } from "../lib/types";
 import { describeShortcut, readCaptureShortcut, subscribeCaptureShortcut } from "../lib/captureShortcut";
 import { useT, type DictKey } from "../lib/i18n";
-import { Row } from "./prefsKit";
+import { Row, Switch } from "./prefsKit";
 import { UniversalPluginsSection } from "./UniversalPluginsSection";
 import { UniversalSkillsSection } from "./UniversalSkillsSection";
 import { MemorySection } from "./MemorySection";
@@ -168,10 +176,159 @@ export function DataPage({
 }
 
 /**
- * 插件与技能: the same global lists as the rail's 共享 tab (one install,
- * every agent). Per-project borrowing stays in the rail: it follows the
- * project that is open.
+ * MCP: machine-level inventory of the agents' own MCP servers. Project-level
+ * lending stays in the rail's 共享 tab; one-install-for-every-agent plugin
+ * packages live under 插件.
  */
+export function McpPage() {
+  const t = useT();
+  const [inventory, setInventory] = useState<ContextInventory | null>(null);
+  const [disabled, setDisabled] = useState<Set<string>>(() => new Set());
+  const [busy, setBusy] = useState(true);
+  const [toggling, setToggling] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      const scanned = await scanGlobalContext();
+      setInventory(scanned?.inventory ?? null);
+      setDisabled(new Set(scanned?.disabled ?? []));
+      setNote(scanned ? null : t("prefs.mcpScanFailed"));
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const toggleServer = async (id: string, enabled: boolean) => {
+    setToggling(id);
+    try {
+      await setMcpServerEnabled(id, enabled);
+      setDisabled((prev) => {
+        const next = new Set(prev);
+        if (enabled) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      // The rail's project inventory is filtered by the same switch.
+      window.dispatchEvent(new CustomEvent("marionette:project-context-changed"));
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : String(error));
+    } finally {
+      setToggling(null);
+    }
+  };
+
+  const servers = inventory?.mcpServers ?? [];
+  return (
+    <>
+      <section className="prefs-sec is-first prefs-rail-host">
+        <div className="prefs-mcp-head">
+          <span className="prefs-sec__title">{t("prefs.mcpTitle")}</span>
+          <button
+            className="pill-action pill-action--icon pill-action--sm"
+            type="button"
+            title={t("prefs.mcpRefresh")}
+            aria-label={t("prefs.mcpRefresh")}
+            disabled={busy}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw size={11} />
+          </button>
+        </div>
+        <p className="prefs-note">{t("prefs.mcpHint")}</p>
+        {busy && !inventory ? (
+          <p className="prefs-note">{t("prefs.mcpScanning")}</p>
+        ) : servers.length === 0 ? (
+          <p className="prefs-note">{t("prefs.mcpEmpty")}</p>
+        ) : (
+          <ul className="prefs-mcp-list">
+            {servers.map((server) => {
+              const enabled = !disabled.has(server.id);
+              return (
+                <li
+                  className={`prefs-mcp-row${enabled ? "" : " is-off"}`}
+                  key={server.id}
+                >
+                  <div className="prefs-mcp-rowhead">
+                    <div className="prefs-mcp-line">
+                      <span
+                        className="prefs-mcp-name"
+                        title={server.sourcePaths.join("\n")}
+                      >
+                        {server.name}
+                      </span>
+                      <span className="prefs-mcp-transport">{server.transport}</span>
+                      <span
+                        className="prefs-mcp-detail"
+                        title={
+                          server.transport === "stdio"
+                            ? [server.command, ...server.args].filter(Boolean).join(" ")
+                            : (server.url ?? "")
+                        }
+                      >
+                        {server.transport === "stdio"
+                          ? [server.command, ...server.args].filter(Boolean).join(" ")
+                          : server.url}
+                      </span>
+                      {!enabled && (
+                        <span className="prefs-mcp-off">{t("prefs.mcpDisabledTag")}</span>
+                      )}
+                    </div>
+                    <Switch
+                      on={enabled}
+                      label={t("prefs.mcpToggle", { name: server.name })}
+                      disabled={toggling === server.id}
+                      onChange={(next) => void toggleServer(server.id, next)}
+                    />
+                  </div>
+                  <div className="prefs-mcp-meta">
+                    {server.agents.length > 0 && (
+                      <span>{t("prefs.mcpLoadedBy", { agents: server.agents.join(", ") })}</span>
+                    )}
+                    {server.envKeys.length > 0 && (
+                      <span>{t("prefs.mcpEnvKeys", { keys: server.envKeys.join(", ") })}</span>
+                    )}
+                    {(server.headerKeys?.length ?? 0) > 0 && (
+                      <span>
+                        {t("prefs.mcpHeaderKeys", {
+                          keys: (server.headerKeys ?? []).join(", "),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {note && <p className="prefs-note">{note}</p>}
+        <p className="prefs-note">{t("prefs.mcpToggleHint")}</p>
+        <p className="prefs-note">{t("prefs.mcpLendHint")}</p>
+      </section>
+    </>
+  );
+}
+
+/** Skills: global SKILL.md packs; project borrowing stays in the rail. */
+export function SkillsPage() {
+  const t = useT();
+  return (
+    <>
+      <section className="prefs-sec is-first prefs-rail-host">
+        <UniversalSkillsSection />
+      </section>
+      <p className="prefs-note">{t("prefs.skillsProjectHint")}</p>
+    </>
+  );
+}
+
+/** Plugins: the cross-harness community plugin layer (install once, all agents). */
 export function PluginsPage() {
   const t = useT();
   return (
@@ -179,10 +336,7 @@ export function PluginsPage() {
       <section className="prefs-sec is-first prefs-rail-host">
         <UniversalPluginsSection />
       </section>
-      <section className="prefs-sec prefs-rail-host">
-        <UniversalSkillsSection />
-      </section>
-      <p className="prefs-note">{t("prefs.pluginsProjectHint")}</p>
+      <p className="prefs-note">{t("prefs.pluginsLayerHint")}</p>
     </>
   );
 }

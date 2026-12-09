@@ -28,12 +28,25 @@ export type TabLookupEntry =
       label?: string;
     }
   | {
+      /** One built-in browser page (`browser:<pageId>`). */
+      kind: "browser";
+      lastActiveAt?: string | number | null;
+      label?: string;
+    }
+  | {
       kind: "surface";
       lastActiveAt?: string | number | null;
       label?: string;
     };
 
-export type TabGroupKind = "project" | "chat" | "other" | "surface";
+export type TabGroupKind =
+  | "project"
+  | "chat"
+  | "other"
+  | "surface"
+  | "browser"
+  /** Headless: no project library, so sessions/documents keep the flat look. */
+  | "flat";
 
 export type TabGroup = {
   /** Stable key. Project groups are `project:<id>`. */
@@ -49,6 +62,10 @@ export type TabGroup = {
 export const CHAT_GROUP_KEY = "group:chat";
 export const OTHER_GROUP_KEY = "group:other";
 export const SURFACE_GROUP_KEY = "group:surface";
+/** Fixed group for every built-in browser page (2026-12-08). */
+export const BROWSER_GROUP_KEY = "group:browser";
+/** Headless fallback when there is no project library to group against. */
+export const FLAT_GROUP_KEY = "group:flat";
 
 /** Mirrors `api::CHAT_PROJECT_ID` so this module stays pure. */
 const CHAT_PROJECT_ID = "project-chat";
@@ -62,6 +79,14 @@ export type GroupTabsOptions = {
   projects?: readonly ProjectRef[];
   chatLabel?: string;
   otherLabel?: string;
+  /** Group label for the fixed browser group (defaults to 「浏览器」). */
+  browserLabel?: string;
+  /**
+   * When false, sessions/documents go into a headless `flat` group instead of
+   * project/chat/other groups. Used when the user has no project library but a
+   * browser group still needs a real header (2026-12-08).
+   */
+  groupProjects?: boolean;
 };
 
 function stampMs(raw: string | number | null | undefined): number {
@@ -112,9 +137,10 @@ function projectGroup(
 /**
  * Group `tabIds` into Edge-style project groups.
  *
- * Order: the active tab's group first, the rest by newest activity, surface
- * tabs (browser / memo / council / usage / diff) ungrouped at the end.
- * Inside a group the caller's tab order is preserved.
+ * Order: groups keep their first-open position (a drag reorders them); the
+ * browser pages form one fixed group; other surface tabs (memo / council /
+ * usage / diff) stay ungrouped at the end. Inside a group the caller's tab
+ * order is preserved.
  */
 export function groupTabs(
   tabIds: readonly string[],
@@ -124,6 +150,13 @@ export function groupTabs(
   const projects = opts.projects ?? [];
   const chatLabel = opts.chatLabel ?? t("session.tabGroupChat");
   const otherLabel = opts.otherLabel ?? t("session.tabGroupOther");
+  const browserLabel = opts.browserLabel ?? t("browser.tabTitle");
+  const groupProjects = opts.groupProjects !== false;
+  const flat = (): { key: string; kind: TabGroupKind; label: string } => ({
+    key: FLAT_GROUP_KEY,
+    kind: "flat",
+    label: "",
+  });
   const groups = new Map<string, TabGroup>();
   const surfaceTabs: string[] = [];
   const seen = new Set<string>();
@@ -138,19 +171,25 @@ export function groupTabs(
     }
 
     let meta: { key: string; kind: TabGroupKind; label: string; projectId?: string };
-    if (entry.kind === "document") {
-      const project = projectForPath(entry.path, projects);
+    if (entry.kind === "browser") {
+      meta = { key: BROWSER_GROUP_KEY, kind: "browser", label: browserLabel };
+    } else if (entry.kind === "document") {
+      const project = groupProjects ? projectForPath(entry.path, projects) : null;
       meta = project
         ? projectGroup(project)
-        : { key: OTHER_GROUP_KEY, kind: "other", label: otherLabel };
+        : groupProjects
+          ? { key: OTHER_GROUP_KEY, kind: "other", label: otherLabel }
+          : flat();
     } else {
       const project =
-        entry.projectId && entry.projectId !== CHAT_PROJECT_ID
+        groupProjects && entry.projectId && entry.projectId !== CHAT_PROJECT_ID
           ? projects.find((item) => item.id === entry.projectId) ?? null
           : null;
       meta = project
         ? projectGroup(project)
-        : { key: CHAT_GROUP_KEY, kind: "chat", label: chatLabel };
+        : groupProjects
+          ? { key: CHAT_GROUP_KEY, kind: "chat", label: chatLabel }
+          : flat();
     }
 
     const at = stampMs(entry.lastActiveAt);
@@ -227,8 +266,9 @@ export function keyboardTabOrder(
 /**
  * Overflow policy: fold the least-recently-used group that does not contain
  * the active tab. Returns the next key to fold, or null when nothing is left.
- * Surface tabs are never folded; when only the active group remains the strip
- * falls back to horizontal scrolling.
+ * Surface and flat groups are never folded; the browser group folds like a
+ * project group. When only the active group remains the strip falls back to
+ * horizontal scrolling.
  */
 export function nextAutoCollapseKey(
   groups: readonly TabGroup[],
@@ -241,7 +281,7 @@ export function nextAutoCollapseKey(
   const activeGroup = activeTabId ? groupForTab(groups, activeTabId) : undefined;
   let candidate: TabGroup | null = null;
   for (const group of groups) {
-    if (group.kind === "surface") continue;
+    if (group.kind === "surface" || group.kind === "flat") continue;
     if (group.key === activeGroup?.key) continue;
     if (collapsed.has(group.key) || protectedSet.has(group.key)) continue;
     if (!candidate || group.lastActiveAt < candidate.lastActiveAt) candidate = group;

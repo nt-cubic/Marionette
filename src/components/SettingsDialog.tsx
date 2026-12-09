@@ -12,7 +12,9 @@ import {
   Puzzle,
   Search,
   Send,
+  Server,
   Settings2,
+  Sparkles,
   Type,
   UsersRound,
   Workflow,
@@ -58,7 +60,7 @@ import { ComputerShareBody } from "./ComputerShareDialog";
 import { Row, Seg, Switch, useSlidingIndicator } from "./prefsKit";
 import { chiefStopAll, type StaffProfile } from "../lib/api";
 import type { SettingsSection } from "../lib/shellActions";
-import { ArchivedPage, DataPage, MemoryPage, PluginsPage, ShortcutsPage, type ArchivedChat } from "./settingsPages";
+import { ArchivedPage, DataPage, McpPage, MemoryPage, PluginsPage, ShortcutsPage, SkillsPage, type ArchivedChat } from "./settingsPages";
 import { readSendOnEnterPref, writeSendOnEnterPref } from "../lib/composerPrefs";
 import { setSuggestionsEnabled, suggestionsEnabled } from "../lib/suggestions";
 
@@ -174,12 +176,25 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
         find: ["staff.pauseAll", "prefs.staffStopAll"], extra: "staff employee",
       },
       {
-        key: "plugins", label: "prefs.navPlugins", sub: "prefs.subPlugins", icon: Puzzle,
-        find: ["plugins.title", "allPlugins.skillTitle"], extra: "mcp plugin skill tools",
-      },
-      {
         key: "memory", label: "prefs.navMemory", sub: "prefs.subMemory", icon: Brain,
         find: ["memory.title"], extra: "memory remember",
+      },
+    ],
+  },
+  {
+    title: "prefs.groupExtensions",
+    items: [
+      {
+        key: "mcp", label: "prefs.navMcp", sub: "prefs.subMcp", icon: Server,
+        find: ["prefs.mcpTitle", "rail.shareMcp"], extra: "mcp server unity photoshop tools",
+      },
+      {
+        key: "skills", label: "prefs.navSkills", sub: "prefs.subSkills", icon: Sparkles,
+        find: ["allPlugins.skillTitle"], extra: "skill SKILL.md prompt",
+      },
+      {
+        key: "plugins", label: "prefs.navPlugins", sub: "prefs.subPlugins", icon: Puzzle,
+        find: ["allPlugins.title"], extra: "plugin community harness hooks",
       },
     ],
   },
@@ -297,6 +312,12 @@ export function SettingsDialog({
       break;
     case "shortcuts":
       page = <ShortcutsPage />;
+      break;
+    case "mcp":
+      page = <McpPage />;
+      break;
+    case "skills":
+      page = <SkillsPage />;
       break;
     case "plugins":
       page = <PluginsPage />;

@@ -769,8 +769,3 @@
     transform: none;
   }
 }
-
-/* The memo page sits under the tab row (the center keeps 46px for it), not over it. */
-:root[data-style="soft"] .center-workspace > .memo-tab-page {
-  top: 46px;
-}
