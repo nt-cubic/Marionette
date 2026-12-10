@@ -132,7 +132,7 @@ export function saveUiRestore(snap: {
   surface?: WorkspaceSurfaceSnapshot;
 }): void {
   const sessionId = snap.sessionId?.trim() ?? "";
-  if (!sessionId || sessionId.startsWith("session-empty-")) return;
+  if (sessionId.startsWith("session-empty-")) return;
   try {
     const openSessionIds = (snap.openSessionIds ?? [])
       .map((id) => id.trim())
@@ -140,7 +140,7 @@ export function saveUiRestore(snap: {
     const payload: UiRestoreSnapshot = {
       sessionId,
       projectId: snap.projectId?.trim() ?? "",
-      openSessionIds: openSessionIds.includes(sessionId)
+      openSessionIds: !sessionId || openSessionIds.includes(sessionId)
         ? openSessionIds
         : [sessionId, ...openSessionIds],
       updatedAt: Date.now(),
@@ -273,7 +273,7 @@ export function loadClosedTabs(): string[] {
 export function parseUiRestore(raw: unknown): UiRestoreSnapshot | null {
   if (!raw || typeof raw !== "object") return null;
   const rec = raw as Record<string, unknown>;
-  if (typeof rec.sessionId !== "string" || !rec.sessionId.trim()) return null;
+  if (typeof rec.sessionId !== "string") return null;
   const openSessionIds = Array.isArray(rec.openSessionIds)
     ? rec.openSessionIds.filter((id): id is string => typeof id === "string" && id.trim() !== "")
     : [];

@@ -361,6 +361,7 @@ import {
   type HitTestInput,
   type SplitWorkspaceState,
 } from "../lib/splitWorkspace";
+import { planDeletedSessionTabs } from "../lib/sessionDeletion";
 import type { QuotePin } from "../lib/quoteComment";
 import { canPark, lastActiveMs, shouldAutoSuspend, TRIM_QUIET_MS, TRIM_REPEAT_MS } from "../lib/sessionSuspend";
 import { listLiveSubagents, sessionHasLiveSubagents, sessionProcessAlive } from "../lib/liveSubagents";
@@ -8166,14 +8167,47 @@ function AppMain() {
   };
 
   const deleteSession = (sessionId: string) => {
-    const deletedSession = availableSessions.find((session) => session.id === sessionId);
+    const currentSessions = sessionsRef.current;
+    const activeSessionId = currentSessionIdRef.current;
+    const deletedSession = currentSessions.find((session) => session.id === sessionId);
     if (!deletedSession) return;
-    if (deletedSession && (deletedSession.status === "starting" || deletedSession.status === "running" || deletedSession.status === "waiting")) {
-      void stopAcpSession(sessionId).catch(() => undefined);
+    const removal = planDeletedSessionTabs({
+      deletedSessionId: sessionId,
+      sessions: currentSessions,
+      tasks: staffController.tasks,
+      workspace: splitStateRef.current,
+      openSessionIds: openSessionIdsRef.current,
+      currentSessionId: activeSessionId,
+      detached: IS_DETACHED_WINDOW,
+    });
+    // The storage command cascades to legacy @-delegate children in the same
+    // store. Newer worker sessions are independent: close their tabs above,
+    // but leave their stored conversations and running tasks alone.
+    const deletedRows = currentSessions.filter(
+      (session) =>
+        session.id === sessionId ||
+        (session.projectId === deletedSession.projectId && session.parentSessionId === sessionId),
+    );
+    const deletedIds = new Set(deletedRows.map((session) => session.id));
+    for (const session of deletedRows) {
+      if (session.status === "starting" || session.status === "running" || session.status === "waiting") {
+        void stopAcpSession(session.id).catch(() => undefined);
+      }
+      forgetQuestionAttachmentDrafts(session.id);
+      forgetQuestionAttachmentFollowUps(session.id);
+      void browserCloseTabsForSession(session.id).catch(() => 0);
+      manuallyRenamedSessionIdsRef.current.delete(session.id);
+      transcriptLoadedRef.current.delete(session.id);
+      acpNeedsHistoryRef.current.delete(session.id);
+      pendingSendsRef.current.delete(session.id);
+      scheduledSendsRef.current.delete(session.id);
+      flushingSendRef.current.delete(session.id);
+      const saveTimer = transcriptSaveTimers.current.get(session.id);
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        transcriptSaveTimers.current.delete(session.id);
+      }
     }
-    // P1-2: a deleted session's attachment drafts and queued follow-ups are dead.
-    forgetQuestionAttachmentDrafts(sessionId);
-    forgetQuestionAttachmentFollowUps(sessionId);
     void deleteSessionApi(deletedSession.projectId, sessionId).catch((error) => {
       pushDebug({
         sessionId,
@@ -8183,48 +8217,70 @@ function AppMain() {
         detail: error instanceof Error ? error.message : String(error),
       });
     });
-    void browserCloseTabsForSession(sessionId).catch(() => 0);
     startupCreatedChatsRef.current = startupCreatedChatsRef.current.filter(
-      (session) => session.id !== sessionId,
+      (session) => !deletedIds.has(session.id),
     );
-    manuallyRenamedSessionIdsRef.current.delete(sessionId);
-    const remainingSessions = availableSessions.filter((session) => session.id !== sessionId);
+    const remainingSessions = currentSessions.filter((session) => !deletedIds.has(session.id));
+    sessionsRef.current = remainingSessions;
     setAvailableSessions(remainingSessions);
-    setOpenSessionIds((current) => current.filter((id) => id !== sessionId));
-    dropSessionRails([sessionId]);
-    transcriptLoadedRef.current.delete(sessionId);
-    acpNeedsHistoryRef.current.delete(sessionId);
-    pendingSendsRef.current.delete(sessionId);
-    scheduledSendsRef.current.delete(sessionId);
-    flushingSendRef.current.delete(sessionId);
-    const saveTimer = transcriptSaveTimers.current.get(sessionId);
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      transcriptSaveTimers.current.delete(sessionId);
+    dropSessionRails([...deletedIds]);
+    const closedHistory = lastClosedTabsRef.current.filter((id) => !removal.closedSessionIds.has(id));
+    if (closedHistory.length !== lastClosedTabsRef.current.length) {
+      lastClosedTabsRef.current = closedHistory;
+      saveClosedTabs(closedHistory);
+    }
+    commitSplit(removal.workspace);
+    if (!IS_DETACHED_WINDOW && tabIdsFromTree(removal.workspace).length === 0) {
+      // The normal restore effect skips an empty current session. Persist this
+      // empty state explicitly so a closed worker is not revived on restart.
+      const tabs = openTabIds(removal.workspace);
+      const activeId = findPane(removal.workspace, removal.workspace.focusedPaneId)?.activeTabId ?? "";
+      const activePath = documentTabPath(activeId);
+      saveUiRestore({
+        sessionId: "",
+        projectId: deletedSession.projectId,
+        openSessionIds: [],
+        splitLayout: serialize(removal.workspace),
+        surface: {
+          documents: docTabs,
+          memoOpen: tabs.includes(MEMO_TAB_ID),
+          active: activePath
+            ? { kind: "document", path: activePath }
+            : activeId === MEMO_TAB_ID
+              ? { kind: "memo" }
+              : null,
+        },
+      });
     }
     setSessionUsageById((current) => {
-      if (!(sessionId in current)) return current;
+      if (![...deletedIds].some((id) => id in current)) return current;
       const next = { ...current };
-      delete next[sessionId];
+      for (const id of deletedIds) delete next[id];
       return next;
     });
-    if (sessionId === currentSessionId) {
+    if (removal.closedSessionIds.has(activeSessionId)) {
       const targetProjectId = deletedSession.projectId || currentProject?.id || "";
-      const nextSession = remainingSessions.find(
-        (session) => session.id !== sessionId && session.projectId === targetProjectId,
-      );
-      if (nextSession) openSession(nextSession);
-      else if (targetProjectId === CHAT_PROJECT_ID) {
-        // Deleting the last Chat should leave Chat empty; recreating a row here
-        // made the delete action appear to do nothing. The + button creates the
-        // next conversation explicitly.
-        setCurrentProjectId(CHAT_PROJECT_ID);
-        setCurrentSessionId("");
-        setOpenSessionIds([]);
+      const nextSession = remainingSessions.find((session) => session.id === removal.currentSessionId);
+      currentSessionIdRef.current = nextSession?.id ?? "";
+      setCurrentSessionId(nextSession?.id ?? "");
+      setCurrentProjectId(nextSession?.projectId ?? targetProjectId);
+      setSessionCapabilities(nextSession ? capsByIdRef.current[nextSession.id] ?? null : null);
+      setActiveModelId(null);
+      if (!nextSession) {
         setViewMode("clean");
-        setSessionCapabilities(null);
+        // A document/memo/browser can remain the selected tab. Only choose or
+        // create another conversation when the entire workspace became empty.
+        if (openTabIds(removal.workspace).length === 0) {
+          const fallback = remainingSessions.find(
+            (session) =>
+              session.projectId === targetProjectId &&
+              !removal.closedSessionIds.has(session.id) &&
+              !isDelegatedWorkerSession(session),
+          );
+          if (fallback) openSession(fallback);
+          else if (targetProjectId !== CHAT_PROJECT_ID) void createSessionForProject(targetProjectId);
+        }
       }
-      else void createSessionForProject(currentProject?.id ?? availableProjects[0]?.id ?? "");
     }
   };
 
