@@ -15,9 +15,10 @@ import { markdownBlockSource, splitMarkdownBlocks } from "../lib/markdownBlocks"
 import { prepareMarkdownForRender } from "../lib/markdownText";
 import { useMathPack } from "../lib/mathPack";
 import { normalizeMathDelimiters, scanRichFeatures } from "../lib/richMarkdown";
+import { prefersReducedMotion } from "../lib/reducedMotion";
 import { closeStreamingTail } from "../lib/streamTail";
 import { resolveToolImagePath } from "../lib/toolBody";
-import { makeWordSpansPlugin, WORD_FADE_MS } from "../lib/wordSpans";
+import { makeWordSpansPlugin, WORD_FADE_MS, type WordRevealState } from "../lib/wordSpans";
 import {
   loadLocalImage,
   imagePreviewStyle,
@@ -72,6 +73,14 @@ function nodeText(node: ReactNode): string {
 /** Fenced blocks taller than this fold to CODE_FOLDED_LINES with "显示全部". */
 const CODE_FOLD_AFTER = 18;
 const CODE_FOLDED_LINES = 14;
+
+/**
+ * Widest band of just-arrived words that still fades, in characters (~2–3
+ * lines). Past this the words land opaque instead of chasing a stream that is
+ * faster than any fade: Rune's reveal compresses its stagger and bounds the
+ * burst (0.45s for graphemes), so a fast line reads as landed, then scrolls.
+ */
+const FRESH_BAND_MAX = 320;
 
 /**
  * Fenced code: a quiet header (language · lines) with copy, and long blocks
@@ -594,9 +603,17 @@ const MarkdownBlock = memo(function MarkdownBlock({
   const text = useMemo(() => (streamTail ? closeStreamingTail(source) : source), [source, streamTail]);
 
   // Word fade: which words are still inside their fade comes from this
-  // block's own length history, one fade ago (lib/wordSpans.ts). The plugin
-  // reads the offset from a ref so the plugin list never churns.
-  const wordState = useRef({ freshFrom: Number.MAX_SAFE_INTEGER });
+  // block's own length history, one fade ago, plus the reveal schedule the
+  // plugin keeps per source offset (lib/wordSpans.ts). The plugin reads the
+  // state from a ref so the plugin list never churns.
+  const wordState = useRef<WordRevealState>({
+    freshFrom: Number.MAX_SAFE_INTEGER,
+    now: 0,
+    reduced: false,
+    queueEnd: 0,
+    scheduled: new Map(),
+  });
+  const wordLastLen = useRef(0);
   const wordHistory = useRef<{ at: number; len: number }[]>([]);
   const wordPlugin = useMemo(() => makeWordSpansPlugin(wordState.current), []);
   const plugins = useMemo(
@@ -604,13 +621,25 @@ const MarkdownBlock = memo(function MarkdownBlock({
     [rehypePlugins, wordFade, wordPlugin],
   );
   if (wordFade) {
+    const state = wordState.current;
+    const now = performance.now();
+    state.now = now;
+    state.reduced = prefersReducedMotion();
+    // A replaced/shrunk block forgets the units it no longer has, so a grow
+    // back (an edit-resend) cannot resurrect an old schedule.
+    if (text.length < wordLastLen.current && state.scheduled) {
+      for (const offset of state.scheduled.keys()) {
+        if (offset >= text.length) state.scheduled.delete(offset);
+      }
+      state.queueEnd = Math.min(state.queueEnd ?? 0, now);
+    }
+    wordLastLen.current = text.length;
     // Fresh words only while this block is the one the stream ends in. Once
-    // the stream has moved on (or the turn ended) the class goes: a span that
-    // re-mounts then must not replay its fade.
+    // the stream has moved on (or the turn ended) no new unit is queued; the
+    // ones already fading still finish (wordSpans keeps their schedule).
     if (!streamTail) {
-      wordState.current.freshFrom = Number.MAX_SAFE_INTEGER;
+      state.freshFrom = Number.MAX_SAFE_INTEGER;
     } else {
-      const now = performance.now();
       let freshFrom = wordHistory.current.length === 0 && fadeMount ? 0 : Number.MAX_SAFE_INTEGER;
       for (const sample of wordHistory.current) {
         if (now - sample.at <= WORD_FADE_MS + 80) {
@@ -618,7 +647,14 @@ const MarkdownBlock = memo(function MarkdownBlock({
           break;
         }
       }
-      wordState.current.freshFrom = freshFrom;
+      // A stream faster than the fade does not get an ever-wider moving band:
+      // words older than the newest ~2–3 lines have already been read as
+      // arrived, so they land opaque and only the trailing band fades. The
+      // units inside the band are queued with Rune's compressed stagger
+      // (`reveal_phase.rs`: 20ms → 5.5ms per word, 0.45s grapheme budget), so
+      // a fast line reads as landed, then the view scrolls.
+      freshFrom = Math.max(freshFrom, text.length - FRESH_BAND_MAX);
+      state.freshFrom = freshFrom;
     }
   }
   useLayoutEffect(() => {

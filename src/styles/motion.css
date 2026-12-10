@@ -2,14 +2,14 @@
  * Motion & live-state layer.
  *
  * Shared easing/duration tokens plus the few motions the app uses: live
- * shimmer, arrival of new transcript rows, disclosure, overlays, press.
+ * shimmer, disclosure, overlays, press.
  *
  * Rules this file keeps:
  * - Only transform / opacity travel. Nothing resizes on a timer, so the
  *   virtual window's measurements never go stale mid-animation.
  * - Loops (shimmer) run only on live elements, never on history.
- * - Arrival motion is gated in SessionView (useArrivalStamps): only units that
- *   join while the dialog is on screen play it; remounts and history loads don't.
+ * - A new transcript row has no entrance motion: it appears whole, and only
+ *   growth after it is on screen springs (components/GrowingRow).
  * - Every animation has a reduced-motion branch at the bottom.
  */
 
@@ -66,11 +66,8 @@
   transform: rotate(90deg);
 }
 
-/* A delivery card's file list, opened by hand (it is local state, so a
-   virtual remount comes back closed and never replays this). */
-.turn-delivery {
-  animation: m-reveal var(--dur-base) var(--ease-out) backwards;
-}
+/* The delivery card appears whole like every other row: no entrance travel
+   (its file list opens by hand, and virtual remounts come back closed). */
 
 /* ------------------------------------------------------------------
  * Data that changes in place: bars follow the number instead of jumping
@@ -128,27 +125,14 @@
 }
 
 /* ------------------------------------------------------------------
- * Arrival: units that join the rail while it is on screen
+ * Arrival: a card that joins the rail appears whole. No height wipe, no
+ * travel from below — only the growth that happens after it is on screen
+ * moves (GrowingRow). Rune appears its blocks whole.
  * ------------------------------------------------------------------ */
 
 .event-list__virt-item {
   position: relative;
 }
-
-.event-list__virt-item.is-arriving {
-  animation: m-arrive var(--dur-slow) var(--ease-out) backwards;
-}
-
-/* The receipt prints line by line. */
-.event-list__virt-item.is-arriving .turn-delivery__row {
-  animation: m-arrive var(--dur-slow) var(--ease-out) backwards;
-}
-
-.event-list__virt-item.is-arriving .turn-delivery__row:nth-child(2) { animation-delay: 30ms; }
-.event-list__virt-item.is-arriving .turn-delivery__row:nth-child(3) { animation-delay: 60ms; }
-.event-list__virt-item.is-arriving .turn-delivery__row:nth-child(4) { animation-delay: 90ms; }
-.event-list__virt-item.is-arriving .turn-delivery__row:nth-child(5) { animation-delay: 120ms; }
-.event-list__virt-item.is-arriving .turn-delivery__row:nth-child(n + 6) { animation-delay: 150ms; }
 
 .turn-delivery__headline,
 .turn-delivery__stats,

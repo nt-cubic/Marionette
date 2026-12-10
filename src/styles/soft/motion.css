@@ -243,22 +243,12 @@
       box-shadow var(--dur-fast) var(--ease-out);
   }
 
-  /* Transcript: a new unit rises and settles; an opened process card unfolds. */
-  :root[data-style="soft"] .event-list__virt-item.is-arriving {
-    animation: soft-arrive var(--dur-slow) var(--ease-out) backwards;
-  }
-
+  /* Transcript: a new unit appears whole (2026-12-10 — no rise from below,
+     no staggered inner fade; only growth after it is on screen moves). An
+     opened process card still unfolds. */
   :root[data-style="soft"] .event-list .activity-group > .activity-trace,
   :root[data-style="soft"] .event-list .activity-group > .activity-thought {
     transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
-  }
-
-  @starting-style {
-    :root[data-style="soft"] .event-list .activity-group > .activity-trace,
-    :root[data-style="soft"] .event-list .activity-group > .activity-thought {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
   }
 
   :root[data-style="soft"] .activity-timeline .activity-timeline__span {

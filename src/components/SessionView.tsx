@@ -2131,10 +2131,8 @@ function VirtItem({
   );
 }
 
-/** Units that join a live rail inside this window get the arrival motion. */
-const ARRIVAL_WINDOW_MS = 420;
-/** More new units than this in one render is a hydrate / mode switch, not a stream. */
-const ARRIVAL_BATCH_MAX = 6;
+/** A card body opened by hand unfolds inside this window (in-place reveal). */
+const OPEN_REVEAL_MS = 420;
 
 /**
  * Rune's `motion::GLIDE` spring (`Spring::new(0.32, 0.0)`, critically
@@ -2147,24 +2145,6 @@ const GLIDE_SECONDS = 0.32;
 const GLIDE_REACH = 2;
 /** Landing tolerance in points (and 40× of it in points a second), as in Rune. */
 const GLIDE_LAND = 0.1;
-
-/**
- * Remember when each unit key first rendered. Keys seen on the first paint of
- * a dialog (or after a details toggle) are stamped 0, so virtual remounts,
- * tab switches and history loads never replay the arrival motion.
- */
-function useArrivalStamps(keys: string[], scope: string): Map<string, number> {
-  const ref = useRef<{ scope: string; stamps: Map<string, number> } | null>(null);
-  const current = ref.current;
-  if (!current || current.scope !== scope || (current.stamps.size === 0 && keys.length > 0)) {
-    ref.current = { scope, stamps: new Map(keys.map((key) => [key, 0])) };
-    return ref.current.stamps;
-  }
-  const fresh = keys.filter((key) => !current.stamps.has(key));
-  const at = fresh.length > ARRIVAL_BATCH_MAX ? 0 : Date.now();
-  for (const key of fresh) current.stamps.set(key, at);
-  return current.stamps;
-}
 
 
 /**
@@ -2849,10 +2829,6 @@ function CleanPlaceholder({
    * selection / stick-to-bottom). Threshold matches heavy tool-heavy sessions
    * (hundreds of cards) that otherwise freeze WebView2 on open.
    */
-  const arrivalStamps = useArrivalStamps(
-    useMemo(() => renderUnits.map((unit) => unit.key), [renderUnits]),
-    `${session.id}|clean`,
-  );
   const useVirtual = renderUnits.length >= 48;
   const isLongTranscript = useVirtual;
   const virtual = useVirtualWindow(listRef, useVirtual ? renderUnits.length : 0, {
@@ -4547,7 +4523,7 @@ function CleanPlaceholder({
                   detailOpen &&
                   justOpenedRef.current != null &&
                   justOpenedRef.current.key === (toolKey ?? thoughtKey) &&
-                  Date.now() - justOpenedRef.current.at < ARRIVAL_WINDOW_MS
+                  Date.now() - justOpenedRef.current.at < OPEN_REVEAL_MS
                     ? " is-revealing"
                     : ""
                 }`}
@@ -4670,7 +4646,16 @@ function CleanPlaceholder({
                         stickToBottom
                       >
                         {useMarkdown && typeof body === "string" ? (
-                          <MarkdownBody text={body} className="event-card__body event-card__body--clipped-md" />
+                          /* The live thought folds open here too: same Rune
+                             text motion as the preview above and a reply —
+                             pacer, tail patch, per-unit fade. A finished
+                             thought mounts whole (live=false). */
+                          <PacedMarkdown
+                            text={body}
+                            live={thoughtLive}
+                            messageKey={thoughtKey ?? `thought-${event.createdAt}-${index}`}
+                            className="event-card__body event-card__body--clipped-md"
+                          />
                         ) : (
                           <pre className="event-card__body event-card__body--tool">
                             {typeof body === "string" ? <LinkedText text={body} /> : body}
@@ -5108,14 +5093,9 @@ function CleanPlaceholder({
           const slice = useVirtual
             ? renderUnits.slice(virtual.start, virtual.end)
             : renderUnits;
-          const now = Date.now();
           const nodes = slice.map((unit, sliceIndex) => {
             const absoluteIndex = useVirtual ? virtual.start + sliceIndex : sliceIndex;
             let rowClass = "";
-            const arrivedAt = arrivalStamps.get(unit.key) ?? 0;
-            if (arrivedAt > 0 && now - arrivedAt < ARRIVAL_WINDOW_MS) {
-              rowClass = "is-arriving";
-            }
             if (unit.key === findHitKey) {
               rowClass = rowClass ? `${rowClass} is-find-hit` : "is-find-hit";
             }
@@ -5150,12 +5130,12 @@ function CleanPlaceholder({
               );
             if (!node) return node;
             // Every row sits in the same wrapper; only the row the stream ends
-            // in (or one that just arrived) springs its height, so a wrapped
-            // line slides instead of the transcript hopping a line.
+            // in springs its height, so a wrapped line slides instead of the
+            // transcript hopping a line. A new row is not grown in: it mounts
+            // at its full height and only later growth moves.
             const growing = viewRunning && absoluteIndex === renderUnits.length - 1;
-            const grew = growing && arrivedAt > 0 && now - arrivedAt < ARRIVAL_WINDOW_MS;
             const row = (
-              <GrowingRow key={unit.key} active={growing} growIn={grew}>
+              <GrowingRow key={unit.key} active={growing}>
                 {node}
               </GrowingRow>
             );

@@ -24,7 +24,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { closeStreamingTail } from "../src/lib/streamTail.ts";
-import { makeWordSpansPlugin, wrapWords, type HastNode } from "../src/lib/wordSpans.ts";
+import { makeWordSpansPlugin, wrapWords, type HastNode, type WordRevealState } from "../src/lib/wordSpans.ts";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -217,6 +217,43 @@ check("the plugin runs in the real remark → rehype pipeline, with source offse
   // A boundary at 13 leaves only the last word fading.
   state.freshFrom = 13;
   assert.deepEqual(words(render("say **bold** words")), ["say:false", "bold:false", "words:true"]);
+});
+
+check("a burst queues its units with Rune's compressed stagger (word 5.5ms, grapheme 0.45s budget)", () => {
+  const makeState = (freshFrom = 0): WordRevealState => ({
+    freshFrom,
+    now: 1000,
+    reduced: false,
+    queueEnd: 0,
+    scheduled: new Map(),
+  });
+  const delayOf = (node: HastNode): number => {
+    const style = (node.properties?.style as string | undefined) ?? "";
+    const match = /animation-delay:\s*([\d.]+)ms/.exec(style);
+    return match ? Number(match[1]) : 0;
+  };
+  const wordState = makeState();
+  const wordsTree = p(Array.from({ length: 30 }, (_, i) => `w${i}`).join(" "));
+  makeWordSpansPlugin(wordState)()(wordsTree);
+  const delays = spans(wordsTree).map(delayOf);
+  assert.equal(delays[0], 0);
+  // 30 pending words: the 20ms stagger has collapsed toward 5.5ms.
+  assert.ok(delays[1]! >= 5 && delays[1]! <= 6, `first word queued ${delays[1]}ms behind`);
+  assert.ok(Math.max(...delays) <= 170, `30 words spread over ${Math.max(...delays)}ms`);
+  assert.ok(spans(wordsTree).every((w) => (w.properties?.className as string[]).includes("md-w--fresh")));
+
+  // A 256-grapheme burst divides the 0.45s budget across every unit.
+  const cjkState = makeState();
+  const cjkTree = p("山".repeat(256));
+  makeWordSpansPlugin(cjkState)()(cjkTree);
+  const cjkDelays = spans(cjkTree).map(delayOf);
+  assert.ok(Math.max(...cjkDelays) > 400 && Math.max(...cjkDelays) <= 470, `grapheme burst spread over ${Math.max(...cjkDelays)}ms`);
+
+  // Re-wrapping a fresh parse of the same text with no new units keeps every
+  // delay (a paced frame must not restart a fade that is still queued/running).
+  const again = p("山".repeat(256));
+  makeWordSpansPlugin(cjkState)()(again);
+  assert.deepEqual(spans(again).map(delayOf), cjkDelays);
 });
 
 check("code is left alone and nested prose still gets spans", () => {

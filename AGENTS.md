@@ -108,6 +108,18 @@ ZCode 哨兵）+ `npx tsc --noEmit`。Antigravity 的 `ask_question`（私有 `s
 - **`requestUserAttention(null)` 仍然禁用**（tao 0.35 聚焦时重入消息泵 panic）；清除只做
   `setTitle` + `setProgressBar(None)`，且在焦点稳定 400ms 后执行。不要为了「更及时」把这个
   延时去掉。诊断日志：dev.log 的 `[notify] attention raised/cleared`。
+- **提示音有两处播放器，必须是同一套片段**（2026-12-10 用户实测：设置里试听是对的，
+  完成回合却还是旧声）：前端 `src/lib/desktopNotify.ts::playNotifySound`（设置试听、前端
+  自有事件）用 `staplebops-01/02/05` + `nope-03`；Rust `src-tauri/src/desktop_notify.rs::
+  play_sound`（turn/complete、权限、提问——WebView2 挂起时也要响）`include_bytes!` 同一批
+  wav。映射：Reply→staplebops-01、Permission/Plan→staplebops-02、Question→staplebops-05、
+  Error→nope-03。**老的四件 `complete/error/permission/question.wav` 已删，别把名字加回来**；
+  改片段 = 两边一起改 + `cargo test --bin marionette desktop_notify`，否则前端试听和实际
+  提醒会是两个声音。**音量**（2026-12-10 加）走 `NotifyPrefs.volume`（0–100，设置页滑杆，
+  同步节流 120ms）：前端设 `audio.volume`；Rust 用 `pcm16_scaled` 缩放 PCM 副本再
+  `PlaySoundW`（0=不响，100=直接播静态 include_bytes；缩放副本在全局队列里留 3s 满足异步
+  播放的寿命要求）。**四个 wav 峰值已归一化到 −1 dBFS**（原 OpenCode 片段比旧提示音低约
+  19dB，用户直接「没听到」）；别把原始低电平文件换回来，否则音量 100 也听不见。
 
 ## 富文本渲染管线（2026-10-26 接线定稿）
 
@@ -2141,16 +2153,32 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   逐字淡入（Rune 的 grapheme 单位；把标点之间的一整段中文当一个词淡，看起来就是一块一块
   跳，用户 2026-12-10 实锤「一个个字出来、不滑」）。空格不包 span。节拍器的切口同口径：
   只在英文词内部回退到词首（≤12 字），中文按字切。代码（`code`/`pre`）不包 span。
-  **别整块淡**：一次淡一整段就是闪一下。
+- **reveal 队列 + 压缩 stagger**（2026-12-10，照 Rune `RevealPhase`）：一次 commit 里的新单位
+  **不许同时开始**——按阅读序排队，stagger 随积压压缩：词 `20ms → 5.5ms`（pending/24）、
+  字素 `20ms → 4ms`（pending/48）再套 `0.45s` burst 预算（`min(base, 450/pending)`，pending
+  用**本次整批**大小，先数再排）。排队中的单位靠 `animation-fill-mode: both` + 延迟保持透明，
+  **每个 offset 的延迟记在块内 Map 里**，节拍器每帧重解析时不得重启/改序。这样一段快文本
+  会按行一片片浮出来（一行 ~10 个单位 ≈ 50–80ms 内起完，下一行排在其后），而不是一条永远
+  向右滑的淡带；`FRESH_BAND_MAX=320` 字限制只有最新 2–3 行进队列，更早的落成不透明。
+  回归：`verify-stream-tail.mts` 14 项（burst 30 词 ≤170ms、256 字素 ≤470ms、同 offset
+  重排延迟不变）。
 - **行高走 growth 弹簧**（`components/GrowingRow` + `lib/growthSpring`，移植 Rune
-  `rune-core/src/growth.rs`）：流式行和新到的行，布局高度不瞬变。`GROWTH` 0.32s 临界阻尼 +
+  `rune-core/src/growth.rs`）：流式最后一行的布局高度不瞬变（新卡不在此列——见⑤）。
+  `GROWTH` 0.32s 临界阻尼 +
   速度帽（起速 112pt/s、690/960 两档、距离 >240pt 才用高档）、离目标越近上限越低
   （`14·d+3`，尾巴是减速进来的）、降速 ≤1800pt/s²；每帧 1/240s 子步。没追上时行按呈现
   高度裁切、底部 0–16px 羽化（`--growth-feather`，Rune `StreamEdge::FEATHER`）——**换行是滑
   下去，不是跳一行**。红线：①**每一行都包同一个 wrapper**（只有最后一行 `active`），否则最后
   一行一变就换元素类型、整张卡重挂；②内容在内层量自然高度（外层裁切不参与测量）；③落定
   且回合结束后高度必须回到 `auto`（留内联高度就是永久裁切）；④reduced-motion 直接落位；
-  ⑤`growIn` 只给刚到达的行（`arrivalStamps` 窗口内），恢复/回看的历史行不许从 0 长。
+  ⑤**新到的卡整版出现，不许从 0 长**（2026-12-10 用户验收：思考卡从上到下渐变、回复卡
+  从下往上滑都「很丑」）——`GrowingRow` 首帧就落在内容自然高度，没有 `growIn`/m-arrive/
+  行级入场动画；只有卡到了屏幕**之后**再长出来的内容才走弹簧。羽化遮罩也只在真的没追上
+  （shortfall>1px）时挂，整版落地的那一帧不裁不罩；⑥**行一离开生长槽必须无条件
+  `settle()`**（不能只在 `is-clipped` 时才 settle），且 settle 里要 `spring =
+  growthAt(target)`——2026-12-10 实锤：活动卡从 live（trace+thought）塌成一行时，wrapper
+  留着旧的 200+px 内联高度，回复卡因此出现在一张卡之外；不把 spring 同步到新 target，
+  迟到的 ResizeObserver 回调还会把旧高度再「复活」一次。这两条缺一条，gap 就回来。
 - **tally 分段 + FLIP travel**（`components/TallyTravel.tsx` + `tallySegments`）：活动摘要的
   tally 不再是字符串，是按**规范序**（command → read → edit → write → search → fetch → task →
   thought → other）的分段；新段插到前面时，后面的段量出新 x、先 `translateX` 回旧 x、再

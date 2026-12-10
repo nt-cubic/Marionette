@@ -1,8 +1,12 @@
 /**
- * A row whose layout height is still changing: a streaming reply, or a row
- * that just arrived. Its height rides Rune's growth spring instead of snapping
- * to the new layout height, so a wrapped line slides down into place and a new
- * card grows in from nothing rather than the whole transcript hopping.
+ * A row whose layout height is still changing: a streaming reply, or the
+ * running activity card. Its height rides Rune's growth spring instead of
+ * snapping to the new layout height, so a wrapped line slides down into place
+ * and the transcript below is pushed down softly.
+ *
+ * A new card is not grown in: it mounts at its full height, whole, the moment
+ * it arrives. Only growth that happens after it is on screen springs — Rune
+ * appears its blocks whole and moves what changes inside them.
  *
  * While the presented height trails the content, the row clips at the spring
  * and its bottom edge is feathered (`--growth-feather`), so the newest line
@@ -21,13 +25,10 @@ const FEATHER_MAX = 16;
 
 export function GrowingRow({
   active,
-  growIn = false,
   children,
 }: {
   /** The row's height is still changing (streaming, or a running turn). */
   active: boolean;
-  /** The row is brand new: start from no height and grow in. */
-  growIn?: boolean;
   children: ReactNode;
 }) {
   const outer = useRef<HTMLDivElement>(null);
@@ -55,14 +56,24 @@ export function GrowingRow({
     const apply = () => {
       row.style.height = `${spring.current.height}px`;
       const shortfall = Math.max(0, Math.min(FEATHER_MAX, target.current - spring.current.height));
-      if (shortfall > 1) row.style.setProperty("--growth-feather", `${shortfall.toFixed(1)}px`);
-      else row.style.removeProperty("--growth-feather");
-      clip(true);
+      if (shortfall > 1) {
+        row.style.setProperty("--growth-feather", `${shortfall.toFixed(1)}px`);
+        clip(true);
+      } else {
+        // Nothing is hidden behind the spring: no clip, no mask — a card that
+        // arrives whole paints with its own edges intact.
+        row.style.removeProperty("--growth-feather");
+        clip(false);
+      }
     };
     const settle = () => {
       row.style.height = "";
       row.style.removeProperty("--growth-feather");
       clip(false);
+      // The row is `auto` now; keep the spring at the content height so a
+      // later measure cannot resurrect a stale pixel height from the frame
+      // where it was last the growing row.
+      spring.current = growthAt(target.current);
     };
     const tick = (now: number) => {
       frame.current = 0;
@@ -97,14 +108,19 @@ export function GrowingRow({
     target.current = content.getBoundingClientRect().height;
     if (!initialized.current) {
       initialized.current = true;
-      spring.current = growthAt(live && growIn ? 0 : target.current);
+      // Arrive whole: the first layout height is the content's own height.
+      spring.current = growthAt(target.current);
     }
     if (live) apply();
 
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
     if (ro) ro.observe(content);
     if (live && Math.abs(spring.current.height - target.current) > 0.5) warm();
-    if (!live && clipped.current) settle();
+    // Leaving the growing slot: always return to `auto`, even when the last
+    // frame was not clipped. A live card that settled before the reply
+    // arrived still carries its last pixel height; if it stays, the card
+    // below appears a whole card's height too far down.
+    if (!live) settle();
 
     return () => {
       disposed = true;
@@ -112,7 +128,7 @@ export function GrowingRow({
       if (frame.current) cancelAnimationFrame(frame.current);
       frame.current = 0;
     };
-  }, [active, growIn]);
+  }, [active]);
 
   return (
     <div
