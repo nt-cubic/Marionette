@@ -27,6 +27,7 @@ import completeSoundUrl from "../assets/notifications/complete.wav";
 import errorSoundUrl from "../assets/notifications/error.wav";
 import permissionSoundUrl from "../assets/notifications/permission.wav";
 import questionSoundUrl from "../assets/notifications/question.wav";
+import { playUiSound, setUiSoundGate } from "./uiSounds";
 
 const STORAGE_KEY = "marionette-desktop-notify";
 const BASE_TITLE = "Marionette";
@@ -81,6 +82,8 @@ export type NotifyPrefs = {
   taskbar: boolean;
   /** Completion chime while the window is focused. */
   whenFocused: boolean;
+  /** Interaction sounds while focused: send tick, turn-complete ka-ta, error thud. */
+  uiSound: boolean;
   /** Reply ready / agent stopped. */
   done: boolean;
   /** Permission, question, plan review. */
@@ -95,6 +98,7 @@ export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = {
   sound: true,
   taskbar: true,
   whenFocused: true,
+  uiSound: true,
   done: true,
   action: true,
   failure: true,
@@ -118,6 +122,9 @@ type Listener = (state: DesktopNotifyState) => void;
 
 let enabled = readEnabled();
 let prefs = readPrefs();
+// Interaction sounds share the settings: the master switch, the sound switch,
+// the focused switch and their own one. The gate reads them live.
+setUiSoundGate(() => enabled && prefs.sound && prefs.whenFocused && prefs.uiSound);
 let pending: NotifyKind | null = null;
 let lastDetail: string | null = null;
 const listeners = new Set<Listener>();
@@ -389,12 +396,18 @@ export async function raiseDesktopNotify(
   const focused = await isAppWindowFocused();
   if (focused) {
     // Taskbar chrome is pointless while the user is looking at the window, but
-    // an audible cue still plays — with the same 1s same-kind throttle.
+    // an audible cue still plays — with the same 1s same-kind throttle. While
+    // focused the interaction sounds answer instead of the attention cue: the
+    // key-switch "ka-ta" for a finished turn, a thud for a failure.
     if (nativeChrome) void clearDesktopNotify();
     if (!opts?.audibleWhenFocused || !prefs.whenFocused || !prefs.sound) return;
     if (now - prev < DEDUPE_MS) return;
     lastRaisedAt[kind] = now;
-    playNotifySound(kind);
+    if (prefs.uiSound) {
+      playUiSound(ACTION_KINDS.has(kind) ? "ask" : ERROR_KINDS.has(kind) ? "error" : "done");
+    } else {
+      playNotifySound(kind);
+    }
     return;
   }
 

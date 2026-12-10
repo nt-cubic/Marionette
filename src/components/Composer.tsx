@@ -28,6 +28,7 @@ import {
 } from "../lib/acpSupplements";
 import { formatThrownAcpError } from "../lib/errors";
 import { setSessionApproval } from "../lib/browserTabs";
+import { playUiSound } from "../lib/uiSounds";
 import { decodeMemoDrag, MEMO_DRAG_TYPE, memoSavePaths, memoSaveText } from "../lib/memos";
 import { showToast } from "../lib/toast";
 import {
@@ -2041,6 +2042,8 @@ export function Composer({
       if (!hasSubstantialPromptText(text) && imageAttachments.length === 0 && refs.length === 0) return;
       if (scheduleAtMs != null && !onScheduleSend) return;
       if (scheduleAtMs == null) onWarmAgent?.();
+      // The send lands with a switch tick (设置 → 通知: 提示音 + 操作音效).
+      playUiSound("send");
       // Chips are quoted in full after the user's own words. A failed chip is
       // left out (and the user is told) instead of sending a half snapshot.
       if (refs.length < sessionReferences.length) {

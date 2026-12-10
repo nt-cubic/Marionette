@@ -5934,6 +5934,7 @@ function AppMain() {
         void raiseDesktopNotify(
           "stuck",
           health === "stuck" ? `${label} · appears stuck` : `${label} · no updates`,
+          { audibleWhenFocused: true },
         );
       }
     };
@@ -7114,7 +7115,9 @@ function AppMain() {
         });
       }, delay);
       browserHandoffTimersRef.current.set(request.requestId, timer);
-      void raiseDesktopNotify("question", `${request.title} · ${request.origin}`);
+      void raiseDesktopNotify("question", `${request.title} · ${request.origin}`, {
+        audibleWhenFocused: true,
+      });
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
@@ -10804,6 +10807,7 @@ function AppMain() {
       void raiseDesktopNotify(
         "error",
         sendError ? `${label} · ${sendError}` : `${label} · Send failed`,
+        { audibleWhenFocused: true },
       );
       raiseClassifiedBanner(sess?.agentId, classified);
       updateSessionEvents(sid, (current) => [

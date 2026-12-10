@@ -369,6 +369,8 @@ export const zh = {
   "prefs.taskbarHint": "离开窗口时任务栏闪烁，并亮黄条（需要你）或红条（出错），回到窗口自动清除。",
   "prefs.whenFocused": "看着窗口时也响",
   "prefs.whenFocusedHint": "回复完成时，即使你正看着这个窗口也响一声。",
+  "prefs.uiSound": "操作音效",
+  "prefs.uiSoundHint": "发送一声轻点、回合完成一声「卡塔」、出错一声闷响；只在看着窗口时响。",
   "prefs.whatTitle": "提醒什么",
   "prefs.groupDone": "回复完成",
   "prefs.groupDoneHint": "Agent 回完话，或者自己停下。",

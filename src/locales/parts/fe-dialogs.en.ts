@@ -372,6 +372,8 @@ export const en = {
   "prefs.taskbarHint": "While you are away: flash the taskbar with a yellow (needs you) or red (failed) bar. Cleared when you come back.",
   "prefs.whenFocused": "Also while focused",
   "prefs.whenFocusedHint": "Chime when a reply finishes even if you are looking at the window.",
+  "prefs.uiSound": "Interaction sounds",
+  "prefs.uiSoundHint": "A click on send, a ka-ta when a turn finishes, a thud on failure — only while the window is focused.",
   "prefs.whatTitle": "What",
   "prefs.groupDone": "Reply finished",
   "prefs.groupDoneHint": "The agent finished replying, or stopped on its own.",
