@@ -57,9 +57,9 @@ function reply(chars: number): string {
  * held back never grows past what one arrival adds.
  */
 const SCHEDULES: Schedule[] = [
-  { label: "100ms batches", text: reply(4800), cadence: [[1, 100]], chunk: 60, minHz: 40, maxStep: 24, maxLag: 110, maxGapMs: 40 },
-  { label: "32ms chunks", text: reply(4800), cadence: [[1, 32]], chunk: 20, minHz: 40, maxStep: 24, maxLag: 60, maxGapMs: 40 },
-  { label: "300ms batches", text: reply(4800), cadence: [[1, 300]], chunk: 180, minHz: 40, maxStep: 24, maxLag: 200, maxGapMs: 40 },
+  { label: "100ms batches", text: reply(4800), cadence: [[1, 100]], chunk: 60, minHz: 40, maxStep: 56, maxLag: 110, maxGapMs: 40 },
+  { label: "32ms chunks", text: reply(4800), cadence: [[1, 32]], chunk: 20, minHz: 40, maxStep: 56, maxLag: 60, maxGapMs: 40 },
+  { label: "300ms batches", text: reply(4800), cadence: [[1, 300]], chunk: 180, minHz: 40, maxStep: 56, maxLag: 200, maxGapMs: 40 },
   // A burst is spread over its frames instead of landing in one; the pause
   // after it stays a pause — the pacer does not delay text to fill it.
   {
@@ -71,8 +71,8 @@ const SCHEDULES: Schedule[] = [
     ],
     chunk: 20,
     minHz: 20,
-    maxStep: 48,
-    maxLag: 200,
+    maxStep: 56,
+    maxLag: 280,
     maxGapMs: 360,
   },
 ];
@@ -207,6 +207,33 @@ check("text held back when the turn ends drains within DRAIN_MS, not in one jump
   console.log(`        drained in ${frames} frames`);
 });
 
+check("a turn that ends with lines buffered drains them on the line beat", () => {
+  const text = reply(800);
+  const pacer = createStreamPacer("", true, 0, false);
+  stepStreamPacer(pacer, {
+    text: text.slice(0, 240),
+    live: true,
+    now: 16,
+    dt: 0.5,
+    instant: false,
+    lineChars: 40,
+  });
+  const releases: number[] = [];
+  let t = 16;
+  for (let frame = 0; frame < 320; frame += 1) {
+    t += FRAME_MS;
+    const before = pacer.shownLength;
+    stepStreamPacer(pacer, { text, live: false, now: t, dt: FRAME_MS / 1000, instant: false, lineChars: 40 });
+    if (pacer.shownLength > before) releases.push(t);
+    if (pacer.shownLength >= text.length) break;
+  }
+  assert.equal(pacer.shownLength, text.length, "the reply never finished");
+  assert.ok(releases.length >= 4, `only ${releases.length} line releases`);
+  const gaps = releases.slice(1).map((at, i) => at - releases[i]!);
+  // The last partial line drains linearly, so its beat may be shorter.
+  assert.ok(gaps.slice(0, -1).every((gap) => gap >= 140 && gap <= 220), `beats were ${gaps.join(", ")}ms apart`);
+});
+
 check("no frames for longer than STALL_SNAP_MS: the held-back text snaps", () => {
   const text = reply(1200);
   let pacer = createStreamPacer("", true, 0, false);
@@ -222,6 +249,54 @@ check("instant shows everything at once", () => {
   const step = stepStreamPacer(pacer, { text: reply(900), live: true, now: 16, dt: 0.016, instant: true });
   assert.equal(step.shown?.length, 900);
   assert.equal(step.pending, false);
+});
+
+check("a catch-up burst lands about one line per frame, not a screenful", () => {
+  const text = reply(2000);
+  const pacer = createStreamPacer("", true, 0, false);
+  stepStreamPacer(pacer, { text, live: true, now: 16, dt: 0.5, instant: false });
+  assert.ok(pacer.shownLength > 0 && pacer.shownLength <= 56, `first frame released ${pacer.shownLength}`);
+  for (let frame = 1; frame <= 30; frame += 1) {
+    const before = pacer.shownLength;
+    stepStreamPacer(pacer, { text, live: true, now: 16 + frame * FRAME_MS, dt: FRAME_MS / 1000, instant: false });
+    assert.ok(pacer.shownLength - before <= 56, `frame ${frame} released ${pacer.shownLength - before}`);
+  }
+});
+
+check("a measured line width lands whole lines on a beat", () => {
+  const text = reply(1600);
+  const pacer = createStreamPacer("", true, 0, false);
+  // Prime a backlog.
+  stepStreamPacer(pacer, {
+    text: text.slice(0, 300),
+    live: true,
+    now: 16,
+    dt: 0.5,
+    instant: false,
+    lineChars: 40,
+  });
+  const releases: { at: number; step: number }[] = [];
+  let t = 16;
+  let arrived = 300;
+  for (let frame = 0; frame < 60; frame += 1) {
+    t += FRAME_MS;
+    arrived = Math.min(text.length, arrived + 10);
+    const before = pacer.shownLength;
+    stepStreamPacer(pacer, {
+      text: text.slice(0, arrived),
+      live: true,
+      now: t,
+      dt: FRAME_MS / 1000,
+      instant: false,
+      lineChars: 40,
+    });
+    if (pacer.shownLength > before) releases.push({ at: t, step: pacer.shownLength - before });
+  }
+  assert.ok(releases.length >= 4, `only ${releases.length} line releases`);
+  // Each beat is one measured line (the cut may back off inside a word).
+  assert.ok(releases.every((r) => r.step <= 40), `a ${Math.max(...releases.map((r) => r.step))}-char step is more than a line`);
+  const gaps = releases.slice(1).map((r, i) => r.at - releases[i]!.at);
+  assert.ok(gaps.every((gap) => gap >= 140 && gap <= 220), `beats were ${gaps.join(", ")}ms apart`);
 });
 
 check("a reply that is replaced, not continued, is shown as it is", () => {

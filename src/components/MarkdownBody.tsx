@@ -1,5 +1,5 @@
 import { Check, Copy } from "lucide-react";
-import { createContext, Fragment, isValidElement, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, Fragment, isValidElement, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -59,6 +59,8 @@ type MarkdownBodyProps = {
   wordFade?: boolean;
   /** This card began from nothing: its first block's words fade in on mount. */
   fadeMount?: boolean;
+  /** The rendered `.md-body` root, for measuring the live block (PacedMarkdown). */
+  rootRef?: Ref<HTMLDivElement>;
 };
 
 /** Plain text of rendered markdown children (code blocks hold strings or arrays). */
@@ -719,6 +721,7 @@ export const MarkdownBody = memo(function MarkdownBody({
   streaming,
   wordFade,
   fadeMount,
+  rootRef,
 }: MarkdownBodyProps) {
   // Hooks first: text can flip empty ⇄ non-empty between renders, so no early
   // return may come before them.
@@ -748,7 +751,7 @@ export const MarkdownBody = memo(function MarkdownBody({
   const lastRange = blocks.ranges.length - 1;
   const markdown = useMemo(
     () => (
-      <div className={className ? `md-body ${className}` : "md-body"}>
+      <div ref={rootRef} className={className ? `md-body ${className}` : "md-body"}>
         {blocks.ranges.map((range, index) => (
           <Fragment key={index}>
             {/* react-markdown separates a document's top-level blocks with a

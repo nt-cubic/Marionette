@@ -73,7 +73,13 @@ export type StreamPacerView = {
   freshMount: boolean;
 };
 
-export function useStreamPacer(text: string, live: boolean, messageKey: string): StreamPacerView {
+export function useStreamPacer(
+  text: string,
+  live: boolean,
+  messageKey: string,
+  /** Characters per rendered line of the live block; 0 disables line pacing. */
+  lineChars = 0,
+): StreamPacerView {
   const pacing = pacingEnabled(text, live);
   const [, commit] = useState(0);
   const held = useRef<Held | null>(null);
@@ -115,6 +121,7 @@ export function useStreamPacer(text: string, live: boolean, messageKey: string):
         // After the turn, text that is still held back drains; only reduced
         // motion and a block too large to parse per frame show everything now.
         instant: !pacing && live,
+        lineChars,
       });
       state.tickAt = now;
       state.text = text;
@@ -132,7 +139,7 @@ export function useStreamPacer(text: string, live: boolean, messageKey: string):
       if (state.frame) cancelAnimationFrame(state.frame);
       state.frame = 0;
     };
-  }, [live, messageKey, pacing, state, text]);
+  }, [live, lineChars, messageKey, pacing, state, text]);
 
   // Until a step has run for a new text, the card shows what it showed.
   return {

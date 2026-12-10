@@ -2101,8 +2101,15 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   慢）→ 不节拍。`MarkdownBody` 的 `immediate` 给节拍器绕过 `useDeferredValue`（否则会
   慢一帧）。`live = durationMs == null && viewRunning`——冷启动恢复出来又没盖时长的回复
   不能被重新打一遍。标准视图的回复卡、调用块里的思考预览、员工聊天的回复都走它；工具
-  输出与 `WebReplyBody` 不走。
-  回归 `npx tsx scripts/verify-stream-pacer.mts`（手动时钟，四种到达节奏）。
+  输出与 `WebReplyBody` 不走。**快流按行节拍**（2026-12-10 用户实测「多行一起流出来」后加）：
+  `PacedMarkdown` 量当前活的块里 `.md-w` span 的 top——同一视觉行合成一组，最长一组就是
+  这一栏的「一行多少字」（首帧先用 `宽/字号` 估，之后每 150ms 用 span 实测），交给节拍器；
+  只要缓冲里有一整行，就每隔 `LINE_BEAT_MS`（150ms）整行落一行，而不是把多行一起塞进
+  reveal（那它们会同时淡）。缓冲不够一行时仍走原速率路径；回合结束时大尾巴也按行节拍排，
+  只剩不足一行的尾巴才走 90ms 线性排空。没有 `lineChars`（量不到）时回退到每帧
+  `MAX_STREAM_STEP`（56 字）帽。
+  回归 `npx tsx scripts/verify-stream-pacer.mts`（手动时钟，四种到达节奏 + 突发每帧帽 +
+  行节拍落行/收尾，23 项）。
 - **虚拟窗口的两条命门**（`lib/useVirtualWindow.ts`）：
   ①前缀和的重算起点只在**被消费时**清零（`createRebuildTracker`）。旧实现把起点放在
   state 里、又在 effect 里重置成「干净」，rAF 里排队的「从第 0 行重算」会被同一次提交
