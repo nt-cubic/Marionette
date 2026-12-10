@@ -2066,3 +2066,89 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
 
 回归：`cmd //c "check.bat test --bin marionette-engine antigravity"`（65 项）+
 `cargo test --features engine-rust --bin marionette`。
+
+## 对话手感（2026-12-10：流式节拍 / 按块渲染 / 跟随与阅读 / 原地滚动）
+
+不换渲染栈，把「字怎么出来」做到位。方案在 `docs/plans/plan-text-feel.md`，表面规矩进
+`docs/guides/ui-language.md`「动效」。改对话流的渲染、滚动或流式上屏之前先记这几条：
+
+- **MarkdownBody 按顶层块渲染**（`lib/markdownBlocks.ts`）：流式时只有正在生长的那一块
+  重新解析，前面的块连 DOM 都不动（也是选区不被流式 tick 冲掉的原因）。切点只认「结束
+  一个顶层块的空行」；**文末的空行要等下一行到了才算边界**——这保证已定的块永不再变。
+  链接引用定义单独收集；只有定义的块不产出；出现脚注定义的文本整篇并成一块（脚注是
+  全文级的）。逐块渲染必须和整篇渲染**逐字节相同**，流式期间和结束后都不许换一种投影。
+  hooks 仍在 `if (!text) return null` 之前。回归 `npx tsx scripts/verify-markdown-blocks.mts`。
+- **流式节拍器**（`lib/streamPacer.ts` 控制律 + `lib/useStreamPacer.ts` 帧驱动 +
+  `components/PacedMarkdown.tsx`）：到达是一块一块的（后端节流 / 推理步 / 突发），上屏按
+  帧匀速放出；游标永远不超过已到达，速率跟着到达速率的自估计走，想要的积压只是一个
+  到达间隙的零头（不是固定延迟）；回合结束还有押着的就在 90ms 内线性排空；页面停帧
+  250ms 以上直接放出。**只节拍这张卡**——转录、落盘、别的消费者照旧按到达走，绝不回写。
+  切口落在词边界，不留裸的块标记（`##`、```` ``` ````、`1. `）和写了一半的表格行；文末
+  那一行是实时的边，照常显示。卡重挂（虚拟窗口、切标签）从已显示的长度续，不重放
+  （差 400 字以上直接跳到末尾）。reduced-motion、正在长的块超过 1600 字（每帧重解析太
+  慢）→ 不节拍。`MarkdownBody` 的 `immediate` 给节拍器绕过 `useDeferredValue`（否则会
+  慢一帧）。`live = durationMs == null && viewRunning`——冷启动恢复出来又没盖时长的回复
+  不能被重新打一遍。标准视图的回复卡、调用块里的思考预览、员工聊天的回复都走它；工具
+  输出与 `WebReplyBody` 不走。
+  回归 `npx tsx scripts/verify-stream-pacer.mts`（手动时钟，四种到达节奏）。
+- **虚拟窗口的两条命门**（`lib/useVirtualWindow.ts`）：
+  ①前缀和的重算起点只在**被消费时**清零（`createRebuildTracker`）。旧实现把起点放在
+  state 里、又在 effect 里重置成「干净」，rAF 里排队的「从第 0 行重算」会被同一次提交
+  的重置盖掉——48 行一次性量完的那批就丢了，坐标表按 48px 估值算了一整个会话，总高
+  只有真实的一半。
+  ②「这一行在视口上方」按行的**真实位置**判（`offsetTop`，列表是 offsetParent），不按
+  前缀和——前缀和晚一帧，错位时会把视口里的行当成上方的行，每次长高都去补 scrollTop，
+  读者被拽走（实测一轮 3098px、56 次）。切换列表那一次提交里量的行本来就是真实高度
+  （`switchedRef`），没有估值要纠正，不许动滚动。
+- **应用自己写的滚动不算读者离开**（`transcriptScroll.ts::isOwnScrollEvent`）：钉的
+  scroll 事件晚一帧才到，那时下一块可能已经长在下面（≥80px）；只看「离底多远」会把正
+  在跟随的列表判成读者走了，回复的后半截全在屏幕下面（32ms 节奏实测 4450px）。钉之后
+  记下位置，**一次写入对应一次事件**，之后同一位置的滚动仍是读者的。别删这条去换
+  「更灵敏」的贴底判断。
+- **发送即回末尾**（SessionView `latestPromptKey`）：读者往上翻着发消息，视图回到新消息
+  （每个聊天都这样）；agent 自己做的事不动读者。按「末尾那条非 synthetic 的
+  user_message 换了」识别，第一次看到某个对话（打开、切换、恢复）不跳。已经在底部时
+  不走 `jumpToBottom`（省一次全量重测）。
+- **「回到底部」是弹簧滑行，不是瞬移**（2026-12-10，移植 Rune `Tx::scroll_to_bottom` +
+  `motion::GLIDE`）：`jumpToBottom` 用临界阻尼弹簧（`GLIDE_SECONDS = 0.32`，ω = 2π/0.32，
+  |位移| < 0.1pt 且速度 < 4pt/s 落地）每帧重定目标——路上量出来的行会把行程延长；超过
+  `GLIDE_REACH = 2` 个视口先跳一段再滑（和 Rune 同值）。**滑行期间视口不跟内容**
+  （对应 Rune 的 Glide 模式不是 Pinned）：`pinToBottom`/`pinIfNeeded` 在
+  `bottomJumpFrameRef != null` 时直接返回，别让钉底把滑行变成瞬移。落地后再钉 3 帧吸收
+  滑行期间量到的行，然后交回正常钉底。滚轮/指针/导航一跳就 `cancelBottomJump`（手一动
+  就放手）；**虚拟窗口的尺寸补偿写在滚动事件里也算「应用自己的滚动」**
+  （`useVirtualWindow` 的 `onCompensate` → `markOwnScroll` 标 `pinnedScrollTopRef`），否则
+  滑行路上行的补偿会被当成读者滚动、把滑行取消在半路。
+- **原地滚动**（`components/RollingText.tsx` + `lib/rollText.ts` + `lib/useDwelledValue.ts`）：
+  只有变的那一截上下换，行高不动；运行中调用块的 tally 与状态词每个值至少停 500ms
+  （`STATUS_DWELL_MS`），结束后立刻出最终状态。**只给低频、有意义的变化**，计时器
+  这种一秒一变的数不滚。回归在 `verify-activity-cluster.mts`。
+- **流式没有光标**（2026-12-10 定案）：Rune 的 `reveal_caret` 只是可选 API，它的聊天界面
+  不画；照着做，我们的回复也不画块状/细条光标。流式文字唯一的运动是逐词淡入；暂停时
+  屏幕完全不动（活动行还在呼吸，那是别处的事）。`PacedMarkdown` 仍在流式时挂
+  `md-body--reply is-streaming`，那是状态类（尾部补全、淡入边界用它），不画任何东西。
+  别再加回光标：它会让阅读变成打字机，而「安静地浮出来」才是要的感觉。
+- **尾部按「将要变成的样子」渲染**（`lib/streamTail.ts`，移植 Rune `rune-kit/markdown/
+  stream.rs::close_tail`）：流式最后一个块的源码在解析前补上未闭合的行内标记——加粗/斜体/
+  删除线/行内代码补闭合符，链接补 `]()` / `)`（标题补引号+`)`），末尾的纯标记串和可能是
+  任务框的 `[x` 先切掉，末尾的 `|` 行在成表前不显示（成表后普通行照常边长边显示）。所以
+  屏幕上永远不出现半截 `**`、反引号或 `(`。围栏/缩进代码/原始 HTML/`$$` 整块不碰（那里
+  的标记就是文字）。**落定后不再补**：回合结束按原文解析，真没闭合的标记就该显示出来。
+  改它先跑 `npx tsx scripts/verify-stream-tail.mts`（含「每个字符切点都是完成文本的前缀」的
+  不变量）。
+- **文字淡入的单位**（`lib/wordSpans.ts`，移植 Rune 的 reveal 单位规则）：**英文按词**——连续的
+  ASCII 可见字符是一个单位，整词出现再淡入；**中文/全角符号按字素**——每个字一个单位，
+  逐字淡入（Rune 的 grapheme 单位；把标点之间的一整段中文当一个词淡，看起来就是一块一块
+  跳，用户 2026-12-10 实锤「一个个字出来、不滑」）。空格不包 span。节拍器的切口同口径：
+  只在英文词内部回退到词首（≤12 字），中文按字切。代码（`code`/`pre`）不包 span。
+  **别整块淡**：一次淡一整段就是闪一下。
+- **尺子**：`node scripts/verify-durability-e2e.mjs --feel [--only F1,F5] --baseline before
+  --save <名> [--trace]`，只报告不设硬线，报告在 `%TEMP%\marionette-e2e-feel\`。读它的
+  数之前记三条：探针的 ResizeObserver 要在应用重挂自己的观察者之后重挂（观察者按创建
+  顺序通知，旧的那份会读在应用钉之前，「钉后悬空」全是假的）；长对话里回复是好几张卡
+  （两次工具调用之间一张），虚拟窗口只挂尾巴，「已挂载的回复字数」会降也会升——等的是
+  「到达页面的字数」（`arrivedChars`）；跑之前别改源码。
+  2026-12-10 前后对比：可见文字更新 7.3/10/2.5/6.7 → 40/37/26/28 次每秒，步长中位
+  58 → 9 字；边读边流的漂移 3098px → 0；回合末离底 4450px → 19px；帧率不变。
+- 回归：`npx tsc --noEmit` + `verify-markdown-blocks` + `verify-stream-pacer` +
+  `verify-transcript-scroll` + `verify-activity-cluster` + `smoke-stream-merge`。

@@ -78,8 +78,40 @@ export function computeVirtualWindow(input: VirtualWindowInput): { start: number
 }
 
 /**
+ * Bookkeeping for the incremental prefix sums: the lowest row measured since
+ * they were last rebuilt. It is cleared only when a rebuild has taken it.
+ *
+ * It must not be cleared by a later "all clean" reset. The rebuild runs one
+ * frame after the measurements, and a reset queued in between swallowed whole
+ * batches: a list that had just grown to 48 rows kept the 48px estimate for
+ * all of them while they measured 30-400px, so the sums said the content was
+ * half as tall as it was and every "is this row above the viewport" test came
+ * out wrong for the rest of the session.
+ */
+export function createRebuildTracker() {
+  let lowest = Number.MAX_SAFE_INTEGER;
+  return {
+    /** A row changed height: the sums are wrong from this row on. */
+    note(index: number): void {
+      if (index < lowest) lowest = index;
+    },
+    /** The row to rebuild from. Marks every measurement so far as included. */
+    take(itemCount: number, builtCount: number): number {
+      const from = Math.min(lowest, itemCount, builtCount);
+      lowest = Number.MAX_SAFE_INTEGER;
+      return from;
+    },
+  };
+}
+
+/**
  * When a row above the viewport grows (estimate → real height), keep the
  * visible cards where they are by shifting scrollTop the same amount.
+ *
+ * `itemTop` has to be where the row really is, not where the prefix sums put
+ * it: they are rebuilt a frame late, and while they are behind they place rows
+ * far higher than they are — a row in the viewport then passes for one above
+ * it, and the reader is scrolled along with every growth.
  */
 export function compensateScrollForSizeChange(
   scrollTop: number,
@@ -107,24 +139,45 @@ export function useVirtualWindow(
     gap?: number;
     /** Force remeasure when content identity changes */
     resetKey?: string;
+    /**
+     * A row's growth moved the scroll to hold the reader's place (a row above
+     * the viewport measured larger). The list's scroll event for it is the
+     * app's own, not the reader's: callers that judge stick by scroll events
+     * mark it so.
+     */
+    onCompensate?: () => void;
   }
 ) {
   const estimate = opts?.estimate ?? DEFAULT_ESTIMATE;
   const overscan = opts?.overscan ?? DEFAULT_OVERSCAN;
   const gap = opts?.gap ?? DEFAULT_GAP;
   const resetKey = opts?.resetKey ?? "";
+  const onCompensate = opts?.onCompensate;
 
   const sizeMapRef = useRef<Map<number, number>>(sizeMapForKey(resetKey));
   const appliedKeyRef = useRef(resetKey);
+  /**
+   * The rows measured in the commit that switched lists already had their
+   * real height on screen (they move from plain rows to measured ones, or the
+   * list is built from nothing): there is no estimate to correct, so none of
+   * them may move the scroll.
+   */
+  const switchedRef = useRef(false);
   if (appliedKeyRef.current !== resetKey) {
     appliedKeyRef.current = resetKey;
     sizeMapRef.current = sizeMapForKey(resetKey);
+    switchedRef.current = true;
   }
+  useLayoutEffect(() => {
+    // After the rows' own layout effects, which do the measuring.
+    switchedRef.current = false;
+  });
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(600);
-  // 前缀和重算起点：measure 写入的最小下标（itemCount 干净时为 itemCount，
-  // 表示只有尾部增长）。全量重算只在初始/reset/forceRemeasure 时发生。
-  const [rebuildFrom, setRebuildFrom] = useState(0);
+  // 前缀和重算起点：measure 写入的最小下标，重算消费后才回到干净态（见
+  // createRebuildTracker）。全量重算只在初始/reset/forceRemeasure 时发生。
+  const rebuildRef = useRef(createRebuildTracker());
+  const [rebuildTick, setRebuildTick] = useState(0);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -163,7 +216,7 @@ export function useVirtualWindow(
     const prev = offsetsCacheRef.current;
     const cached = prev && prev.key === offsetsKey ? prev : null;
     const baseLen = cached ? cached.offsets.length - 1 : 0;
-    const from = Math.min(rebuildFrom, itemCount, baseLen);
+    const from = rebuildRef.current.take(itemCount, baseLen);
     const offsets = (cached ? cached.offsets : [0]).slice(0, from + 1);
     let acc = offsets[offsets.length - 1] ?? 0;
     for (let i = offsets.length - 1; i < itemCount; i += 1) {
@@ -172,12 +225,7 @@ export function useVirtualWindow(
     }
     offsetsCacheRef.current = { key: offsetsKey, offsets };
     return { offsets, totalSize: acc };
-  }, [gap, getSize, itemCount, rebuildFrom, resetKey]);
-
-  // 重算完成后把起点重置为 itemCount（干净态），额外渲染一次但 O(1)。
-  useEffect(() => {
-    if (rebuildFrom < itemCount) setRebuildFrom(itemCount);
-  }, [itemCount, rebuildFrom]);
+  }, [gap, getSize, itemCount, rebuildTick, resetKey]);
 
   const { start, end } = useMemo(
     () =>
@@ -196,40 +244,46 @@ export function useVirtualWindow(
   // during streaming used to thrash layout / flicker the WebView.
   const measureRafRef = useRef(0);
   const measureDirtyRef = useRef(false);
-  const measureMinChangedRef = useRef(Number.MAX_SAFE_INTEGER);
-  const measureRef = useCallback((index: number, node: HTMLElement | null) => {
-    if (!node) return;
-    const h = node.getBoundingClientRect().height;
-    if (!Number.isFinite(h) || h <= 0) return;
-    const prev = sizeMapRef.current.get(index);
-    // Ignore sub-pixel noise
-    if (prev != null && Math.abs(prev - h) < 2) return;
-    const oldSize = prev ?? estimate;
-    sizeMapRef.current.set(index, h);
-    const el = scrollRef.current;
-    const cached = offsetsCacheRef.current;
-    const itemTop =
-      cached && index < cached.offsets.length - 1 ? cached.offsets[index] : undefined;
-    if (el && itemTop != null) {
-      const nextTop = compensateScrollForSizeChange(el.scrollTop, itemTop, oldSize, h);
-      if (nextTop !== el.scrollTop) el.scrollTop = nextTop;
-    }
-    measureMinChangedRef.current = Math.min(measureMinChangedRef.current, index);
-    measureDirtyRef.current = true;
-    if (measureRafRef.current) return;
-    measureRafRef.current = requestAnimationFrame(() => {
-      measureRafRef.current = 0;
-      if (!measureDirtyRef.current) return;
-      measureDirtyRef.current = false;
-      const from = measureMinChangedRef.current;
-      measureMinChangedRef.current = Number.MAX_SAFE_INTEGER;
-      setRebuildFrom((current) => Math.min(current, from));
-      // Heights are the expensive thing to lose: persist them (debounced)
-      // so an app restart does not turn every long transcript back into a
-      // cold chase for the bottom.
-      persistSizeMap(resetKey, sizeMapRef.current);
-    });
-  }, [estimate, resetKey, scrollRef]);
+  const measureRef = useCallback(
+    (index: number, node: HTMLElement | null) => {
+      if (!node) return;
+      const h = node.getBoundingClientRect().height;
+      if (!Number.isFinite(h) || h <= 0) return;
+      const prev = sizeMapRef.current.get(index);
+      // Ignore sub-pixel noise
+      if (prev != null && Math.abs(prev - h) < 2) return;
+      const oldSize = prev ?? estimate;
+      sizeMapRef.current.set(index, h);
+      const el = scrollRef.current;
+      if (el && h !== oldSize && !switchedRef.current) {
+        // The list is the rows' offsetParent: offsetTop is the row's place in
+        // the scroll's own coordinates, wherever the prefix sums are.
+        const rowTop =
+          node.offsetParent === el
+            ? node.offsetTop
+            : node.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + el.scrollTop;
+        const nextTop = compensateScrollForSizeChange(el.scrollTop, rowTop, oldSize, h);
+        if (nextTop !== el.scrollTop) {
+          el.scrollTop = nextTop;
+          onCompensate?.();
+        }
+      }
+      rebuildRef.current.note(index);
+      measureDirtyRef.current = true;
+      if (measureRafRef.current) return;
+      measureRafRef.current = requestAnimationFrame(() => {
+        measureRafRef.current = 0;
+        if (!measureDirtyRef.current) return;
+        measureDirtyRef.current = false;
+        setRebuildTick((tick) => tick + 1);
+        // Heights are the expensive thing to lose: persist them (debounced)
+        // so an app restart does not turn every long transcript back into a
+        // cold chase for the bottom.
+        persistSizeMap(resetKey, sizeMapRef.current);
+      });
+    },
+    [estimate, onCompensate, resetKey, scrollRef],
+  );
 
   // Cancel a pending measure frame on unmount — a fired callback on a
   // detached list would call setState on an unmounted hook.
@@ -258,7 +312,10 @@ export function useVirtualWindow(
     setViewportH(el.clientHeight || 600);
   }, [scrollRef]);
 
-  const forceRemeasure = useCallback(() => setRebuildFrom(0), []);
+  const forceRemeasure = useCallback(() => {
+    rebuildRef.current.note(0);
+    setRebuildTick((tick) => tick + 1);
+  }, []);
 
   return {
     start,

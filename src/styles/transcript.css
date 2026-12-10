@@ -1476,21 +1476,10 @@
   color: var(--text-faint);
   font-size: 12px;
   font-weight: 500;
-}
-
-.activity-panel__preview-wrap::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 36px;
-  pointer-events: none;
-  background: linear-gradient(
-    to right,
-    color-mix(in srgb, var(--panel-soft) 0%, transparent),
-    color-mix(in srgb, var(--panel-soft) 92%, var(--panel-raised))
-  );
+  /* The text fades out where it is cut, instead of an overlay painting a
+     white block over the gap (which showed even with nothing to fade). */
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 }
 
 .activity-panel__body,
@@ -1769,22 +1758,10 @@
   color: var(--text-faint);
   font-size: 12px;
   font-weight: 500;
-}
-
-/* Solid edge fade so long teasers don't look like a full-width wall of text. */
-.event-card__preview-wrap::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 36px;
-  pointer-events: none;
-  background: linear-gradient(
-    to right,
-    color-mix(in srgb, var(--panel-soft) 0%, transparent),
-    color-mix(in srgb, var(--panel-soft) 92%, var(--panel-raised))
-  );
+  /* The text fades out where it is cut, instead of an overlay painting a
+     white block over the gap (which showed even with nothing to fade). */
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 }
 
 /* Claude-Code-style "+27 −4" diff stat on edit/write rows. */
@@ -2477,6 +2454,24 @@
 
 .md-body > :last-child {
   margin-bottom: 0;
+}
+
+/* ── Word fade ─────────────────────────────────────────────────────────────
+   The only motion of a streaming reply, as in Rune's chat: there is no
+   cursor. A word that joins the text is its own span (lib/wordSpans.ts) and
+   fades in on its own clock — 0.18s, the default of Rune's word reveal. The
+   words already on screen keep their spans and their alpha, so the text
+   settles word by word instead of arriving in steps; while the stream pauses,
+   nothing moves at all. Only the fresh span carries the animation; once it
+   ages out of the fade the class goes and the word is simply opaque. */
+.md-w--fresh {
+  animation: m-word-in 180ms var(--ease-out) both;
+}
+
+@keyframes m-word-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .md-body p {

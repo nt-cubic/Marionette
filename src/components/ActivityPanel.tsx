@@ -16,7 +16,8 @@ import {
   type ActivityDetailItem,
 } from "../lib/turnActivity";
 import { ClippedBody } from "./ClippedBody";
-import { MarkdownBody } from "./MarkdownBody";
+import { PacedMarkdown } from "./PacedMarkdown";
+import { RollingText } from "./RollingText";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
@@ -31,23 +32,35 @@ function DiffBadge({ diff }: { diff: { add: number; del: number } }) {
   );
 }
 
+/**
+ * How long a live status word or count stays on screen before the next one
+ * may replace it. Tools that take 100ms each would otherwise roll the row
+ * several times a second; with the dwell the row shows the latest state at
+ * most twice a second and never flickers.
+ */
+const STATUS_DWELL_MS = 500;
+
 function FoldSummary({
   summary,
   liveIcon,
   cwd,
+  dwellMs = 0,
 }: {
   summary: ActivitySummary;
   liveIcon?: ReactNode;
   cwd?: string | null;
+  dwellMs?: number;
 }) {
   const soft = useSoftStyle();
   const elapsed = summary.elapsed || (soft ? summary.liveElapsed : "");
   return (
     <summary className="activity-panel__summary" title={summary.title}>
-      <span className="activity-panel__title">{clipTeaser(summary.title, 96)}</span>
+      {/* The count rolls its changed digits; the status rolls the words that
+          changed. Both keep their line, so the row never shifts. */}
+      <RollingText className="activity-panel__title" text={clipTeaser(summary.title, 96)} dwellMs={dwellMs} />
       {summary.preview ? (
         <span className="activity-panel__preview-wrap">
-          <span className="activity-panel__preview">{summary.preview}</span>
+          <RollingText className="activity-panel__preview" text={summary.preview} dwellMs={dwellMs} />
         </span>
       ) : null}
       {elapsed ? (
@@ -125,7 +138,12 @@ export function ActivityPanel({
           onToggle(details.open);
         }}
       >
-        <FoldSummary summary={summary} liveIcon={live ? liveIcon : null} cwd={cwd} />
+        <FoldSummary
+          summary={summary}
+          liveIcon={live ? liveIcon : null}
+          cwd={cwd}
+          dwellMs={live ? STATUS_DWELL_MS : 0}
+        />
         {open ? <div className="activity-panel__body">{children}</div> : null}
       </details>
     </section>
@@ -186,10 +204,12 @@ export function LiveThoughtPreview({
   // Keep the previous text until the next thought has actual content. Empty
   // opening chunks must not blank the preview between two short thoughts.
   let text = "";
+  let messageKey = "thought-preview";
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const event = items[i]!.event;
     if (event.type === "thought" && event.text.trim()) {
       text = event.text;
+      messageKey = `thought-preview-${event.createdAt}`;
       break;
     }
   }
@@ -198,7 +218,7 @@ export function LiveThoughtPreview({
     <div className="activity-thought" role="group" aria-label={t("trace.thoughtPreview")}>
       <div className="activity-thought__heading">{thinking ? t("trace.thinkingNow") : t("trace.recentThought")}</div>
       <ClippedBody className="activity-thought__body" maxHeight={72} stickToBottom>
-        <MarkdownBody text={text} />
+        <PacedMarkdown text={text} live={thinking} messageKey={messageKey} />
       </ClippedBody>
     </div>
   );

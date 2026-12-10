@@ -10,6 +10,8 @@ import {
   applyTranscriptStickOnWheelUp,
   captureScrollAnchor,
   captureScrollSnap,
+  distanceFromTranscriptBottom,
+  isOwnScrollEvent,
   isNearTranscriptBottom,
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
@@ -21,6 +23,7 @@ import {
 import {
   computeVirtualWindow,
   compensateScrollForSizeChange,
+  createRebuildTracker,
   virtualItemSpan,
 } from "../src/lib/useVirtualWindow.ts";
 import {
@@ -185,10 +188,53 @@ check("snap persists the live stick flag, not the 80px guess", () => {
   assert.equal(snap.scrollTop, 870);
 });
 
+check("the scroll event of the app's own pin is not the reader leaving", () => {
+  // The feel bench, 2026-12-10: a pin written, then the next chunk grew 213px
+  // before the pin's scroll event arrived. Read as "213px from the bottom",
+  // it unstuck a list that was following; the rest of the reply streamed on
+  // below the fold (4,450px of it on a 32ms cadence).
+  assert.equal(isOwnScrollEvent(9000, 9000), true);
+  assert.equal(isOwnScrollEvent(9000.25, 9000), true);
+  assert.equal(isOwnScrollEvent(8800, 9000), false, "a wheel-up after a pin is the reader's");
+  // No pin yet, or its event already consumed: the next scroll is judged.
+  assert.equal(isOwnScrollEvent(0, -1), false);
+  assert.equal(isOwnScrollEvent(9000, -1), false);
+  // Left as it was, that event unsticks; the rule itself is unchanged.
+  assert.equal(
+    applyTranscriptStickOnScroll({ stickToBottom: true, released: false }, 213, false).stickToBottom,
+    false,
+  );
+});
+
 check("rows above the viewport compensate scrollTop when they grow", () => {
   assert.equal(compensateScrollForSizeChange(800, 100, 48, 300), 1052);
   assert.equal(compensateScrollForSizeChange(800, 780, 48, 300), 800);
   assert.equal(compensateScrollForSizeChange(0, 0, 48, 300), 0);
+});
+
+check("the compensation judges a row by where it is, not by a stale sum", () => {
+  // The feel bench, 2026-12-10: the sums still counted 48 rows at the 48px
+  // estimate and placed a streaming reply at 4178 while the reader was
+  // scrolled to 8552 — it passed for a row above the viewport, and every
+  // growth of it dragged the reader along (3px of scroll per character).
+  const scrollTop = 8552;
+  assert.equal(compensateScrollForSizeChange(scrollTop, 4178.8, 328.1, 347.3), scrollTop + 19.2);
+  assert.equal(compensateScrollForSizeChange(scrollTop, 9190, 328.1, 347.3), scrollTop);
+  // A row that really is above the viewport still holds the cards in place.
+  assert.equal(compensateScrollForSizeChange(scrollTop, 8000, 183.4, 31.9), scrollTop - 151.5);
+});
+
+check("a measured row is never dropped from the prefix sums", () => {
+  // The same run: 48 rows were measured in one commit, and the commit's own
+  // "all clean" reset ran before the frame that rebuilds — the rebuild then
+  // started at the end and the estimates stayed for the rest of the session.
+  const tracker = createRebuildTracker();
+  assert.equal(tracker.take(3, 3), 3, "nothing measured: only the tail is new");
+  for (let index = 0; index < 48; index += 1) tracker.note(index);
+  assert.equal(tracker.take(48, 48), 0, "a batch waiting for its frame is rebuilt in full");
+  assert.equal(tracker.take(50, 50), 50, "clean again: only rows added since");
+  tracker.note(49);
+  assert.equal(tracker.take(50, 50), 49);
 });
 
 // ── Cold-cache bottom chase (the chronic "can't scroll to the bottom") ──

@@ -78,6 +78,7 @@ import {
   captureScrollAnchor,
   captureScrollSnap,
   distanceFromTranscriptBottom,
+  isOwnScrollEvent,
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
   resolveScrollAnchorTop,
@@ -109,6 +110,7 @@ import { ExpandableBody } from "./ExpandableBody";
 import { JsonTree, splitJsonTail } from "./JsonTree";
 import { LinkCwdContext, LinkedText } from "./LinkedText";
 import { MarkdownBody, MarkdownImageCwdContext, PreviewImage } from "./MarkdownBody";
+import { PacedMarkdown } from "./PacedMarkdown";
 import { WebReplyBody } from "./WebReplyBody";
 import { MessageOutline } from "./MessageOutline";
 import { MessageTimestamp } from "./MessageTimestamp";
@@ -2134,6 +2136,18 @@ const ARRIVAL_WINDOW_MS = 420;
 const ARRIVAL_BATCH_MAX = 6;
 
 /**
+ * Rune's `motion::GLIDE` spring (`Spring::new(0.32, 0.0)`, critically
+ * damped), used for an explicit jump to the bottom: the viewport glides on a
+ * spring instead of teleporting, and retargets every frame so rows measured
+ * during the trip extend it. A longer trip cuts first, then glides the last
+ * `GLIDE_REACH` viewports (Rune's `GLIDE_REACH`).
+ */
+const GLIDE_SECONDS = 0.32;
+const GLIDE_REACH = 2;
+/** Landing tolerance in points (and 40× of it in points a second), as in Rune. */
+const GLIDE_LAND = 0.1;
+
+/**
  * Remember when each unit key first rendered. Keys seen on the first paint of
  * a dialog (or after a details toggle) are stamped 0, so virtual remounts,
  * tab switches and history loads never replay the arrival motion.
@@ -2388,6 +2402,7 @@ function StaffChatMessage({
   staffName,
   staffTitle,
   scrollRootRef,
+  live,
 }: {
   event: SessionEvent;
   index: number;
@@ -2395,6 +2410,8 @@ function StaffChatMessage({
   staffName: string;
   staffTitle: string;
   scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  /** The dialog is running: a reply without a duration is then still streaming. */
+  live: boolean;
 }) {
   const t = useT();
   const previous = index > 0 ? events[index - 1] : undefined;
@@ -2440,7 +2457,16 @@ function StaffChatMessage({
   if (!isUser && event.webReply) {
     content = <WebReplyBody reply={event.webReply} text={event.text} />;
   } else if (rawBody.trim()) {
-    content = <MarkdownBody text={rawBody} />;
+    // A staff reply streams at the display's pace like any other (PacedMarkdown).
+    content = !isUser ? (
+      <PacedMarkdown
+        text={rawBody}
+        live={event.durationMs == null && live}
+        messageKey={`${event.type}-${event.createdAt}-${index}`}
+      />
+    ) : (
+      <MarkdownBody text={rawBody} />
+    );
   }
 
   return (
@@ -2656,6 +2682,16 @@ function CleanPlaceholder({
    */
   const releasedStickRef = useRef(false);
   const lastScrollTopRef = useRef(0);
+  /**
+   * Where the app's own last pin left the list. The scroll event of that
+   * write is not the reader's (see onListScroll); -1 until the first pin.
+   */
+  const pinnedScrollTopRef = useRef(-1);
+  /** A scroll the app wrote itself (a pin or a row-size compensation). */
+  const markOwnScroll = useCallback(() => {
+    const el = listRef.current;
+    if (el) pinnedScrollTopRef.current = el.scrollTop;
+  }, []);
   /** State mirror of stickToBottom so the jump-to-bottom chip can re-render. */
   const [atBottom, setAtBottom] = useState(true);
   const writeStick = useCallback((stick: boolean, released = false) => {
@@ -2827,6 +2863,9 @@ function CleanPlaceholder({
     // Cache is keyed so tab switches reuse measured heights instead of
     // collapsing to 48px estimates.
     resetKey: `${session.id}|clean|${useVirtual ? "v" : "full"}`,
+    // A row above the viewport measuring larger moves the scroll to hold the
+    // reader's place: that write is the app's own, not the reader leaving.
+    onCompensate: markOwnScroll,
   });
   // 「加载更早」前插后的滚动复位（见 handleLoadOlder 的注释）。
   useLayoutEffect(() => {
@@ -3304,9 +3343,21 @@ function CleanPlaceholder({
   const onListScroll = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
-    const dist = distanceFromTranscriptBottom(el);
     const scrolledDown = el.scrollTop >= lastScrollTopRef.current - 0.5;
     lastScrollTopRef.current = el.scrollTop;
+    // The event for a pin the app wrote itself. By the time it arrives, the
+    // next chunk may already have grown below that pin — content the pin is
+    // about to catch, not the reader leaving. Judged by distance alone it
+    // unstuck the list mid-stream, and the rest of the reply streamed on
+    // below the fold (4,450px of it on a 32ms cadence).
+    // One write, one event: a later scroll at the same place is the reader's.
+    const ownPin = isOwnScrollEvent(el.scrollTop, pinnedScrollTopRef.current);
+    pinnedScrollTopRef.current = -1;
+    if (ownPin) return;
+    // A scroll that is not the app's own while a jump glides: the reader took
+    // the camera, so the glide lets go (Rune: a hand leaves Glide at once).
+    if (bottomJumpFrameRef.current != null) cancelBottomJump();
+    const dist = distanceFromTranscriptBottom(el);
     const wasStuck = stickToBottomRef.current;
     const next = applyTranscriptStickOnScroll(
       { stickToBottom: wasStuck, released: releasedStickRef.current },
@@ -3320,7 +3371,7 @@ function CleanPlaceholder({
     // Do not query every row here. Snapshots are captured at wheel-up,
     // explicit navigation, and unmount; a 60-120Hz layout scan during stream
     // pinning was itself a jank source.
-  }, []);
+  }, [cancelBottomJump]);
 
   // 滚轮朝上立刻进入 released 持守：后续 scroll 在离开 80px 区之前不得回贴。
   // 2026-11-13 只把 stick 置 false，onListScroll 仍按 80px 写回 true，
@@ -3348,41 +3399,73 @@ function CleanPlaceholder({
     if (!el) return;
     cancelBottomJump();
     const token = bottomJumpTokenRef.current;
-    bottomJumpUntilRef.current = Date.now() + 500;
+    bottomJumpUntilRef.current = Date.now() + 700;
     pendingScrollRestoreRef.current = null;
     stickToBottomRef.current = true;
     releasedStickRef.current = false;
     virtual.forceRemeasure();
 
-    let lastHeight = -1;
-    let stableFrames = 0;
-    let frames = 0;
-    const settle = () => {
+    // Port of Rune's Tx::scroll_to_bottom: a GLIDE spring (0.32s, critically
+    // damped) toward the bottom, retargeted every frame so rows still being
+    // measured extend the trip instead of cutting it short; a trip longer
+    // than two viewports cuts first (`GLIDE_REACH`) and glides the rest.
+    const viewport = el.clientHeight || 1;
+    const bottomOf = (list: HTMLElement) => Math.max(0, list.scrollHeight - list.clientHeight);
+    if (bottomOf(el) - el.scrollTop > GLIDE_REACH * viewport) {
+      el.scrollTop = bottomOf(el) - GLIDE_REACH * viewport;
+      pinnedScrollTopRef.current = el.scrollTop;
+      lastScrollTopRef.current = el.scrollTop;
+      virtual.syncFromDom();
+    }
+
+    const omega = (2 * Math.PI) / GLIDE_SECONDS;
+    let velocity = 0;
+    let last = performance.now();
+    let landedFrames = 0;
+    const step = () => {
       if (token !== bottomJumpTokenRef.current) return;
       const list = listRef.current;
       if (!list) {
         bottomJumpUntilRef.current = 0;
         return;
       }
-      stickToBottomRef.current = true;
-      releasedStickRef.current = false;
-      list.scrollTop = list.scrollHeight;
-      lastScrollTopRef.current = list.scrollTop;
-      virtual.syncFromDom();
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+      last = now;
+      const target = bottomOf(list);
+      // Critically damped spring sampled on the displacement (offset − target).
+      const x = list.scrollTop - target;
+      const decay = Math.exp(-omega * dt);
+      const glideV = velocity;
+      velocity = (glideV - omega * (glideV + omega * x) * dt) * decay;
+      const displacement = (x + (glideV + omega * x) * dt) * decay;
 
-      const height = list.scrollHeight;
-      stableFrames = Math.abs(height - lastHeight) <= 1 ? stableFrames + 1 : 0;
-      lastHeight = height;
-      frames += 1;
-      if (stableFrames >= 2 || frames >= 10) {
-        bottomJumpFrameRef.current = null;
-        writeStick(true);
-        rememberScrollSnap();
-        return;
+      if (Math.abs(displacement) < GLIDE_LAND && Math.abs(velocity) < 40 * GLIDE_LAND) {
+        // Landed: hand the camera back to the pin. A few frames of pinning
+        // absorb rows measured while the glide was running.
+        list.scrollTop = list.scrollHeight;
+        pinnedScrollTopRef.current = list.scrollTop;
+        lastScrollTopRef.current = list.scrollTop;
+        stickToBottomRef.current = true;
+        releasedStickRef.current = false;
+        virtual.syncFromDom();
+        landedFrames += 1;
+        if (landedFrames >= 3) {
+          bottomJumpFrameRef.current = null;
+          bottomJumpUntilRef.current = 0;
+          writeStick(true);
+          rememberScrollSnap();
+          return;
+        }
+      } else {
+        list.scrollTop = Math.max(0, Math.min(target, target + displacement));
+        pinnedScrollTopRef.current = list.scrollTop;
+        lastScrollTopRef.current = list.scrollTop;
+        bottomJumpUntilRef.current = Date.now() + 400;
       }
-      bottomJumpFrameRef.current = window.requestAnimationFrame(settle);
+      bottomJumpFrameRef.current = window.requestAnimationFrame(step);
     };
-    bottomJumpFrameRef.current = window.requestAnimationFrame(settle);
+    bottomJumpFrameRef.current = window.requestAnimationFrame(step);
   }, [cancelBottomJump, rememberScrollSnap, virtual.forceRemeasure, virtual.syncFromDom, writeStick]);
 
   // Stick to bottom only while the user is already near the end (chat apps pattern).
@@ -3390,21 +3473,34 @@ function CleanPlaceholder({
   // Never while selection is locked — scroll jumps clear the caret/highlight.
   // Re-pin when virtual measurements (totalSize) or row count change — a single
   // post-paint pin against estimate heights is what sent tab-restores to the top.
+  const pinToBottom = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    // Read back: the browser may clamp the write.
+    pinnedScrollTopRef.current = el.scrollTop;
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
   useLayoutEffect(() => {
     if (selectionLocked) return;
+    // A jump-to-bottom glide owns the camera until it lands (Rune's Glide mode:
+    // the viewport does not follow its content while it glides).
+    if (bottomJumpFrameRef.current != null) return;
     const el = listRef.current;
     if (!el) return;
     if (!stickToBottomRef.current) {
       restorePendingScroll();
       return;
     }
-    el.scrollTop = el.scrollHeight;
+    pinToBottom();
     rememberScrollSnap();
   }, [
     scrollKey,
     selectionLocked,
     virtual.totalSize,
     rememberScrollSnap,
+    pinToBottom,
     restorePendingScroll,
   ]);
 
@@ -3414,12 +3510,14 @@ function CleanPlaceholder({
     const el = listRef.current;
     if (!el) return;
     if (selectionLocked) return;
+    // While a glide runs, the glide frame owns the offset (see jumpToBottom).
+    if (bottomJumpFrameRef.current != null) return;
     if (!stickToBottomRef.current) {
       restorePendingScroll();
       return;
     }
-    el.scrollTop = el.scrollHeight;
-  }, [restorePendingScroll, selectionLocked]);
+    pinToBottom();
+  }, [pinToBottom, restorePendingScroll, selectionLocked]);
 
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -3431,6 +3529,38 @@ function CleanPlaceholder({
     for (const child of el.children) ro.observe(child);
     return () => ro.disconnect();
   }, [session.id, renderUnits.length, pinIfNeeded]);
+
+  /**
+   * The reader sends: the dialog goes to its end, where the You card lands and
+   * the reply streams under it — wherever they were reading. Everything the
+   * agent does on its own still leaves a reader who scrolled up where they
+   * are. (Until 2026-12-10 nothing did this; a message sent while reading
+   * higher up landed out of sight.)
+   */
+  const latestPromptKey = useMemo(() => {
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]!;
+      if (event.type === "user_message" && !event.synthetic) return event.messageId ?? event.createdAt;
+    }
+    return "";
+  }, [events]);
+  const seenPromptRef = useRef<{ sessionId: string; key: string } | null>(null);
+  useLayoutEffect(() => {
+    const seen = seenPromptRef.current;
+    // First look at a dialog (opened, switched to, restored): it stays where it was.
+    if (!seen || seen.sessionId !== session.id || seen.key === latestPromptKey) {
+      seenPromptRef.current = { sessionId: session.id, key: latestPromptKey };
+      return;
+    }
+    seenPromptRef.current = { sessionId: session.id, key: latestPromptKey };
+    // Already at the end: the You card lands there by itself, nothing to move.
+    if (!stickToBottomRef.current) {
+      cancelTranscriptNavigation();
+      // Glide to the end (Rune's scroll_to_bottom): the You card is in this
+      // commit already, so the trip targets it and lands on it.
+      jumpToBottom();
+    }
+  }, [cancelTranscriptNavigation, jumpToBottom, latestPromptKey, session.id]);
 
   // Outline jump when the target card is not mounted (virtual window).
   useEffect(() => {
@@ -3713,6 +3843,7 @@ function CleanPlaceholder({
                 staffName={staffName}
                 staffTitle={staffTitle}
                 scrollRootRef={listRef}
+                live={viewRunning}
               />
             );
           }
@@ -4753,9 +4884,19 @@ function CleanPlaceholder({
                       if (event.type === "assistant_message" && event.webReply) {
                         content = <WebReplyBody reply={event.webReply} text={event.text} />;
                       } else if (useMarkdown && typeof displayBody === "string" && displayBody.trim()) {
-                        content = (
-                          <MarkdownBody text={displayBody} />
-                        );
+                        content =
+                          event.type === "assistant_message" ? (
+                            <PacedMarkdown
+                              text={displayBody}
+                              // Still streaming: no duration stamped yet, and
+                              // the dialog is running (a reply restored without
+                              // one must not be typed out again).
+                              live={event.durationMs == null && viewRunning}
+                              messageKey={`${event.type}-${event.createdAt}-${index}`}
+                            />
+                          ) : (
+                            <MarkdownBody text={displayBody} />
+                          );
                       } else if (typeof displayBody === "string" && displayBody.trim()) {
                         content = (
                           <pre className="event-card__plain">

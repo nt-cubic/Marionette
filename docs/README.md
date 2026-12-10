@@ -67,6 +67,7 @@
 
 | 位置 | 性质 |
 |---|---|
+| [`plans/plan-text-feel.md`](./plans/plan-text-feel.md) | **提案（2026-12-10）**：对话手感包——发送上移、流式帧合并/解析降频、贴底瞬时滚动、块状光标、数字/状态词滚轮（odometer）、思考中扫描光；明确不换渲染栈、不做界面整体缩放 |
 | [`plans/plan-project-library.md`](./plans/plan-project-library.md) | **方案（2026-12-04）**：项目库（左栏只放装载的项目，在跑的临时出现，14 天迁移）+ 标签栏按项目分组（Edge 式凹陷分组、可折叠、不给项目配色）；施工包 PL1–PL5，与 Soft 主题方案 WP5/WP17 的文件冲突说明。画布见 Soft 画布 `W · 项目库 ①②`。 |
 | [plans/plan-github-maintenance.md](./plans/plan-github-maintenance.md) | **路线图（草案，2026-11-18）**：GitHub Issue / PR 自动 triage、隔离复现、draft PR 修复和 PR 维护循环；明确只读起步、外部文本数据化、不自动 merge/release。 |
 | [`archive/plan-edge-dock.md`](./archive/plan-edge-dock.md) | Historical design only. The current product has no edge-dock mode. |

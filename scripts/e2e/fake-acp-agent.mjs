@@ -19,12 +19,31 @@
 //                  preChunks (default 0) — two events each, never coalesced
 //   toolsIntervalMs  pause between those pairs (default 0)
 //
-// The reply text is deterministic so a scenario can assert on it exactly:
+// Stream-feel bench (`verify-durability-e2e.mjs --feel`) — a rich reply in
+// small chunks with thoughts and tool calls interleaved:
+//
+//   #e2e {"body":"rich","chunkChars":60,"tools":20,"cadence":[[1,100]]}
+//
+//   body          "rich": the fixture reply (stream-bench-fixture.mjs)
+//   chunkChars    code points per agent_message_chunk (default 60)
+//   cadence       [[burst, intervalMs], …]: emit `burst` chunks `intervalMs`
+//                 apart, then move on to the next entry; a burst of 0 is a
+//                 pure pause. Cycles until the body is done (default [[1, intervalMs]])
+//   tools         tool calls spread evenly through the reply (default 0)
+//   toolMs        pending → completed delay for each tool (default 30)
+//   thoughts      emit a thought before each tool (default true)
+//   thoughtChars  code points per agent_thought_chunk (default 40)
+//
+// The reply ends with its own marker, `[<marker>] END`, so a scenario can
+// still assert that the whole body arrived exactly once.
+//
+// The plain reply text is deterministic so a scenario can assert on it exactly:
 //
 //   [<marker>] 1 2 … N END
 //
 // Set FAKE_ACP_LOG to append a timing log (one line per notable step).
 import { appendFileSync } from "node:fs";
+import { RICH_REPLY, THOUGHT_TEXT, TOOL_STEPS } from "./stream-bench-fixture.mjs";
 
 const LOG_PATH = process.env.FAKE_ACP_LOG ?? "";
 const log = (line) => {
@@ -68,6 +87,17 @@ function readDirective(prompt) {
 
 const num = (value, fallback) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+
+/** Chunk cadence of a body script: [{ burst, ms }], at least one entry. */
+function cadencePlan(script, fallbackInterval) {
+  const plan = [];
+  for (const entry of Array.isArray(script.cadence) ? script.cadence : [[1, fallbackInterval]]) {
+    const burst = num(entry?.[0], 1);
+    const ms = num(entry?.[1], 0);
+    plan.push({ burst: Math.round(burst), ms });
+  }
+  return plan.length > 0 ? plan : [{ burst: 1, ms: fallbackInterval }];
+}
 
 let sessionCounter = 0;
 /** sessionId -> { cancel(): void } for the prompt currently in flight. */
@@ -118,9 +148,103 @@ async function runPrompt(id, params) {
     });
   };
 
+  const sendUpdate = (update) => notify(sessionId, { sessionUpdate: update.sessionUpdate, ...update });
+
+  /**
+   * The fixture reply in chunks, with a thought and a tool call ahead of
+   * every k-th chunk. A tool call between two text chunks is what a real
+   * agent does, and it is what splits the reply into several cards.
+   */
+  const runBodyScript = async () => {
+    const chars = Array.from(script.body === "rich" ? RICH_REPLY : "");
+    if (chars.length === 0) throw new Error(`unknown body: ${script.body}`);
+    const chunkChars = Math.max(1, Math.round(num(script.chunkChars, 60)));
+    const toolMs = num(script.toolMs, 30);
+    const thoughtChars = Math.max(1, Math.round(num(script.thoughtChars, 40)));
+    const thoughtInterval = num(script.thoughtIntervalMs, 20);
+    const chunks = [];
+    for (let at = 0; at < chars.length; at += chunkChars) {
+      chunks.push(chars.slice(at, at + chunkChars).join(""));
+    }
+    chunks.push(`\n\n[${marker}] END`);
+    // Tool k goes out just before this chunk, spread evenly through the reply.
+    const toolsAtChunk = new Map();
+    for (let k = 0; k < tools; k += 1) {
+      const at = Math.min(chunks.length - 1, Math.floor(((k + 1) * chunks.length) / (tools + 1)));
+      toolsAtChunk.set(at, (toolsAtChunk.get(at) ?? 0) + 1);
+    }
+    const cadence = cadencePlan(script, interval);
+    const thoughtCharsList = Array.from(THOUGHT_TEXT);
+    let thoughtAt = 0;
+    const emitThought = async () => {
+      for (let piece = 0; piece < 2; piece += 1) {
+        const text = [];
+        for (let c = 0; c < thoughtChars; c += 1) {
+          text.push(thoughtCharsList[thoughtAt % thoughtCharsList.length]);
+          thoughtAt += 1;
+        }
+        sendUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: text.join("") } });
+        await sleepUnlessCancelled(thoughtInterval);
+      }
+    };
+    let toolIndex = 0;
+    let phase = 0;
+    let emitted = 0;
+    for (let index = 0; index < chunks.length; index += 1) {
+      for (let n = 0; n < (toolsAtChunk.get(index) ?? 0); n += 1) {
+        if (cancelled) throw new Error("cancelled");
+        if (script.thoughts !== false) await emitThought();
+        if (cancelled) throw new Error("cancelled");
+        const step = TOOL_STEPS[toolIndex % TOOL_STEPS.length];
+        const toolCallId = `tool-${id}-${toolIndex}`;
+        sendUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId,
+          title: step.title,
+          kind: step.kind,
+          status: "pending",
+          rawInput: step.rawInput,
+        });
+        await sleepUnlessCancelled(toolMs);
+        if (cancelled) throw new Error("cancelled");
+        sendUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: step.output } }],
+        });
+        toolIndex += 1;
+      }
+      if (cancelled) throw new Error("cancelled");
+      sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunks[index] } });
+      for (;;) {
+        const span = cadence[phase];
+        await sleepUnlessCancelled(span.ms);
+        if (span.burst === 0) {
+          phase = (phase + 1) % cadence.length;
+          continue;
+        }
+        emitted += 1;
+        if (emitted >= span.burst) {
+          emitted = 0;
+          phase = (phase + 1) % cadence.length;
+        }
+        break;
+      }
+    }
+    log(`body session=${sessionId} chunks=${chunks.length} tools=${toolIndex}`);
+  };
+
   try {
     if (num(script.startDelayMs, 0) > 0) {
       await sleepUnlessCancelled(num(script.startDelayMs, 0));
+    }
+    if (typeof script.body === "string") {
+      await runBodyScript();
+      if (cancelled) throw new Error("cancelled");
+      reply(id, { stopReason: "end-turn" });
+      log(`respond id=${id} session=${sessionId} stopReason=end-turn`);
+      return;
     }
     if (script.toolCall) {
       notify(sessionId, {

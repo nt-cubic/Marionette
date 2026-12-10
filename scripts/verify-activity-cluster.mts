@@ -4,6 +4,7 @@
  * Run: npx tsx scripts/verify-activity-cluster.mts
  */
 import assert from "node:assert/strict";
+import { diffRoll, dwellRemaining } from "../src/lib/rollText.ts";
 import type { SessionEvent } from "../src/lib/types.ts";
 import {
   clusterActivityRuns,
@@ -683,6 +684,72 @@ check("the trailing run is found through delivery cards", () => {
     tailActivityFoldKey([{ kind: "activity", key: "act-1" }, { kind: "row", key: "reply" }]),
     null,
   );
+});
+
+console.log("\nthe tally and the status roll only what changed (components/RollingText.tsx):");
+
+check("a count rolls the digits that differ", () => {
+  assert.deepEqual(diffRoll("9 commands", "10 commands"), { before: "", out: "9", into: "10", after: " commands" });
+  assert.deepEqual(diffRoll("12 steps · 4 tools", "12 steps · 5 tools"), {
+    before: "12 steps · ",
+    out: "4",
+    into: "5",
+    after: " tools",
+  });
+  assert.deepEqual(diffRoll("2 thoughts, 7 commands", "3 thoughts, 7 commands"), {
+    before: "",
+    out: "2",
+    into: "3",
+    after: " thoughts, 7 commands",
+  });
+});
+
+check("a status rolls the stretch that differs and keeps the rest", () => {
+  // A letter the two share in place stays put, like the rest.
+  assert.deepEqual(diffRoll("Running npm test", "Reading src/app.ts"), {
+    before: "R",
+    out: "unning npm test",
+    into: "eading src/app.ts",
+    after: "",
+  });
+  assert.deepEqual(diffRoll("Waiting for the model", "Running npm test"), {
+    before: "",
+    out: "Waiting for the model",
+    into: "Running npm test",
+    after: "",
+  });
+  // Same verb, another target: the verb stays where it is.
+  assert.deepEqual(diffRoll("Reading src/a.ts", "Reading src/b.ts"), { before: "Reading src/", out: "a", into: "b", after: ".ts" });
+  assert.deepEqual(diffRoll("Reading a", ""), { before: "", out: "Reading a", into: "", after: "" });
+  assert.deepEqual(diffRoll("", "Reading a"), { before: "", out: "", into: "Reading a", after: "" });
+});
+
+check("the rolled stretch and the kept text add up to both lines", () => {
+  const pairs: Array<[string, string]> = [
+    ["aa", "a"],
+    ["a", "aa"],
+    ["aba", "aaa"],
+    ["abc", "abc"],
+    ["", ""],
+    ["x", "y"],
+    ["10 tools", "9 tools"],
+  ];
+  for (const [previous, next] of pairs) {
+    const roll = diffRoll(previous, next);
+    assert.equal(roll.before + roll.out + roll.after, previous, `${previous} -> ${next}: the leaving line`);
+    assert.equal(roll.before + roll.into + roll.after, next, `${previous} -> ${next}: the entering line`);
+  }
+});
+
+check("a status stays for its dwell; then the latest one shows without waiting", () => {
+  const dwell = 500;
+  // On screen since t=0. A new word at 300ms waits out the rest of the dwell.
+  assert.equal(dwellRemaining(0, 300, dwell), 200);
+  // At the dwell's end nothing is left to wait — a value that keeps changing
+  // is never starved, and never more than one dwell stale.
+  assert.equal(dwellRemaining(0, 500, dwell), 0);
+  assert.equal(dwellRemaining(0, 600, dwell), 0);
+  assert.equal(dwellRemaining(0, 300, 0), 0);
 });
 
 console.log(`\n${passed} checks passed`);

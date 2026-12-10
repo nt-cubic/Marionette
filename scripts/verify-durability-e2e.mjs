@@ -4,6 +4,11 @@
  *   node scripts/verify-durability-e2e.mjs [--exe <Marionette.exe>] [--only S1,S2]
  *        [--skip-build] [--keep] [--no-journal] [--probe]
  *
+ * Stream-feel bench on the same instance (report-only, see "stream feel" below):
+ *
+ *   node scripts/verify-durability-e2e.mjs --feel [--only F1,F2] [--skip-build]
+ *        [--save <name>] [--baseline <name>]
+ *
  * What it proves: a reply (and the prompt that asked for it) is never lost,
  * and a session never stays "running" just because the UI was not there when
  * the turn ended.
@@ -54,6 +59,29 @@
  *
  *   --skip-build   reuse the previous frontend build
  *   --probe        bring the instance up, print its state, exit
+ *
+ * Stream feel (`--feel`) replaces the scenarios above with a bench: a rich
+ * 5000-character reply (scripts/e2e/stream-bench-fixture.mjs) streamed by the
+ * fake agent in small chunks with 20 tool calls interleaved, on four cadences,
+ * measured from inside the page (`framesStart` … `framesStop` in
+ * src/e2e/harness.ts): frame pacing, how often the text on screen actually
+ * changed, how far the pinned end was left behind, and — after the reader
+ * scrolls up — whether the text under them moved.
+ *
+ *   F1  100ms batches       the common backend throttle
+ *   F2  32ms chunks         a fast adapter
+ *   F3  300ms batches       slow inference
+ *   F4  token bursts        12 chunks 8ms apart, then 350ms of silence
+ *   F5  reading while it streams: first the history above the reply, then the
+ *       reply itself a little above the live end
+ *   F6  the second turn of a busy dialog (a warm-up turn with 60 tool calls)
+ *
+ * The numbers depend on the machine, so they are never asserted against a
+ * threshold: `--save <name>` keeps a run under %TEMP%\marionette-e2e-feel and
+ * `--baseline <name>` prints a later run next to it. What is asserted is that
+ * each turn landed whole and that the window was on screen while it was
+ * measured (a covered or minimized window has its frames paused by the
+ * browser, and its numbers compare with nothing).
  */
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -61,6 +89,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { RICH_REPLY } from "./e2e/stream-bench-fixture.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -75,6 +104,7 @@ const flag = (name) => {
 const has = (name) => argv.includes(name);
 const keep = has("--keep");
 const only = flag("--only") ? new Set(flag("--only").split(",").map((s) => s.trim())) : null;
+const feel = has("--feel");
 const explicitExe = flag("--exe");
 
 function defaultExe() {
@@ -150,7 +180,12 @@ const sessionRow = (id, label) => ({
   viewMode: "clean",
   origin: "user",
 });
-writeJson(indexPath, [sessionRow(sessionId, "E2E durability"), sessionRow(otherSessionId, "E2E other")]);
+// The bench gives every case its own dialog, so each starts from the same empty transcript.
+writeJson(indexPath, [
+  sessionRow(sessionId, "E2E durability"),
+  sessionRow(otherSessionId, "E2E other"),
+  ...(feel ? ["1", "2", "3", "4", "5", "6"].map((n) => sessionRow(`session-e2e-feel-${n}`, `E2E feel ${n}`)) : []),
+]);
 
 // ShowWindow without stealing focus: 7 = SW_SHOWMINNOACTIVE, 4 = SW_SHOWNOACTIVATE.
 const winopsPath = path.join(root, "winops.ps1");
@@ -424,6 +459,8 @@ async function waitSettled(id = sessionId, timeoutMs = 20_000) {
 
 // ── scenarios ────────────────────────────────────────────────────────────────
 const results = [];
+/** `[name, outcome]` of the bench cases that ran, for the table and the saved report. */
+const feelRuns = [];
 const note = (text) => console.log(`${now()}  ${text}`);
 
 const directive = (script) => `#e2e ${JSON.stringify(script)}`;
@@ -670,6 +707,230 @@ async function scenarioBackgroundDialogAfterReload() {
   return { problems, detail: `status=${sessionStatus(id)}; rows ${historyRows} -> ${rows}` };
 }
 
+// ── stream feel (--feel): measured, reported, compared run to run ───────────
+const FEEL_TOOLS = 20;
+const feelDir = path.join(os.tmpdir(), "marionette-e2e-feel");
+const feelSessionId = (number) => `session-e2e-feel-${number}`;
+const feelBody = (script) => ({ body: "rich", tools: FEEL_TOOLS, ...script });
+
+const openFeelSession = async (id) => {
+  const before = clientOf("main").bootId;
+  await command("main", "open", { sessionId: id, projectId: "demo-app" });
+  await waitBootChange("main", before);
+  await sleep(3500);
+};
+
+/** Wait until the reply on screen has grown by `chars` since `since` (default: now). */
+const waitReplyChars = async (chars, since = null, timeoutMs = 30_000) => {
+  const baseline = since ?? (await command("main", "replyLength", {}));
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await command("main", "replyLength", {})) >= baseline + chars) return;
+    await sleep(60);
+  }
+  throw new Error(`the reply on screen did not grow by ${chars} characters`);
+};
+
+/** Wait until `chars` of reply text have reached the page in this frame run. */
+const waitArrivedChars = async (chars, timeoutMs = 30_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await command("main", "arrivedChars", {})) >= chars) return;
+    await sleep(60);
+  }
+  throw new Error(`the page was not handed ${chars} characters of reply text`);
+};
+
+/** One measured turn: frames from just before the click to just after the agent answered. */
+const feelTurn = async (id, marker, script, during) => {
+  // A traced run also records who writes the transcript's scrollTop. That
+  // costs a little on each write, so it is off unless a number needs explaining.
+  if (has("--trace")) await command("main", "scrollTap", {});
+  await command("main", "framesStart", {});
+  try {
+    const send = await command("main", "sendTimed", { text: directive({ ...script, marker }) });
+    if (during) await during();
+    await waitUntil(() => agentResponded(marker), 180_000, `the agent to finish ${marker}`);
+    await sleep(1200);
+    const stats = await command("main", "framesStop", { trace: has("--trace") });
+    if (has("--trace")) await command("main", "scrollTap", { off: true }, 5000).catch(() => undefined);
+    if (stats.trace) {
+      // Per-frame timeline of this turn, for looking into a number the
+      // aggregates cannot explain.
+      fs.mkdirSync(feelDir, { recursive: true });
+      fs.writeFileSync(path.join(feelDir, `trace-${marker}.json`), JSON.stringify(stats.trace));
+      delete stats.trace;
+    }
+    await waitSettled(id, 30_000);
+    return { send: send.card, stats, rows: (await command("main", "rows", {})).mounted };
+  } catch (error) {
+    // A failed turn is the one whose timeline you want to look at.
+    const stats = await command("main", "framesStop", { trace: has("--trace") }, 5000).catch(() => null);
+    if (stats && stats.trace) {
+      // Per-frame timeline of this turn, for looking into a number the
+      // aggregates cannot explain.
+      fs.mkdirSync(feelDir, { recursive: true });
+      fs.writeFileSync(path.join(feelDir, `trace-${marker}-failed.json`), JSON.stringify(stats.trace));
+    }
+    console.error(`  ${marker} failed with the view at ${JSON.stringify(await command("main", "scrollState", {}, 5000).catch(() => null))}`);
+    throw error;
+  }
+};
+
+const compact = (text) => text.replace(/\s+/g, "");
+
+/** A measured turn counts only if its whole reply is in the transcript and the window was on screen. */
+const feelTurnProblems = (id, marker, measure) => {
+  const problems = [];
+  const found = count(compact(assistantText(id)), compact(`${RICH_REPLY}[${marker}] END`));
+  if (found !== 1) problems.push(`transcript has the complete ${marker} reply ${found}x (expected exactly once)`);
+  const prompts = promptRows(marker, id);
+  if (prompts !== 1) problems.push(`the ${marker} prompt appears ${prompts}x in the transcript (expected exactly once)`);
+  if (!measure.stats.visibility.every((state) => state === "visible")) {
+    problems.push(
+      `the window was not on screen while ${marker} was measured (${measure.stats.visibility.join("/")}): its frames were paused, so the numbers compare with nothing`,
+    );
+  }
+  return problems;
+};
+
+/** Checked once per dialog, after its last turn: tools of every turn, and that it is no longer running. */
+const feelDialogProblems = (id, tools) => {
+  const problems = [];
+  const toolRows = readRows(id).filter((row) => row.type === "tool_call").length;
+  if (toolRows !== tools) problems.push(`transcript has ${toolRows} tool calls (expected ${tools})`);
+  if (sessionStatus(id) === "running") problems.push("session is still marked running");
+  return problems;
+};
+
+const feelSingle = (number, label, script) => async () => {
+  const id = feelSessionId(number);
+  const marker = `F${number}`;
+  await openFeelSession(id);
+  const measure = { label, ...(await feelTurn(id, marker, feelBody(script))) };
+  return { problems: [...feelTurnProblems(id, marker, measure), ...feelDialogProblems(id, FEEL_TOOLS)], measures: [measure] };
+};
+
+async function scenarioFeelReadUp() {
+  const id = feelSessionId("5");
+  await openFeelSession(id);
+  const script = feelBody({ chunkChars: 60, cadence: [[1, 100]] });
+  // Above the reply: the reader is at the very top of the transcript.
+  const history = {
+    label: "history",
+    ...(await feelTurn(id, "F5A", script, async () => {
+      await waitReplyChars(2200);
+      await command("main", "listScroll", { top: 0 });
+      await command("main", "framesAnchor", {});
+    })),
+  };
+  await sleep(1500);
+  // Inside the stream, 420px above the live end: rows below the viewport are
+  // still growing while the reader reads. Sending puts the view back on the
+  // new message (as in every chat), so the turn starts at the end. Waited for
+  // is text that reached the page, not text on screen: this turn takes the
+  // dialog past 48 rows, the list turns virtual, and the mounted reply text
+  // goes down as well as up while the window moves.
+  const reply = {
+    label: "in-reply",
+    ...(await feelTurn(id, "F5B", script, async () => {
+      await waitArrivedChars(1500);
+      await command("main", "listScroll", { by: -420 });
+      await command("main", "framesAnchor", {});
+    })),
+  };
+  return {
+    problems: [...feelTurnProblems(id, "F5A", history), ...feelTurnProblems(id, "F5B", reply), ...feelDialogProblems(id, FEEL_TOOLS * 2)],
+    measures: [history, reply],
+  };
+}
+
+async function scenarioFeelLongTalk() {
+  const id = feelSessionId("6");
+  await openFeelSession(id);
+  // A busy warm-up turn (60 tool cards): the measured turn streams into a used transcript.
+  const warmUp = {
+    label: "warm-up",
+    ...(await feelTurn(id, "F6A", feelBody({ chunkChars: 200, cadence: [[1, 20]], tools: 60, thoughts: false, toolMs: 5 }))),
+  };
+  await sleep(1500);
+  const second = {
+    label: "second-turn",
+    ...(await feelTurn(id, "F6B", feelBody({ chunkChars: 60, cadence: [[1, 100]] }))),
+  };
+  return {
+    problems: [...feelTurnProblems(id, "F6A", warmUp), ...feelTurnProblems(id, "F6B", second), ...feelDialogProblems(id, 60 + FEEL_TOOLS)],
+    measures: [second],
+  };
+}
+
+const feelCases = [
+  ["F1", feelSingle("1", "batch-100ms", { chunkChars: 60, cadence: [[1, 100]] })],
+  ["F2", feelSingle("2", "fine-32ms", { chunkChars: 20, cadence: [[1, 32]] })],
+  ["F3", feelSingle("3", "coarse-300ms", { chunkChars: 180, cadence: [[1, 300]] })],
+  ["F4", feelSingle("4", "token-bursts", { chunkChars: 20, cadence: [[12, 8], [0, 350]] })],
+  ["F5", scenarioFeelReadUp],
+  ["F6", scenarioFeelLongTalk],
+].filter(([name]) => !only || only.has(name));
+
+const fmt = (value) => (value === null || value === undefined ? "-" : String(value));
+const pad = (text, width) => String(text).padEnd(width);
+
+const feelDetail = (name, measure) => {
+  const stream = measure.stats.stream;
+  if (!stream) return `${name} ${measure.label}: no reply text ever reached the screen`;
+  const { bottom, bottomBeforePin, arrival, anchor } = measure.stats;
+  return [
+    `${pad(`${name} ${measure.label}`, 20)} send→card ${measure.send ? `${measure.send.frames} frame(s)` : "never"}   first text ${fmt(stream.firstMs)}ms   stream ${fmt(stream.durationMs)}ms   ${fmt(stream.endChars)} chars on screen   ${measure.rows} rows mounted`,
+    `     ${pad("frames", 13)} fps ${fmt(stream.fps)}   vsync ${fmt(stream.vsync)}   p95 ${fmt(stream.p95)}   max ${fmt(stream.max)}   missed ${fmt(stream.missed)}   >100ms ${fmt(stream.over100)}   long tasks ${fmt(stream.longTasks)} / ${fmt(stream.longTaskMs)}ms (max ${fmt(stream.longTaskMaxMs)})`,
+    `     ${pad("text", 13)} ${fmt(stream.hz)}/s   gap p50 ${fmt(stream.gapP50)}  p95 ${fmt(stream.gapP95)}  max ${fmt(stream.gapMax)}   step p50 ${fmt(stream.stepP50)}  max ${fmt(stream.stepMax)}   arrived ${fmt(arrival.count)} chunks, gap p50 ${fmt(arrival.gapP50)}  p95 ${fmt(arrival.gapP95)}  max ${fmt(arrival.gapMax)}`,
+    `     ${pad("bottom", 13)} end left below in ${fmt(bottom.lagFrames)} of ${fmt(bottom.read === "after-layout" ? "the laid-out" : "the sampled")} frames, by up to ${fmt(bottom.lagMaxPx)}px (${bottom.read === "after-layout" ? "read after the app's pin" : "read before the app's pin"})${bottomBeforePin ? `; before the pin: ${fmt(bottomBeforePin.lagFrames)} frames / ${fmt(bottomBeforePin.lagMaxPx)}px` : ""}`,
+    anchor
+      ? `     ${pad("anchor", 13)} row drift ${fmt(anchor.rowDriftPx)}px   scroll drift ${fmt(anchor.scrollDriftPx)}px   text at the top edge jumped ${anchor.jumps}x (max ${fmt(anchor.jumpPxMax)}px, ${anchor.jumpsUnresolved} unresolved)   reading "${anchor.edgeKey}"`
+      : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+};
+
+/** [label, read, width] — the columns of the summary table, stream window unless noted. */
+const FEEL_COLUMNS = [
+  ["fps", (measure) => measure.stats.stream?.fps, 6],
+  ["p95", (measure) => measure.stats.stream?.p95, 6],
+  ["max", (measure) => measure.stats.stream?.max, 6],
+  ["miss", (measure) => measure.stats.stream?.missed, 5],
+  [">100", (measure) => measure.stats.stream?.over100, 5],
+  ["long", (measure) => measure.stats.stream && `${measure.stats.stream.longTasks}/${measure.stats.stream.longTaskMs}`, 7],
+  ["arr50", (measure) => measure.stats.arrival?.gapP50, 6],
+  ["text/s", (measure) => measure.stats.stream?.hz, 7],
+  ["gap50", (measure) => measure.stats.stream?.gapP50, 6],
+  ["gap95", (measure) => measure.stats.stream?.gapP95, 6],
+  ["gapmax", (measure) => measure.stats.stream?.gapMax, 7],
+  ["step50", (measure) => measure.stats.stream?.stepP50, 7],
+  ["lag", (measure) => measure.stats.stream && `${measure.stats.bottom.lagFrames}/${measure.stats.bottom.lagMaxPx}`, 9],
+  ["jump", (measure) => (measure.stats.anchor ? `${measure.stats.anchor.jumps}/${measure.stats.anchor.jumpPxMax}` : null), 7],
+  ["send", (measure) => (measure.send ? `${measure.send.frames}f` : null), 5],
+];
+
+/** One line per measured turn; with a baseline, each cell reads `now (baseline)`. */
+const feelTable = (runs, baseline) => {
+  const lines = [`${pad("case", 24)} ${FEEL_COLUMNS.map(([label, , width]) => label.padStart(width)).join(" ")}`];
+  for (const [name, outcome] of runs) {
+    outcome.measures.forEach((measure, index) => {
+      const before = baseline?.cases?.[name]?.measures?.[index];
+      const cells = FEEL_COLUMNS.map(([, read, width]) => {
+        const value = read(measure);
+        if (value === null || value === undefined) return "-".padStart(width);
+        const previous = before ? read(before) : null;
+        const same = previous === null || previous === undefined || String(previous) === String(value);
+        return (same ? String(value) : `${value} (${previous})`).padStart(width);
+      });
+      lines.push(`${pad(`${name} ${measure.label}`, 24)} ${cells.join(" ")}`);
+    });
+  }
+  return lines.join("\n");
+};
+
 const scenarios = [
   ["S1", scenarioSuspendDuringTurn],
   ["S2", scenarioReloadMidTurn],
@@ -684,6 +945,9 @@ const scenarios = [
 let app = null;
 let staticServer = null;
 let exitCode = 1;
+let selected = [];
+/** The run never got as far as its cases (busy port, missing build, …): not a pass. */
+let aborted = false;
 
 const stop = (child, name) => {
   if (!child || child.exitCode !== null) return;
@@ -735,7 +999,10 @@ try {
   } else {
     fs.rmSync(distDir, { recursive: true, force: true });
     note("building the frontend (production bundle with the test harness)…");
-    const build = spawnSync(process.execPath, [viteJs, "build", "--outDir", distDir, "--emptyOutDir"], {
+    const build = spawnSync(
+      process.execPath,
+      [viteJs, "build", "--outDir", distDir, "--emptyOutDir", ...(has("--no-minify") ? ["--minify", "false"] : [])],
+      {
       cwd: repo,
       env: {
         ...process.env,
@@ -833,6 +1100,16 @@ try {
   appEnv.MARIONETTE_SKIP_AGENT_AUTO_UPDATE = "1";
   appEnv.FAKE_ACP_LOG = agentLogPath;
   if (has("--no-journal")) appEnv.MARIONETTE_DISABLE_ACP_JOURNAL = "1";
+  if (feel) {
+    // The browser pauses the frames of a window another window covers
+    // completely. The bench needs frames whether or not it is on top.
+    appEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = [
+      appEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS,
+      "--disable-features=CalculateNativeWinOcclusion",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
 
   app = spawn(exe, [], { cwd: repo, env: appEnv, stdio: "ignore" });
   note(`launched ${exe} (pid ${app.pid}) with profile ${profileDir}`);
@@ -871,18 +1148,43 @@ try {
     console.log(JSON.stringify({ sessions: await command("main", "sessions"), dom: await command("main", "dom") }, null, 2));
   }
 
-  for (const [name, run] of has("--probe") ? [] : scenarios) {
+  selected = has("--probe") ? [] : feel ? feelCases : scenarios;
+  for (const [name, run] of selected) {
     try {
       const outcome = await run();
       results.push([name, outcome.problems]);
-      note(`${outcome.problems.length === 0 ? "PASS" : "FAIL"} ${name} ${outcome.detail}`);
+      if (feel) {
+        feelRuns.push([name, outcome]);
+        for (const measure of outcome.measures) note(feelDetail(name, measure));
+      }
+      note(`${outcome.problems.length === 0 ? "PASS" : "FAIL"} ${name}${feel ? "" : ` ${outcome.detail}`}`);
       for (const problem of outcome.problems) note(`      - ${problem}`);
     } catch (error) {
       results.push([name, [error.message]]);
       note(`FAIL ${name} ${error.message}`);
     }
   }
+
+  if (feel && feelRuns.length > 0) {
+    const report = { stamp: new Date().toISOString(), exe, cases: Object.fromEntries(feelRuns.map(([name, outcome]) => [name, { measures: outcome.measures }])) };
+    fs.mkdirSync(feelDir, { recursive: true });
+    const lastPath = path.join(feelDir, "last.json");
+    fs.writeFileSync(lastPath, JSON.stringify(report, null, 2));
+    const saveName = flag("--save");
+    if (saveName) fs.writeFileSync(path.join(feelDir, `${saveName}.json`), JSON.stringify(report, null, 2));
+    let baseline = null;
+    if (flag("--baseline")) {
+      const file = fs.existsSync(flag("--baseline")) ? flag("--baseline") : path.join(feelDir, `${flag("--baseline")}.json`);
+      baseline = JSON.parse(fs.readFileSync(file, "utf8"));
+    }
+    console.log(`\n${feelTable(feelRuns, baseline)}`);
+    console.log(
+      `\n[feel] report saved to ${lastPath}${saveName ? ` and ${saveName}.json` : ""}${baseline ? "; cells read now (baseline)" : ""}`,
+    );
+  }
 } catch (error) {
+  aborted = true;
+  exitCode = 1;
   note(`ABORTED: ${error.message} (control server saw ${requestsSeen} requests)`);
 } finally {
   stop(app, "app");
@@ -901,12 +1203,17 @@ try {
 
 const probeOnly = has("--probe");
 const failed = results.filter(([, problems]) => problems.length > 0);
-exitCode = probeOnly
-  ? 0
-  : failed.length === 0 && results.length === scenarios.length
-    ? 0
-    : 1;
+exitCode =
+  aborted
+    ? 1
+    : probeOnly
+      ? 0
+      : failed.length === 0 && results.length === selected.length
+        ? 0
+        : 1;
 if (!probeOnly) {
-  console.log(`\n[verify-durability-e2e] ${results.length - failed.length}/${scenarios.length} scenarios passed${failed.length ? `; failed: ${failed.map(([name]) => name).join(", ")}` : ""}`);
+  console.log(
+    `\n[verify-durability-e2e] ${results.length - failed.length}/${selected.length} ${feel ? "bench cases passed their checks" : "scenarios passed"}${failed.length ? `; failed: ${failed.map(([name]) => name).join(", ")}` : ""}`,
+  );
 }
 process.exit(exitCode);

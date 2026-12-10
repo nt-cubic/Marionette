@@ -46,6 +46,18 @@ export function isNearTranscriptBottom(
 }
 
 /**
+ * Whether a scroll event reports the position the app itself last wrote
+ * (a pin). Its event arrives a frame later, when newer content may already
+ * have grown below that pin; judged by its distance from the bottom it looks
+ * like the reader scrolled away, and a list that was following stops
+ * following. `pinnedScrollTop` is -1 until the first pin and once the event
+ * has been consumed: a later scroll at the same place is the reader's.
+ */
+export function isOwnScrollEvent(scrollTop: number, pinnedScrollTop: number): boolean {
+  return pinnedScrollTop >= 0 && Math.abs(scrollTop - pinnedScrollTop) <= 0.5;
+}
+
+/**
  * Wheel-up while stuck (or already in the hold-off) must unstick immediately,
  * before the following scroll event re-evaluates the 80px slack.
  */

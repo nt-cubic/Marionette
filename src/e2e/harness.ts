@@ -1,13 +1,14 @@
 /**
- * In-page control channel for the durability scenarios
- * (`scripts/verify-durability-e2e.mjs`).
+ * In-page control channel for the end-to-end scenarios
+ * (`scripts/verify-durability-e2e.mjs`, with `--feel` for the stream bench).
  *
  * The scenario driver cannot attach a debugger to WebView2 (recent runtimes
  * ignore `--remote-debugging-port`), so the page itself polls a local control
  * server for commands and posts results back. Everything a command does goes
  * through the real UI or the real IPC: `send` prefills the composer and clicks
  * its send button, `reload` navigates, `detach` / `mergeBack` call the same
- * functions the tear-off drag uses.
+ * functions the tear-off drag uses. The `frames*` commands sample what the
+ * page painted, frame by frame, while a reply streamed.
  *
  * Opt-in only: `src/main.tsx` imports this module when the build defines
  * `VITE_MARIONETTE_E2E=1`. A production build leaves the branch dead, so the
@@ -27,6 +28,7 @@ import {
   requestMergeBack,
 } from "../lib/detachedWindow";
 import { SPEC_ACTION_EVENT } from "../lib/specSchema";
+import { getSessionUpdate, getSessionUpdateKind } from "../lib/acpTranscript";
 import type { Session } from "../lib/types";
 import { saveUiRestore } from "../lib/uiRestore";
 
@@ -79,8 +81,8 @@ const sendButtons = () =>
     (button) => `${button.className} | ${button.title} | ${button.getAttribute("aria-label")}`,
   );
 
-/** Prefill through the same event spec-card buttons use, then click Send. */
-async function sendFromComposer(text: string): Promise<boolean> {
+/** Prefill through the same event spec-card buttons use, then hand back the enabled Send button. */
+async function readySendButton(text: string): Promise<HTMLButtonElement> {
   window.dispatchEvent(new CustomEvent<string>(SPEC_ACTION_EVENT, { detail: text }));
   const button = await waitFor<HTMLButtonElement>(
     () => document.querySelector<HTMLButtonElement>("button.send-button--send.is-ready"),
@@ -93,12 +95,334 @@ async function sendFromComposer(text: string): Promise<boolean> {
       `composer never became ready to send (textarea=${hasVal ? "has text" : area ? "empty" : "absent"}; buttons: ${sendButtons().join(" ; ") || "none"})`,
     );
   }
-  button.click();
+  return button;
+}
+
+/** Prefill through the same event spec-card buttons use, then click Send. */
+async function sendFromComposer(text: string): Promise<boolean> {
+  (await readySendButton(text)).click();
   return true;
 }
 
 const countOccurrences = (haystack: string, needle: string): number =>
   needle ? haystack.split(needle).length - 1 : 0;
+
+// ── stream feel probes ──────────────────────────────────────────────────────
+//
+// What the screen showed, frame by frame, while a reply streamed. A rAF
+// callback runs before its frame's style and layout, so each sample is the
+// layout that frame is about to paint. Reading it forces that layout early and
+// the frame then reuses it: no extra layout pass, only the reads themselves.
+
+/** One frame's layout, read just before that frame is painted. */
+type FrameSample = {
+  at: number;
+  /** Transcript left below the viewport, px; -1 when there is no transcript. */
+  bottom: number;
+  scrollTop: number;
+  /** Reply text on screen: every mounted Reply card, added up. */
+  replyLen: number;
+  /** Top edge of the anchored row; NaN once that row is no longer mounted. */
+  anchorTop: number;
+};
+
+/** The text the reader had at the viewport's top edge when the anchor was taken. */
+type EdgeMark = { key: string; node: Text; offset: number; top: number };
+
+type FrameRun = {
+  raf: number;
+  startedAt: number;
+  list: HTMLElement | null;
+  samples: FrameSample[];
+  /**
+   * Bottom distance read after the app's own resize callbacks have run — the
+   * layout the frame then paints. A rAF sample runs before them, so it shows
+   * the transcript end as the app left it before pinning.
+   */
+  laid: { at: number; bottom: number }[];
+  resizeObserver: ResizeObserver | null;
+  watchedRow: Element | null;
+  /** Direct children of the transcript when `watchedRow` was last looked up. */
+  watchedCount: number;
+  ticks: number;
+  /** When reply text chunks reached the page, for the arrival cadence. */
+  arrivals: number[];
+  /** Characters in those chunks: what the page was handed, mounted or not. */
+  arrivedChars: number;
+  longTasks: { at: number; ms: number }[];
+  observer: PerformanceObserver | null;
+  visibility: Set<string>;
+  anchor: { row: HTMLElement; key: string | null; top: number } | null;
+  anchorAt: number;
+  anchorScrollTop: number;
+  edge: EdgeMark | null;
+  edgeJumps: number[];
+  edgeUnresolved: number;
+};
+let frameRun: FrameRun | null = null;
+
+const transcriptList = () => document.querySelector<HTMLElement>(".event-list");
+
+/** One write to the transcript's `scrollTop` by app code (see the `scrollTap` op). */
+type ScrollTap = { at: number; from: number; to: number; where: string[] };
+let scrollTap: { restore: () => void; entries: ScrollTap[] } | null = null;
+
+let replyCardsOf: HTMLElement | null = null;
+let replyCards: HTMLCollectionOf<Element> | null = null;
+function replyLength(list: HTMLElement | null): number {
+  if (!list) return -1;
+  // The collection is live: taken once per transcript, it follows the DOM.
+  if (list !== replyCardsOf || !replyCards) {
+    replyCardsOf = list;
+    replyCards = list.getElementsByClassName("event-card--assistant_message");
+  }
+  let total = 0;
+  for (let index = 0; index < replyCards.length; index += 1) {
+    const body = (replyCards[index] as HTMLElement).querySelector(".md-body");
+    if (body) total += body.textContent?.length ?? 0;
+  }
+  return total;
+}
+
+const EDGE_BLOCK = "p, li, h1, h2, h3, h4, h5, h6, pre, td, th, dt, dd";
+
+/** The text position under a point, whatever the DOM shape around it. */
+function caretAt(x: number, y: number): { node: Text; offset: number } | null {
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (doc.caretPositionFromPoint) {
+    const position = doc.caretPositionFromPoint(x, y);
+    if (!position) return null;
+    node = position.offsetNode;
+    offset = position.offset;
+  } else if (doc.caretRangeFromPoint) {
+    const range = doc.caretRangeFromPoint(x, y);
+    if (!range) return null;
+    node = range.startContainer;
+    offset = range.startOffset;
+  } else {
+    return null;
+  }
+  if (node.nodeType === Node.TEXT_NODE) return { node: node as Text, offset };
+  // An element rather than a character: its first text, in document order.
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const first = walker.nextNode();
+  return first ? { node: first as Text, offset: 0 } : null;
+}
+
+/** Up to `max` characters from (node, offset) on, inside the block they belong to. */
+function textKeyAt(node: Text, offset: number, max = 24): string {
+  const block = node.parentElement?.closest(EDGE_BLOCK) ?? node.parentElement;
+  if (!block) return node.data.slice(offset, offset + max);
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  walker.currentNode = node;
+  let text = "";
+  let current: Node | null = node;
+  let skip = offset;
+  while (current && text.length < max) {
+    text += (current as Text).data.slice(skip);
+    skip = 0;
+    current = walker.nextNode();
+  }
+  return text.slice(0, max);
+}
+
+/** Top of the line the character at (node, offset) is on. */
+function topOfPosition(node: Text, offset: number): number | null {
+  const range = document.createRange();
+  const start = Math.min(offset, node.data.length);
+  range.setStart(node, start);
+  range.setEnd(node, Math.min(node.data.length, start + 1));
+  const rects = range.getClientRects();
+  if (rects.length > 0) return rects[0]!.top;
+  return node.parentElement?.getBoundingClientRect().top ?? null;
+}
+
+/**
+ * Where the text a mark was taken on starts now. The mark's own node is
+ * usually still there; when a re-render replaced it, the text it held is
+ * looked up again, most specific first.
+ */
+function findTextPosition(list: HTMLElement, mark: EdgeMark): { node: Text; offset: number } | null {
+  if (mark.node.isConnected) return { node: mark.node, offset: mark.offset };
+  const heads = [...new Set([mark.node.data.slice(mark.offset), mark.key.slice(0, 6), mark.key.slice(0, 3)])]
+    .filter((head) => head.trim().length >= 2);
+  for (const head of heads) {
+    const walker = document.createTreeWalker(list, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = (node as Text).data.indexOf(head);
+      if (at >= 0) return { node: node as Text, offset: at };
+    }
+  }
+  return null;
+}
+
+/** The text at the transcript viewport's top edge, and where its line sits. */
+function edgeMark(list: HTMLElement): EdgeMark | null {
+  const rect = list.getBoundingClientRect();
+  const x = rect.left + Math.min(160, rect.width / 2);
+  for (const dy of [14, 28, 44, 64]) {
+    const caret = caretAt(x, rect.top + dy);
+    if (!caret) continue;
+    const key = textKeyAt(caret.node, caret.offset);
+    const top = key.trim().length >= 4 ? topOfPosition(caret.node, caret.offset) : null;
+    if (top != null) return { key, node: caret.node, offset: caret.offset, top };
+  }
+  return null;
+}
+
+/** Frame by frame: has the text at the top edge moved since it was marked? */
+function trackEdge(run: FrameRun): void {
+  const previous = run.edge;
+  if (!run.list || !previous) return;
+  const mark = edgeMark(run.list);
+  if (!mark || mark.key === previous.key) return;
+  const where = findTextPosition(run.list, previous);
+  const top = where ? topOfPosition(where.node, where.offset) : null;
+  if (top == null) run.edgeUnresolved += 1;
+  else {
+    const jump = top - previous.top;
+    if (Math.abs(jump) >= 1) run.edgeJumps.push(Math.round(jump * 10) / 10);
+  }
+  run.edge = mark;
+}
+
+const round1 = (value: number): number => Math.round(value * 10) / 10;
+const quantile = (sorted: number[], q: number): number | null =>
+  sorted.length === 0 ? null : round1(sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))]!);
+
+type LongTask = { at: number; ms: number };
+
+function frameStats(samples: FrameSample[], longTasks: LongTask[], from: number, to: number) {
+  const deltas: number[] = [];
+  for (let index = 1; index < samples.length; index += 1) {
+    const before = samples[index - 1]!.at;
+    const after = samples[index]!.at;
+    if (before >= from && after <= to) deltas.push(after - before);
+  }
+  const sorted = [...deltas].sort((a, b) => a - b);
+  const vsync = quantile(sorted, 0.5) ?? 0;
+  const tasks = longTasks.filter((task) => task.at >= from && task.at <= to);
+  const durationMs = to - from;
+  return {
+    frames: deltas.length,
+    durationMs: Math.round(durationMs),
+    /** The display's frame interval on this machine: the median frame. */
+    vsync,
+    fps: durationMs > 0 ? round1((deltas.length * 1000) / durationMs) : null,
+    p95: quantile(sorted, 0.95),
+    p99: quantile(sorted, 0.99),
+    max: sorted.length > 0 ? round1(sorted[sorted.length - 1]!) : null,
+    /** Frames that dropped at least one vsync. */
+    missed: deltas.filter((delta) => delta > vsync * 1.5 + 2).length,
+    over100: deltas.filter((delta) => delta > 100).length,
+    longTasks: tasks.length,
+    longTaskMs: round1(tasks.reduce((sum, task) => sum + task.ms, 0)),
+    longTaskMaxMs: tasks.length > 0 ? round1(Math.max(...tasks.map((task) => task.ms))) : null,
+  };
+}
+
+/** How often the text on screen actually changed, and in what sized steps. */
+function textStats(samples: FrameSample[], startedAt: number, from: number, to: number) {
+  const gaps: number[] = [];
+  const steps: number[] = [];
+  let lastAt = -1;
+  let lastLen = -1;
+  for (const sample of samples) {
+    if (sample.at < from || sample.at > to || sample.replyLen < 0) continue;
+    if (lastLen >= 0 && sample.replyLen > lastLen) {
+      steps.push(sample.replyLen - lastLen);
+      if (lastAt >= 0) gaps.push(sample.at - lastAt);
+      lastAt = sample.at;
+    }
+    lastLen = sample.replyLen;
+  }
+  const sortedGaps = [...gaps].sort((a, b) => a - b);
+  const sortedSteps = [...steps].sort((a, b) => a - b);
+  const spanMs = lastAt - from;
+  return {
+    firstMs: Math.round(from - startedAt),
+    endChars: lastLen,
+    updates: steps.length,
+    hz: spanMs > 0 && steps.length > 1 ? round1(((steps.length - 1) * 1000) / spanMs) : null,
+    gapP50: quantile(sortedGaps, 0.5),
+    gapP95: quantile(sortedGaps, 0.95),
+    gapMax: sortedGaps.length > 0 ? round1(sortedGaps[sortedGaps.length - 1]!) : null,
+    stepP50: quantile(sortedSteps, 0.5),
+    stepMax: sortedSteps.length > 0 ? sortedSteps[sortedSteps.length - 1]! : null,
+  };
+}
+
+/**
+ * Frames the transcript end was left below the viewport. `rows` is whichever
+ * read is the painted one for this run.
+ */
+function bottomStats(rows: ReadonlyArray<{ at: number; bottom: number }>, from: number, to: number) {
+  let lagFrames = 0;
+  let lagMax = 0;
+  let end = 0;
+  for (const row of rows) {
+    if (row.at < from || row.at > to || row.bottom < 0) continue;
+    if (row.bottom > 2) {
+      lagFrames += 1;
+      lagMax = Math.max(lagMax, row.bottom);
+    }
+    end = row.bottom;
+  }
+  return { lagFrames, lagMaxPx: round1(lagMax), endPx: round1(Math.max(0, end)) };
+}
+
+/** Gaps between consecutive arrivals: the cadence the page was handed. */
+function cadenceStats(times: number[], from: number, to: number) {
+  const gaps: number[] = [];
+  let last = -1;
+  for (const time of times) {
+    if (time < from || time > to) continue;
+    if (last >= 0) gaps.push(time - last);
+    last = time;
+  }
+  const sorted = [...gaps].sort((a, b) => a - b);
+  return {
+    count: gaps.length + (last >= 0 ? 1 : 0),
+    gapP50: quantile(sorted, 0.5),
+    gapP95: quantile(sorted, 0.95),
+    gapMax: sorted.length > 0 ? round1(sorted[sorted.length - 1]!) : null,
+  };
+}
+
+/** After the reader scrolled away from the end: what moved under them. */
+function anchorStats(run: FrameRun, samples: FrameSample[]) {
+  const anchor = run.anchor;
+  let rowDrift = 0;
+  let rowLost = 0;
+  let scrollDrift = 0;
+  let checked = 0;
+  for (const sample of samples) {
+    if (sample.at < run.anchorAt) continue;
+    checked += 1;
+    if (Number.isNaN(sample.anchorTop)) {
+      if (anchor) rowLost += 1;
+    } else if (anchor) {
+      rowDrift = Math.max(rowDrift, Math.abs(sample.anchorTop - anchor.top));
+    }
+    if (sample.scrollTop >= 0) scrollDrift = Math.max(scrollDrift, Math.abs(sample.scrollTop - run.anchorScrollTop));
+  }
+  return {
+    checkedFrames: checked,
+    row: anchor?.key ?? null,
+    rowDriftPx: round1(rowDrift),
+    rowLostFrames: rowLost,
+    scrollDriftPx: round1(scrollDrift),
+    edgeKey: run.edge?.key ?? null,
+    jumps: run.edgeJumps.length,
+    jumpPxMax: round1(run.edgeJumps.reduce((most, jump) => Math.max(most, Math.abs(jump)), 0)),
+    jumpsUnresolved: run.edgeUnresolved,
+  };
+}
 
 /**
  * Every `acp-event` this page was handed, counted the moment it arrives — the
@@ -111,13 +435,24 @@ const countOccurrences = (haystack: string, needle: string): number =>
 const live = { total: 0, bySession: new Map<string, { count: number; maxSeq: number }>() };
 let unlistenLive: UnlistenFn | null = null;
 void listen<unknown>("acp-event", (event) => {
-  const payload = event.payload as { sessionId?: string; seq?: number } | null;
+  const payload = event.payload as { sessionId?: string; seq?: number; data?: unknown } | null;
   live.total += 1;
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "(none)";
   const entry = live.bySession.get(sessionId) ?? { count: 0, maxSeq: 0 };
   entry.count += 1;
   if (typeof payload?.seq === "number" && payload.seq > entry.maxSeq) entry.maxSeq = payload.seq;
   live.bySession.set(sessionId, entry);
+  // While a frame run is open, note when reply text reached the page: the
+  // on-screen cadence is judged against this one.
+  const run = frameRun;
+  if (run) {
+    const update = getSessionUpdate(payload?.data);
+    if (update && getSessionUpdateKind(update) === "agent_message_chunk") {
+      run.arrivals.push(performance.now());
+      const text = (update.content as { text?: unknown } | undefined)?.text;
+      if (typeof text === "string") run.arrivedChars += text.length;
+    }
+  }
 })
   .then((unlisten) => {
     unlistenLive = unlisten;
@@ -149,6 +484,279 @@ const OPS: Record<string, Op> = {
     if (typeof text !== "string" || !text.trim()) throw new Error("send: text is required");
     return sendFromComposer(text);
   },
+  /** `send`, and how many frames passed before the You card was in the DOM. */
+  sendTimed: async ({ text }) => {
+    if (typeof text !== "string" || !text.trim()) throw new Error("sendTimed: text is required");
+    const list = transcriptList();
+    const userCards = () => {
+      const all = document.getElementsByClassName("event-card--user_message");
+      if (!list) return all.length;
+      let total = 0;
+      for (let index = 0; index < all.length; index += 1) {
+        if (list.contains(all[index]!)) total += 1;
+      }
+      return total;
+    };
+    const button = await readySendButton(text);
+    const before = userCards();
+    const clickedAt = performance.now();
+    const card = await new Promise<{ frames: number; ms: number } | null>((resolve) => {
+      let frames = 0;
+      const tick = () => {
+        frames += 1;
+        if (userCards() > before) {
+          resolve({ frames, ms: Math.round(performance.now() - clickedAt) });
+          return;
+        }
+        if (performance.now() - clickedAt > 5000) {
+          resolve(null);
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      button.click();
+    });
+    return { card };
+  },
+  /** Begin sampling the frame the page is about to paint (see `framesStop`). */
+  framesStart: () => {
+    if (frameRun) throw new Error("frames: a run is already in progress");
+    const run: FrameRun = {
+      raf: 0,
+      startedAt: performance.now(),
+      list: transcriptList(),
+      samples: [],
+      laid: [],
+      resizeObserver: null,
+      watchedRow: null,
+      watchedCount: -1,
+      ticks: 0,
+      arrivals: [],
+      arrivedChars: 0,
+      longTasks: [],
+      observer: null,
+      visibility: new Set<string>(),
+      anchor: null,
+      anchorAt: -1,
+      anchorScrollTop: -1,
+      edge: null,
+      edgeJumps: [],
+      edgeUnresolved: 0,
+    };
+    // Blocks over 50ms: the stalls a frame-by-frame view cannot tell apart.
+    try {
+      if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+        run.observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) run.longTasks.push({ at: entry.startTime, ms: entry.duration });
+        });
+        run.observer.observe({ type: "longtask" });
+      }
+    } catch {
+      /* no longtask entries on this runtime: the frame deltas still tell the story */
+    }
+    frameRun = run;
+    // The transcript's last row is the one that grows. Resize callbacks run
+    // after layout and before paint, and observers are notified in the order
+    // they were created — so this one is re-created whenever the app rebuilds
+    // its own (every time a row is added) to stay the younger one, and read
+    // the end where the frame then paints it.
+    const onLaid = () => {
+      if (frameRun !== run || !run.list) return;
+      const { list } = run;
+      run.laid.push({ at: performance.now(), bottom: list.scrollHeight - list.scrollTop - list.clientHeight });
+    };
+    if (run.list && typeof ResizeObserver !== "undefined") {
+      run.resizeObserver = new ResizeObserver(onLaid);
+    }
+    const tick = (at: number) => {
+      if (frameRun !== run) return;
+      run.visibility.add(document.visibilityState);
+      const { list } = run;
+      if (run.resizeObserver && list && list.childElementCount !== run.watchedCount) {
+        run.watchedCount = list.childElementCount;
+        const rows = list.querySelectorAll("[data-unit-key]");
+        const last = rows.length > 0 ? rows[rows.length - 1]! : null;
+        run.resizeObserver.disconnect();
+        run.resizeObserver = new ResizeObserver(onLaid);
+        run.watchedRow = last;
+        if (last) run.resizeObserver.observe(last);
+      }
+      run.ticks += 1;
+      run.samples.push({
+        at,
+        bottom: list ? list.scrollHeight - list.scrollTop - list.clientHeight : -1,
+        scrollTop: list ? list.scrollTop : -1,
+        replyLen: replyLength(list),
+        anchorTop: run.anchor?.row.isConnected ? run.anchor.row.getBoundingClientRect().top : NaN,
+      });
+      if (run.edge) trackEdge(run);
+      run.raf = requestAnimationFrame(tick);
+    };
+    run.raf = requestAnimationFrame(tick);
+    return { started: true, transcript: Boolean(run.list) };
+  },
+  /**
+   * The reader has scrolled away from the end: from here on, the row at the
+   * viewport's top edge and the text on that edge are what must not move.
+   */
+  framesAnchor: () => {
+    const run = frameRun;
+    if (!run) throw new Error("frames: no run in progress");
+    const list = run.list;
+    if (!list) throw new Error("frames: no transcript on screen");
+    const top = list.getBoundingClientRect().top;
+    let row: HTMLElement | null = null;
+    for (const candidate of list.querySelectorAll<HTMLElement>("[data-unit-key]")) {
+      if (candidate.getBoundingClientRect().bottom > top + 1) {
+        row = candidate;
+        break;
+      }
+    }
+    run.anchor = row
+      ? { row, key: row.getAttribute("data-unit-key"), top: row.getBoundingClientRect().top }
+      : null;
+    run.anchorAt = performance.now();
+    run.anchorScrollTop = list.scrollTop;
+    run.edge = edgeMark(list);
+    return {
+      row: run.anchor?.key ?? null,
+      edgeKey: run.edge?.key ?? null,
+      scrollTop: list.scrollTop,
+    };
+  },
+  /** `trace: true` adds the per-frame timeline of the run (see `framesStop`). */
+  framesStop: ({ trace }) => {
+    const run = frameRun;
+    if (!run) throw new Error("frames: no run in progress");
+    frameRun = null;
+    cancelAnimationFrame(run.raf);
+    run.observer?.disconnect();
+    run.resizeObserver?.disconnect();
+    const samples = run.samples;
+    const end = samples.length > 0 ? samples[samples.length - 1]!.at : run.startedAt;
+    // The streaming stretch: from the first Reply text on screen to the last
+    // time it grew. Everything else (agent start, turn end) is `whole`.
+    let textFrom = -1;
+    let textTo = -1;
+    let lastLen = -1;
+    for (const sample of samples) {
+      if (sample.replyLen < 0) continue;
+      if (lastLen >= 0 && sample.replyLen > lastLen) {
+        if (textFrom < 0) textFrom = sample.at;
+        textTo = sample.at;
+      }
+      lastLen = sample.replyLen;
+    }
+    const from = textFrom >= 0 ? textFrom : run.startedAt;
+    const to = textTo >= 0 ? textTo : end;
+    // The end as painted, when the resize probe produced anything; otherwise
+    // the pre-pin read, which overstates the lag.
+    const painted = run.laid.length > 0 ? run.laid : samples;
+    const relative = (time: number) => Math.round(time - run.startedAt);
+    return {
+      visibility: [...run.visibility],
+      stream:
+        textFrom >= 0
+          ? { ...frameStats(samples, run.longTasks, textFrom, textTo), ...textStats(samples, run.startedAt, textFrom, textTo) }
+          : null,
+      whole: frameStats(samples, run.longTasks, run.startedAt, end),
+      bottom: { ...bottomStats(painted, from, to), read: run.laid.length > 0 ? "after-layout" : "before-layout" },
+      bottomBeforePin: run.laid.length > 0 ? bottomStats(samples, from, to) : null,
+      arrival: cadenceStats(run.arrivals, from, to),
+      anchor: run.anchorAt < 0 ? null : anchorStats(run, samples),
+      ...(trace
+        ? {
+            trace: {
+              anchorAt: run.anchorAt < 0 ? null : relative(run.anchorAt),
+              anchorScrollTop: run.anchorScrollTop,
+              at: samples.map((sample) => relative(sample.at)),
+              scrollTop: samples.map((sample) => Math.round(sample.scrollTop)),
+              bottom: samples.map((sample) => Math.round(sample.bottom)),
+              replyLen: samples.map((sample) => sample.replyLen),
+              anchorTop: samples.map((sample) => Math.round(sample.anchorTop)),
+              laidAt: run.laid.map((row) => relative(row.at)),
+              laidBottom: run.laid.map((row) => Math.round(row.bottom)),
+              scrollTaps: scrollTap ? scrollTap.entries.slice() : null,
+            },
+          }
+        : {}),
+    };
+  },
+  /** Scroll the transcript the way a scrollbar drag does (the stick logic sees a scroll event). */
+  listScroll: ({ top, by }) => {
+    const list = transcriptList();
+    if (!list) throw new Error("listScroll: no transcript on screen");
+    const target = typeof top === "number" ? top : list.scrollTop + (typeof by === "number" ? by : 0);
+    list.scrollTop = Math.max(0, target);
+    return { scrollTop: list.scrollTop, scrollHeight: list.scrollHeight, clientHeight: list.clientHeight };
+  },
+  /**
+   * Record who scrolls the transcript. App code scrolls through
+   * `el.scrollTop = …`; the tap wraps that setter on the transcript element and
+   * notes each write with the caller's position in the bundle (readable only
+   * in a build without minification). Scrolls by the browser itself — a
+   * wheel, a scrollbar drag — do not pass through it. The records come back
+   * with `framesStop` (`trace.scrollTaps`).
+   */
+  scrollTap: ({ off }) => {
+    if (off) {
+      scrollTap?.restore();
+      scrollTap = null;
+      return false;
+    }
+    if (scrollTap) return true;
+    const list = transcriptList();
+    if (!list) throw new Error("scrollTap: no transcript on screen");
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    if (!descriptor?.get || !descriptor.set) throw new Error("scrollTap: scrollTop is not an accessor here");
+    const entries: ScrollTap[] = [];
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get() {
+        return descriptor.get!.call(this);
+      },
+      set(value: number) {
+        const from = descriptor.get!.call(this) as number;
+        descriptor.set!.call(this, value);
+        if (frameRun && entries.length < 4000) {
+          const where = (new Error().stack ?? "")
+            .split("\n")
+            .slice(2, 7)
+            .map((line) => line.replace(/^\s*at\s+/, "").replace(/https?:\/\/[^/]+\//, ""));
+          entries.push({ at: Math.round(performance.now() - frameRun.startedAt), from, to: value, where });
+        }
+      },
+    });
+    scrollTap = {
+      restore: () => {
+        Reflect.deleteProperty(list, "scrollTop");
+      },
+      entries,
+    };
+    return true;
+  },
+  /** Reply text on screen right now, in characters. */
+  replyLength: () => replyLength(transcriptList()),
+  /**
+   * Reply text that reached the page since the frame run began, in
+   * characters — whether or not it is mounted. On a long dialog the reply is
+   * several cards (one per stretch between two tool calls) and the virtual
+   * window only mounts the tail, so the mounted sum goes down as well as up.
+   */
+  arrivedChars: () => frameRun?.arrivedChars ?? 0,
+  /** Where the transcript's scroll stands: for the log line of a failed turn. */
+  scrollState: () => {
+    const list = transcriptList();
+    if (!list) return null;
+    return {
+      scrollTop: Math.round(list.scrollTop),
+      scrollHeight: list.scrollHeight,
+      clientHeight: list.clientHeight,
+      rows: document.querySelectorAll(".event-list [data-unit-key]").length,
+    };
+  },
+  rows: () => ({ mounted: document.querySelectorAll(".event-list [data-unit-key]").length }),
   reload: () => {
     // Answer first; the navigation itself happens on the next tick.
     setTimeout(() => window.location.reload(), 100);

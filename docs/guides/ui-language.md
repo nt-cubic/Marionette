@@ -78,6 +78,13 @@
 
 `--ease-out` 用于进场，`--ease-standard` 用于退场和颜色。弹窗进场上浮 4px，退场只淡出；浮层从锚点 `scale(.97)` 长出。
 
+**原地变的字（2026-12-10）**用 `components/RollingText.tsx`，不整行重排：
+
+- 只有变的那一截动：旧的上移淡出（`--dur-fast` + `--ease-standard`），新的从下面进来（`--dur-base` + `--ease-out`）；前后的字、行高都不动。计数按位滚（`9 commands → 10 commands` 只滚 `9`），数字等宽。
+- **只给低频、有意义的变化**：运行中调用块的 tally 与状态词；每个值至少停 500ms 再换，一秒一变的数（计时器）不滚。回合结束后的最终状态立刻出，不停留。
+- **流式没有光标**（2026-12-10 定案，照 Rune 的聊天界面）：Rune 的 `reveal_caret` 只是可选 API，聊天里不画；流式文字唯一的运动是逐词淡入。不要在回复末尾加块状/细条光标——那会让阅读变成「打字机」，而 Rune 的感觉是文字自己安静地浮出来。`is-streaming` 是状态类（淡入与尾部补全用它），不画任何东西。
+- **流式文字淡入**：回复里的文字按「揭示单位」各自淡入 180ms（opacity 0→1，`--ease-out`，Rune `.reveal(0.18)`）。单位规则：**英文按词**（连续的 ASCII 可见字符算一个单位，整词出现再淡入）、**中文和全角符号按字**（每个字素一个单位，逐字淡入——整段中文一起淡会显得一块一块的，逐字才有滑出来的感觉）、空格不包。已经被揭示的字保留自己的 span 和透明度，所以是逐单位「落下来」，不是整块跳。代码（`code`/`pre`）不包 span。**别把淡入做成整块的**：一次淡一整段就是闪一下。
+
 ## 字
 
 根 14px / 1.4。不要 `letter-spacing`，不要大写小标题。
@@ -96,7 +103,7 @@
 - **你**：raised 卡 + 3px 当前模式色左边条 + **1px 同色外框**（二者共用 `data-mode-tone` 映射出的同一变量；Full access / Build / Plan 等切换时整体同步变色，不用底纹 / 噪点），卡头「你 · 时间」。
 - **调用块**（`.activity-group`）：灰底卡，左直右圆，3px `--agent-ink` 左边条（和 Reply 同一根身份色；没有 ink 时退回中性灰）。标题是 tally（`10 thoughts, 7 commands…`），左侧 `▸` 三角（展开转 90°）。运行中：描边 `color-mix(--agent-ink 40%, --border)`，一段淡光沿边框绕一圈后隐去（6s 一轮，`@property` 角度 + conic-gradient + mask），块内轨迹面板正在进行的那段用 `--agent-ink`，九点呼吸图标用 `--agent-ink`。完成后折回 tally，描边回中性。内层工具/思考/命令行是同一枚 28px 四角圆芯片 + `▸`（耗时一律靠右），不再套第二根轨，也不再用 You/Reply 的 10px 宽卡内边距。工具读到的图是右侧 28px 胶片格（贴右缘、开合同高），tally 行锁 28px，展开不把文字撑下去。
 - **轨迹面板（Soft）**：底板和对话卡同色同边（`--raised-flat` + 1px `--line`，无投影）；每条泳道是 8px 浅凹槽，段是 6px 微凸细条（轻渐变 + 1.5px 投影），thought 用 agent 色浅调、正在进行的段用 agent 实色；15s 竖网格线，不画「现在」光标。经典保持平条。嫌显眼时降强度，别把立体感来源整个删掉。完整规格见 `docs/plans/plan-soft-theme.md`「对话轨迹图」。
-- **回复**：raised 卡 + 3px `--agent-ink` 左边条。**卡头左上只写 agent 名**（与 You 同一种标签：12px/600 正文墨，无圆点、不上色），右上时间。**卡底一行「怎么跑的」**：`Build · Grok 4.6 · High │ 0.4s · 146 tok`——模式（模式色字，不加 ▣）、模型、推理档位（不加「推理」二字）用辅助灰，细竖线后是本条耗时与 token（最淡、等宽数字）；全部 11px，右侧 22px 的分叉 / 复制。卡片左直右圆（左上/左下 0，右侧 `--radius`），身份色条是一根直线。
+- **回复**：raised 卡 + 3px `--agent-ink` 左边条。**卡头左上只写 agent 名**（与 You 同一种标签：12px/600 正文墨，无圆点、不上色），右上时间。**卡底一行「怎么跑的」**：`Build · Grok 4.6 · High │ 0.4s · 146 tok`——模式（模式色字，不加 ▣）、模型、推理档位（不加「推理」二字）用辅助灰，细竖线后是本条耗时与 token（最淡、等宽数字）；全部 11px，右侧 22px 的分叉 / 复制。卡片左直右圆（左上/左下 0，右侧 `--radius`），身份色条是一根直线。**流式时**文字按揭示单位淡入（英文按词、中文按字，各 180ms 从透明浮出，没有光标）。**跟滚**：贴底时每帧按布局对齐、不做平滑滚动（平滑滚动会永远慢半拍）；但**显式的「回到底部」是弹簧滑行**（Rune `GLIDE`：0.32s 临界阻尼，超过 2 个视口先跳一段再滑，手一动立刻放手）。往上翻阅读时，下面的内容怎么长都不拽读者，发送新消息才回到底。
 - **交接分隔线**：两条细线中间 `● ZCode → ● 交接给 Claude · 带上摘要和 1 处改动`，圆点是唯一允许出现的 agent 圆点。
 - 交付卡、计划卡、提问卡保持现状。
 
@@ -173,12 +180,13 @@
 - [ ] 每块先给结论；每行只放名字，次要信息悬停可达（Tab / 读屏也拿得到）
 - [ ] 空状态不占位；说明文字不常驻
 - [ ] 动效用 token，进出成对，有 reduced-motion
+- [ ] 原地变的字用 `RollingText`（只滚变化的那截、有最短停留），不让整行重排；每秒都变的数不滚
 - [ ] 文案走 i18n（`docs/guides/i18n-guide.md`）
 - [ ] 对照 `docs/design/ui-v2/` 对应稿子看边角和对齐
 
 ## 回归
 
-改表面后至少：相关 `npx tsx scripts/verify-*.mts`、`npx tsc --noEmit`；圆桌 `npx tsx scripts/verify-council.mts`；收纳盒 `npx tsx scripts/verify-memo-box.mts`。
+改表面后至少：相关 `npx tsx scripts/verify-*.mts`、`npx tsc --noEmit`；圆桌 `npx tsx scripts/verify-council.mts`；收纳盒 `npx tsx scripts/verify-memo-box.mts`。改对话流的滚动、跟随或流式上屏，再跑 `node scripts/verify-durability-e2e.mjs --feel --baseline before`（真隔离实例，见 `scripts/README.md`）。
 
 
 ## 员工聊天变体 (2026-11-19)

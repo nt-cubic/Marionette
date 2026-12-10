@@ -5,8 +5,14 @@
  * Run: npx tsx scripts/verify-rich-markdown.mts
  */
 import assert from "node:assert/strict";
+import { applyLocale } from "../src/lib/i18n.ts";
 import { normalizeMathDelimiters, scanRichFeatures } from "../src/lib/richMarkdown.ts";
 import { parseSpecSpec, SPEC_ACTION_EVENT } from "../src/lib/specSchema.ts";
+
+// One assertion below is on a message; Node's default locale follows the OS,
+// so on a non-Chinese system the message comes out in English (same as
+// usage-smoke).
+await applyLocale("zh-CN");
 
 let passed = 0;
 function check(name: string, fn: () => void) {

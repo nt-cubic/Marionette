@@ -277,8 +277,50 @@
 }
 
 /* ------------------------------------------------------------------
+ * Rolling text: a status word or a count changes where it stands
+ * (components/RollingText.tsx). Only the stretch that differs moves — the
+ * old one up and out, the new one in from below; the line keeps its height
+ * and the text around it does not move.
+ * ------------------------------------------------------------------ */
+
+.roll__slot {
+  display: inline-grid;
+  overflow: hidden;
+}
+
+.roll__cell {
+  grid-area: 1 / 1;
+  min-width: 0;
+  white-space: nowrap;
+  /* Counts change one digit at a time: equal-width digits keep the line still. */
+  font-variant-numeric: tabular-nums;
+}
+
+.roll__cell.is-leaving {
+  animation: m-roll-out var(--dur-fast) var(--ease-standard) forwards;
+}
+
+.roll__cell.is-entering {
+  animation: m-roll-in var(--dur-base) var(--ease-out) backwards;
+}
+
+/* ------------------------------------------------------------------
  * Keyframes
  * ------------------------------------------------------------------ */
+
+@keyframes m-roll-out {
+  to {
+    opacity: 0;
+    transform: translateY(-70%);
+  }
+}
+
+@keyframes m-roll-in {
+  from {
+    opacity: 0;
+    transform: translateY(70%);
+  }
+}
 
 @keyframes m-arrive {
   from {

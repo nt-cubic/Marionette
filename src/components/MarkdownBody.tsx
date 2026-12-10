@@ -1,5 +1,5 @@
 import { Check, Copy } from "lucide-react";
-import { createContext, isValidElement, memo, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, isValidElement, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -11,10 +11,13 @@ import { isImagePath } from "../lib/toolBody";
 import { isDocPath } from "../lib/openFile";
 import { stripFileUri } from "../lib/imageAttachments";
 import { normalizeInlineDollarMath } from "../lib/inlineDollarMath";
+import { markdownBlockSource, splitMarkdownBlocks } from "../lib/markdownBlocks";
 import { prepareMarkdownForRender } from "../lib/markdownText";
 import { useMathPack } from "../lib/mathPack";
 import { normalizeMathDelimiters, scanRichFeatures } from "../lib/richMarkdown";
+import { closeStreamingTail } from "../lib/streamTail";
 import { resolveToolImagePath } from "../lib/toolBody";
+import { makeWordSpansPlugin, WORD_FADE_MS } from "../lib/wordSpans";
 import {
   loadLocalImage,
   imagePreviewStyle,
@@ -35,6 +38,26 @@ import type { SeenImage } from "../lib/seenImages";
 type MarkdownBodyProps = {
   text: string;
   className?: string;
+  /**
+   * Render the text of this render, not a deferred copy. For a paced stream
+   * (PacedMarkdown): its text is already the slice meant for this frame, and
+   * a deferred render would show the frame before it.
+   */
+  immediate?: boolean;
+  /**
+   * The text is still arriving: the last block's tail renders as what it is
+   * about to become (lib/streamTail.ts) — open emphasis, strike, code and
+   * links closed for the parse, markers never shown.
+   */
+  streaming?: boolean;
+  /**
+   * Replies: every prose word becomes its own span, so a word that arrives
+   * mounts as an element and fades in once (lib/wordSpans.ts, Rune's word
+   * reveal).
+   */
+  wordFade?: boolean;
+  /** This card began from nothing: its first block's words fade in on mount. */
+  fadeMount?: boolean;
 };
 
 /** Plain text of rendered markdown children (code blocks hold strings or arrays). */
@@ -539,6 +562,93 @@ const MARKDOWN_COMPONENTS: Components = {
   },
 };
 
+/** The plugin lists `ReactMarkdown` takes, without importing `unified` for its name. */
+type MarkdownPlugins = NonNullable<ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>;
+
+/**
+ * One top-level block of a message, parsed on its own (see markdownBlocks.ts).
+ *
+ * Memoized on its source: while a reply streams, only the block that is still
+ * growing gets a new source, so only that one is parsed again. The blocks
+ * before it keep both their React output and their DOM, which is also what
+ * keeps a text selection intact across stream ticks.
+ */
+const MarkdownBlock = memo(function MarkdownBlock({
+  source,
+  remarkPlugins,
+  rehypePlugins,
+  streamTail = false,
+  wordFade = false,
+  fadeMount = false,
+}: {
+  source: string;
+  remarkPlugins: MarkdownPlugins;
+  rehypePlugins: MarkdownPlugins;
+  /** The stream ends in this block: render its tail as what it will become. */
+  streamTail?: boolean;
+  /** Give every prose word its own span (the streaming fade). */
+  wordFade?: boolean;
+  /** The card began from nothing: this block's words fade in on mount. */
+  fadeMount?: boolean;
+}) {
+  const text = useMemo(() => (streamTail ? closeStreamingTail(source) : source), [source, streamTail]);
+
+  // Word fade: which words are still inside their fade comes from this
+  // block's own length history, one fade ago (lib/wordSpans.ts). The plugin
+  // reads the offset from a ref so the plugin list never churns.
+  const wordState = useRef({ freshFrom: Number.MAX_SAFE_INTEGER });
+  const wordHistory = useRef<{ at: number; len: number }[]>([]);
+  const wordPlugin = useMemo(() => makeWordSpansPlugin(wordState.current), []);
+  const plugins = useMemo(
+    () => (wordFade ? [...rehypePlugins, wordPlugin] : rehypePlugins),
+    [rehypePlugins, wordFade, wordPlugin],
+  );
+  if (wordFade) {
+    // Fresh words only while this block is the one the stream ends in. Once
+    // the stream has moved on (or the turn ended) the class goes: a span that
+    // re-mounts then must not replay its fade.
+    if (!streamTail) {
+      wordState.current.freshFrom = Number.MAX_SAFE_INTEGER;
+    } else {
+      const now = performance.now();
+      let freshFrom = wordHistory.current.length === 0 && fadeMount ? 0 : Number.MAX_SAFE_INTEGER;
+      for (const sample of wordHistory.current) {
+        if (now - sample.at <= WORD_FADE_MS + 80) {
+          freshFrom = sample.len;
+          break;
+        }
+      }
+      wordState.current.freshFrom = freshFrom;
+    }
+  }
+  useLayoutEffect(() => {
+    if (!wordFade) return;
+    const now = performance.now();
+    const history = wordHistory.current;
+    history.push({ at: now, len: text.length });
+    while (history.length > 2 && now - history[0]!.at > 1200) history.shift();
+  }, [text.length, wordFade]);
+
+  return useMemo(
+    () => (
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={plugins}
+        // Default urlTransform kills any href whose "protocol" isn't http(s) —
+        // `file:///D:/x` and even `D:\x` drive paths render as href="". Local
+        // targets are the whole point here, and clicks never navigate the
+        // window (MdLink always preventDefaults and hands off to the OS), so
+        // the sanitizing transform is replaced with a local-target decoder.
+        urlTransform={decodeLocalTarget}
+        components={MARKDOWN_COMPONENTS}
+      >
+        {text}
+      </ReactMarkdown>
+    ),
+    [plugins, rehypePlugins, remarkPlugins, text],
+  );
+});
+
 /**
  * Renders assistant/user transcript as GitHub Flavored Markdown.
  * Stack is the usual one: react-markdown + remark-gfm. remark-breaks turns
@@ -559,19 +669,30 @@ const MARKDOWN_COMPONENTS: Components = {
  * degrades to the plain pipeline, so a failed lazy chunk load never breaks
  * the transcript.
  *
- * Memoized on text/className: parent stream ticks must not rebuild the markdown
- * tree for unchanged cards — that remounts text nodes and wipes browser selection.
+ * The text renders one top-level block at a time (markdownBlocks.ts). Parsing
+ * the whole message on every stream tick was the largest recurring cost of a
+ * streaming reply — it grows with the reply, not with the chunk — and a
+ * block that is not the last one never changes again, so it is parsed once.
+ * The DOM is the same flat sequence of blocks a whole-document parse gives,
+ * and it stays the same when the reply finishes: nothing is re-projected.
  */
-export const MarkdownBody = memo(function MarkdownBody({ text, className }: MarkdownBodyProps) {
+export const MarkdownBody = memo(function MarkdownBody({
+  text,
+  className,
+  immediate,
+  streaming,
+  wordFade,
+  fadeMount,
+}: MarkdownBodyProps) {
   // Hooks first: text can flip empty ⇄ non-empty between renders, so no early
   // return may come before them.
   const deferredText = useDeferredValue(text);
   // Preserve the first paint when a card flips from empty to non-empty; after
   // that the deferred value lets scroll/input win over a long markdown parse.
-  const renderText = deferredText || text;
+  const renderText = immediate ? text : deferredText || text;
   const features = useMemo(() => scanRichFeatures(renderText), [renderText]);
   const math = useMathPack(features.math);
-  const remarkPlugins = useMemo(() => {
+  const remarkPlugins = useMemo<MarkdownPlugins>(() => {
     if (!math) return [remarkGfm, remarkBreaks];
     const mathPlugin = [
       math.remarkMath,
@@ -579,7 +700,7 @@ export const MarkdownBody = memo(function MarkdownBody({ text, className }: Mark
     ] as [typeof math.remarkMath, { singleDollarTextMath: boolean }];
     return [remarkGfm, remarkBreaks, mathPlugin];
   }, [math]);
-  const rehypePlugins = useMemo(() => (math ? [math.rehypeKatex] : []), [math]);
+  const rehypePlugins = useMemo<MarkdownPlugins>(() => (math ? [math.rehypeKatex] : []), [math]);
   const source = useMemo(
     () =>
       features.math
@@ -587,23 +708,32 @@ export const MarkdownBody = memo(function MarkdownBody({ text, className }: Mark
         : prepareMarkdownForRender(renderText),
     [features.math, renderText],
   );
-  const markdown = useMemo(() => (
-    <div className={className ? `md-body ${className}` : "md-body"}>
-      <ReactMarkdown
-          remarkPlugins={remarkPlugins}
-          rehypePlugins={rehypePlugins}
-          // Default urlTransform kills any href whose "protocol" isn't http(s) —
-          // `file:///D:/x` and even `D:\x` drive paths render as href="". Local
-          // targets are the whole point here, and clicks never navigate the
-          // window (MdLink always preventDefaults and hands off to the OS), so
-          // the sanitizing transform is replaced with a local-target decoder.
-          urlTransform={decodeLocalTarget}
-          components={MARKDOWN_COMPONENTS}
-        >
-          {source}
-      </ReactMarkdown>
-    </div>
-  ), [className, rehypePlugins, remarkPlugins, source]);
+  const blocks = useMemo(() => splitMarkdownBlocks(source, { math: features.math }), [features.math, source]);
+  const lastRange = blocks.ranges.length - 1;
+  const markdown = useMemo(
+    () => (
+      <div className={className ? `md-body ${className}` : "md-body"}>
+        {blocks.ranges.map((range, index) => (
+          <Fragment key={index}>
+            {/* react-markdown separates a document's top-level blocks with a
+                newline text node; kept here so the DOM is the same, to the
+                character, as a whole-document parse. */}
+            {index > 0 ? "\n" : null}
+            <MarkdownBlock
+              source={markdownBlockSource(source, range, blocks.definitions)}
+              remarkPlugins={remarkPlugins}
+              rehypePlugins={rehypePlugins}
+              // Only the block the stream ends in can be half-typed.
+              streamTail={streaming === true && index === lastRange}
+              wordFade={wordFade}
+              fadeMount={fadeMount}
+            />
+          </Fragment>
+        ))}
+      </div>
+    ),
+    [blocks, className, fadeMount, rehypePlugins, remarkPlugins, source, streaming, wordFade],
+  );
   if (!text) return null;
   return markdown;
 });
