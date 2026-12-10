@@ -57,7 +57,9 @@ type BrandMarkProps = {
 /**
  * Vector brand mark for AI providers & agent harnesses.
  * Paths for Claude, Codex, DeepSeek, Grok, OpenCode, Z.ai and Gemini are adapted
- * from QuotaBar (MIT License). Unknown/custom sources render a clean monogram.
+ * from QuotaBar (MIT License). Pi's is the official brand-kit symbol
+ * (elanor.earendil.com/brand), used verbatim. Unknown/custom sources render a
+ * clean monogram.
  */
 export const BrandMark = memo(function BrandMark({
   id,
@@ -122,11 +124,21 @@ export const BrandMark = memo(function BrandMark({
         </svg>
       );
     case "pi":
-      return (
-        <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={fill} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M5 7h14" />
-          <path d="M9 7v11" />
-          <path d="M15 7v8.5c0 1.4.8 2.5 2 2.5" />
+      // Official Pi symbol (elanor.earendil.com/brand): the pixel mark. The
+      // monochrome asset is the one for single-colour chrome — currentColor
+      // is its on-light/on-dark substitution; a brand tone uses the kit's
+      // three colours verbatim. Geometry and colours unchanged (the kit asks
+      // for no recolouring, redrawing or stretching).
+      return tone === "brand" ? (
+        <svg className={className} width={size} height={size} viewBox="0 0 560 560" aria-hidden="true">
+          <path fill="#f1be58" d="M560 560H420V280H560V560Z" />
+          <path fill="#f08f88" d="M420 0V280H280V140H0V0H420Z" />
+          <path fill="#4d9abf" d="M140 560H0V140H140V280H280V420H140V560Z" />
+        </svg>
+      ) : (
+        <svg className={className} width={size} height={size} viewBox="0 0 560 560" fill={fill} aria-hidden="true">
+          <path d="M420 280H280V140H140V280H280V420H140V560H0V0H420V280Z" />
+          <path d="M560 560H420V280H560V560Z" />
         </svg>
       );
     case "cursor":
