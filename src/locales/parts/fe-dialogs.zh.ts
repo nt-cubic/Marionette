@@ -365,6 +365,8 @@ export const zh = {
   "prefs.howTitle": "提醒方式",
   "prefs.sound": "提示音",
   "prefs.soundHint": "短促的一声，三类提醒各有各的音。",
+  "prefs.volume": "音量",
+  "prefs.volumeHint": "提示音的音量（0 静音，100 最大）。试听会按当前音量播放。",
   "prefs.taskbar": "任务栏闪烁",
   "prefs.taskbarHint": "离开窗口时任务栏闪烁，并亮黄条（需要你）或红条（出错），回到窗口自动清除。",
   "prefs.whenFocused": "看着窗口时也响",

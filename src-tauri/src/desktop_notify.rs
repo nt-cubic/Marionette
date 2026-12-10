@@ -7,8 +7,8 @@
 //! resume. The WAV files are the same assets the web UI ships.
 
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::window::{ProgressBarState, ProgressBarStatus};
@@ -24,16 +24,24 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 // The 设置 → 通知 page (frontend `NotifyPrefs`); defaults reproduce the old
 // single toggle until the frontend pushes its copy.
 static SOUND: AtomicBool = AtomicBool::new(true);
+static VOLUME: AtomicU8 = AtomicU8::new(100);
 static TASKBAR: AtomicBool = AtomicBool::new(true);
 static WHEN_FOCUSED: AtomicBool = AtomicBool::new(true);
 static GROUP_DONE: AtomicBool = AtomicBool::new(true);
 static GROUP_ACTION: AtomicBool = AtomicBool::new(true);
 static GROUP_FAILURE: AtomicBool = AtomicBool::new(true);
 
+fn default_volume() -> u8 {
+    100
+}
+
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifyPrefs {
     sound: bool,
+    /// 0 = silent, 100 = full. Older frontends omit it; default full.
+    #[serde(default = "default_volume")]
+    volume: u8,
     taskbar: bool,
     when_focused: bool,
     done: bool,
@@ -586,26 +594,134 @@ fn compact_detail(value: &str) -> String {
     short
 }
 
+/// Scaled cue buffers that PlaySoundW is still allowed to read. Playback is
+/// asynchronous, so a shortened copy must outlive the call. New sounds stop
+/// the previous playback and every cue is under a second, so a short retention
+/// window is enough; the queue never holds more than a few copies.
+fn scaled_sounds() -> &'static Mutex<VecDeque<(Instant, Vec<u8>)>> {
+    static VALUE: OnceLock<Mutex<VecDeque<(Instant, Vec<u8>)>>> = OnceLock::new();
+    VALUE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// Scale a 16-bit PCM WAV in place (header chunks untouched). Returns `None`
+/// for WAVs this cannot safely rewrite; callers then play the original at full
+/// level rather than going silent.
+fn pcm16_scaled(wav: &[u8], volume: u8) -> Option<Vec<u8>> {
+    if wav.len() < 12 || &wav[..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut fmt_ok = false;
+    let mut data: Option<(usize, usize)> = None;
+    let mut i = 12usize;
+    while i + 8 <= wav.len() {
+        let id = &wav[i..i + 4];
+        let size = u32::from_le_bytes([wav[i + 4], wav[i + 5], wav[i + 6], wav[i + 7]]) as usize;
+        let body = i + 8;
+        let end = body.checked_add(size)?;
+        if end > wav.len() {
+            return None;
+        }
+        if id == b"fmt " {
+            if size < 16 {
+                return None;
+            }
+            let format = u16::from_le_bytes([wav[body], wav[body + 1]]);
+            let bits = u16::from_le_bytes([wav[body + 14], wav[body + 15]]);
+            fmt_ok = format == 1 && bits == 16;
+        } else if id == b"data" {
+            data = Some((body, end));
+        }
+        // Chunks are word-aligned: an odd payload is followed by a pad byte.
+        i = end + (size & 1);
+    }
+    if !fmt_ok {
+        return None;
+    }
+    let (start, end) = data?;
+    let mut out = wav.to_vec();
+    let gain = f32::from(volume.min(100)) / 100.0;
+    for sample in out[start..end].chunks_exact_mut(2) {
+        let value = f32::from(i16::from_le_bytes([sample[0], sample[1]])) * gain;
+        let scaled = value.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+        sample.copy_from_slice(&scaled.to_le_bytes());
+    }
+    Some(out)
+}
+
 #[cfg(windows)]
-fn play_sound(kind: Kind) {
+fn play_wav(wav: &[u8]) {
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 
-    let wav: &[u8] = match kind {
-        Kind::Error => include_bytes!("../../src/assets/notifications/error.wav"),
-        Kind::Permission | Kind::Plan => {
-            include_bytes!("../../src/assets/notifications/permission.wav")
-        }
-        Kind::Question => include_bytes!("../../src/assets/notifications/question.wav"),
-        Kind::Reply => include_bytes!("../../src/assets/notifications/complete.wav"),
-    };
-    // The byte slices are static for the process lifetime, which satisfies
-    // PlaySoundW's asynchronous SND_MEMORY lifetime requirement.
     unsafe {
         PlaySoundW(
             wav.as_ptr().cast(),
             std::ptr::null_mut(),
             SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
         );
+    }
+}
+
+#[cfg(windows)]
+fn play_scaled_wav(buffer: Vec<u8>) {
+    let ptr = {
+        let mut queue = scaled_sounds()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while let Some((at, _)) = queue.front() {
+            if at.elapsed() >= Duration::from_secs(3) {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        queue.push_back((Instant::now(), buffer));
+        queue
+            .back()
+            .map(|(_, bytes)| bytes.as_ptr())
+            .unwrap_or(std::ptr::null())
+    };
+    if ptr.is_null() {
+        return;
+    }
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+    unsafe {
+        PlaySoundW(
+            ptr.cast(),
+            std::ptr::null_mut(),
+            SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn play_sound(kind: Kind) {
+    // OpenCode desktop's own clips, the same picks and files as
+    // `src/lib/desktopNotify.ts`: staplebops-01 for a finished turn,
+    // staplebops-02 for a permission, staplebops-05 for a question, and
+    // nope-03 for a failure. Keep both sides in lockstep — the settings
+    // preview plays the frontend assets, this path is the one that actually
+    // fires while WebView2 is suspended, so a mismatch is audible.
+    let wav: &'static [u8] = match kind {
+        Kind::Error => include_bytes!("../../src/assets/notifications/nope-03.wav"),
+        Kind::Permission | Kind::Plan => {
+            include_bytes!("../../src/assets/notifications/staplebops-02.wav")
+        }
+        Kind::Question => include_bytes!("../../src/assets/notifications/staplebops-05.wav"),
+        Kind::Reply => include_bytes!("../../src/assets/notifications/staplebops-01.wav"),
+    };
+    let volume = VOLUME.load(Ordering::Acquire).min(100);
+    if volume == 0 {
+        return;
+    }
+    if volume >= 100 {
+        // The byte slices are static for the process lifetime, which satisfies
+        // PlaySoundW's asynchronous SND_MEMORY lifetime requirement.
+        play_wav(wav);
+        return;
+    }
+    match pcm16_scaled(wav, volume) {
+        Some(buffer) => play_scaled_wav(buffer),
+        None => play_wav(wav),
     }
 }
 
@@ -620,6 +736,7 @@ pub fn desktop_notify_set_enabled(app: AppHandle, enabled: bool) {
 #[tauri::command(async)]
 pub fn desktop_notify_set_prefs(app: AppHandle, prefs: NotifyPrefs) {
     SOUND.store(prefs.sound, Ordering::Release);
+    VOLUME.store(prefs.volume.min(100), Ordering::Release);
     TASKBAR.store(prefs.taskbar, Ordering::Release);
     WHEN_FOCUSED.store(prefs.when_focused, Ordering::Release);
     GROUP_DONE.store(prefs.done, Ordering::Release);
@@ -673,5 +790,58 @@ mod tests {
         assert!(should_notify_acp_turn(Some("user"), false, "end_turn"));
         assert!(should_notify_acp_turn(Some("chief"), false, "end_turn"));
         assert!(should_notify_acp_turn(None, false, "end_turn"));
+    }
+
+    /// Minimal 16-bit PCM mono WAV, the shape of every bundled cue.
+    fn tiny_wav(samples: &[i16]) -> Vec<u8> {
+        let bytes = (samples.len() * 2) as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + bytes).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&22050u32.to_le_bytes());
+        out.extend_from_slice(&44100u32.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&bytes.to_le_bytes());
+        for sample in samples {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+        out
+    }
+
+    fn samples_of(wav: &[u8], data_start: usize, count: usize) -> Vec<i16> {
+        (0..count)
+            .map(|i| {
+                let at = data_start + i * 2;
+                i16::from_le_bytes([wav[at], wav[at + 1]])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pcm16_scaling_applies_volume_without_touching_the_header() {
+        let wav = tiny_wav(&[1000, -1000, 32767, -32768]);
+        let data_start = wav.len() - 8; // four samples
+        let quiet = pcm16_scaled(&wav, 50).expect("16-bit PCM must scale");
+        assert_eq!(&quiet[..data_start], &wav[..data_start]);
+        assert_eq!(samples_of(&quiet, data_start, 4), vec![500, -500, 16383, -16384]);
+        let silent = pcm16_scaled(&wav, 0).expect("volume 0 returns silence, not failure");
+        assert_eq!(samples_of(&silent, data_start, 4), vec![0, 0, 0, 0]);
+        let full = pcm16_scaled(&wav, 100).expect("100 is a valid scale");
+        assert_eq!(samples_of(&full, data_start, 4), vec![1000, -1000, 32767, -32768]);
+    }
+
+    #[test]
+    fn pcm16_scaling_refuses_what_it_cannot_retell() {
+        let mut wav = tiny_wav(&[1000, 2000]);
+        wav[20] = 3; // format tag 3 = IEEE float, not PCM
+        assert!(pcm16_scaled(&wav, 50).is_none());
+        assert!(pcm16_scaled(b"not a wav", 50).is_none());
     }
 }

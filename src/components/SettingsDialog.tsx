@@ -702,6 +702,21 @@ function NotifyPage() {
         <Row title={t("prefs.sound")} hint={t("prefs.soundHint")} dim={!enabled}>
           <Switch on={prefs.sound} label={t("prefs.sound")} disabled={!enabled} onChange={(sound) => set({ sound })} />
         </Row>
+        <Row title={t("prefs.volume")} hint={t("prefs.volumeHint")} dim={!enabled || !prefs.sound}>
+          <label className="prefs-volume">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={prefs.volume}
+              disabled={!enabled || !prefs.sound}
+              aria-label={t("prefs.volume")}
+              onChange={(event) => set({ volume: Number(event.currentTarget.value) })}
+            />
+            <output>{prefs.volume}%</output>
+          </label>
+        </Row>
         <Row title={t("prefs.taskbar")} hint={t("prefs.taskbarHint")} dim={!enabled}>
           <Switch on={prefs.taskbar} label={t("prefs.taskbar")} disabled={!enabled} onChange={(taskbar) => set({ taskbar })} />
         </Row>

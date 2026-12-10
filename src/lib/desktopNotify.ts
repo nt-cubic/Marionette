@@ -74,6 +74,9 @@ export type NotifyKind =
 export type NotifyPrefs = {
   /** Play the cue. */
   sound: boolean;
+  /** Cue loudness, 0–100. Both players read it: HTMLAudio here, and the
+   *  native PlaySound path in `src-tauri/src/desktop_notify.rs`. */
+  volume: number;
   /** Taskbar flash + yellow/red bar + title badge while away. */
   taskbar: boolean;
   /** Play the cue while the window is focused, as OpenCode's desktop does. */
@@ -90,6 +93,7 @@ export type NotifyGroup = "done" | "action" | "failure";
 
 export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = {
   sound: true,
+  volume: 100,
   taskbar: true,
   whenFocused: true,
   done: true,
@@ -182,8 +186,12 @@ function readPrefs(): NotifyPrefs {
     if (!raw) return { ...DEFAULT_NOTIFY_PREFS };
     const parsed = JSON.parse(raw) as Partial<NotifyPrefs>;
     const out = { ...DEFAULT_NOTIFY_PREFS };
-    for (const key of Object.keys(out) as (keyof NotifyPrefs)[]) {
-      if (typeof parsed[key] === "boolean") out[key] = parsed[key] as boolean;
+    const booleans = ["sound", "taskbar", "whenFocused", "done", "action", "failure"] as const;
+    for (const key of booleans) {
+      if (typeof parsed[key] === "boolean") out[key] = parsed[key];
+    }
+    if (typeof parsed.volume === "number" && Number.isFinite(parsed.volume)) {
+      out.volume = Math.min(100, Math.max(0, Math.round(parsed.volume)));
     }
     return out;
   } catch {
@@ -247,7 +255,10 @@ export function getNotifyPrefs(): NotifyPrefs {
 }
 
 export function setNotifyPrefs(next: NotifyPrefs): void {
-  prefs = { ...next };
+  prefs = {
+    ...next,
+    volume: Math.min(100, Math.max(0, Math.round(next.volume))),
+  };
   try {
     window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   } catch {
@@ -258,10 +269,16 @@ export function setNotifyPrefs(next: NotifyPrefs): void {
   emit();
 }
 
-/** Rust raises the ACP alerts itself; keep its copy of the prefs in step. */
+/** Rust raises the ACP alerts itself; keep its copy of the prefs in step.
+ *  A volume drag fires many changes — coalesce them into one IPC write. */
+let prefsSyncTimer: ReturnType<typeof setTimeout> | null = null;
 export function syncNotifyPrefsBackend(): void {
   if (!isTauriRuntime()) return;
-  void invoke("desktop_notify_set_prefs", { prefs }).catch(() => undefined);
+  if (prefsSyncTimer != null) clearTimeout(prefsSyncTimer);
+  prefsSyncTimer = setTimeout(() => {
+    prefsSyncTimer = null;
+    void invoke("desktop_notify_set_prefs", { prefs }).catch(() => undefined);
+  }, 120);
 }
 
 /**
@@ -285,10 +302,13 @@ export function subscribeDesktopNotify(fn: Listener): () => void {
 export function playNotifySound(kind: NotifyKind): void {
   const soundUrl = SOUND_URLS[kind];
   if (!soundUrl) return;
+  const volume = Math.min(100, Math.max(0, prefs.volume)) / 100;
+  if (volume <= 0) return;
 
   try {
     const audio = new Audio(soundUrl);
     audio.preload = "auto";
+    audio.volume = volume;
     activeAudio.add(audio);
     const cleanup = () => {
       activeAudio.delete(audio);

@@ -1,5 +1,7 @@
 The notification sounds in this directory are the ones OpenCode's desktop app
-ships (apps/desktop/assets/sounds), copied unmodified:
+ships (apps/desktop/assets/sounds). The clips are peak-normalized to -1 dBFS
+so the cues are audible at the same level as the chimes Marionette used
+before; sample content is otherwise unchanged.
 
   staplebops-01.wav  agent finished (the default "turn done" cue)
   staplebops-02.wav  permission asked

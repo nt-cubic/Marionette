@@ -368,6 +368,8 @@ export const en = {
   "prefs.howTitle": "How",
   "prefs.sound": "Sound",
   "prefs.soundHint": "One short cue; each kind has its own.",
+  "prefs.volume": "Volume",
+  "prefs.volumeHint": "Loudness of the cues (0 mutes, 100 is full). Preview plays at this level.",
   "prefs.taskbar": "Taskbar flash",
   "prefs.taskbarHint": "While you are away: flash the taskbar with a yellow (needs you) or red (failed) bar. Cleared when you come back.",
   "prefs.whenFocused": "Also while focused",

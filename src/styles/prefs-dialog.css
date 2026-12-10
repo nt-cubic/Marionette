@@ -224,6 +224,34 @@
   visibility: hidden;
 }
 
+/* Notification volume: a plain range + a tabular readout. */
+.prefs-volume {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.prefs-volume input {
+  width: 116px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: ew-resize;
+}
+
+.prefs-volume input:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.prefs-volume output {
+  min-width: 34px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
 .prefs-field {
   display: block;
 }
