@@ -23,6 +23,7 @@ import { ToolImageThumbs } from "./ToolImageThumbs";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
 import { prefersReducedMotion } from "../lib/reducedMotion";
+import { useDwelledValue } from "../lib/useDwelledValue";
 
 function DiffBadge({ diff }: { diff: { add: number; del: number } }) {
   return (
@@ -40,6 +41,13 @@ function DiffBadge({ diff }: { diff: { add: number; del: number } }) {
  * most twice a second and never flickers.
  */
 const STATUS_DWELL_MS = 500;
+/**
+ * A live status word must hold this long before it shows (Rune
+ * STATUS_SETTLE): what the run is doing can flip and flip back within
+ * milliseconds, and a flip that turns back never reaches the screen. Counts
+ * in the tally don't wait — they only ever grow.
+ */
+const STATUS_SETTLE_MS = 250;
 
 function FoldSummary({
   summary,
@@ -66,11 +74,21 @@ function FoldSummary({
           title={summary.title}
         />
       ) : (
-        <RollingText className="activity-panel__title" text={clipTeaser(summary.title, 96)} dwellMs={dwellMs} />
+        <RollingText
+          className="activity-panel__title"
+          text={clipTeaser(summary.title, 96)}
+          dwellMs={dwellMs}
+          settleMs={dwellMs > 0 ? STATUS_SETTLE_MS : 0}
+        />
       )}
       {summary.preview ? (
         <span className="activity-panel__preview-wrap">
-          <RollingText className="activity-panel__preview" text={summary.preview} dwellMs={dwellMs} />
+          <RollingText
+            className="activity-panel__preview"
+            text={summary.preview}
+            dwellMs={dwellMs}
+            settleMs={dwellMs > 0 ? STATUS_SETTLE_MS : 0}
+          />
         </span>
       ) : null}
       {summary.diff ? <DiffBadge diff={summary.diff} /> : null}
@@ -301,6 +319,9 @@ export function LiveThoughtPreview({
   thinking: boolean;
 }) {
   const t = useT();
+  // "Thinking now" ↔ "Recent thought" flips between every two tool calls;
+  // only a state that held a moment shows (STATUS_SETTLE / STATUS_DWELL).
+  const steadyThinking = useDwelledValue(thinking, STATUS_DWELL_MS, STATUS_SETTLE_MS);
   // Keep the previous text until the next thought has actual content. Empty
   // opening chunks must not blank the preview between two short thoughts.
   let text = "";
@@ -316,7 +337,7 @@ export function LiveThoughtPreview({
   if (!text) return null;
   return (
     <div className="activity-thought" role="group" aria-label={t("trace.thoughtPreview")}>
-      <div className="activity-thought__heading">{thinking ? t("trace.thinkingNow") : t("trace.recentThought")}</div>
+      <div className="activity-thought__heading">{steadyThinking ? t("trace.thinkingNow") : t("trace.recentThought")}</div>
       <ClippedBody className="activity-thought__body" maxHeight={72} stickToBottom>
         <PacedMarkdown text={text} live={thinking} messageKey={messageKey} />
       </ClippedBody>

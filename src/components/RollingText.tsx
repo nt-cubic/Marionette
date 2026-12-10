@@ -20,15 +20,18 @@ export function RollingText({
   text,
   className,
   dwellMs = 0,
+  settleMs = 0,
   title,
 }: {
   text: string;
   className?: string;
   /** Each value stays on screen at least this long; 0 shows every change at once. */
   dwellMs?: number;
+  /** A new value shows only once it has held this long (see useDwelledValue). */
+  settleMs?: number;
   title?: string;
 }) {
-  const shown = useDwelledValue(text, dwellMs);
+  const shown = useDwelledValue(text, dwellMs, settleMs);
   const [view, setView] = useState<View>(() => ({ text: shown, leaving: null, tick: 0 }));
   // A new value arrived: what is on screen now becomes the leaving stretch. A
   // roll still under way is settled first (its text is what the reader sees).

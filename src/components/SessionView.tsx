@@ -1916,7 +1916,7 @@ function CopyReplyButton({ text }: { text: string }) {
       }
       setCopied(true);
       if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1500);
+      timerRef.current = setTimeout(() => setCopied(false), 2000);
     })();
   }, [text]);
 
@@ -1929,7 +1929,13 @@ function CopyReplyButton({ text }: { text: string }) {
       onMouseDown={(e) => e.preventDefault()}
       onClick={onCopy}
     >
-      {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+      {copied ? (
+        <span className="copy-tick" aria-hidden>
+          <Check size={13} />
+        </span>
+      ) : (
+        <Copy size={13} aria-hidden />
+      )}
     </button>
   );
 }
@@ -3616,6 +3622,18 @@ function CleanPlaceholder({
     return "shown";
   };
   const seenPromptRef = useRef<{ sessionId: string; key: string } | null>(null);
+  /**
+   * The prompt that just landed while this dialog showed, lit for a moment
+   * (Rune's arrival glow, arrivals.rs): it says "this is what you sent" without
+   * the card growing or sliding in. History, a dialog opened or switched to,
+   * and earlier pages land as they are.
+   */
+  const [arrivedPrompt, setArrivedPrompt] = useState<string | null>(null);
+  useEffect(() => {
+    if (!arrivedPrompt) return;
+    const timer = window.setTimeout(() => setArrivedPrompt(null), 1000);
+    return () => window.clearTimeout(timer);
+  }, [arrivedPrompt]);
   useLayoutEffect(() => {
     const seen = seenPromptRef.current;
     // First look at a dialog (opened, switched to, restored): it stays where it was.
@@ -3624,6 +3642,7 @@ function CleanPlaceholder({
       return;
     }
     seenPromptRef.current = { sessionId: session.id, key: latestPromptKey };
+    if (latestPromptKey) setArrivedPrompt(`${session.id}:${latestPromptKey}`);
     // Already at the end: the You card lands there by itself, nothing to move.
     if (!stickToBottomRef.current) {
       cancelTranscriptNavigation();
@@ -4797,7 +4816,12 @@ function CleanPlaceholder({
 
           return (
             <article
-              className={`event-card event-card--${event.type}${event.type === "assistant_message" && event.webReply ? " is-web-reply" : ""}${event.type === "notice" ? ` is-notice is-notice--${event.severity}` : ""}${isEditing ? " is-editing" : ""}`}
+              className={`event-card event-card--${event.type}${event.type === "assistant_message" && event.webReply ? " is-web-reply" : ""}${event.type === "notice" ? ` is-notice is-notice--${event.severity}` : ""}${isEditing ? " is-editing" : ""}${
+                event.type === "user_message" &&
+                arrivedPrompt === `${session.id}:${event.messageId ?? event.createdAt}`
+                  ? " is-arrived"
+                  : ""
+              }`}
               style={
                 event.type === "assistant_message"
                   ? {
@@ -4996,8 +5020,15 @@ function CleanPlaceholder({
                       event.createdAt,
                       event.durationMs != null,
                     );
-                    return footer === "hidden" ? null : (
-                  <div className={`event-card__footer${footer === "arriving" ? " is-arriving" : ""}`}>
+                    // While the turn runs the footer already holds its
+                    // room, unseen: when the turn ends it only fades in, and
+                    // nothing below it moves (Rune's turn-end handoff).
+                    return (
+                  <div
+                    className={`event-card__footer${footer === "hidden" ? " is-pending" : footer === "arriving" ? " is-arriving" : ""}`}
+                    aria-hidden={footer === "hidden" || undefined}
+                    {...(footer === "hidden" ? { inert: "" } : {})}
+                  >
                     {event.agentId && softStyle ? (
                       <div className="event-card__meta event-card__meta--soft">
                         {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel].some(Boolean) && (

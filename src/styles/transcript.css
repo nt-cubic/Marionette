@@ -2377,23 +2377,73 @@
   margin-top: 7px;
 }
 
-/* The footer appears once the reply's turn is over (SessionView
-   `footerState`): a short pause after the last word lands, then a soft fade
-   with a 2px settle. Footers that were already there just show. */
+/* Turn-end handoff (Rune working/fade.rs): while the turn runs the footer
+   already holds its room, unseen, so when the turn ends nothing moves — the
+   live work quietens (0–90ms) and the footer fades in over it (60–200ms).
+   Opacity only. Footers that were already there just show. */
+.event-card__footer.is-pending {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .event-card__footer.is-arriving {
-  animation: m-footer-in 320ms cubic-bezier(0.33, 1, 0.68, 1) 120ms both;
+  animation: m-footer-in 140ms cubic-bezier(0.33, 1, 0.68, 1) 60ms both;
 }
 
 @keyframes m-footer-in {
   from {
     opacity: 0;
-    transform: translateY(2px);
+  }
+}
+
+/* A prompt that just landed lights for a moment (Rune arrivals.rs glow:
+   rises in 70ms, lets go fast, then a slow tail, gone by ~0.9s). A tint
+   over the card, no shadow, no movement. */
+.event-card--user_message.is-arrived {
+  position: relative;
+}
+
+.event-card--user_message.is-arrived::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+  animation: m-prompt-glow 900ms linear both;
+}
+
+@keyframes m-prompt-glow {
+  0% { opacity: 0; }
+  8% { opacity: 1; }
+  20% { opacity: 0.55; }
+  45% { opacity: 0.25; }
+  78% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+/* Copy's tick grows in on a short spring (Rune copied.rs: 0.15s from 0.7);
+   both swaps back are instant. */
+.copy-tick {
+  display: inline-flex;
+  animation: m-tick-in 150ms cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+
+@keyframes m-tick-in {
+  from {
+    transform: scale(0.7);
+    opacity: 0.4;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .event-card__footer.is-arriving {
+  .event-card__footer.is-arriving,
+  .event-card--user_message.is-arrived::after,
+  .copy-tick {
     animation: none;
+  }
+  .event-card--user_message.is-arrived::after {
+    display: none;
   }
 }
 

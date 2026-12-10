@@ -2140,6 +2140,9 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   只有变的那一截上下换，行高不动；运行中调用块的 tally 与状态词每个值至少停 500ms
   （`STATUS_DWELL_MS`），结束后立刻出最终状态。**只给低频、有意义的变化**，计时器
   这种一秒一变的数不滚。回归在 `verify-activity-cluster.mts`。
+  **状态词先稳 250ms 再换**（Rune `STATUS_SETTLE`，`useDwelledValue(value, dwell, settle)`）：活动摘要的
+  动词标题/预览、思考预览的「正在思考 / 最近的思考」在运行中要先连续保持 250ms 才上屏，转瞬又转回去的
+  变化根本不显示；tally 计数不等（只会增长）。
 - **流式没有光标**（2026-12-10 定案）：Rune 的 `reveal_caret` 只是可选 API，它的聊天界面
   不画；照着做，我们的回复也不画块状/细条光标。流式文字唯一的运动是逐词淡入；暂停时
   屏幕完全不动（活动行还在呼吸，那是别处的事）。`PacedMarkdown` 仍在流式时挂
@@ -2190,11 +2193,11 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   缩掉的高度由列表末尾一块看不见的留白接住，内容长回来时还回去，回合结束剩下的在 220ms
   内缓出。修后同口径 0–9 次，多为一行高的小抖。量法：`--feel --trace` 后统计 trace 里
   `scrollTop` 相邻帧的负增量。别为「更贴底」把它删掉。
-- **回复卡底栏等回合结束才出现**（SessionView `footerState` + `.event-card__footer.is-arriving`，
-  2026-12-10 用户实测「下面这些东西一直在卡、不断闪烁」）：路由 · 耗时 · token 和分叉/复制按钮
-  属于「答完的回复」——回复所在的回合还在跑（`viewRunning`、没盖 `durationMs`、创建时间不早于
-  最后一条 prompt）就不渲染；回合一结束停 120ms 再淡入 320ms（opacity + 2px 上浮）。历史回复、
-  重挂载的卡直接显示不放动效；上一轮的底栏在新一轮运行时不会消失。
+- **回复卡底栏等回合结束才出现 = Rune 的收尾交接**（SessionView `footerState` + `.event-card__footer.is-pending/.is-arriving`，
+  opencode-rune `working/fade.rs`）：路由 · 耗时 · token 和分叉/复制按钮属于「答完的回复」——回复所在
+  的回合还在跑时底栏**已经占着位置但看不见**（`is-pending`：visibility hidden + inert），回合一结束只做
+  透明度淡入（60ms 后 140ms），**下面什么都不动**。别改回「运行中不渲染」——那样回合结束时整列会
+  被底栏顶上去一截。历史回复、重挂载的卡直接显示不放动效。
 - **活动卡折叠 = Rune 的 disclosure**（ActivityPanel `useFold`，opencode-rune `disclosure.rs`：
   0.20s 临界阻尼弹簧、无速度帽、移动的底边羽化 24px）：summary 的点击由我们接管（原生 toggle
   会先把内容藏掉，动画无从谈起），只动 body 的高度，曲线是弹簧采样成的 CSS `linear()`；收起时
@@ -2215,6 +2218,10 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   **只在段增减时才 travel**（2026-12-10）：段的 key 集合没变、只是位置变了（折叠改了标题墨色/
   宽度、栏宽变了）一律原地站好不滑——之前打开「N commands, 1 thought」时字重 400→600 改了
   字宽，thought 段每次开合都自己滑来滑去。soft 风格标题字重固定 500，开合只换颜色。
+- **新发的消息亮一下、复制对勾弹出**（Rune `arrivals.rs` / `copied.rs`）：读者在看着这个对话时新落地
+  的 You 卡叠一层强调色薄光（70ms 亮起、快衰减加慢尾巴、~0.9s 退完；`is-arrived::after`，只动透明度，
+  无阴影无位移）；打开、切换、恢复、加载历史都不亮。复制按钮的对勾 0.15s 从 0.7 倍长出，停 2s，换回
+  不做动画（`.copy-tick`）。
 - **提醒音 = OpenCode 桌面的音效包**（2026-12-10，`src/assets/notifications/`）：从
   `anomalyco/opencode-rune` 的 `apps/desktop/assets/sounds` 原件拷来（MIT，NOTICE.txt 里带
   许可证），映射照它的默认选择：回合完成 `staplebops-01`、权限 `staplebops-02`、提问
