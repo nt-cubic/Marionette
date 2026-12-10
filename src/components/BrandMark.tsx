@@ -128,15 +128,18 @@ export const BrandMark = memo(function BrandMark({
       // monochrome asset is the one for single-colour chrome — currentColor
       // is its on-light/on-dark substitution; a brand tone uses the kit's
       // three colours verbatim. Geometry and colours unchanged (the kit asks
-      // for no recolouring, redrawing or stretching).
+      // for no recolouring, redrawing or stretching), only optically inset:
+      // the mark is solid and full-bleed, so at the same box it reads heavier
+      // than the line marks beside it; ~83% puts its mass on their scale.
+      const inset = "-56 -56 672 672";
       return tone === "brand" ? (
-        <svg className={className} width={size} height={size} viewBox="0 0 560 560" aria-hidden="true">
+        <svg className={className} width={size} height={size} viewBox={inset} aria-hidden="true">
           <path fill="#f1be58" d="M560 560H420V280H560V560Z" />
           <path fill="#f08f88" d="M420 0V280H280V140H0V0H420Z" />
           <path fill="#4d9abf" d="M140 560H0V140H140V280H280V420H140V560Z" />
         </svg>
       ) : (
-        <svg className={className} width={size} height={size} viewBox="0 0 560 560" fill={fill} aria-hidden="true">
+        <svg className={className} width={size} height={size} viewBox={inset} fill={fill} aria-hidden="true">
           <path d="M420 280H280V140H140V280H280V420H140V560H0V0H420V280Z" />
           <path d="M560 560H420V280H560V560Z" />
         </svg>
