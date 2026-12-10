@@ -41,12 +41,6 @@ export type StreamPacerInput = {
   dt: number;
   /** Show everything at once (reduced motion, a tab that is not on screen). */
   instant: boolean;
-  /**
-   * Characters per rendered line of the live block (measured in the DOM), 0
-   * when unknown. With it, a fast stream releases one whole line per beat
-   * instead of dribbling across several lines at once.
-   */
-  lineChars?: number;
 };
 
 export type StreamPacerStep = {
@@ -72,8 +66,6 @@ export type StreamPacer = {
   lastArrival: number;
   lastTick: number;
   shownLength: number;
-  /** Earliest time the next whole-line release may land when line-paced. */
-  lineNextAt: number;
   /** Length of the text when the drain started. */
   drainFrom: number;
   drainStarted: number;
@@ -90,12 +82,6 @@ const FRAME = 1 / 60;
  * 600 chars/s a frame only releases ten — it only flattens catch-up bursts.
  */
 const MAX_STREAM_STEP = 56;
-/**
- * How often a whole line may land when the stream is line-paced. A line's own
- * reveal (queue + 180ms fade) takes about this long, so roughly one line is on
- * screen at a time instead of a multi-line wash.
- */
-const LINE_BEAT_MS = 150;
 
 /** The first word of a new reply, so its card never opens empty. */
 function initialSeed(text: string): number {
@@ -120,7 +106,6 @@ export function createStreamPacer(text: string, live: boolean, now: number, inst
     lastArrival: now,
     lastTick: now,
     shownLength: seed,
-    lineNextAt: 0,
     drainFrom: seed,
     drainStarted: now,
   };
@@ -205,52 +190,19 @@ export function stepStreamPacer(pacer: StreamPacer, input: StreamPacerInput): St
       pacer.cursor = Math.min(length, pacer.cursor + pacer.rate * dt);
     }
     target = Math.floor(pacer.cursor);
-    // Line pacing: once a whole rendered line is waiting in the buffer, release
-    // whole lines on a beat instead of dribbling across several lines at once.
-    // The line width is measured from the live block (PacedMarkdown); without
-    // it (or for short leftovers) the normal rate path runs.
-    const lineChars = Math.floor(input.lineChars ?? 0);
-    const backlogNow = length - pacer.shownLength;
-    const linePaced = lineChars >= 8 && backlogNow >= lineChars;
-    if (linePaced) {
-      if (now >= pacer.lineNextAt) {
-        const cut = snapStreamSlice(text, pacer.shownLength + lineChars, pacer.shownLength).length;
-        target = cut > pacer.shownLength ? cut : pacer.shownLength;
-        if (cut > pacer.shownLength) pacer.lineNextAt = now + LINE_BEAT_MS;
-      } else {
-        target = pacer.shownLength;
-      }
-    } else {
-      // A catch-up burst bigger than a line would queue several lines into the
-      // reveal at once and they would fade together. One line-ish per frame
-      // keeps the reveal line by line (lib/wordSpans.ts queues in reading order)
-      // while still far faster than any model's arrival rate.
-      target = Math.max(
-        pacer.shownLength,
-        Math.min(target, pacer.shownLength + MAX_STREAM_STEP),
-      );
-    }
+    // A catch-up burst bigger than a line would queue several lines into the
+    // reveal at once and they would fade together; one line-ish per frame
+    // bounds that for streams that are fast without crossing the fast latch
+    // (PacedMarkdown). A fast stream itself is driven with `instant`.
+    target = Math.max(
+      pacer.shownLength,
+      Math.min(target, pacer.shownLength + MAX_STREAM_STEP),
+    );
   } else if (pacer.phase === "draining") {
-    // A turn that ends with several lines still buffered must not flash them
-    // all at once: keep the line beat for whole lines, and only drain the last
-    // partial line linearly (DRAIN_MS).
-    const lineChars = Math.floor(input.lineChars ?? 0);
-    const backlog = length - pacer.shownLength;
-    if (lineChars >= 8 && backlog >= lineChars) {
-      if (now >= pacer.lineNextAt) {
-        const cut = snapStreamSlice(text, pacer.shownLength + lineChars, pacer.shownLength).length;
-        target = cut > pacer.shownLength ? cut : pacer.shownLength;
-        if (cut > pacer.shownLength) pacer.lineNextAt = now + LINE_BEAT_MS;
-      } else {
-        target = pacer.shownLength;
-      }
-      pacer.cursor = Math.max(pacer.cursor, target);
-    } else {
-      const done = clamp((now - pacer.drainStarted) / DRAIN_MS, 0, 1);
-      const linear = pacer.drainFrom + (length - pacer.drainFrom) * done;
-      pacer.cursor = clamp(Math.max(pacer.cursor, linear), 0, length);
-      target = done >= 1 ? length : Math.floor(pacer.cursor);
-    }
+    const done = clamp((now - pacer.drainStarted) / DRAIN_MS, 0, 1);
+    const linear = pacer.drainFrom + (length - pacer.drainFrom) * done;
+    pacer.cursor = clamp(Math.max(pacer.cursor, linear), 0, length);
+    target = done >= 1 ? length : Math.floor(pacer.cursor);
   } else {
     pacer.cursor = length;
     target = length;

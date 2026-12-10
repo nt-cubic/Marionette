@@ -77,8 +77,8 @@ export function useStreamPacer(
   text: string,
   live: boolean,
   messageKey: string,
-  /** Characters per rendered line of the live block; 0 disables line pacing. */
-  lineChars = 0,
+  /** The stream outran a rendered line: show what arrived at once, no reveal. */
+  fast = false,
 ): StreamPacerView {
   const pacing = pacingEnabled(text, live);
   const [, commit] = useState(0);
@@ -119,9 +119,9 @@ export function useStreamPacer(
         now,
         dt: (now - state.tickAt) / 1000,
         // After the turn, text that is still held back drains; only reduced
-        // motion and a block too large to parse per frame show everything now.
-        instant: !pacing && live,
-        lineChars,
+        // motion, a block too large to parse per frame, and a fast stream show
+        // everything now.
+        instant: (!pacing && live) || fast,
       });
       state.tickAt = now;
       state.text = text;
@@ -139,7 +139,7 @@ export function useStreamPacer(
       if (state.frame) cancelAnimationFrame(state.frame);
       state.frame = 0;
     };
-  }, [live, lineChars, messageKey, pacing, state, text]);
+  }, [fast, live, messageKey, pacing, state, text]);
 
   // Until a step has run for a new text, the card shows what it showed.
   return {

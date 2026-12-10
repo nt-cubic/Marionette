@@ -81,6 +81,11 @@ export type WordRevealState = {
   scheduled?: Map<number, ScheduledUnit>;
   /** Queued + newly arrived units in this transform: Rune's `pending`. */
   pendingBatch?: number;
+  /**
+   * The reveal fell more than a line behind the arrived text: the queue was
+   * dropped and the rest lands opaque (a fast stream that outran the fade).
+   */
+  flooded?: boolean;
 };
 
 const segmenter: { segment(text: string): Iterable<{ segment: string; index: number }> } | null =

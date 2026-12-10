@@ -83,6 +83,12 @@ const CODE_FOLDED_LINES = 14;
  * burst (0.45s for graphemes), so a fast line reads as landed, then scrolls.
  */
 const FRESH_BAND_MAX = 320;
+/**
+ * Queued reveal units that mean the stream outran the fade (~one line and a
+ * half of CJK). The queue is dropped and the text lands opaque; holding it
+ * invisible would show empty room the model already filled.
+ */
+const REVEAL_QUEUE_MAX = 64;
 
 /**
  * Fenced code: a quiet header (language · lines) with copy, and long blocks
@@ -617,19 +623,40 @@ const MarkdownBlock = memo(function MarkdownBlock({
   });
   const wordLastLen = useRef(0);
   const wordHistory = useRef<{ at: number; len: number }[]>([]);
+  // Bumped once when the reveal floods, so the block re-parses without the
+  // queued (invisible) spans even if no more text arrives.
+  const [revealFloodTick, setRevealFloodTick] = useState(0);
   const wordPlugin = useMemo(() => makeWordSpansPlugin(wordState.current), []);
   const plugins = useMemo(
     () => (wordFade ? [...rehypePlugins, wordPlugin] : rehypePlugins),
-    [rehypePlugins, wordFade, wordPlugin],
+    [rehypePlugins, wordFade, wordPlugin, revealFloodTick],
   );
   if (wordFade) {
     const state = wordState.current;
     const now = performance.now();
     state.now = now;
     state.reduced = prefersReducedMotion();
+    // The reveal queue ran more than about a line behind the arrived text: a
+    // fast stream outran the fade, and holding the text invisible would show
+    // blank bullets/room the model already filled. Drop the queue and land it
+    // opaque — latched for this block. Bumping a tick re-parses now, even if
+    // the pacer has already delivered every byte (no other render coming).
+    if (!state.flooded && state.scheduled && streamTail) {
+      let queued = 0;
+      for (const unit of state.scheduled.values()) {
+        if (unit.start > now) queued += 1;
+      }
+      if (queued > REVEAL_QUEUE_MAX) {
+        state.flooded = true;
+        state.scheduled.clear();
+        state.queueEnd = 0;
+        setRevealFloodTick((tick) => tick + 1);
+      }
+    }
     // A replaced/shrunk block forgets the units it no longer has, so a grow
     // back (an edit-resend) cannot resurrect an old schedule.
     if (text.length < wordLastLen.current && state.scheduled) {
+      state.flooded = false;
       for (const offset of state.scheduled.keys()) {
         if (offset >= text.length) state.scheduled.delete(offset);
       }
@@ -638,8 +665,9 @@ const MarkdownBlock = memo(function MarkdownBlock({
     wordLastLen.current = text.length;
     // Fresh words only while this block is the one the stream ends in. Once
     // the stream has moved on (or the turn ended) no new unit is queued; the
-    // ones already fading still finish (wordSpans keeps their schedule).
-    if (!streamTail) {
+    // ones already fading still finish (wordSpans keeps their schedule). A
+    // flooded block queues nothing: everything is already opaque.
+    if (!streamTail || state.flooded) {
       state.freshFrom = Number.MAX_SAFE_INTEGER;
     } else {
       let freshFrom = wordHistory.current.length === 0 && fadeMount ? 0 : Number.MAX_SAFE_INTEGER;
