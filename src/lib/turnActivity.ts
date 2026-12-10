@@ -255,6 +255,13 @@ export type ActivityKindGroup = {
 
 export type ActivitySummary = {
   title: string;
+  /**
+   * The title as tally segments in canonical order (a command sits before
+   * reads whatever ran first), so the row can let a later segment travel right
+   * when an earlier one is inserted — Rune's layout travel. Absent when the
+   * title is not a tally (a live verb, "Thought").
+   */
+  segments?: ActivityTallySegment[];
   preview: string;
   /** Wall time of a finished run (`3m 33s`); empty while live or untimed. */
   elapsed?: string;
@@ -492,23 +499,45 @@ export function tallyWord(bucket: ActivityKindBucket): string {
 }
 
 /**
- * Closed-fold tally: how many times each kind ran, in first-seen order.
- * `1 think, 2 read, 3 edit`
+ * Canonical order of the tally's segments. Not first-seen order: a group that
+ * gains a command after six reads reads "1 command, 6 reads", and the read
+ * segment travels right to make room (that motion is the point).
  */
-export function formatActivityTally(items: ActivityDetailItem[]): string {
-  const order: ActivityKindBucket[] = [];
+const TALLY_ORDER: ActivityKindBucket[] = [
+  "command",
+  "read",
+  "edit",
+  "write",
+  "search",
+  "web",
+  "agent",
+  "thought",
+  "other",
+];
+
+export type ActivityTallySegment = { key: ActivityKindBucket; text: string };
+
+/** The tally as segments: how many of each kind, canonical order. */
+export function tallySegments(items: ActivityDetailItem[]): ActivityTallySegment[] {
   const counts = new Map<ActivityKindBucket, number>();
   for (const item of items) {
     const bucket = activityBucket(item.event);
     if (!bucket) continue;
-    if (!counts.has(bucket)) order.push(bucket);
     counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
   }
-  return order
-    .map((bucket) => {
-      const n = counts.get(bucket) ?? 0;
-      return `${n} ${n === 1 ? tallyWord(bucket) : tallyPlural(bucket)}`;
-    })
+  return TALLY_ORDER.filter((bucket) => counts.has(bucket)).map((bucket) => {
+    const n = counts.get(bucket)!;
+    return { key: bucket, text: `${n} ${n === 1 ? tallyWord(bucket) : tallyPlural(bucket)}` };
+  });
+}
+
+/**
+ * Closed-fold tally: how many times each kind ran, canonical order.
+ * `1 command, 2 reads, 3 edits`
+ */
+export function formatActivityTally(items: ActivityDetailItem[]): string {
+  return tallySegments(items)
+    .map((segment) => segment.text)
     .join(", ");
 }
 
@@ -526,13 +555,16 @@ export function summarizeActivity(
   opts?: { liveEvent?: SessionEvent | null; untilMs?: number; startedAtMs?: number },
 ): ActivitySummary {
   const live = opts?.liveEvent;
-  const tally = formatActivityTally(items);
+  const segments = tallySegments(items);
+  const tally = segments.map((segment) => segment.text).join(", ");
+  const tallyPart = segments.length > 0 ? { segments } : null;
   const liveSpan = live ? activityTimeline(items, undefined, opts?.untilMs, opts?.startedAtMs) : null;
   const liveElapsed = liveSpan && liveSpan.durationMs >= 1000 ? formatSpanDuration(liveSpan.durationMs) : "";
   if (live?.type === "thought") {
     // The live thought is already represented in the chart above the tally.
     return {
       title: tally || "Thought",
+      ...tallyPart,
       preview: "",
       liveElapsed,
       diff: sumDiffStats(items),
@@ -544,6 +576,7 @@ export function summarizeActivity(
     const main = toolMainText(live);
     return {
       title: tally || verb,
+      ...tallyPart,
       preview: main ? `${verb} ${main}` : verb,
       liveElapsed,
       diff: sumDiffStats(items),
@@ -553,6 +586,7 @@ export function summarizeActivity(
   const span = activityTimeline(items, undefined, opts?.untilMs, opts?.startedAtMs);
   return {
     title: tally || "Activity",
+    ...tallyPart,
     preview: "",
     elapsed: span && span.durationMs >= 1000 ? formatSpanDuration(span.durationMs) : "",
     failed: countFailed(items),

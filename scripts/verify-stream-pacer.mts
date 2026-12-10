@@ -5,6 +5,7 @@
  * Run: npx tsx scripts/verify-stream-pacer.mts
  */
 import assert from "node:assert/strict";
+import { growthAt, stepGrowth } from "../src/lib/growthSpring.ts";
 import {
   DRAIN_MS,
   STALL_SNAP_MS,
@@ -243,6 +244,58 @@ check("a new reply opens on its first word, not empty", () => {
 check("a short reply that has all arrived is not paced at all", () => {
   const pacer = createStreamPacer("好", true, 0, false);
   assert.equal(pacer.shownLength, 1);
+});
+
+console.log("\nthe growing row's height rides the growth spring (lib/growthSpring.ts):");
+
+const FRAME = 1 / 60;
+
+check("a growing row reaches its target without overshoot and without a jump", () => {
+  const state = growthAt(180);
+  let maxStep = 0;
+  let previous = state.height;
+  let frames = 0;
+  while (stepGrowth(state, 399, FRAME) && frames < 600) {
+    maxStep = Math.max(maxStep, state.height - previous);
+    previous = state.height;
+    frames += 1;
+  }
+  assert.equal(state.height, 399);
+  // A 219pt growth never takes more than about half a line in one frame.
+  assert.ok(maxStep <= 13, `one frame moved ${maxStep.toFixed(1)}px`);
+  assert.ok(frames >= 6 && frames <= 45, `settled in ${frames} frames`);
+});
+
+check("a wrapped line slides down: no single frame takes the whole line", () => {
+  const state = growthAt(200);
+  const before = state.height;
+  stepGrowth(state, 221, FRAME);
+  assert.ok(state.height - before < 21, "the first frame already swallowed the line");
+  let frames = 1;
+  while (stepGrowth(state, 221, FRAME) && frames < 120) frames += 1;
+  assert.equal(state.height, 221);
+  assert.ok(frames >= 6, `the line settled in ${frames} frames`);
+});
+
+check("the height comes back down when the row shrinks (a fold closes)", () => {
+  const state = growthAt(300);
+  let frames = 0;
+  let previous = state.height;
+  let maxStep = 0;
+  while (stepGrowth(state, 100, FRAME) && frames < 600) {
+    maxStep = Math.max(maxStep, previous - state.height);
+    previous = state.height;
+    frames += 1;
+  }
+  assert.equal(state.height, 100);
+  assert.ok(maxStep <= 13, `one frame dropped ${maxStep.toFixed(1)}px`);
+});
+
+check("a paused stream leaves the height at rest", () => {
+  const state = growthAt(240);
+  assert.equal(stepGrowth(state, 240, FRAME), false);
+  assert.equal(state.height, 240);
+  assert.equal(state.velocity, 0);
 });
 
 console.log("\nthe cut lands where it reads as finished:");

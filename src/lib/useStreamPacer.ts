@@ -12,28 +12,13 @@
  */
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { prefersReducedMotion } from "./reducedMotion";
 import { createStreamPacer, stepStreamPacer, type StreamPacer } from "./streamPacer";
 
 /** A single block larger than this re-parses too slowly to do it every frame. */
 const LIVE_BLOCK_MAX = 1600;
 /** Text already on screen when a card mounts again, beyond which it is not replayed. */
 const RESUME_MAX = 400;
-
-let reducedMotion = false;
-let reducedMotionKnown = false;
-function prefersReducedMotion(): boolean {
-  if (!reducedMotionKnown) {
-    reducedMotionKnown = true;
-    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-      const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-      reducedMotion = query.matches;
-      query.addEventListener?.("change", (event) => {
-        reducedMotion = event.matches;
-      });
-    }
-  }
-  return reducedMotion;
-}
 
 /**
  * Whether this text may be held back at all. Never under reduced motion. While

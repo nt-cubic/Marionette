@@ -2142,6 +2142,22 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   跳，用户 2026-12-10 实锤「一个个字出来、不滑」）。空格不包 span。节拍器的切口同口径：
   只在英文词内部回退到词首（≤12 字），中文按字切。代码（`code`/`pre`）不包 span。
   **别整块淡**：一次淡一整段就是闪一下。
+- **行高走 growth 弹簧**（`components/GrowingRow` + `lib/growthSpring`，移植 Rune
+  `rune-core/src/growth.rs`）：流式行和新到的行，布局高度不瞬变。`GROWTH` 0.32s 临界阻尼 +
+  速度帽（起速 112pt/s、690/960 两档、距离 >240pt 才用高档）、离目标越近上限越低
+  （`14·d+3`，尾巴是减速进来的）、降速 ≤1800pt/s²；每帧 1/240s 子步。没追上时行按呈现
+  高度裁切、底部 0–16px 羽化（`--growth-feather`，Rune `StreamEdge::FEATHER`）——**换行是滑
+  下去，不是跳一行**。红线：①**每一行都包同一个 wrapper**（只有最后一行 `active`），否则最后
+  一行一变就换元素类型、整张卡重挂；②内容在内层量自然高度（外层裁切不参与测量）；③落定
+  且回合结束后高度必须回到 `auto`（留内联高度就是永久裁切）；④reduced-motion 直接落位；
+  ⑤`growIn` 只给刚到达的行（`arrivalStamps` 窗口内），恢复/回看的历史行不许从 0 长。
+- **tally 分段 + FLIP travel**（`components/TallyTravel.tsx` + `tallySegments`）：活动摘要的
+  tally 不再是字符串，是按**规范序**（command → read → edit → write → search → fetch → task →
+  thought → other）的分段；新段插到前面时，后面的段量出新 x、先 `translateX` 回旧 x、再
+  过渡到 0（180ms `--ease-out`），段内计数仍由 RollingText 滚。**只动 transform**，布局本身
+  不动画；每段 `inline-block + nowrap`（否则跨行拆开后没法移动）。规范序是刻意的（Rune
+  如此）：运行后再跑命令，读的段会往右让位——先见序就没有这个运动。reduced-motion 跳过。
+  回归在 `verify-activity-cluster.mts`（段序、段的 key 不随插入改变）。
 - **提醒音 = OpenCode 桌面的音效包**（2026-12-10，`src/assets/notifications/`）：从
   `anomalyco/opencode-rune` 的 `apps/desktop/assets/sounds` 原件拷来（MIT，NOTICE.txt 里带
   许可证），映射照它的默认选择：回合完成 `staplebops-01`、权限 `staplebops-02`、提问

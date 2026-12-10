@@ -304,6 +304,19 @@
   animation: m-roll-in var(--dur-base) var(--ease-out) backwards;
 }
 
+/* Appended text slides out to the right from under the line's edge, the way
+   Rune's layout travel moves a growing tally; changed text in place rolls. */
+.roll__cell.is-entering.is-appending {
+  animation-name: m-roll-in-x;
+}
+
+@keyframes m-roll-in-x {
+  from {
+    opacity: 0;
+    transform: translateX(-0.35em);
+  }
+}
+
 /* ------------------------------------------------------------------
  * Keyframes
  * ------------------------------------------------------------------ */

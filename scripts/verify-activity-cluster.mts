@@ -16,6 +16,7 @@ import {
   activityTimeline,
   classifyToolCall,
   formatActivityTally,
+  tallySegments,
   groupConsecutiveByKind,
   LIVE_AXIS_FLOOR_MS,
   liveAxisMs,
@@ -70,14 +71,14 @@ check("groups write then 3 commands", () => {
 
 check("done headline is a count+type tally", () => {
   const summary = summarizeActivity(items);
-  assert.equal(summary.title, "1 write, 3 commands");
+  assert.equal(summary.title, "3 commands, 1 write");
   assert.ok(summary.diff);
   assert.equal(summary.diff?.add, 2);
 });
 
 check("live preview tracks the current tool", () => {
   const summary = summarizeActivity(items, { liveEvent: items[1].event });
-  assert.equal(summary.title, "1 write, 3 commands");
+  assert.equal(summary.title, "3 commands, 1 write");
   assert.match(summary.preview, /Ran a command/);
 });
 
@@ -168,7 +169,27 @@ check("mixed headline includes thought", () => {
   const groups = groupConsecutiveByKind(withThought);
   assert.equal(groups[0].bucket, "thought");
   const summary = summarizeActivity(withThought);
-  assert.equal(summary.title, "1 thought, 1 write, 3 commands");
+  assert.equal(summary.title, "3 commands, 1 write, 1 thought");
+});
+
+check("a command added after reads takes the head, so the read segment travels right", () => {
+  const read = (i: number) => tool({ toolName: "read", path: `f${i}.ts` });
+  const command = tool({ toolName: "bash", input: '{"command":"npm test"}' });
+  const before = tallySegments([
+    { event: read(1), index: 1 },
+    { event: read(2), index: 2 },
+  ]);
+  assert.deepEqual(before.map((segment) => segment.key), ["read"]);
+  assert.deepEqual(before.map((segment) => segment.text), ["2 reads"]);
+  const after = tallySegments([
+    { event: read(1), index: 1 },
+    { event: read(2), index: 2 },
+    { event: command, index: 3 },
+  ]);
+  // The read segment keeps its key (it is the same element, it travels), and
+  // the command is inserted before it.
+  assert.deepEqual(after.map((segment) => segment.key), ["command", "read"]);
+  assert.deepEqual(after.map((segment) => segment.text), ["1 command", "2 reads"]);
 });
 
 check("tally merges the same kind across the fold", () => {
@@ -180,27 +201,27 @@ check("tally merges the same kind across the fold", () => {
     { event: tool({ toolName: "edit", path: "b.ts" }), index: 4 },
     { event: tool({ toolName: "edit", path: "c.ts" }), index: 5 },
   ];
-  assert.equal(formatActivityTally(mixed), "1 thought, 2 reads, 3 edits");
-  assert.equal(summarizeActivity(mixed).title, "1 thought, 2 reads, 3 edits");
+  assert.equal(formatActivityTally(mixed), "2 reads, 3 edits, 1 thought");
+  assert.equal(summarizeActivity(mixed).title, "2 reads, 3 edits, 1 thought");
 });
 
 check("live thought keeps the tally (status rides on its own step row)", () => {
   const withThought = [{ event: thought, index: 0 }, ...items];
   const summary = summarizeActivity(withThought, { liveEvent: thought });
-  assert.equal(summary.title, "1 thought, 1 write, 3 commands");
+  assert.equal(summary.title, "3 commands, 1 write, 1 thought");
   assert.equal(summary.preview, "");
 });
 
 check("live tool keeps the tally and previews the current step", () => {
   const summary = summarizeActivity(items, { liveEvent: items[1].event });
-  assert.equal(summary.title, "1 write, 3 commands");
+  assert.equal(summary.title, "3 commands, 1 write");
   assert.match(summary.preview, /Ran a command/);
 });
 
 check("a settled run has no live preview", () => {
   const summary = summarizeActivity(items);
   assert.equal(summary.preview, "");
-  assert.equal(summary.title, "1 write, 3 commands");
+  assert.equal(summary.title, "3 commands, 1 write");
 });
 
 check("the first step already has the group's stable key", () => {

@@ -47,6 +47,10 @@ export function RollingText({
   }, [current]);
 
   const roll = current.leaving == null ? null : diffRoll(current.leaving, current.text);
+  // Text appended at the end (a tally gaining "· Read 6 files") slides out to
+  // the right under the line's own edge, like Rune's layout travel; a changed
+  // stretch in the middle (a count) keeps the vertical roll.
+  const appending = roll != null && roll.out === "";
   return (
     <span className={className} title={title}>
       {roll ? (
@@ -56,7 +60,10 @@ export function RollingText({
             <span key={`out-${current.tick}`} className="roll__cell is-leaving" aria-hidden>
               {roll.out}
             </span>
-            <span key={`in-${current.tick}`} className="roll__cell is-entering">
+            <span
+              key={`in-${current.tick}`}
+              className={appending ? "roll__cell is-entering is-appending" : "roll__cell is-entering"}
+            >
               {roll.into}
             </span>
           </span>

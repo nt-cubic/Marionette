@@ -18,6 +18,7 @@ import {
 import { ClippedBody } from "./ClippedBody";
 import { PacedMarkdown } from "./PacedMarkdown";
 import { RollingText } from "./RollingText";
+import { TallyTravel } from "./TallyTravel";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
@@ -55,9 +56,18 @@ function FoldSummary({
   const elapsed = summary.elapsed || (soft ? summary.liveElapsed : "");
   return (
     <summary className="activity-panel__summary" title={summary.title}>
-      {/* The count rolls its changed digits; the status rolls the words that
-          changed. Both keep their line, so the row never shifts. */}
-      <RollingText className="activity-panel__title" text={clipTeaser(summary.title, 96)} dwellMs={dwellMs} />
+      {/* A tally travels: a segment inserted first pushes the rest right, and
+          its count rolls in place. A verb title just rolls its words. */}
+      {summary.segments && summary.segments.length > 0 ? (
+        <TallyTravel
+          className="activity-panel__title"
+          segments={summary.segments}
+          dwellMs={dwellMs}
+          title={summary.title}
+        />
+      ) : (
+        <RollingText className="activity-panel__title" text={clipTeaser(summary.title, 96)} dwellMs={dwellMs} />
+      )}
       {summary.preview ? (
         <span className="activity-panel__preview-wrap">
           <RollingText className="activity-panel__preview" text={summary.preview} dwellMs={dwellMs} />

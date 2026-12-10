@@ -1,0 +1,127 @@
+/**
+ * A row whose layout height is still changing: a streaming reply, or a row
+ * that just arrived. Its height rides Rune's growth spring instead of snapping
+ * to the new layout height, so a wrapped line slides down into place and a new
+ * card grows in from nothing rather than the whole transcript hopping.
+ *
+ * While the presented height trails the content, the row clips at the spring
+ * and its bottom edge is feathered (`--growth-feather`), so the newest line
+ * emerges through a soft edge — Rune's `StreamEdge::FEATHER`.
+ *
+ * The row keeps a real pixel height while it is clipped and returns to
+ * `height: auto` once the motion settles and no more growth is expected: no
+ * permanent inline height, no lingering clipped card.
+ */
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { growthAt, stepGrowth } from "../lib/growthSpring";
+import { prefersReducedMotion } from "../lib/reducedMotion";
+
+/** Deepest the bottom edge fades while the height catches up. */
+const FEATHER_MAX = 16;
+
+export function GrowingRow({
+  active,
+  growIn = false,
+  children,
+}: {
+  /** The row's height is still changing (streaming, or a running turn). */
+  active: boolean;
+  /** The row is brand new: start from no height and grow in. */
+  growIn?: boolean;
+  children: ReactNode;
+}) {
+  const outer = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const spring = useRef(growthAt(0));
+  const target = useRef(0);
+  const frame = useRef(0);
+  const last = useRef(0);
+  const initialized = useRef(false);
+  const clipped = useRef(false);
+  const [isClipped, setClipped] = useState(false);
+
+  useLayoutEffect(() => {
+    const row = outer.current;
+    const content = inner.current;
+    if (!row || !content) return;
+    let disposed = false;
+    let live = active;
+
+    const clip = (on: boolean) => {
+      if (clipped.current === on) return;
+      clipped.current = on;
+      setClipped(on);
+    };
+    const apply = () => {
+      row.style.height = `${spring.current.height}px`;
+      const shortfall = Math.max(0, Math.min(FEATHER_MAX, target.current - spring.current.height));
+      if (shortfall > 1) row.style.setProperty("--growth-feather", `${shortfall.toFixed(1)}px`);
+      else row.style.removeProperty("--growth-feather");
+      clip(true);
+    };
+    const settle = () => {
+      row.style.height = "";
+      row.style.removeProperty("--growth-feather");
+      clip(false);
+    };
+    const tick = (now: number) => {
+      frame.current = 0;
+      if (disposed) return;
+      const dt = Math.min(0.1, Math.max(0.001, (now - last.current) / 1000));
+      last.current = now;
+      const moving = stepGrowth(spring.current, target.current, dt);
+      apply();
+      if (moving) frame.current = requestAnimationFrame(tick);
+      else if (!live) settle();
+    };
+    const warm = () => {
+      if (disposed) return;
+      if (prefersReducedMotion()) {
+        spring.current = growthAt(target.current);
+        apply();
+        if (!live) settle();
+        return;
+      }
+      if (frame.current) return;
+      last.current = performance.now();
+      frame.current = requestAnimationFrame(tick);
+    };
+    const measure = () => {
+      if (disposed) return;
+      target.current = content.getBoundingClientRect().height;
+      if (live) warm();
+      else if (Math.abs(spring.current.height - target.current) > 0.5) warm();
+      else settle();
+    };
+
+    target.current = content.getBoundingClientRect().height;
+    if (!initialized.current) {
+      initialized.current = true;
+      spring.current = growthAt(live && growIn ? 0 : target.current);
+    }
+    if (live) apply();
+
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro) ro.observe(content);
+    if (live && Math.abs(spring.current.height - target.current) > 0.5) warm();
+    if (!live && clipped.current) settle();
+
+    return () => {
+      disposed = true;
+      ro?.disconnect();
+      if (frame.current) cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    };
+  }, [active, growIn]);
+
+  return (
+    <div
+      ref={outer}
+      className={`growing-row${isClipped ? " is-clipped" : ""}${active ? " is-live" : ""}`}
+    >
+      <div ref={inner} className="growing-row__inner">
+        {children}
+      </div>
+    </div>
+  );
+}

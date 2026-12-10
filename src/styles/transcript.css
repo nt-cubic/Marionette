@@ -636,6 +636,36 @@
   pointer-events: none;
 }
 
+/* ── Row growth ────────────────────────────────────────────────────────────
+   The row the stream ends in rides a height spring (components/GrowingRow,
+   lib/growthSpring): a wrapped line slides down instead of the transcript
+   hopping, and a new card grows in. While the presented height trails the
+   content the row clips at the spring and its bottom edge is feathered, so the
+   newest line emerges through a soft edge (Rune's StreamEdge::FEATHER). */
+.growing-row {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.growing-row__inner {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.growing-row.is-clipped {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--growth-feather, 0px)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--growth-feather, 0px)),
+    transparent
+  );
+}
+
 /* 「加载更早」哨兵：尾部优先加载的截断头部按需翻页入口。 */
 .event-list__older {
   flex: 0 0 auto;
@@ -4306,4 +4336,12 @@
 .activity-timeline__grid,
 .activity-timeline__axis .is-mid {
   display: none;
+}
+
+/* A tally segment is one movable inline-block: the FLIP travel in
+   components/TallyTravel moves it, so it must not be split across lines. */
+.activity-panel__title .tally-seg {
+  display: inline-block;
+  white-space: nowrap;
+  will-change: transform;
 }

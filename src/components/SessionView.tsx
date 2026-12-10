@@ -111,6 +111,7 @@ import { JsonTree, splitJsonTail } from "./JsonTree";
 import { LinkCwdContext, LinkedText } from "./LinkedText";
 import { MarkdownBody, MarkdownImageCwdContext, PreviewImage } from "./MarkdownBody";
 import { PacedMarkdown } from "./PacedMarkdown";
+import { GrowingRow } from "./GrowingRow";
 import { WebReplyBody } from "./WebReplyBody";
 import { MessageOutline } from "./MessageOutline";
 import { MessageTimestamp } from "./MessageTimestamp";
@@ -5148,6 +5149,16 @@ function CleanPlaceholder({
                 renderEvent(unit.event, unit.index)
               );
             if (!node) return node;
+            // Every row sits in the same wrapper; only the row the stream ends
+            // in (or one that just arrived) springs its height, so a wrapped
+            // line slides instead of the transcript hopping a line.
+            const growing = viewRunning && absoluteIndex === renderUnits.length - 1;
+            const grew = growing && arrivedAt > 0 && now - arrivedAt < ARRIVAL_WINDOW_MS;
+            const row = (
+              <GrowingRow key={unit.key} active={growing} growIn={grew}>
+                {node}
+              </GrowingRow>
+            );
             if (!useVirtual) {
               return (
                 <div
@@ -5156,7 +5167,7 @@ function CleanPlaceholder({
                   data-unit-key={unit.key}
                   className={rowClass ? `event-list__virt-item ${rowClass}` : "event-list__virt-item"}
                 >
-                  {node}
+                  {row}
                 </div>
               );
             }
@@ -5168,7 +5179,7 @@ function CleanPlaceholder({
                 measureRef={virtual.measureRef}
                 className={rowClass}
               >
-                {node}
+                {row}
               </VirtItem>
             );
           });
