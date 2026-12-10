@@ -24,7 +24,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { closeStreamingTail } from "../src/lib/streamTail.ts";
-import { makeWordSpansPlugin, wrapWords, type HastNode, type WordRevealState } from "../src/lib/wordSpans.ts";
+import { chainStart, makeWordSpansPlugin, wrapWords, type HastNode, type RevealChain, type WordRevealState } from "../src/lib/wordSpans.ts";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -185,18 +185,17 @@ check("only words starting inside the fade are fresh", () => {
   assert.deepEqual(words.map((w) => (w.properties?.className as string[]).includes("md-w--fresh")), [false, false, false, true]);
 });
 
-check("dense scripts reveal per character; English words stay whole", () => {
+check("a unit is a whitespace-delimited word, CJK runs included (Rune's word unit)", () => {
   const tree = p("中文，然后 code here", 0);
   wrapWords(tree, 0);
-  const words = spans(tree).map(textOf);
-  assert.deepEqual(words, ["中", "文", "，", "然", "后", "code", "here"]);
+  assert.deepEqual(spans(tree).map(textOf), ["中文，然后", "code", "here"]);
   assert.equal(textOf(tree), "中文，然后 code here");
-  // A boundary inside a dense run leaves only the characters after it fresh.
-  const run = p("我们可以改变它", 0);
+  // A word that started before the boundary continues it: not fresh.
+  const run = p("我们可以 改变它", 0);
   wrapWords(run, 3);
   assert.deepEqual(
     spans(run).map((w) => ((w.properties?.className as string[]).includes("md-w--fresh") ? "1" : "0")),
-    ["0", "0", "0", "1", "1", "1", "1"],
+    ["0", "1"],
   );
 });
 
@@ -219,41 +218,77 @@ check("the plugin runs in the real remark → rehype pipeline, with source offse
   assert.deepEqual(words(render("say **bold** words")), ["say:false", "bold:false", "words:true"]);
 });
 
-check("a burst queues its units with Rune's compressed stagger (word 5.5ms, grapheme 0.45s budget)", () => {
-  const makeState = (freshFrom = 0): WordRevealState => ({
-    freshFrom,
-    now: 1000,
-    reduced: false,
-    queueEnd: 0,
-    scheduled: new Map(),
-  });
-  const delayOf = (node: HastNode): number => {
-    const style = (node.properties?.style as string | undefined) ?? "";
-    const match = /animation-delay:\s*([\d.]+)ms/.exec(style);
-    return match ? Number(match[1]) : 0;
-  };
-  const wordState = makeState();
-  const wordsTree = p(Array.from({ length: 30 }, (_, i) => `w${i}`).join(" "));
-  makeWordSpansPlugin(wordState)()(wordsTree);
-  const delays = spans(wordsTree).map(delayOf);
+const delayOf = (node: HastNode): number => {
+  const style = (node.properties?.style as string | undefined) ?? "";
+  const match = /animation-delay:\s*([\d.]+)ms/.exec(style);
+  return match ? Number(match[1]) : 0;
+};
+const clocked = (now = 1000, chain?: RevealChain): WordRevealState => ({
+  freshFrom: 0,
+  now,
+  reduced: false,
+  scheduled: new Map(),
+  chain,
+});
+
+check("a burst queues its words with Rune's compressed stagger (20ms → 5.5ms)", () => {
+  const state = clocked();
+  const tree = p(Array.from({ length: 30 }, (_, i) => `w${i}`).join(" "));
+  makeWordSpansPlugin(state)()(tree);
+  const delays = spans(tree).map(delayOf);
   assert.equal(delays[0], 0);
-  // 30 pending words: the 20ms stagger has collapsed toward 5.5ms.
-  assert.ok(delays[1]! >= 5 && delays[1]! <= 6, `first word queued ${delays[1]}ms behind`);
+  assert.ok(delays[1]! >= 5 && delays[1]! <= 6, `second word queued ${delays[1]}ms behind`);
   assert.ok(Math.max(...delays) <= 170, `30 words spread over ${Math.max(...delays)}ms`);
-  assert.ok(spans(wordsTree).every((w) => (w.properties?.className as string[]).includes("md-w--fresh")));
+  // Three words alone keep the slow stagger.
+  const few = clocked();
+  const fewTree = p("one two three");
+  makeWordSpansPlugin(few)()(fewTree);
+  const fewDelays = spans(fewTree).map(delayOf);
+  assert.ok(fewDelays[1]! > 17 && fewDelays[1]! < 20, `few words stagger ${fewDelays[1]}ms`);
+  // A paced frame with no new word keeps every delay (no restart).
+  const again = p(Array.from({ length: 30 }, (_, i) => `w${i}`).join(" "));
+  state.freshFrom = Number.MAX_SAFE_INTEGER;
+  makeWordSpansPlugin(state)()(again);
+  assert.deepEqual(spans(again).map(delayOf), delays);
+});
 
-  // A 256-grapheme burst divides the 0.45s budget across every unit.
-  const cjkState = makeState();
-  const cjkTree = p("山".repeat(256));
-  makeWordSpansPlugin(cjkState)()(cjkTree);
-  const cjkDelays = spans(cjkTree).map(delayOf);
-  assert.ok(Math.max(...cjkDelays) > 400 && Math.max(...cjkDelays) <= 470, `grapheme burst spread over ${Math.max(...cjkDelays)}ms`);
+check("a growing CJK paragraph fades once, then drips in at full ink", () => {
+  const state = clocked(1000);
+  const plugin = makeWordSpansPlugin(state)();
+  const first = p("我们可以");
+  plugin(first);
+  assert.deepEqual(spans(first).map((w) => (w.properties?.className as string[]).includes("md-w--fresh")), [true]);
+  // 60ms later more characters continue the same word: same span, same clock.
+  state.now = 1060;
+  state.freshFrom = 4;
+  const mid = p("我们可以改变它");
+  plugin(mid);
+  assert.equal(spans(mid).length, 1);
+  assert.ok((spans(mid)[0]!.properties?.className as string[]).includes("md-w--fresh"));
+  // After the fade, the run keeps growing with no animation at all.
+  state.now = 1400;
+  state.freshFrom = 7;
+  const late = p("我们可以改变它，然后继续写下去");
+  plugin(late);
+  assert.deepEqual(spans(late).map((w) => (w.properties?.className as string[]).includes("md-w--fresh")), [false]);
+});
 
-  // Re-wrapping a fresh parse of the same text with no new units keeps every
-  // delay (a paced frame must not restart a fade that is still queued/running).
-  const again = p("山".repeat(256));
-  makeWordSpansPlugin(cjkState)()(again);
-  assert.deepEqual(spans(again).map(delayOf), cjkDelays);
+check("the chain across blocks is bounded to one fade", () => {
+  const chain: RevealChain = { until: 0 };
+  // A block queued its last word 100ms ahead: the next block waits behind it.
+  chain.until = 1100;
+  assert.equal(chainStart(chain, 1000), 1100);
+  const near = clocked(1000, chain);
+  const tree = p("next block");
+  makeWordSpansPlugin(near)()(tree);
+  assert.ok(spans(tree).map(delayOf)[0]! > 100, "queued behind the chain");
+  // A chain more than a fade ahead is not waited out: words start now.
+  chain.until = 1000 + 400;
+  assert.equal(chainStart(chain, 1000), 1000);
+  const far = clocked(1000, { until: 1400 });
+  const farTree = p("lands now");
+  makeWordSpansPlugin(far)()(farTree);
+  assert.equal(spans(farTree).map(delayOf)[0], 0);
 });
 
 check("code is left alone and nested prose still gets spans", () => {

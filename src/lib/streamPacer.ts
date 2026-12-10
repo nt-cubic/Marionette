@@ -74,15 +74,6 @@ export type StreamPacer = {
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 /** One display frame: the time a step advances after the pacer stood still. */
 const FRAME = 1 / 60;
-/**
- * Most a streaming frame may reveal, in characters (~one visual line). The
- * reveal queues units in reading order; a burst bigger than a line would put
- * several lines in the queue and fade them together, which reads as "多行一起
- * 流出来" instead of line by line. The cap never slows a normal stream — at
- * 600 chars/s a frame only releases ten — it only flattens catch-up bursts.
- */
-const MAX_STREAM_STEP = 56;
-
 /** The first word of a new reply, so its card never opens empty. */
 function initialSeed(text: string): number {
   let at = 0;
@@ -190,14 +181,6 @@ export function stepStreamPacer(pacer: StreamPacer, input: StreamPacerInput): St
       pacer.cursor = Math.min(length, pacer.cursor + pacer.rate * dt);
     }
     target = Math.floor(pacer.cursor);
-    // A catch-up burst bigger than a line would queue several lines into the
-    // reveal at once and they would fade together; one line-ish per frame
-    // bounds that for streams that are fast without crossing the fast latch
-    // (PacedMarkdown). A fast stream itself is driven with `instant`.
-    target = Math.max(
-      pacer.shownLength,
-      Math.min(target, pacer.shownLength + MAX_STREAM_STEP),
-    );
   } else if (pacer.phase === "draining") {
     const done = clamp((now - pacer.drainStarted) / DRAIN_MS, 0, 1);
     const linear = pacer.drainFrom + (length - pacer.drainFrom) * done;

@@ -23,7 +23,7 @@
   border-left-color: var(--text-faint);
 }
 
-:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]),
+:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]:not(.is-shutting)),
 :root[data-style="soft"] .event-list .activity-group.is-live {
   border-color: var(--line);
   background: var(--sunk);
@@ -222,14 +222,14 @@
 }
 
 :root[data-style="soft"] .event-list .activity-group.is-live,
-:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]) {
+:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]:not(.is-shutting)) {
   gap: 10px;
   padding: 12px 16px;
   border: 0;
 }
 
 :root[data-style="soft"] .event-list .activity-group.is-live > .activity-panel > .activity-panel__summary,
-:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]) > .activity-panel > .activity-panel__summary {
+:root[data-style="soft"] .event-list .activity-group:has(> .activity-panel[open]:not(.is-shutting)) > .activity-panel > .activity-panel__summary {
   height: auto;
   padding: 0;
   gap: 8px;
@@ -265,23 +265,34 @@
   color: var(--text-muted);
 }
 
+:root[data-style="soft"] .activity-panel.is-shutting > .activity-panel__summary::before,
+:root[data-style="soft"] .activity-kind.is-shutting > .activity-panel__summary::before {
+  transform: none;
+  color: var(--text-faint);
+}
+
+/* The card's open/closed padding and surface ease across with the fold
+   instead of jumping when it starts or lands. */
+:root[data-style="soft"] .event-list .activity-group {
+  transition:
+    padding 200ms cubic-bezier(0.33, 1, 0.68, 1),
+    background-color 200ms ease-out,
+    box-shadow 200ms ease-out;
+}
+
+/* One weight, open or shut (2026-12-10: the 400 → 600 flip on every fold read
+   cheap, and the width change made the tally segments travel). Only the ink
+   changes, and it eases. */
 :root[data-style="soft"] .event-list .activity-group .activity-panel__title.activity-panel__title {
   color: var(--text);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
+  transition: color 200ms ease-out;
 }
 
 :root[data-style="soft"] .event-list .activity-group.is-live > .activity-panel .activity-panel__title.activity-panel__title,
-:root[data-style="soft"] .event-list .activity-group > .activity-panel[open] > .activity-panel__summary .activity-panel__title {
+:root[data-style="soft"] .event-list .activity-group > .activity-panel[open]:not(.is-shutting) > .activity-panel__summary .activity-panel__title {
   color: var(--text-strong);
-  font-weight: 600;
-}
-
-:root[data-style="soft"] .event-list .activity-panel__elapsed {
-  color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 400;
-  font-variant-numeric: normal;
 }
 
 :root[data-style="soft"] .activity-panel__summary .event-card__tool-diff {
@@ -510,7 +521,7 @@
 }
 
 /* Folded process strip is 32px tall including its 1px edges. */
-:root[data-style="soft"] .event-list .activity-group:not(.is-live):not(:has(> .activity-panel[open])) {
+:root[data-style="soft"] .event-list .activity-group:not(.is-live):not(:has(> .activity-panel[open]:not(.is-shutting))) {
   min-height: 32px;
   justify-content: center;
 }
@@ -763,13 +774,13 @@
 /* Folded process strip recedes (user 2026-12-05: "不如经典款暗下去"): a sunk
    band under the cards instead of the same flat surface as a reply, so the
    conversation reads You → Reply with the work tucked in between. */
-:root[data-style="soft"] .event-list .activity-group.activity-group:not(.is-live):not(:has(> .activity-panel[open])) {
+:root[data-style="soft"] .event-list .activity-group.activity-group:not(.is-live):not(:has(> .activity-panel[open]:not(.is-shutting))) {
   border-color: transparent;
   background: var(--sunk);
   box-shadow: var(--sh-sunk);
 }
 
-:root[data-style="soft"] .event-list .activity-group:not(.is-live):not(:has(> .activity-panel[open])) .activity-panel__title.activity-panel__title {
+:root[data-style="soft"] .event-list .activity-group:not(.is-live):not(:has(> .activity-panel[open]:not(.is-shutting))) .activity-panel__title.activity-panel__title {
   color: var(--text-muted);
 }
 

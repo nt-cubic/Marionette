@@ -636,6 +636,16 @@
   pointer-events: none;
 }
 
+/* Spare room under a following transcript (SessionView `holdSpare`): takes
+   up a bottom row's shrink so the cards on screen never drop. The negative
+   margin cancels the list's gap, so at height 0 it adds nothing. */
+.event-list__spare {
+  flex: 0 0 auto;
+  height: 0;
+  margin-top: -6px;
+  pointer-events: none;
+}
+
 /* ── Row growth ────────────────────────────────────────────────────────────
    The row the stream ends in rides a height spring (components/GrowingRow,
    lib/growthSpring): a wrapped line slides down instead of the transcript
@@ -1429,6 +1439,23 @@
   content: "▾";
 }
 
+/* A fold that is shutting still has its body (ActivityPanel `useFold`); the
+   chevron already says closed. */
+.activity-panel.is-shutting > .activity-panel__summary::before,
+.activity-kind.is-shutting > .activity-panel__summary::before {
+  content: "▸";
+}
+
+/* The fold's moving bottom edge: clipped, and feathered over 24px so lines
+   dissolve into what is below rather than being cut (Rune FOLD_FEATHER). */
+.activity-panel__body.is-folding,
+.activity-kind__body.is-folding {
+  box-sizing: border-box;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+}
+
 .activity-panel__title {
   flex: 0 1 auto;
   min-width: 0;
@@ -1478,16 +1505,6 @@
 .event-card__outcome.is-failed {
   color: var(--red);
   font-weight: 600;
-}
-
-/* Run wall time beside the tally, ahead of the diff badge. */
-.activity-panel__elapsed {
-  flex: 0 0 auto;
-  color: var(--text-faint);
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .activity-panel__preview-wrap {
@@ -2360,6 +2377,26 @@
   margin-top: 7px;
 }
 
+/* The footer appears once the reply's turn is over (SessionView
+   `footerState`): a short pause after the last word lands, then a soft fade
+   with a 2px settle. Footers that were already there just show. */
+.event-card__footer.is-arriving {
+  animation: m-footer-in 320ms cubic-bezier(0.33, 1, 0.68, 1) 120ms both;
+}
+
+@keyframes m-footer-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .event-card__footer.is-arriving {
+    animation: none;
+  }
+}
+
 .event-card__footer-spacer {
   flex: 1 1 auto;
   min-width: 0;
@@ -2489,13 +2526,13 @@
 /* ── Word fade ─────────────────────────────────────────────────────────────
    The only motion of a streaming reply, as in Rune's chat: there is no
    cursor. A word that joins the text is its own span (lib/wordSpans.ts) and
-   fades in on its own clock — 0.18s, the default of Rune's word reveal. The
-   words already on screen keep their spans and their alpha, so the text
-   settles word by word instead of arriving in steps; while the stream pauses,
-   nothing moves at all. Only the fresh span carries the animation; once it
-   ages out of the fade the class goes and the word is simply opaque. */
+   fades in on its own clock — 0.18s ease-out-cubic, Rune's word reveal. A
+   word is any whitespace-delimited run, so a Chinese paragraph fades once as
+   it opens and the rest drips in at full ink; text appended to a word shares
+   its alpha. While the stream pauses, nothing moves at all. Only the fresh
+   span carries the animation; once its fade is over the class goes. */
 .md-w--fresh {
-  animation: m-word-in 180ms var(--ease-out) both;
+  animation: m-word-in 180ms cubic-bezier(0.33, 1, 0.68, 1) both;
 }
 
 @keyframes m-word-in {

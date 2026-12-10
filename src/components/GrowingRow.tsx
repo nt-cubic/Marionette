@@ -100,8 +100,12 @@ export function GrowingRow({
     const measure = () => {
       if (disposed) return;
       target.current = content.getBoundingClientRect().height;
+      // Only a streaming row rides the growth spring. A settled row that
+      // changes size (a fold the reader opened, an image that loaded) takes
+      // its new height at once: the fold animates itself (ActivityPanel
+      // `useFold`), and the growth caps — built to slide one wrapped line —
+      // made a fold crawl open at ~110px/s (2026-12-10).
       if (live) warm();
-      else if (Math.abs(spring.current.height - target.current) > 0.5) warm();
       else settle();
     };
 

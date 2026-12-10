@@ -224,16 +224,16 @@ check("instant shows everything at once", () => {
   assert.equal(step.pending, false);
 });
 
-check("a catch-up burst lands about one line per frame, not a screenful", () => {
+check("a catch-up burst eases in over a few frames, never in one jump, and catches up", () => {
   const text = reply(2000);
   const pacer = createStreamPacer("", true, 0, false);
   stepStreamPacer(pacer, { text, live: true, now: 16, dt: 0.5, instant: false });
-  assert.ok(pacer.shownLength > 0 && pacer.shownLength <= 56, `first frame released ${pacer.shownLength}`);
-  for (let frame = 1; frame <= 30; frame += 1) {
-    const before = pacer.shownLength;
+  assert.ok(pacer.shownLength > 0 && pacer.shownLength < 200, `first frame released ${pacer.shownLength}`);
+  let frame = 1;
+  for (; frame <= 120 && pacer.shownLength < text.length; frame += 1) {
     stepStreamPacer(pacer, { text, live: true, now: 16 + frame * FRAME_MS, dt: FRAME_MS / 1000, instant: false });
-    assert.ok(pacer.shownLength - before <= 56, `frame ${frame} released ${pacer.shownLength - before}`);
   }
+  assert.ok(frame * FRAME_MS < 1000, `a 2000-char backlog took ${Math.round(frame * FRAME_MS)}ms to catch up`);
 });
 
 check("a reply that is replaced, not continued, is shown as it is", () => {

@@ -1,5 +1,5 @@
 import { Check, Copy } from "lucide-react";
-import { createContext, Fragment, isValidElement, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
+import { createContext, Fragment, isValidElement, memo, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -18,7 +18,7 @@ import { normalizeMathDelimiters, scanRichFeatures } from "../lib/richMarkdown";
 import { prefersReducedMotion } from "../lib/reducedMotion";
 import { closeStreamingTail } from "../lib/streamTail";
 import { resolveToolImagePath } from "../lib/toolBody";
-import { makeWordSpansPlugin, WORD_FADE_MS, type WordRevealState } from "../lib/wordSpans";
+import { makeWordSpansPlugin, type RevealChain, type WordRevealState } from "../lib/wordSpans";
 import {
   loadLocalImage,
   imagePreviewStyle,
@@ -59,8 +59,6 @@ type MarkdownBodyProps = {
   wordFade?: boolean;
   /** This card began from nothing: its first block's words fade in on mount. */
   fadeMount?: boolean;
-  /** The rendered `.md-body` root, for measuring the live block (PacedMarkdown). */
-  rootRef?: Ref<HTMLDivElement>;
 };
 
 /** Plain text of rendered markdown children (code blocks hold strings or arrays). */
@@ -75,20 +73,6 @@ function nodeText(node: ReactNode): string {
 /** Fenced blocks taller than this fold to CODE_FOLDED_LINES with "显示全部". */
 const CODE_FOLD_AFTER = 18;
 const CODE_FOLDED_LINES = 14;
-
-/**
- * Widest band of just-arrived words that still fades, in characters (~2–3
- * lines). Past this the words land opaque instead of chasing a stream that is
- * faster than any fade: Rune's reveal compresses its stagger and bounds the
- * burst (0.45s for graphemes), so a fast line reads as landed, then scrolls.
- */
-const FRESH_BAND_MAX = 320;
-/**
- * Queued reveal units that mean the stream outran the fade (~one line and a
- * half of CJK). The queue is dropped and the text lands opaque; holding it
- * invisible would show empty room the model already filled.
- */
-const REVEAL_QUEUE_MAX = 64;
 
 /**
  * Fenced code: a quiet header (language · lines) with copy, and long blocks
@@ -597,6 +581,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   streamTail = false,
   wordFade = false,
   fadeMount = false,
+  chain,
 }: {
   source: string;
   remarkPlugins: MarkdownPlugins;
@@ -605,95 +590,46 @@ const MarkdownBlock = memo(function MarkdownBlock({
   streamTail?: boolean;
   /** Give every prose word its own span (the streaming fade). */
   wordFade?: boolean;
-  /** The card began from nothing: this block's words fade in on mount. */
+  /** This block's words fade in from its first one (a new card, or a block that opened while streaming). */
   fadeMount?: boolean;
+  /** The message's reveal chain, shared by its blocks. */
+  chain?: RevealChain;
 }) {
   const text = useMemo(() => (streamTail ? closeStreamingTail(source) : source), [source, streamTail]);
 
-  // Word fade: which words are still inside their fade comes from this
-  // block's own length history, one fade ago, plus the reveal schedule the
-  // plugin keeps per source offset (lib/wordSpans.ts). The plugin reads the
-  // state from a ref so the plugin list never churns.
-  const wordState = useRef<WordRevealState>({
-    freshFrom: Number.MAX_SAFE_INTEGER,
-    now: 0,
-    reduced: false,
-    queueEnd: 0,
-    scheduled: new Map(),
-  });
-  const wordLastLen = useRef(0);
-  const wordHistory = useRef<{ at: number; len: number }[]>([]);
-  // Bumped once when the reveal floods, so the block re-parses without the
-  // queued (invisible) spans even if no more text arrives.
-  const [revealFloodTick, setRevealFloodTick] = useState(0);
-  const wordPlugin = useMemo(() => makeWordSpansPlugin(wordState.current), []);
+  // Word fade (lib/wordSpans.ts, Rune's word reveal): words starting past the
+  // length this block had at its previous parse are new and get a slot in the
+  // reveal schedule; a word that keeps growing keeps its slot. The plugin reads
+  // the state from a ref so the plugin list never churns.
+  const wordState = useRef<WordRevealState | null>(null);
+  if (!wordState.current) {
+    wordState.current = { freshFrom: Number.MAX_SAFE_INTEGER, now: 0, reduced: false, scheduled: new Map(), chain };
+  }
+  // The length of the previous parse: a card that began from nothing (or a
+  // block that opened while the card streamed) fades from its first word;
+  // one mounted onto text already shown starts with all of it kept.
+  const wordLastLen = useRef(fadeMount ? 0 : text.length);
+  const wordPlugin = useMemo(() => makeWordSpansPlugin(wordState.current!), []);
   const plugins = useMemo(
     () => (wordFade ? [...rehypePlugins, wordPlugin] : rehypePlugins),
-    [rehypePlugins, wordFade, wordPlugin, revealFloodTick],
+    [rehypePlugins, wordFade, wordPlugin],
   );
   if (wordFade) {
     const state = wordState.current;
-    const now = performance.now();
-    state.now = now;
+    state.now = performance.now();
     state.reduced = prefersReducedMotion();
-    // The reveal queue ran more than about a line behind the arrived text: a
-    // fast stream outran the fade, and holding the text invisible would show
-    // blank bullets/room the model already filled. Drop the queue and land it
-    // opaque — latched for this block. Bumping a tick re-parses now, even if
-    // the pacer has already delivered every byte (no other render coming).
-    if (!state.flooded && state.scheduled && streamTail) {
-      let queued = 0;
-      for (const unit of state.scheduled.values()) {
-        if (unit.start > now) queued += 1;
-      }
-      if (queued > REVEAL_QUEUE_MAX) {
-        state.flooded = true;
-        state.scheduled.clear();
-        state.queueEnd = 0;
-        setRevealFloodTick((tick) => tick + 1);
-      }
+    state.chain = chain;
+    if (text.length < wordLastLen.current) {
+      // Replaced or cut (an edit-resend, the tail patch dropped): what faded
+      // is gone and the block shows whole (Rune's `Arrival::Replaced`).
+      state.scheduled?.clear();
+      wordLastLen.current = text.length;
     }
-    // A replaced/shrunk block forgets the units it no longer has, so a grow
-    // back (an edit-resend) cannot resurrect an old schedule.
-    if (text.length < wordLastLen.current && state.scheduled) {
-      state.flooded = false;
-      for (const offset of state.scheduled.keys()) {
-        if (offset >= text.length) state.scheduled.delete(offset);
-      }
-      state.queueEnd = Math.min(state.queueEnd ?? 0, now);
-    }
+    // Only the block the stream ends in takes new words; the others only let
+    // their running fades finish.
+    state.freshFrom = streamTail ? wordLastLen.current : Number.MAX_SAFE_INTEGER;
     wordLastLen.current = text.length;
-    // Fresh words only while this block is the one the stream ends in. Once
-    // the stream has moved on (or the turn ended) no new unit is queued; the
-    // ones already fading still finish (wordSpans keeps their schedule). A
-    // flooded block queues nothing: everything is already opaque.
-    if (!streamTail || state.flooded) {
-      state.freshFrom = Number.MAX_SAFE_INTEGER;
-    } else {
-      let freshFrom = wordHistory.current.length === 0 && fadeMount ? 0 : Number.MAX_SAFE_INTEGER;
-      for (const sample of wordHistory.current) {
-        if (now - sample.at <= WORD_FADE_MS + 80) {
-          freshFrom = sample.len;
-          break;
-        }
-      }
-      // A stream faster than the fade does not get an ever-wider moving band:
-      // words older than the newest ~2–3 lines have already been read as
-      // arrived, so they land opaque and only the trailing band fades. The
-      // units inside the band are queued with Rune's compressed stagger
-      // (`reveal_phase.rs`: 20ms → 5.5ms per word, 0.45s grapheme budget), so
-      // a fast line reads as landed, then the view scrolls.
-      freshFrom = Math.max(freshFrom, text.length - FRESH_BAND_MAX);
-      state.freshFrom = freshFrom;
-    }
   }
-  useLayoutEffect(() => {
-    if (!wordFade) return;
-    const now = performance.now();
-    const history = wordHistory.current;
-    history.push({ at: now, len: text.length });
-    while (history.length > 2 && now - history[0]!.at > 1200) history.shift();
-  }, [text.length, wordFade]);
 
   return useMemo(
     () => (
@@ -749,7 +685,6 @@ export const MarkdownBody = memo(function MarkdownBody({
   streaming,
   wordFade,
   fadeMount,
-  rootRef,
 }: MarkdownBodyProps) {
   // Hooks first: text can flip empty ⇄ non-empty between renders, so no early
   // return may come before them.
@@ -777,9 +712,15 @@ export const MarkdownBody = memo(function MarkdownBody({
   );
   const blocks = useMemo(() => splitMarkdownBlocks(source, { math: features.math }), [features.math, source]);
   const lastRange = blocks.ranges.length - 1;
+  // The reveal chain across this message's blocks (Rune's `RevealChain`), and
+  // how many blocks it had when the card mounted: a block that opens after
+  // that, while the reply streams, fades in from its first word.
+  const chain = useRef<RevealChain>({ until: 0 }).current;
+  const mountedBlocks = useRef<number | null>(null);
+  if (mountedBlocks.current == null && text) mountedBlocks.current = blocks.ranges.length;
   const markdown = useMemo(
     () => (
-      <div ref={rootRef} className={className ? `md-body ${className}` : "md-body"}>
+      <div className={className ? `md-body ${className}` : "md-body"}>
         {blocks.ranges.map((range, index) => (
           <Fragment key={index}>
             {/* react-markdown separates a document's top-level blocks with a
@@ -793,13 +734,14 @@ export const MarkdownBody = memo(function MarkdownBody({
               // Only the block the stream ends in can be half-typed.
               streamTail={streaming === true && index === lastRange}
               wordFade={wordFade}
-              fadeMount={fadeMount}
+              fadeMount={fadeMount || (streaming === true && index >= (mountedBlocks.current ?? 0))}
+              chain={chain}
             />
           </Fragment>
         ))}
       </div>
     ),
-    [blocks, className, fadeMount, rehypePlugins, remarkPlugins, source, streaming, wordFade],
+    [blocks, chain, className, fadeMount, rehypePlugins, remarkPlugins, source, streaming, wordFade],
   );
   if (!text) return null;
   return markdown;

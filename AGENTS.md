@@ -2101,16 +2101,13 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   慢）→ 不节拍。`MarkdownBody` 的 `immediate` 给节拍器绕过 `useDeferredValue`（否则会
   慢一帧）。`live = durationMs == null && viewRunning`——冷启动恢复出来又没盖时长的回复
   不能被重新打一遍。标准视图的回复卡、调用块里的思考预览、员工聊天的回复都走它；工具
-  输出与 `WebReplyBody` 不走。**快流直接出字，不许押着动画**（2026-12-10 用户实测
-  「文字其实来到这里了，结果完全没有文字」后定案）：`PacedMarkdown` 量当前活的块里
-  `.md-w` span 的 top 得到这一栏一行的字数（首帧先用 `宽/字号` 估，之后实测），一旦
-  节拍器缓冲 ≥ 一行，就把这条消息 latch 成 fast——pacer 走 `instant`（已到的立刻全出），
-  `MarkdownBody` 关掉 wordFade（整段不透明、不再排 reveal 队列）。`MarkdownBody` 另有一道
-  兜底：reveal 队列里未开始的单位 > `REVEAL_QUEUE_MAX`（64）时，清队并把整块落成不透明
-  （flooded latch，bump 一次 floodTick 强制重解析，哪怕节拍器已经没有新字要交）。慢流
-  （缓冲不到一行、队列不深）才保留逐单位 fade；没有实测行宽时回退每帧
-  `MAX_STREAM_STEP`（56 字）帽。回归 `npx tsx scripts/verify-stream-pacer.mts`（21 项，
-  含四种到达节奏与突发每帧帽）。
+  输出与 `WebReplyBody` 不走。**一种速度一种行为，没有快流开关**（2026-12-10 晚照 Rune 重做）：节拍器永远在滴、
+  淡入永远开，快流只是滴得快。下午加的「量行宽 → latch 成 fast 关淡入」、每帧
+  `MAX_STREAM_STEP` 56 字帽、`REVEAL_QUEUE_MAX` 淹没落地、`FRESH_BAND_MAX` 淡入带宽
+  **全删了**——它们都在给「淡入队列无上限、文字躲在透明队列后面」打补丁；队列按 Rune
+  封顶之后它们没有存在理由，留着只会中途换模式（那一下就是卡）。期望积压保留到达
+  间隔 × 0.9（Rune 0.65；0.9 是实测过不再断流的值）。回归
+  `npx tsx scripts/verify-stream-pacer.mts`（21 项）。
 - **虚拟窗口的两条命门**（`lib/useVirtualWindow.ts`）：
   ①前缀和的重算起点只在**被消费时**清零（`createRebuildTracker`）。旧实现把起点放在
   state 里、又在 effect 里重置成「干净」，rAF 里排队的「从第 0 行重算」会被同一次提交
@@ -2156,20 +2153,19 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   的标记就是文字）。**落定后不再补**：回合结束按原文解析，真没闭合的标记就该显示出来。
   改它先跑 `npx tsx scripts/verify-stream-tail.mts`（含「每个字符切点都是完成文本的前缀」的
   不变量）。
-- **文字淡入的单位**（`lib/wordSpans.ts`，移植 Rune 的 reveal 单位规则）：**英文按词**——连续的
-  ASCII 可见字符是一个单位，整词出现再淡入；**中文/全角符号按字素**——每个字一个单位，
-  逐字淡入（Rune 的 grapheme 单位；把标点之间的一整段中文当一个词淡，看起来就是一块一块
-  跳，用户 2026-12-10 实锤「一个个字出来、不滑」）。空格不包 span。节拍器的切口同口径：
-  只在英文词内部回退到词首（≤12 字），中文按字切。代码（`code`/`pre`）不包 span。
-- **reveal 队列 + 压缩 stagger**（2026-12-10，照 Rune `RevealPhase`）：一次 commit 里的新单位
-  **不许同时开始**——按阅读序排队，stagger 随积压压缩：词 `20ms → 5.5ms`（pending/24）、
-  字素 `20ms → 4ms`（pending/48）再套 `0.45s` burst 预算（`min(base, 450/pending)`，pending
-  用**本次整批**大小，先数再排）。排队中的单位靠 `animation-fill-mode: both` + 延迟保持透明，
-  **每个 offset 的延迟记在块内 Map 里**，节拍器每帧重解析时不得重启/改序。这样一段快文本
-  会按行一片片浮出来（一行 ~10 个单位 ≈ 50–80ms 内起完，下一行排在其后），而不是一条永远
-  向右滑的淡带；`FRESH_BAND_MAX=320` 字限制只有最新 2–3 行进队列，更早的落成不透明。
-  回归：`verify-stream-tail.mts` 14 项（burst 30 词 ≤170ms、256 字素 ≤470ms、同 offset
-  重排延迟不变）。
+- **文字淡入 = Rune 的按词淡入**（`lib/wordSpans.ts`，移植 `rune/src/runtime/motion/
+  reveal_phase.rs`；opencode-rune 的聊天只用默认 `RevealUnit::Word` + 0.18s
+  ease-out-cubic）：①**单位是空白分隔的词**，一整段中文到下一个空格之前就是一个词；
+  ②**续写的词沿用原来的开始时间**——单位按起始偏移记账，续上来的字落进同一个 span、
+  共享它的透明度；词的 180ms 淡完之后续上来的字直接满墨出现。所以中文段落只在开头
+  淡一下，之后就是节拍器的匀速滴入，**屏幕上没有一直在闪的淡入带**——opencode 的
+  「安静」就是从这来的。**别再改回逐字（grapheme）淡入**（下午那版就是这样丢掉安静
+  的）。③新词按阅读序排队，stagger 20ms → 5.5ms（`pending/24`），一次提交的第一个
+  新词与已排队的最新词同时起；④**跨块的链有上限**（Rune `RevealChain`）：新块的词只
+  在消息的最新词离现在不到一个淡入时长时才排在它后面，否则立即开始——文字永远不会
+  躲在长队列后面透明着。新词 = 起点在上一次解析长度之后；块缩短（被替换）→ 清空记账
+  整块显示。卡挂载时已有的块不淡，之后才开的块从第一个词淡。代码不包 span。回归
+  `npx tsx scripts/verify-stream-tail.mts`（16 项，含中文续写不再淡、链有上限）。
 - **行高走 growth 弹簧**（`components/GrowingRow` + `lib/growthSpring`，移植 Rune
   `rune-core/src/growth.rs`）：流式最后一行的布局高度不瞬变（新卡不在此列——见⑤）。
   `GROWTH` 0.32s 临界阻尼 +
@@ -2187,6 +2183,28 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   growthAt(target)`——2026-12-10 实锤：活动卡从 live（trace+thought）塌成一行时，wrapper
   留着旧的 200+px 内联高度，回复卡因此出现在一张卡之外；不把 spring 同步到新 target，
   迟到的 ResizeObserver 回调还会把旧高度再「复活」一次。这两条缺一条，gap 就回来。
+- **跟随到底时列表只增不减**（SessionView `holdSpare` + `.event-list__spare`，Rune 的
+  growth `spare`）：回合进行中、视图跟着末尾时，底部某行变矮（活动卡塌成一行、尾部补丁
+  撤掉、重测）会让浏览器把钉住的滚动往回夹，屏幕上每张卡先往下掉、回复长出来再顶上去——
+  每次工具调用卡片都上下跳（2026-12-10 trace 实测每轮倒退 45–63 次、最多 110px）。现在
+  缩掉的高度由列表末尾一块看不见的留白接住，内容长回来时还回去，回合结束剩下的在 220ms
+  内缓出。修后同口径 0–9 次，多为一行高的小抖。量法：`--feel --trace` 后统计 trace 里
+  `scrollTop` 相邻帧的负增量。别为「更贴底」把它删掉。
+- **回复卡底栏等回合结束才出现**（SessionView `footerState` + `.event-card__footer.is-arriving`，
+  2026-12-10 用户实测「下面这些东西一直在卡、不断闪烁」）：路由 · 耗时 · token 和分叉/复制按钮
+  属于「答完的回复」——回复所在的回合还在跑（`viewRunning`、没盖 `durationMs`、创建时间不早于
+  最后一条 prompt）就不渲染；回合一结束停 120ms 再淡入 320ms（opacity + 2px 上浮）。历史回复、
+  重挂载的卡直接显示不放动效；上一轮的底栏在新一轮运行时不会消失。
+- **活动卡折叠 = Rune 的 disclosure**（ActivityPanel `useFold`，opencode-rune `disclosure.rs`：
+  0.20s 临界阻尼弹簧、无速度帽、移动的底边羽化 24px）：summary 的点击由我们接管（原生 toggle
+  会先把内容藏掉，动画无从谈起），只动 body 的高度，曲线是弹簧采样成的 CSS `linear()`；收起时
+  body 留到折完才卸（`is-shutting`，箭头立刻转回、soft 卡的 padding/底色随折叠一起过渡——
+  `:has(> .activity-panel[open]:not(.is-shutting))`）。中途反向从当前高度起。**GrowingRow 只给
+  流式行起弹簧**：非流式行的尺寸变化直接落位——之前折叠打开时被增长速度帽（起步 ~110px/s）
+  拖着「慢慢抽出来」，2026-12-10 用户实测「很慢、不跟手」。
+- **活动摘要和工具行不显示耗时**（2026-12-10 用户定案）：tally 后面的「7s」（含运行中计时）
+  和完成的工具行末尾的时长都删了，工具行末尾只留红字 failed。别加回来——运行中它是又一个
+  一直在动的东西，结束后也没说出什么。
 - **tally 分段 + FLIP travel**（`components/TallyTravel.tsx` + `tallySegments`）：活动摘要的
   tally 不再是字符串，是按**规范序**（command → read → edit → write → search → fetch → task →
   thought → other）的分段；新段插到前面时，后面的段量出新 x、先 `translateX` 回旧 x、再
@@ -2194,6 +2212,9 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   不动画；每段 `inline-block + nowrap`（否则跨行拆开后没法移动）。规范序是刻意的（Rune
   如此）：运行后再跑命令，读的段会往右让位——先见序就没有这个运动。reduced-motion 跳过。
   回归在 `verify-activity-cluster.mts`（段序、段的 key 不随插入改变）。
+  **只在段增减时才 travel**（2026-12-10）：段的 key 集合没变、只是位置变了（折叠改了标题墨色/
+  宽度、栏宽变了）一律原地站好不滑——之前打开「N commands, 1 thought」时字重 400→600 改了
+  字宽，thought 段每次开合都自己滑来滑去。soft 风格标题字重固定 500，开合只换颜色。
 - **提醒音 = OpenCode 桌面的音效包**（2026-12-10，`src/assets/notifications/`）：从
   `anomalyco/opencode-rune` 的 `apps/desktop/assets/sounds` 原件拷来（MIT，NOTICE.txt 里带
   许可证），映射照它的默认选择：回合完成 `staplebops-01`、权限 `staplebops-02`、提问
@@ -2212,5 +2233,8 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   「到达页面的字数」（`arrivedChars`）；跑之前别改源码。
   2026-12-10 前后对比：可见文字更新 7.3/10/2.5/6.7 → 40/37/26/28 次每秒，步长中位
   58 → 9 字；边读边流的漂移 3098px → 0；回合末离底 4450px → 19px；帧率不变。
+  同日晚照 Rune 重做淡入（对比下午那版）：F1–F4 文字更新 23.7/24.7/15.5/16.4 →
+  49.5/46.6/29.7/31.6 次每秒，停顿 p95 183/150/350/334 → 33/50/167/117ms，最长停顿
+  400/584/667/567 → 167/133/317/350ms。
 - 回归：`npx tsc --noEmit` + `verify-markdown-blocks` + `verify-stream-pacer` +
   `verify-transcript-scroll` + `verify-activity-cluster` + `smoke-stream-merge`。

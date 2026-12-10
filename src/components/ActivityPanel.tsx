@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   activitySpanLayout,
   activityTimeline,
@@ -22,7 +22,7 @@ import { TallyTravel } from "./TallyTravel";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
-import { useSoftStyle } from "./soft/softIcons";
+import { prefersReducedMotion } from "../lib/reducedMotion";
 
 function DiffBadge({ diff }: { diff: { add: number; del: number } }) {
   return (
@@ -52,8 +52,8 @@ function FoldSummary({
   cwd?: string | null;
   dwellMs?: number;
 }) {
-  const soft = useSoftStyle();
-  const elapsed = summary.elapsed || (soft ? summary.liveElapsed : "");
+  // No elapsed time on the summary (2026-12-10): a counting "7s" beside the
+  // tally was one more thing moving while the turn ran, and it said little.
   return (
     <summary className="activity-panel__summary" title={summary.title}>
       {/* A tally travels: a segment inserted first pushes the rest right, and
@@ -72,9 +72,6 @@ function FoldSummary({
         <span className="activity-panel__preview-wrap">
           <RollingText className="activity-panel__preview" text={summary.preview} dwellMs={dwellMs} />
         </span>
-      ) : null}
-      {elapsed ? (
-        <span className="activity-panel__elapsed">{elapsed}</span>
       ) : null}
       {summary.diff ? <DiffBadge diff={summary.diff} /> : null}
       {summary.failed ? <span className="activity-panel__failed">{summary.failed} failed</span> : null}
@@ -103,12 +100,104 @@ type FoldProps = {
 };
 
 /**
- * `<details open>` writes the attribute on every state flip, and that write
- * fires `toggle` again. Only a real click can leave the DOM disagreeing with
- * the `open` prop, so anything else is our own controlled sync.
+ * A fold opening or shutting, as Rune's timeline disclosures do it
+ * (opencode-rune `disclosure.rs`: a critically damped 0.20s spring, no speed
+ * caps, the moving bottom edge feathered over 24pt). The body mounts at once
+ * and only its height moves; shutting keeps it mounted until the fold has
+ * closed over it, so the content is folded away rather than vanishing and
+ * leaving an empty box to shrink.
+ *
+ * The easing is the spring itself, sampled into a CSS `linear()` curve.
  */
-function userToggled(details: HTMLDetailsElement, open: boolean): boolean {
-  return details.open !== open;
+const FOLD_SPRING_S = 0.2;
+const FOLD_MS = 260;
+const FOLD_EASING = (() => {
+  const omega = (2 * Math.PI) / FOLD_SPRING_S;
+  const at = (t: number) => 1 - (1 + omega * t) * Math.exp(-omega * t);
+  const end = at(FOLD_MS / 1000);
+  const points: string[] = [];
+  for (let i = 0; i <= 24; i += 1) points.push((at(((FOLD_MS / 1000) * i) / 24) / end).toFixed(4));
+  const curve = `linear(${points.join(", ")})`;
+  return typeof CSS !== "undefined" && CSS.supports?.("animation-timing-function", curve)
+    ? curve
+    : "cubic-bezier(0.25, 1, 0.5, 1)";
+})();
+
+/**
+ * Controlled fold for a `<details>`: the summary click is taken over (the
+ * native toggle would hide the content before any motion), and `shown` stays
+ * true while the fold is still shutting.
+ */
+function useFold(open: boolean, onToggle: (open: boolean) => void) {
+  const body = useRef<HTMLDivElement>(null);
+  const motion = useRef<Animation | null>(null);
+  const shutting = useRef(false);
+  const lastOpen = useRef(open);
+  const [, settle] = useState(0);
+  if (lastOpen.current !== open) {
+    // Decided during render, so the body is still there in the very commit
+    // the fold starts to shut.
+    shutting.current = !open;
+  }
+  const shown = open || shutting.current;
+
+  useLayoutEffect(() => {
+    if (lastOpen.current === open) return;
+    lastOpen.current = open;
+    const node = body.current;
+    const finish = () => {
+      motion.current = null;
+      if (shutting.current) {
+        // Stays clipped at its closed frame until it unmounts with this render.
+        shutting.current = false;
+        settle((n) => n + 1);
+      } else {
+        node?.classList.remove("is-folding");
+      }
+    };
+    if (!node || prefersReducedMotion() || typeof node.animate !== "function") {
+      motion.current?.cancel();
+      finish();
+      return;
+    }
+    // The body's own margins and padding fold with it: a height of 0 with
+    // its 8px margin still there would drop the last few pixels in one step
+    // when the body unmounts. Reversing mid-fold starts from where it is now.
+    const box = (style: CSSStyleDeclaration, height: number): Keyframe => ({
+      height: `${height}px`,
+      marginTop: style.marginTop,
+      marginBottom: style.marginBottom,
+      paddingTop: style.paddingTop,
+      paddingBottom: style.paddingBottom,
+    });
+    const flat: Keyframe = { height: "0px", marginTop: "0px", marginBottom: "0px", paddingTop: "0px", paddingBottom: "0px" };
+    const current = motion.current ? box(getComputedStyle(node), node.getBoundingClientRect().height) : null;
+    motion.current?.cancel();
+    node.classList.add("is-folding");
+    const natural = box(getComputedStyle(node), node.getBoundingClientRect().height);
+    const from = current ?? (open ? flat : natural);
+    const animation = node.animate([from, open ? natural : flat], {
+      duration: FOLD_MS,
+      easing: FOLD_EASING,
+      // Shutting holds the closed frame until React unmounts the body: without
+      // it the body is back at full height for the frame in between.
+      fill: open ? "none" : "forwards",
+    });
+    motion.current = animation;
+    animation.onfinish = () => {
+      if (motion.current === animation) finish();
+    };
+  }, [open]);
+
+  useEffect(() => () => motion.current?.cancel(), []);
+
+  const onClick = (event: MouseEvent<HTMLDetailsElement>) => {
+    const summary = (event.target as Element).closest("summary");
+    if (!summary || summary.parentElement !== event.currentTarget) return;
+    event.preventDefault();
+    onToggle(!open);
+  };
+  return { body, shown, shutting: shutting.current, onClick };
 }
 
 /**
@@ -132,6 +221,7 @@ export function ActivityPanel({
   trace,
 }: FoldProps) {
   const t = useT();
+  const fold = useFold(open, onToggle);
   return (
     <section
       className={`activity-group${live ? " is-live" : ""}`}
@@ -140,13 +230,9 @@ export function ActivityPanel({
     >
       {trace}
       <details
-        className={`activity-panel${live ? " is-live" : ""}`}
-        open={open}
-        onToggle={(e) => {
-          const details = e.currentTarget as HTMLDetailsElement;
-          if (!userToggled(details, open)) return;
-          onToggle(details.open);
-        }}
+        className={`activity-panel${live ? " is-live" : ""}${fold.shutting ? " is-shutting" : ""}`}
+        open={fold.shown}
+        onClick={fold.onClick}
       >
         <FoldSummary
           summary={summary}
@@ -154,7 +240,11 @@ export function ActivityPanel({
           cwd={cwd}
           dwellMs={live ? STATUS_DWELL_MS : 0}
         />
-        {open ? <div className="activity-panel__body">{children}</div> : null}
+        {fold.shown ? (
+          <div ref={fold.body} className="activity-panel__body">
+            {children}
+          </div>
+        ) : null}
       </details>
     </section>
   );
@@ -244,18 +334,19 @@ export function ActivityKindGroup({
   onToggle,
   children,
 }: FoldProps) {
+  const fold = useFold(open, onToggle);
   return (
     <details
-      className={`activity-kind${live ? " is-live" : ""}`}
-      open={open}
-      onToggle={(e) => {
-        const details = e.currentTarget as HTMLDetailsElement;
-        if (!userToggled(details, open)) return;
-        onToggle(details.open);
-      }}
+      className={`activity-kind${live ? " is-live" : ""}${fold.shutting ? " is-shutting" : ""}`}
+      open={fold.shown}
+      onClick={fold.onClick}
     >
       <FoldSummary summary={summary} liveIcon={live ? liveIcon : null} cwd={cwd} />
-      {open ? <div className="activity-kind__body">{children}</div> : null}
+      {fold.shown ? (
+        <div ref={fold.body} className="activity-kind__body">
+          {children}
+        </div>
+      ) : null}
     </details>
   );
 }

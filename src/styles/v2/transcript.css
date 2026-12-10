@@ -785,12 +785,6 @@
   font-weight: 600;
 }
 
-.activity-panel__elapsed {
-  color: var(--text-faint);
-  font-size: 11.5px;
-  font-weight: 400;
-}
-
 .event-card--assistant_message .meta-tag__symbol {
   display: none;
 }

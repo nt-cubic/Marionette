@@ -1,39 +1,33 @@
 /**
- * Reveal units for the streaming fade: the port of Rune's streaming reveal
- * (`runtime/motion/reveal_phase.rs`), where the text arriving is revealed in
- * units that each fade in on their own clock (the chat's `.reveal(0.18)`), so
- * while a reply streams there are always a few units mid-fade and the text
- * settles like ink rather than appearing in steps.
+ * Reveal units for the streaming fade: a port of Rune's streaming word reveal
+ * (`rune/src/runtime/motion/reveal_phase.rs`, opencode-rune's chat uses it
+ * with the default `RevealUnit::Word` and a 0.18s fade).
  *
- * A unit is one element in the DOM, so a unit already on screen keeps its
- * element (and its alpha) while a new one mounts and plays its fade once:
+ * The rules, as Rune has them:
  *
- * - a run of printable ASCII characters is one unit (an English word and its
- *   punctuation, as Rune's default word unit);
- * - any other grapheme — a CJK character, a full-width mark, an emoji cluster —
- *   is its own unit, the way Rune reveals dense scripts grapheme by grapheme
- *   (`RevealUnit::Grapheme`); a whole run between two Chinese commas fading as
- *   one block is what reads as chunky, not as sliding;
- * - whitespace is not a unit: it stays a text node, so wrapping never changes.
+ * - **A unit is a whitespace-delimited word.** Any run of non-whitespace is
+ *   one unit — an English word with its punctuation, and equally a whole run
+ *   of Chinese up to the next space. Whitespace is a plain text node, so
+ *   wrapping never changes.
+ * - **A word continuing across the old end keeps its time.** A unit is keyed
+ *   by its start offset; text appended to it lands inside the same span and
+ *   simply shares its alpha. Once a word's fade is over, what keeps arriving
+ *   in it appears at once. That is why Chinese, which has no spaces, does not
+ *   flicker character by character: a paragraph fades in once as it opens,
+ *   then the stream drips into it quietly — the only motion left is the
+ *   pacer's steady per-frame release.
+ * - **New words queue in reading order, with a stagger that collapses** as
+ *   the queue grows: 20ms → 5.5ms (`pending / 24`). The first new word of a
+ *   commit starts with the newest word already queued, not after it.
+ * - **The chain across blocks is bounded**: a new block's words queue behind
+ *   the newest word of the window only while that word is less than one fade
+ *   ahead; past that they start now. Text never sits invisible behind a long
+ *   queue, so a fast stream stays fast.
  *
- * **Stagger, as Rune's `RevealPhase` does it**: when many units arrive at once
- * (a fast stream releases a line or a paragraph in one commit), they do not all
- * start their fade in the same frame. Each gets a start time queued after the
- * previous unit, with a stagger that collapses as the queue grows — words
- * 20ms → 5.5ms (`pending / 24`), graphemes 20ms → 4ms (`pending / 48`) with a
- * 0.45s burst budget (`min(base, 0.45s / pending)`). The words of one wrapped
- * line therefore start within a few frames of each other and the line reads
- * whole, while the next line waits behind it — Rune's line-by-line reveal,
- * instead of an ever-moving rightward band. A unit whose start is still ahead
- * is invisible (`animation-fill-mode: both` + a delay).
- *
- * The schedule is kept per source offset for the life of the block: a re-render
- * (every paced frame) never restarts a fade or reorders a queued unit.
- *
- * A unit at or after `freshFrom` is a candidate. The caller passes the offset
- * the text had one fade ago, so a unit keeps its animation for the whole fade
- * instead of one frame. Code is left alone: its markers and glyph runs are not
- * text.
+ * A unit whose start is still ahead is invisible (`animation-fill-mode: both`
+ * + a delay fixed when it was first wrapped). The schedule is kept per source
+ * offset for the life of the block, so a re-render (every paced frame) never
+ * restarts a fade. Code is left alone: its glyph runs are not prose.
  */
 
 export type HastNode = {
@@ -49,13 +43,27 @@ export type HastNode = {
 /** Subtrees whose text is code, not prose: no fade in there. */
 const SKIP = new Set(["code", "pre", "script", "style", "kbd", "samp"]);
 
-/** Longest fade of a unit, matching `.md-w--fresh` (Rune's 0.18s default). */
+/** A unit's fade, matching `.md-w--fresh` (Rune's chat: `WORD_FADE_S` 0.18). */
 export const WORD_FADE_MS = 180;
+/** Rune's word stagger: slow when few words wait, fast when many do. */
+const STAGGER_MAX_MS = 20;
+const STAGGER_MIN_MS = 5.5;
+const STAGGER_FULL_AT = 24;
 
-const ASCII_PRINTABLE = /^[\x21-\x7e]+$/;
-const WHITESPACE = /^\s+$/;
+const WHITESPACE_RUN = /\s+|\S+/g;
 
-type UnitKind = "word" | "grapheme";
+/**
+ * The window's chain of streaming words (Rune's `RevealChain`): when the
+ * newest queued word starts. Shared by every block of one message so a burst
+ * spanning paragraphs fades them one after another.
+ */
+export type RevealChain = { until: number };
+
+/** Where the next block's first word may start (Rune's `RevealChain::start`). */
+export function chainStart(chain: RevealChain | undefined, now: number): number {
+  if (!chain) return now;
+  return chain.until - now > WORD_FADE_MS ? now : Math.max(chain.until, now);
+}
 
 export type ScheduledUnit = {
   /** Start time on the same clock as `WordRevealState.now`, in milliseconds. */
@@ -65,102 +73,45 @@ export type ScheduledUnit = {
 };
 
 /**
- * The live reveal schedule of one block (see the header). `now`, `queueEnd` and
- * `scheduled` are optional so a bare `{ freshFrom }` still works (tests, static
- * text): without a clock every candidate is simply fresh on mount.
+ * The live reveal schedule of one block. `now` and `scheduled` are optional so
+ * a bare `{ freshFrom }` still works (tests, static text): without a clock every
+ * unit starting at or after `freshFrom` is simply fresh.
  */
 export type WordRevealState = {
+  /** Units starting at or after this offset are new; earlier ones are kept. */
   freshFrom: number;
   /** `performance.now()` of the render being transformed. */
   now?: number;
-  /** Reduced motion: no schedule, no delay. */
+  /** Reduced motion: nothing fades. */
   reduced?: boolean;
-  /** When the last queued unit starts (milliseconds). */
-  queueEnd?: number;
-  /** Source offset → schedule; never removed while the block lives. */
+  /** Source offset → schedule; a unit is dropped once its fade is over. */
   scheduled?: Map<number, ScheduledUnit>;
-  /** Queued + newly arrived units in this transform: Rune's `pending`. */
-  pendingBatch?: number;
-  /**
-   * The reveal fell more than a line behind the arrived text: the queue was
-   * dropped and the rest lands opaque (a fast stream that outran the fade).
-   */
-  flooded?: boolean;
+  /** The message's chain, shared across its blocks. */
+  chain?: RevealChain;
+  /** Next start to hand out in this transform, and its stagger (internal). */
+  nextStart?: number;
+  stagger?: number;
 };
 
-const segmenter: { segment(text: string): Iterable<{ segment: string; index: number }> } | null =
-  typeof Intl !== "undefined" && "Segmenter" in Intl
-    ? new (Intl as unknown as { Segmenter: new (locale?: string, options?: { granularity: string }) => { segment(text: string): Iterable<{ segment: string; index: number }> } }).Segmenter(undefined, {
-        granularity: "grapheme",
-      })
-    : null;
-
-/** Every unit of `value`, with whether it is a fade unit (vs. whitespace). */
-function unitsOf(value: string): Array<{ text: string; unit: UnitKind | null; at: number }> {
-  const out: Array<{ text: string; unit: UnitKind | null; at: number }> = [];
-  let ascii: { text: string; at: number } | null = null;
-  const flush = () => {
-    if (ascii) {
-      out.push({ text: ascii.text, unit: "word", at: ascii.at });
-      ascii = null;
-    }
-  };
-  const segments = segmenter
-    ? segmenter.segment(value)
-    : Array.from(value).map((segment, index) => ({ segment, index }));
-  for (const { segment, index } of segments) {
-    if (WHITESPACE.test(segment)) {
-      flush();
-      out.push({ text: segment, unit: null, at: index });
-    } else if (ASCII_PRINTABLE.test(segment)) {
-      ascii = ascii ? { text: ascii.text + segment, at: ascii.at } : { text: segment, at: index };
-    } else {
-      flush();
-      out.push({ text: segment, unit: "grapheme", at: index });
-    }
+/** Every unit of a text node's value: words and the whitespace between them. */
+function unitsOf(value: string): Array<{ text: string; word: boolean; at: number }> {
+  const out: Array<{ text: string; word: boolean; at: number }> = [];
+  for (const match of value.matchAll(WHITESPACE_RUN)) {
+    out.push({ text: match[0], word: !/^\s/.test(match[0]), at: match.index ?? 0 });
   }
-  flush();
   return out;
 }
 
-/** Rune's adaptive stagger for one newly queued unit (milliseconds). */
-function staggerMs(kind: UnitKind, pending: number): number {
-  if (kind === "word") {
-    const k = Math.min(1, pending / 24);
-    return 20 + (5.5 - 20) * k;
-  }
-  const k = Math.min(1, pending / 48);
-  const base = 20 + (4 - 20) * k;
-  return pending > 1 ? Math.min(base, 450 / pending) : base;
+/** Rune's word stagger for `pending` words waiting (milliseconds). */
+export function staggerMs(pending: number): number {
+  const k = Math.min(1, pending / STAGGER_FULL_AT);
+  return STAGGER_MAX_MS + (STAGGER_MIN_MS - STAGGER_MAX_MS) * k;
 }
 
-/**
- * The span's schedule for `offset`: the stored one while it is still fading or
- * queued, a new slot behind the queue when it just joined, or `null` when this
- * unit is not (or no longer) fading. Mutates `state` only to queue a new unit.
- */
-function scheduleOf(state: WordRevealState, offset: number, kind: UnitKind): ScheduledUnit | null {
-  const now = state.now;
-  const scheduled = state.scheduled;
-  if (now == null || !scheduled) return null;
-  const existing = scheduled.get(offset);
-  if (existing) return now < existing.start + WORD_FADE_MS ? existing : null;
-  if (state.reduced || offset < state.freshFrom) return null;
-  // The whole batch's size is known before the first unit is queued (Rune's
-  // `pending`), so a big burst divides its budget across every unit instead of
-  // giving the first ones the slow stagger and the rest a fast one.
-  const pending = state.pendingBatch ?? 1;
-  const start = Math.max(now, state.queueEnd ?? now);
-  state.queueEnd = start + staggerMs(kind, pending);
-  const unit = { start, delay: start - now };
-  scheduled.set(offset, unit);
-  return unit;
-}
-
-/** Units that would be queued by this transform (see `WordRevealState.pendingBatch`). */
-function countFreshUnits(node: HastNode, freshFrom: number, scheduled: Map<number, ScheduledUnit>): number {
+/** New words this transform will schedule (Rune's `starts.len()`). */
+function countNewWords(node: HastNode, state: WordRevealState): number {
   const children = node.children;
-  if (!children || children.length === 0) return 0;
+  if (!children) return 0;
   let count = 0;
   for (const child of children) {
     if (child.type === "element" && child.tagName && SKIP.has(child.tagName)) continue;
@@ -168,21 +119,71 @@ function countFreshUnits(node: HastNode, freshFrom: number, scheduled: Map<numbe
       const base = child.position?.start?.offset ?? -1;
       if (base < 0) continue;
       for (const unit of unitsOf(child.value)) {
-        if (unit.unit && base + unit.at >= freshFrom && !scheduled.has(base + unit.at)) count += 1;
+        const offset = base + unit.at;
+        if (unit.word && offset >= state.freshFrom && !state.scheduled?.has(offset)) count += 1;
       }
       continue;
     }
-    count += countFreshUnits(child, freshFrom, scheduled);
+    count += countNewWords(child, state);
   }
   return count;
 }
 
-/** Wrap every reveal unit under `node` in a span. */
+/**
+ * Prepare one commit's schedule (Rune's `RevealPhase::commit`, word unit):
+ * drop finished words, size the stagger from everything still waiting, and
+ * place the first new word.
+ */
+function beginCommit(node: HastNode, state: WordRevealState): void {
+  const now = state.now;
+  const scheduled = state.scheduled;
+  if (now == null || !scheduled) return;
+  let own = now;
+  let waiting = 0;
+  for (const [offset, unit] of scheduled) {
+    if (now - unit.start >= WORD_FADE_MS) scheduled.delete(offset);
+    else {
+      own = Math.max(own, unit.start);
+      if (unit.start > now) waiting += 1;
+    }
+  }
+  const fresh = state.reduced ? 0 : countNewWords(node, state);
+  if (fresh === 0) {
+    state.nextStart = undefined;
+    return;
+  }
+  const chainAt = chainStart(state.chain, now);
+  const queued = Math.max(0, (chainAt - now) / STAGGER_MIN_MS);
+  const stagger = staggerMs(waiting + fresh + queued);
+  state.stagger = stagger;
+  state.nextStart = chainAt > own ? chainAt + stagger : own;
+}
+
+/**
+ * The span's schedule for the word starting at `offset`: its stored one while
+ * it still fades, a new slot when it just arrived, or `null` when it is old.
+ */
+function scheduleOf(state: WordRevealState, offset: number): ScheduledUnit | null {
+  const now = state.now;
+  const scheduled = state.scheduled;
+  if (now == null || !scheduled) return null;
+  const existing = scheduled.get(offset);
+  if (existing) return now < existing.start + WORD_FADE_MS ? existing : null;
+  if (state.reduced || offset < state.freshFrom || state.nextStart == null) return null;
+  const start = state.nextStart;
+  state.nextStart = start + (state.stagger ?? 0);
+  const unit = { start, delay: start - now };
+  scheduled.set(offset, unit);
+  if (state.chain) state.chain.until = Math.max(state.chain.until, start);
+  return unit;
+}
+
+/** Wrap every prose word under `node` in a span. */
 export function wrapWords(node: HastNode, fresh: number): void;
 export function wrapWords(node: HastNode, state: WordRevealState): void;
 export function wrapWords(node: HastNode, fresh: number | WordRevealState): void {
-  const state = typeof fresh === "number" ? null : fresh;
-  const freshFrom = typeof fresh === "number" ? fresh : fresh.freshFrom;
+  const state: WordRevealState = typeof fresh === "number" ? { freshFrom: fresh } : fresh;
+  const clocked = state.scheduled != null && state.now != null;
   const children = node.children;
   if (!children || children.length === 0) return;
   const next: HastNode[] = [];
@@ -194,19 +195,13 @@ export function wrapWords(node: HastNode, fresh: number | WordRevealState): void
     if (child.type === "text" && child.value) {
       const base = child.position?.start?.offset ?? -1;
       for (const unit of unitsOf(child.value)) {
-        if (!unit.unit) {
+        if (!unit.word) {
           next.push({ type: "text", value: unit.text });
           continue;
         }
         const offset = base >= 0 ? base + unit.at : -1;
-        const live = state != null && state.scheduled != null && state.now != null;
-        const schedule = live && offset >= 0 ? scheduleOf(state, offset, unit.unit) : null;
-        // A unit keeps its span for the whole fade; the class leaves only once
-        // the fade is over, even if it started late in a burst queue. Without a
-        // clock (static text, tests) "fresh" is just the offset rule.
-        const isFresh = live
-          ? schedule != null || (state.reduced === true && offset >= freshFrom)
-          : offset >= freshFrom;
+        const schedule = clocked && offset >= 0 ? scheduleOf(state, offset) : null;
+        const isFresh = clocked ? schedule != null : offset >= state.freshFrom;
         const properties: Record<string, unknown> = {
           className: isFresh ? ["md-w", "md-w--fresh"] : ["md-w"],
         };
@@ -222,8 +217,7 @@ export function wrapWords(node: HastNode, fresh: number | WordRevealState): void
       }
       continue;
     }
-    if (state) wrapWords(child, state);
-    else wrapWords(child, freshFrom);
+    wrapWords(child, state);
     next.push(child);
   }
   node.children = next;
@@ -231,19 +225,13 @@ export function wrapWords(node: HastNode, fresh: number | WordRevealState): void
 
 /**
  * Rehype plugin reading the reveal state when the tree is transformed: the
- * plugin list keeps its identity across frames while the state moves, so a
- * block re-parses without its plugins churning.
+ * plugin keeps its identity across frames while the state moves, so a block
+ * re-parses without its plugin list churning.
  */
 export function makeWordSpansPlugin(state: WordRevealState) {
   return () => (tree: unknown) => {
     const node = tree as HastNode;
-    if (state.scheduled && state.now != null && !state.reduced) {
-      let queued = 0;
-      for (const unit of state.scheduled.values()) {
-        if (unit.start > state.now) queued += 1;
-      }
-      state.pendingBatch = queued + countFreshUnits(node, state.freshFrom, state.scheduled);
-    }
+    beginCommit(node, state);
     wrapWords(node, state);
   };
 }

@@ -3371,6 +3371,67 @@ function CleanPlaceholder({
     rememberScrollSnap();
   }, [cancelTranscriptNavigation, rememberScrollSnap]);
 
+  /**
+   * Spare room below the transcript (Rune's growth `spare`). While a turn runs
+   * and the view follows its end, the list never gets shorter: when a row at
+   * the bottom shrinks (a live activity card folding to its one-line summary
+   * as the reply starts, a tail patch dropping, a remeasure), the browser would
+   * clamp the pinned scroll back and every card on screen would drop, then rise
+   * again as the reply grows — the transcript bobbing up and down at every tool
+   * call (2026-12-10, measured: 45–63 backward scroll moves of up to 110px a
+   * turn). The shrink is taken up by an invisible spacer instead and given back
+   * as the content grows into it; when the turn ends what is left eases out.
+   */
+  const spareRef = useRef<HTMLDivElement>(null);
+  const spareHeightRef = useRef(0);
+  const spareFloorRef = useRef(0);
+  const spareFrameRef = useRef(0);
+  const viewRunningRef = useRef(viewRunning);
+  viewRunningRef.current = viewRunning;
+  const setSpare = (height: number) => {
+    const node = spareRef.current;
+    const next = Math.max(0, Math.round(height));
+    if (!node || next === spareHeightRef.current) return;
+    spareHeightRef.current = next;
+    node.style.height = `${next}px`;
+  };
+  const holdSpare = (el: HTMLDivElement) => {
+    if (!viewRunningRef.current || spareFrameRef.current) return;
+    const natural = el.scrollHeight - spareHeightRef.current;
+    spareFloorRef.current = Math.max(spareFloorRef.current, natural);
+    setSpare(spareFloorRef.current - natural);
+  };
+  useEffect(() => {
+    if (viewRunning) return;
+    spareFloorRef.current = 0;
+    const from = spareHeightRef.current;
+    if (from <= 0) return;
+    // Ease the leftover room out, keeping a following view on the end.
+    const started = performance.now();
+    const step = (now: number) => {
+      const done = Math.min(1, (now - started) / 220);
+      setSpare(from * (1 - done) * (1 - done));
+      const el = listRef.current;
+      if (el && stickToBottomRef.current && bottomJumpFrameRef.current == null) {
+        el.scrollTop = el.scrollHeight;
+        pinnedScrollTopRef.current = el.scrollTop;
+        lastScrollTopRef.current = el.scrollTop;
+      }
+      spareFrameRef.current = done < 1 ? requestAnimationFrame(step) : 0;
+    };
+    spareFrameRef.current = requestAnimationFrame(step);
+    return () => {
+      if (spareFrameRef.current) cancelAnimationFrame(spareFrameRef.current);
+      spareFrameRef.current = 0;
+      setSpare(0);
+    };
+  }, [viewRunning]);
+  useEffect(() => {
+    // Another dialog: none of this one's room carries over.
+    spareFloorRef.current = 0;
+    setSpare(0);
+  }, [session.id]);
+
   const jumpToBottom = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
@@ -3453,6 +3514,7 @@ function CleanPlaceholder({
   const pinToBottom = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
+    holdSpare(el);
     el.scrollTop = el.scrollHeight;
     // Read back: the browser may clamp the write.
     pinnedScrollTopRef.current = el.scrollTop;
@@ -3521,6 +3583,38 @@ function CleanPlaceholder({
     }
     return "";
   }, [events]);
+  /**
+   * When the turn now running began (the last prompt's time), and when each
+   * reply's footer settled. A reply's footer — route, time, tokens, fork and
+   * copy — belongs to a finished answer: while its turn still runs it stays
+   * away, instead of keeping the streaming card company and re-laying out
+   * under every chunk; when the turn ends it fades in once. Footers that
+   * were already settled when the card mounted (history, a remount) just
+   * show, with no animation.
+   */
+  const currentTurnStartedAt = useMemo(() => {
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]!;
+      if (event.type === "user_message" && !event.synthetic) return Date.parse(event.createdAt) || 0;
+    }
+    return 0;
+  }, [events]);
+  const footerSettleRef = useRef(new Map<string, number>());
+  const footerState = (key: string, createdAt: string, stamped: boolean): "hidden" | "arriving" | "shown" => {
+    const inRunningTurn = viewRunning && !stamped && (Date.parse(createdAt) || 0) >= currentTurnStartedAt;
+    const settled = footerSettleRef.current;
+    if (inRunningTurn) {
+      settled.set(key, -1);
+      return "hidden";
+    }
+    const at = settled.get(key);
+    if (at === -1) {
+      settled.set(key, performance.now());
+      return "arriving";
+    }
+    if (at != null && performance.now() - at < 600) return "arriving";
+    return "shown";
+  };
   const seenPromptRef = useRef<{ sessionId: string; key: string } | null>(null);
   useLayoutEffect(() => {
     const seen = seenPromptRef.current;
@@ -4430,8 +4524,8 @@ function CleanPlaceholder({
           if (event.type === "tool_call") {
             const main = toolMainText(event);
             const statusText = String(event.status ?? "");
-            // completed → its duration and failed → a red word, both in their own
-            // slot at the row's end; only states that need a sentence stay inline.
+            // failed → a red word in its own slot at the row's end; only states
+            // that need a sentence stay inline.
             const statusBit =
               toolStalled
                 ? toolStatusLabel
@@ -4442,11 +4536,9 @@ function CleanPlaceholder({
                   ? statusText
                   : "";
             previewFull = [main, statusBit].filter(Boolean).join(" · ");
+            // A finished tool shows no duration (2026-12-10): only a failure
+            // earns the row's end slot.
             if (statusText === "failed") toolOutcome = { failed: true, text: "failed" };
-            else if (statusText === "completed" && event.completedAt) {
-              const ms = Date.parse(event.completedAt) - Date.parse(event.createdAt);
-              if (Number.isFinite(ms) && ms >= 0) toolOutcome = { failed: false, text: formatStepDuration(ms) };
-            }
             if (toolKind === "edit" || toolKind === "write") {
               toolDiff = extractDiffStats(event.detail);
             }
@@ -4895,9 +4987,17 @@ function CleanPlaceholder({
                     })()}
                   </>
                 )}
-                {/* Reply footer: meta tags + one-click full-text copy */}
-                {event.type === "assistant_message" && (
-                  <div className="event-card__footer">
+                {/* Reply footer: meta tags + one-click full-text copy. Only once
+                    the reply's turn has finished; it fades in then. */}
+                {event.type === "assistant_message" &&
+                  (() => {
+                    const footer = footerState(
+                      `${session.id}:${event.messageId ?? event.createdAt}`,
+                      event.createdAt,
+                      event.durationMs != null,
+                    );
+                    return footer === "hidden" ? null : (
+                  <div className={`event-card__footer${footer === "arriving" ? " is-arriving" : ""}`}>
                     {event.agentId && softStyle ? (
                       <div className="event-card__meta event-card__meta--soft">
                         {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel].some(Boolean) && (
@@ -4981,7 +5081,8 @@ function CleanPlaceholder({
                       <CopyReplyButton text={body} />
                     )}
                   </div>
-                )}
+                    );
+                  })()}
               </div>
             </article>
           );
@@ -5208,6 +5309,7 @@ function CleanPlaceholder({
             onInterrupt={onInterrupt}
           />
         )}
+        <div ref={spareRef} className="event-list__spare" aria-hidden />
       </div>
       {!staffChat && <MessageOutline events={visibleEvents} sessionId={session.id} />}
       </div>

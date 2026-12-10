@@ -29,10 +29,18 @@ export const TallyTravel = memo(function TallyTravel({
   const root = useRef<HTMLSpanElement>(null);
   /** Where each segment sat at the last render, relative to the row. */
   const placed = useRef(new Map<string, number>());
+  /** The segment keys at the last render: travel is only for a segment that joined or left. */
+  const keysRef = useRef("");
 
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
+    const keys = segments.map((segment) => segment.key).join("|");
+    // Same segments, new positions: the row was laid out again (a fold changed
+    // the title's ink or width, the column resized). Nothing joined the tally,
+    // so nothing travels — it just stands where the layout puts it.
+    const joined = keysRef.current !== "" && keysRef.current !== keys;
+    keysRef.current = keys;
     const base = el.getBoundingClientRect().left;
     const next = new Map<string, number>();
     for (const node of el.querySelectorAll<HTMLElement>("[data-tally-seg]")) {
@@ -40,7 +48,7 @@ export const TallyTravel = memo(function TallyTravel({
       const left = node.getBoundingClientRect().left - base;
       next.set(key, left);
       const was = placed.current.get(key);
-      if (was == null || Math.abs(was - left) < 0.5 || prefersReducedMotion()) {
+      if (!joined || was == null || Math.abs(was - left) < 0.5 || prefersReducedMotion()) {
         if (was != null) {
           node.style.transition = "";
           node.style.transform = "";
