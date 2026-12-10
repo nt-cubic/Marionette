@@ -34,7 +34,6 @@ import {
 } from "../lib/desktopNotify";
 import type { AgentConfig, ProxyConfig, ProxyTestResult } from "../lib/types";
 import type { Scheme, Style } from "../lib/appearance";
-import { playUiSound } from "../lib/uiSounds";
 import {
   readDevServerPreference,
   saveDevServerPreference,
@@ -712,26 +711,6 @@ function NotifyPage() {
             label={t("prefs.whenFocused")}
             disabled={!enabled || !prefs.sound}
             onChange={(whenFocused) => set({ whenFocused })}
-          />
-        </Row>
-        <Row
-          title={t("prefs.uiSound")}
-          hint={t("prefs.uiSoundHint")}
-          dim={!enabled || !prefs.sound || !prefs.whenFocused}
-        >
-          <button
-            type="button"
-            className="prefs-link"
-            disabled={!enabled || !prefs.sound || !prefs.whenFocused}
-            onClick={() => playUiSound("done")}
-          >
-            {t("prefs.preview")}
-          </button>
-          <Switch
-            on={prefs.uiSound}
-            label={t("prefs.uiSound")}
-            disabled={!enabled || !prefs.sound || !prefs.whenFocused}
-            onChange={(uiSound) => set({ uiSound })}
           />
         </Row>
       </section>

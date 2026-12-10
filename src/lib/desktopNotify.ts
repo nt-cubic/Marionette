@@ -23,11 +23,10 @@ import {
 } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { appendDebugLog, isTauriRuntime } from "./api";
-import completeSoundUrl from "../assets/notifications/complete.wav";
-import errorSoundUrl from "../assets/notifications/error.wav";
-import permissionSoundUrl from "../assets/notifications/permission.wav";
-import questionSoundUrl from "../assets/notifications/question.wav";
-import { playUiSound, setUiSoundGate } from "./uiSounds";
+import agentSoundUrl from "../assets/notifications/staplebops-01.wav";
+import failureSoundUrl from "../assets/notifications/nope-03.wav";
+import permissionSoundUrl from "../assets/notifications/staplebops-02.wav";
+import questionSoundUrl from "../assets/notifications/staplebops-05.wav";
 
 const STORAGE_KEY = "marionette-desktop-notify";
 const BASE_TITLE = "Marionette";
@@ -36,17 +35,23 @@ const DEDUPE_MS = 1000;
 /** Match OpenCode notifier's session.idle settling window. */
 export const DESKTOP_NOTIFY_SETTLE_MS = 350;
 
+/**
+ * OpenCode's own desktop clips (its default pick per event): "staplebops" for
+ * a finished turn, a permission and a question, "nope" for a failure. The same
+ * two-part key-switch cue the desktop app plays, not the older notifier-plugin
+ * WAVs Marionette used before.
+ */
 const SOUND_URLS: Partial<Record<NotifyKind, string>> = {
-  reply: completeSoundUrl,
-  // Agent stopped on its own with nothing to show — same positive chime.
-  idle: completeSoundUrl,
+  reply: agentSoundUrl,
+  // Agent stopped on its own with nothing to show — the same finished cue.
+  idle: agentSoundUrl,
   permission: permissionSoundUrl,
   question: questionSoundUrl,
-  // OpenCode 0.2.8 does not ship a separate plan cue; use its positive chime.
-  plan: completeSoundUrl,
-  error: errorSoundUrl,
-  stuck: errorSoundUrl,
-  process: errorSoundUrl,
+  // OpenCode has no separate plan cue; the finished cue stands in.
+  plan: agentSoundUrl,
+  error: failureSoundUrl,
+  stuck: failureSoundUrl,
+  process: failureSoundUrl,
 };
 
 const PREFS_KEY = "marionette-notify-prefs";
@@ -64,15 +69,6 @@ export type NotifyKind =
   | "error"
   | "process";
 
-export type RaiseOptions = {
-  /**
-   * Play the cue even when the window is focused (no taskbar chrome then).
-   * Used for turn completion and silent stop: the user may be in another
-   * dialog, or watching the stream, and still wants the chime.
-   */
-  audibleWhenFocused?: boolean;
-};
-
 /** Which alerts fire and how (the 设置 → 通知 page). The master switch stays
  *  `enabled`; these refine it. Defaults reproduce the old single toggle. */
 export type NotifyPrefs = {
@@ -80,10 +76,8 @@ export type NotifyPrefs = {
   sound: boolean;
   /** Taskbar flash + yellow/red bar + title badge while away. */
   taskbar: boolean;
-  /** Completion chime while the window is focused. */
+  /** Play the cue while the window is focused, as OpenCode's desktop does. */
   whenFocused: boolean;
-  /** Interaction sounds while focused: send tick, turn-complete ka-ta, error thud. */
-  uiSound: boolean;
   /** Reply ready / agent stopped. */
   done: boolean;
   /** Permission, question, plan review. */
@@ -98,7 +92,6 @@ export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = {
   sound: true,
   taskbar: true,
   whenFocused: true,
-  uiSound: true,
   done: true,
   action: true,
   failure: true,
@@ -122,9 +115,6 @@ type Listener = (state: DesktopNotifyState) => void;
 
 let enabled = readEnabled();
 let prefs = readPrefs();
-// Interaction sounds share the settings: the master switch, the sound switch,
-// the focused switch and their own one. The gate reads them live.
-setUiSoundGate(() => enabled && prefs.sound && prefs.whenFocused && prefs.uiSound);
 let pending: NotifyKind | null = null;
 let lastDetail: string | null = null;
 const listeners = new Set<Listener>();
@@ -320,12 +310,11 @@ export function scheduleDesktopNotify(
   kind: NotifyKind,
   detail?: string | null,
   delayMs = DESKTOP_NOTIFY_SETTLE_MS,
-  opts?: RaiseOptions,
 ): void {
   cancelScheduledDesktopNotify(key);
   const timer = setTimeout(() => {
     scheduledRaises.delete(key);
-    void raiseDesktopNotify(kind, detail, opts);
+    void raiseDesktopNotify(kind, detail);
   }, Math.max(0, delayMs));
   scheduledRaises.set(key, timer);
 }
@@ -376,14 +365,13 @@ export async function isAppWindowFocused(): Promise<boolean> {
 
 /**
  * Raise attention if the user is away and notifications are on.
- * No-op when already focused (you're watching the stream) — unless the caller
- * marks the cue `audibleWhenFocused`, which then plays sound only.
+ *
+ * While the window is focused there is no chrome (you are looking at the
+ * stream), but the cue itself still plays — OpenCode's desktop plays its
+ * sound for the same events whether or not the window has a person at it.
+ * `prefs.whenFocused` is the switch for that.
  */
-export async function raiseDesktopNotify(
-  kind: NotifyKind,
-  detail?: string | null,
-  opts?: RaiseOptions,
-): Promise<void> {
+export async function raiseDesktopNotify(kind: NotifyKind, detail?: string | null): Promise<void> {
   if (!enabled) return;
   if (!prefs[notifyGroupOf(kind)]) return;
 
@@ -395,19 +383,13 @@ export async function raiseDesktopNotify(
 
   const focused = await isAppWindowFocused();
   if (focused) {
-    // Taskbar chrome is pointless while the user is looking at the window, but
-    // an audible cue still plays — with the same 1s same-kind throttle. While
-    // focused the interaction sounds answer instead of the attention cue: the
-    // key-switch "ka-ta" for a finished turn, a thud for a failure.
+    // Taskbar chrome is pointless while the user is looking at the window;
+    // the cue plays with the same 1s same-kind throttle.
     if (nativeChrome) void clearDesktopNotify();
-    if (!opts?.audibleWhenFocused || !prefs.whenFocused || !prefs.sound) return;
+    if (!prefs.whenFocused || !prefs.sound) return;
     if (now - prev < DEDUPE_MS) return;
     lastRaisedAt[kind] = now;
-    if (prefs.uiSound) {
-      playUiSound(ACTION_KINDS.has(kind) ? "ask" : ERROR_KINDS.has(kind) ? "error" : "done");
-    } else {
-      playNotifySound(kind);
-    }
+    playNotifySound(kind);
     return;
   }
 

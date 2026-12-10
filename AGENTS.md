@@ -2142,16 +2142,16 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   跳，用户 2026-12-10 实锤「一个个字出来、不滑」）。空格不包 span。节拍器的切口同口径：
   只在英文词内部回退到词首（≤12 字），中文按字切。代码（`code`/`pre`）不包 span。
   **别整块淡**：一次淡一整段就是闪一下。
-- **操作音效**（2026-12-10，`lib/uiSounds.ts`）：WebAudio 合成、不带音频资源——发送一声轻点、
-  回合完成一声**「卡塔」**（两个间隔 58ms 的键击：噪声瞬态带通 + 短低频体）、出错一声闷响、
-  提问/交接两声短音。**只在看着窗口时响**，并共用通知设置：一个门
-  `setUiSoundGate(() => enabled && prefs.sound && prefs.whenFocused && prefs.uiSound)`
-  （desktopNotify 设置它，uiSounds 自己不读偏好，避免两套开关）。聚焦时的完成/失败/提问
-  **用 UI 音效替换 OpenCode 的提醒 wav**；离开窗口时仍放 wav——那是「注意」不是「反馈」。
-  App 里 `raiseDesktopNotify(..., { audibleWhenFocused: true })` 才会在聚焦时出声（完成、
-  失败、卡住、浏览器交接）；别给每个 raise 都加，否则满屏都会响。WebAudio 在首次 pointer/
-  key 手势时解锁，事件驱动的音（回合结束）不会因为没手势而静音。设置页「提醒方式 → 操作
-  音效」有开关和试听；默认开。
+- **提醒音 = OpenCode 桌面的音效包**（2026-12-10，`src/assets/notifications/`）：从
+  `anomalyco/opencode-rune` 的 `apps/desktop/assets/sounds` 原件拷来（MIT，NOTICE.txt 里带
+  许可证），映射照它的默认选择：回合完成 `staplebops-01`、权限 `staplebops-02`、提问
+  `staplebops-05`、失败/卡住 `nope-03`（两段式「卡塔」就是它）。opencode 桌面**不区分焦点**
+  ——窗口有这个人就响；我们保留 `prefs.whenFocused`（默认开）当「看着窗口时也响」的开关，
+  关掉后只在离开时响。**别再自造音效类目**：曾经加过一层合成的「操作音效」（发送/完成/
+  错误的自制音 + 独立开关），用户 2026-12-10 明确不要——提醒音只认这个包。要换某一个事件
+  的音，就改 `desktopNotify.ts::SOUND_URLS` 指向包里的另一个 id；要加选择器再单独做
+  （opencode 的 `Sounds` 设置是每个事件一个 id + 预览，默认值见 `features/settings/src/
+  prefs.rs`）。播放路径仍是 `<audio>`（`playNotifySound`），离开时的任务栏 chrome 不变。
 - **尺子**：`node scripts/verify-durability-e2e.mjs --feel [--only F1,F5] --baseline before
   --save <名> [--trace]`，只报告不设硬线，报告在 `%TEMP%\marionette-e2e-feel\`。读它的
   数之前记三条：探针的 ResizeObserver 要在应用重挂自己的观察者之后重挂（观察者按创建
