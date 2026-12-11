@@ -10,6 +10,24 @@
   background: var(--panel-raised);
 }
 
+.uv2-hero__col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 22px 12px 18px;
+  border-right: 1px solid var(--hairline);
+}
+
+.uv2-hero__col:last-child {
+  border-right: 0;
+}
+
+.uv2-hero__col .uv2-spark {
+  margin-bottom: 6px;
+}
+
 .uv2-hero__num {
   color: var(--text-strong);
   font-size: 26px;
@@ -24,10 +42,38 @@
   font-size: 12px;
 }
 
+.uv2-hero__det {
+  min-height: 15px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.uv2-hero__det.is-up {
+  color: var(--accent);
+}
+
+.uv2-hero--empty {
+  display: block;
+  padding: 16px var(--uv2-gap);
+}
+
+.uv2-hero__empty {
+  margin: 0;
+  color: var(--text-faint);
+}
+
 /* 5 → 3 + 2 columns when the page container is narrow. */
 @container uv2 (max-width: 760px) {
   .uv2-hero {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .uv2-hero__col:nth-child(3n) {
+    border-right: 0;
+  }
+
+  .uv2-hero__col:nth-child(n + 4) {
+    border-top: 1px solid var(--hairline);
   }
 }
 
@@ -301,8 +347,100 @@
     font-size: 26px;
   }
 }
+
 /* -- Provider / model share band (UsageShares) ----------------------- */
 
+.uv2-shares__cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 28px;
+}
+
+.uv2-shares__list {
+  min-width: 0;
+}
+
+.uv2-shares__list h3 {
+  margin: 0 0 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.uv2-shares__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) 46px 62px 72px;
+  gap: 10px;
+  align-items: center;
+  min-height: 28px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.uv2-shares__list .uv2-shares__row:last-child {
+  border-bottom: 0;
+}
+
+.uv2-shares__name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.uv2-shares__name b,
+.uv2-shares__name em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uv2-shares__name b {
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.uv2-shares__name em {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.uv2-shares__bar {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+
+.uv2-shares__bar s {
+  display: block;
+  height: 100%;
+  background: var(--agent-ink, var(--accent));
+  text-decoration: none;
+}
+
+.uv2-shares__none {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+@container uv2 (max-width: 620px) {
+  .uv2-shares__cols {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .uv2-shares__row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px 58px;
+  }
+
+  .uv2-shares__row > :last-child {
+    display: none;
+  }
+}
 
 /* -- Limits tab (UsageLimits) ---------------------------------------- */
 

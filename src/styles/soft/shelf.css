@@ -6,6 +6,7 @@
 :root[data-style="soft"] .project-tree .project-tree__body.project-tree__body,
 :root[data-style="soft"] .project-tree .project-list,
 :root[data-style="soft"] .project-tree .chat-list,
+:root[data-style="soft"] .project-tree .memo-list,
 :root[data-style="soft"] .project-tree .shelf-status.shelf-status,
 :root[data-style="soft"] .project-tree .chat-section.chat-section,
 :root[data-style="soft"] .project-tree .shelf-group.shelf-group {
@@ -199,29 +200,33 @@
 
 /* Small row actions still need a press, without changing their hover colors. */
 :root[data-style="soft"] .project-tree .session-row__action,
+:root[data-style="soft"] .project-tree .chat-row__action,
 :root[data-style="soft"] .project-tree .project-row__action {
   transition: transform var(--dur-press, 70ms) var(--ease-press, ease);
 }
 
 :root[data-style="soft"] .project-tree .session-row__action:active,
+:root[data-style="soft"] .project-tree .chat-row__action:active,
 :root[data-style="soft"] .project-tree .project-row__action:active {
   transform: scale(.94);
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add,
-:root[data-style="soft"] .project-tree .chat-section__new.chat-section__new,
-:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button,
-:root[data-style="soft"] .project-tree .session-row__action,
-:root[data-style="soft"] .project-tree .project-row__action {
+  :root[data-style="soft"] .project-tree .chat-section__new.chat-section__new,
+  :root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button,
+  :root[data-style="soft"] .project-tree .session-row__action,
+  :root[data-style="soft"] .project-tree .chat-row__action,
+  :root[data-style="soft"] .project-tree .project-row__action {
     transition: none;
   }
 
   :root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add:active,
-:root[data-style="soft"] .project-tree .chat-section__new.chat-section__new:active,
-:root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button:active,
-:root[data-style="soft"] .project-tree .session-row__action:active,
-:root[data-style="soft"] .project-tree .project-row__action:active {
+  :root[data-style="soft"] .project-tree .chat-section__new.chat-section__new:active,
+  :root[data-style="soft"] .sidebar-footer .sidebar-footer__button.sidebar-footer__button:active,
+  :root[data-style="soft"] .project-tree .session-row__action:active,
+  :root[data-style="soft"] .project-tree .chat-row__action:active,
+  :root[data-style="soft"] .project-tree .project-row__action:active {
     transform: none;
   }
 }

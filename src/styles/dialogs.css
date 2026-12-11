@@ -259,12 +259,56 @@
   background: var(--yellow, #e7c86a);
 }
 
+/* Subscription / reference rows: not ours to delete — muted marker. */
+.credentials-dialog__dot--borrowed {
+  background: var(--text-faint);
+}
+
+.credentials-dialog__masked {
+  color: var(--text-faint);
+  font-size: 10px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
 /* ── Cross-use (跨用) note in the model menu ──────────────────────────── */
 .composer-menu__bridge-note {
   padding: 6px 7px 4px;
   color: var(--text-faint);
   font-size: 11px;
   line-height: 1.4;
+}
+
+/* Scan-origin badge on a cross-use group title: reference entries found by
+   the credential scan, as opposed to keys the user added manually. */
+.composer-menu__bridge-scan-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  vertical-align: 1px;
+}
+
+/* Cross-use group headers: provider name left, 右上角跨用 mark. */
+.composer-menu__label--cross {
+  display: flex;
+  align-items: center;
+}
+
+.composer-menu__cross-mark {
+  margin-left: auto;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
 }
 
 /* Placeholder for a cross-use source whose model list is not enumerable —

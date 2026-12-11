@@ -808,6 +808,11 @@
   pointer-events: none;
 }
 
+.context-panel .section-heading {
+  min-height: 20px;
+  margin-bottom: 10px;
+}
+
 .todo-list {
   gap: 7px;
 }
@@ -834,6 +839,21 @@
 
 .todo-row.is-done svg {
   color: var(--accent);
+}
+
+.context-card--muted {
+  color: var(--text-muted);
+  background: var(--panel-muted);
+}
+
+.changed-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 26px;
+  gap: 7px;
+  align-items: center;
+  min-height: 30px;
+  color: var(--text);
+  font-size: 12px;
 }
 
 .change-badge {
@@ -876,6 +896,23 @@
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.metadata-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.metadata-list div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.metadata-list dd {
+  margin: 0;
+  color: var(--text);
 }
 
 .composer {
@@ -2078,6 +2115,17 @@ body.is-composer-resizing .composer {
   white-space: nowrap;
 }
 
+.composer-menu__model-id {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .composer-menu__effort-inline {
   display: flex;
   flex-shrink: 0;
@@ -2191,6 +2239,17 @@ body.is-composer-resizing .composer {
   gap: 6px;
 }
 
+.context-lend__hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.context-lend__hint code {
+  font-size: 10px;
+}
+
 .context-lend__label {
   margin-top: 2px;
   color: var(--text-faint);
@@ -2287,6 +2346,21 @@ body.is-composer-resizing .composer {
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.context-lend__more {
+  justify-self: start;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.context-lend__more:hover {
+  background: var(--panel-soft);
 }
 
 /* ── Clickable paths / URLs inside agent text ───────────────────────── */
@@ -2419,6 +2493,14 @@ body.is-composer-resizing .composer {
   letter-spacing: 0.02em;
 }
 
+.composer-agent-row__version {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
 .composer-agent-row__install {
   flex-shrink: 0;
   min-height: 22px;
@@ -2475,6 +2557,10 @@ body.is-composer-resizing .composer {
   line-height: 1.35;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.composer-select--ratio {
+  width: 24px;
 }
 
 .send-button {

@@ -24,6 +24,7 @@
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
+.text-button,
 .send-button {
   color: var(--text);
 }
@@ -33,6 +34,20 @@
   color: var(--bg);
   background: var(--accent);
   font-weight: 700;
+}
+
+.status-running,
+.status-waiting,
+.status-starting {
+  color: var(--accent);
+}
+
+.status-exited {
+  color: var(--text-faint);
+}
+
+.status-error {
+  color: var(--red);
 }
 
 .left-rail,
@@ -60,6 +75,11 @@
   overflow-x: hidden;
 }
 
+.panel-section {
+  min-height: 0;
+  padding: 10px;
+}
+
 .project-tree {
   display: flex;
   flex: 1;
@@ -75,6 +95,13 @@
   height: 34px;
   min-height: 34px;
   max-height: 34px;
+}
+
+.titlebar-drag-fill {
+  flex: 1;
+  min-width: 8px;
+  min-height: 100%;
+  align-self: stretch;
 }
 
 .project-tree__body {
@@ -285,6 +312,14 @@
 
 .shelf-status__chip.is-active .shelf-status__count {
   color: var(--text-muted);
+}
+
+/* Day labels inside a long, fully listed project (今天 / 昨天 / 本周 / 更早). */
+.shelf-day {
+  margin: 6px 0 1px 30px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 /* Hover preview of a shelf row: the full title and what the row cannot fit. */
@@ -637,8 +672,26 @@
   line-height: 1.6;
 }
 
+.panel-section--fill {
+  flex: 1;
+  overflow: hidden;
+  border-bottom: 0;
+}
+
+.section-heading {
+  justify-content: space-between;
+  min-height: 28px;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
 .project-list,
 .session-list,
+.changed-list,
 .todo-list {
   display: grid;
   gap: 6px;
@@ -762,6 +815,13 @@
   background: var(--panel);
 }
 
+.chat-list__empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
 .chat-row {
   position: relative;
   display: flex;
@@ -854,8 +914,58 @@
   background: transparent;
 }
 
+.chat-row__actions {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  z-index: 1;
+  display: flex;
+  gap: 1px;
+  align-items: center;
+  padding-left: 3px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--panel-raised) 96%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease;
+}
+
+.chat-row:hover .chat-row__actions,
+.chat-row:focus-within .chat-row__actions,
+.chat-row.is-active:hover .chat-row__actions,
+.chat-row.is-active:focus-within .chat-row__actions,
+.chat-row.is-more-open .chat-row__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chat-row__action {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  background: transparent;
+  cursor: pointer;
+}
+
+.chat-row__action:hover {
+  color: var(--text);
+  background: var(--panel-soft);
+}
+
+.chat-row__action--danger:hover {
+  color: var(--red);
+  background: var(--panel-soft);
+}
+
 /* 内联删除确认（2026-10-31）：第一次点击后按钮原地展开变红成「确认删除」，
    再点即删；鼠标离开所在行自动复位。连续清理多行不用反复关弹窗。 */
+.chat-row__action--danger.is-armed,
 .session-row__action--danger.is-armed {
   display: inline-flex;
   align-items: center;
@@ -876,6 +986,7 @@
     padding 140ms ease;
 }
 
+.chat-row__action--danger.is-armed:hover,
 .session-row__action--danger.is-armed:hover {
   background: var(--red);
   color: #fff;
@@ -929,6 +1040,10 @@
 .sidebar-footer__button.is-notify-off {
   color: var(--text-faint);
   opacity: 0.55;
+}
+
+.sidebar-footer__button--collapse {
+  margin-left: auto;
 }
 
 /* On-state pip: which footer service is running reads without hovering. */
@@ -1097,7 +1212,8 @@ button.file-diff-card__code:hover {
    the shared card fill (see .event-card.event-card--turn_delivery). */
 
 .project-row,
-.session-row {
+.session-row,
+.changed-row {
   min-width: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -1379,9 +1495,34 @@ body.is-project-reordering .project-list {
   transition: color 120ms ease, background 120ms ease;
 }
 
+.shelf-clip--projects .shelf-clip__more {
+  padding-left: 8px;
+  justify-content: center;
+  background: color-mix(in srgb, var(--panel-soft) 70%, transparent);
+}
+
 .shelf-clip__more:hover {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent-soft) 45%, var(--panel));
+}
+
+.shelf-clip__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--panel-soft) 80%, transparent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.shelf-clip__more:hover .shelf-clip__count {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel-soft));
 }
 
 .shelf-clip--expanded {
@@ -1408,7 +1549,9 @@ body.is-project-reordering .project-list {
 .project-row strong,
 .project-row small,
 .session-row strong,
-.session-row small {
+.session-row small,
+.changed-row span:nth-child(2),
+.metadata-list dd {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1417,6 +1560,7 @@ body.is-project-reordering .project-list {
 
 .project-row small,
 .session-row small,
+.metadata-list dt,
 .handoff-block small {
   color: var(--text-muted);
   font-size: 12px;
@@ -1566,16 +1710,32 @@ body.is-project-reordering .project-list {
   color: var(--text-muted);
 }
 
-.session-row__status.is-waiting {
+.session-row__status.is-waiting,
+.chat-row__status.is-waiting {
   color: var(--yellow);
 }
 
-.session-row__status.is-error {
+.session-row__status.is-error,
+.chat-row__status.is-error {
   color: var(--red);
 }
 
-.session-row__status.is-done {
+.session-row__status.is-done,
+.chat-row__status.is-done {
   color: var(--green);
+}
+
+.chat-row__status {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chat-row:hover .chat-row__status,
+.chat-row:focus-within .chat-row__status,
+.chat-row.is-more-open .chat-row__status {
+  visibility: hidden;
 }
 
 .session-row__action .is-spinning,
@@ -1623,7 +1783,9 @@ body.is-project-reordering .project-list {
 
 /* Pin toggle: accent while the dialog is pinned, so the row and the control agree. */
 .session-row__action.is-pinned,
-.session-row__action.is-open {
+.chat-row__action.is-pinned,
+.session-row__action.is-open,
+.chat-row__action.is-open {
   color: var(--accent);
 }
 
@@ -1965,6 +2127,13 @@ body.is-project-reordering .project-list {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+.editor-tabs__spacer {
+  flex: 1;
+  min-width: 24px;
+  align-self: stretch;
+  height: 100%;
+}
+
 .editor-tab {
   display: inline-flex;
   align-items: center;
@@ -2062,19 +2231,23 @@ body.is-project-reordering .project-list {
 .editor-tab__close,
 .editor-tab__popout,
 .editor-tab__mergeback,
-.editor-tab__new {
+.editor-tab__split,
+.editor-tab__new,
+.editor-tab__view-toggle {
   /* Visual base from .pill-action.pill-action--sm */
   flex: 0 0 auto;
 }
 
 .editor-tab__close,
 .editor-tab__popout,
-.editor-tab__mergeback {
+.editor-tab__mergeback,
+.editor-tab__split {
   color: var(--text-faint);
 }
 
 .editor-tab__popout:hover,
-.editor-tab__mergeback:hover {
+.editor-tab__mergeback:hover,
+.editor-tab__split:hover {
   color: var(--text);
 }
 
@@ -2083,6 +2256,7 @@ body.is-project-reordering .project-list {
  * tab they only crowd the title. Close stays put so the next × still lands
  * under the cursor after a close.
  */
+.editor-tab:not(.is-active):not(:hover):not(:focus-within) .editor-tab__split,
 .editor-tab:not(.is-active):not(:hover):not(:focus-within) .editor-tab__popout {
   display: none;
 }
@@ -2496,6 +2670,10 @@ body.is-tab-detaching .floating-trigger {
 
 .workspace-grid.is-detached .floating-trigger--center-left {
   display: none;
+}
+
+.editor-tab__view-toggle {
+  color: var(--text-muted);
 }
 
 .editor-tab__pulse {

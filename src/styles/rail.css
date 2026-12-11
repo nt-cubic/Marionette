@@ -48,6 +48,19 @@
   outline-offset: -3px;
 }
 
+.context-panel__tab-count {
+  min-width: 14px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.context-panel__tab.is-on .context-panel__tab-count {
+  color: var(--text-muted);
+}
+
 .context-panel__view {
   flex: 1 1 auto;
   min-height: 0;
@@ -58,6 +71,32 @@
 
 .context-panel__view[hidden] {
   display: none;
+}
+
+.context-panel__pane-note {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 30px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.context-panel__pane-note > span:first-child {
+  flex: none;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.context-panel__pane-note > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .context-panel.context-panel--tabbed .context-panel__footer {
@@ -180,6 +219,7 @@
   font-size: 12px;
   color: var(--text);
 }
+.rail-ln__text,
 .rail-task__text {
   min-width: 0;
   overflow: hidden;
@@ -187,6 +227,7 @@
   white-space: nowrap;
 }
 /* right-aligned values */
+.rail-ln__r,
 .rail-file__delta,
 .rail-bg__state {
   margin-left: auto;
@@ -286,6 +327,9 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.rail-branch {
+  font-variant-numeric: tabular-nums;
 }
 .rail-empty {
   margin: 0;
@@ -448,8 +492,28 @@
 .rail-minus {
   color: var(--red);
 }
-/* ----- quota: current window highlight ----- */
 
+/* ----- quota: current window highlight ----- */
+.quota-cur {
+  position: relative;
+  margin: 0 0 6px;
+  padding: 2px 0 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--agent-ink, var(--accent)) 8%, transparent),
+    transparent 70%
+  );
+}
+.quota-cur::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--agent-ink, var(--accent));
+  animation: rail-flash 1.6s var(--ease-out) 1;
+}
 @keyframes rail-flash {
   0% {
     width: 2px;
@@ -464,6 +528,49 @@
     width: 2px;
     box-shadow: 0 0 0 0 transparent;
   }
+}
+/* Header row: name (shrinks, ellipsis) · "经 X" note · reset time pinned right. One line. */
+.quota-cur__name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+.quota-cur__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.quota-cur__note {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.quota-cur__reset {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.quota-cur__balance {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 12px 0;
+}
+.quota-cur__big {
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
 }
 
 /* ----- quota window meters ----- */
@@ -532,12 +639,54 @@
 .quota-wr.is-tight.is-hot i > span {
   background: var(--tone-hot);
 }
-/* ----- shared group toggle ----- */
+.rail-ln__r.is-warn {
+  color: var(--tone-warn);
+}
+.rail-ln__r.is-hot {
+  color: var(--tone-hot);
+}
 
+/* ----- shared group toggle ----- */
+.rail-shared__toggle {
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.rail-shared__toggle:hover {
+  background: var(--panel-soft);
+}
+.rail-shared__toggle > :first-child {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.rail-shared__toggle.is-open > :first-child,
+.rail-shared__toggle[aria-expanded="true"] > :first-child {
+  transform: rotate(90deg);
+}
+.rail-shared__toggle > span:last-child {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* ----- reduced motion ----- */
 @media (prefers-reduced-motion: reduce) {
-  .rail-sec * {
+  .quota-cur::before {
+    animation: none;
+  }
+  .rail-sec *,
+  .rail-shared__toggle * {
     transition: none;
   }
 }
@@ -609,6 +758,13 @@
 .context-panel .rail-shared .context-card__empty svg {
   display: none;
 }
+/* long hint paragraphs collapse to one faint line (full text in title tooltip) */
+.context-panel .rail-shared .context-lend__hint {
+  margin: 2px 12px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* 30px sub-header rows */
 .context-panel .rail-shared .context-lend {
   gap: 2px;
@@ -673,6 +829,38 @@
    tooltip. The doubled .rail-shared outranks the earlier per-block overrides. */
 .context-panel .rail-shared.rail-shared {
   padding-bottom: 6px;
+}
+
+.context-panel .rail-shared.rail-shared .rail-shared__toggle {
+  height: 34px;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  outline: none;
+  white-space: nowrap;
+}
+
+.context-panel .rail-shared.rail-shared .rail-shared__toggle:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.context-panel .rail-shared.rail-shared .rail-shared__title {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.context-panel .rail-shared.rail-shared .rail-shared__summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Sub-blocks: flat, separated by a hairline, no card chrome. */
@@ -743,6 +931,7 @@
 /* Hints, notes, empty lines: one 11px line, full text on hover. */
 .context-panel .rail-shared.rail-shared .context-card__empty,
 .context-panel .rail-shared.rail-shared .panel-note,
+.context-panel .rail-shared.rail-shared .context-lend__hint,
 .context-panel .rail-shared.rail-shared .handoff-block__hint {
   margin: 0;
   padding: 0 12px 4px;
@@ -753,6 +942,12 @@
   font-size: 11px;
   line-height: 18px;
   opacity: 1;
+}
+
+.context-panel .rail-shared.rail-shared .context-lend__hint code {
+  padding: 0;
+  background: none;
+  font-size: 10.5px;
 }
 
 /* Errors from installs keep their wrapping so the message stays readable. */
@@ -886,6 +1081,29 @@
   font-variant-numeric: tabular-nums;
 }
 
+.context-panel .rail-shared.rail-shared .panel-entry__badge {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.context-panel .rail-shared.rail-shared .panel-entry__badge.is-full {
+  display: none;
+}
+
+.context-panel .rail-shared.rail-shared .panel-entry__badge.is-partial {
+  color: var(--yellow);
+}
+
+.context-panel .rail-shared.rail-shared .panel-entry__badge.is-full + .pill-action--icon {
+  margin-left: auto;
+}
+
 .context-panel .rail-shared.rail-shared .panel-entry__head .pill-action--icon,
 .context-panel .rail-shared.rail-shared .panel-entry__foot {
   opacity: 0;
@@ -913,6 +1131,11 @@
   padding: 0 10px 0 12px;
   border: 0;
   background: transparent;
+}
+
+.context-panel .rail-shared.rail-shared .panel-install__icon {
+  flex: none;
+  color: var(--text-faint);
 }
 
 .context-panel .rail-shared.rail-shared .panel-form__input {
@@ -1081,14 +1304,38 @@
   color: var(--accent);
 }
 
-.context-panel .rail-shared details[open] > summary svg:first-child {
+.context-panel .rail-shared details[open] > summary svg:first-child,
+.context-panel .rail-shared.is-open .rail-shared__chev {
   color: var(--accent);
 }
+
 /* ---- Current quota block: breathing room (2026-11-06) --------------------------------
    The billing-source title no longer sits on the block's top edge: 10px above, 8px under
    it before the meters, 14px from the ink bar. The title is 13.5px / 600 on one line
    with the note and reset hint on its baseline. */
+.context-panel .quota-cur {
+  padding: 10px 0 10px;
+}
 
+.context-panel .quota-cur__name {
+  align-items: baseline;
+  height: auto;
+  min-height: 20px;
+  margin-bottom: 8px;
+  padding: 0 12px 0 14px;
+  line-height: 20px;
+}
+
+.context-panel .quota-cur__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.context-panel .quota-cur .quota-wr,
+.context-panel .quota-cur__balance {
+  padding-left: 14px;
+}
 
 /* ---- Quota: every window readable, with its reset (2026-11-08) -----------------------
    Meter rows gain a fourth column, the reset moment (today = "21:09", later = "11/9").
@@ -1108,6 +1355,76 @@
    silently wins and a 78%-used bar stays agent-teal (2026-11-11 实锤). */
 .context-panel .quota-wr.is-tight:not(.is-warn):not(.is-hot) i > span {
   background: var(--agent-ink, var(--accent));
+}
+
+.context-panel .quota-wr__reset {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-panel .quota-wr--balance {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.context-panel .quota-wr--balance em {
+  color: var(--text);
+}
+
+.context-panel .quota-other__head {
+  width: 100%;
+  padding-left: 8px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-panel .quota-other__head:hover {
+  background: var(--panel-soft);
+}
+
+.context-panel .quota-other__chev {
+  flex: none;
+  color: var(--text-faint);
+  transition: transform var(--dur-fast, 120ms) var(--ease-standard, ease);
+}
+
+.context-panel .quota-other.is-open .quota-other__chev {
+  transform: rotate(90deg);
+}
+
+.context-panel .quota-other__reset {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.context-panel .quota-other__reset + .rail-ln__r {
+  margin-left: 6px;
+}
+
+.context-panel .quota-other__body {
+  padding: 0 0 6px 8px;
+}
+
+.context-panel .quota-other.is-open .quota-other__head .rail-ln__text {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-panel .quota-other__chev {
+    transition: none;
+  }
 }
 
 /* ---- Quota dials (2026-11-08) ---------------------------------------------------------
@@ -1257,8 +1574,13 @@
 .context-panel .quota-dial.is-primary .quota-dial__pip {
   background: var(--accent);
 }
-/* ---- Quota view 2: QuotaBar segmented tick cards ---- */
 
+/* ---- Quota view 2: QuotaBar segmented tick cards ---- */
+.context-panel .quota-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 
 .context-panel .quota-card {
   display: flex;
@@ -1294,6 +1616,44 @@
 .context-panel .quota-card:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.context-panel .quota-card__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.context-panel .quota-card__logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-strong);
+}
+
+.context-panel .quota-card__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-panel .quota-card__tag {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm, 3px);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .context-panel .quota-card__meter {
@@ -1351,8 +1711,144 @@
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
-/* ---- Quota view 3: Compact paginated list with logos ---- */
 
+/* ---- Quota view 3: Compact paginated list with logos ---- */
+.context-panel .quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.context-panel .quota-lrow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--radius-card, 6px);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast, 120ms) var(--ease-standard, ease);
+}
+
+.context-panel .quota-lrow:hover {
+  background: var(--panel-soft);
+}
+
+.context-panel .quota-lrow.is-primary {
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel-raised));
+}
+
+.context-panel .quota-lrow.is-primary::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+
+.context-panel .quota-lrow.is-on {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.context-panel .quota-lrow:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.context-panel .quota-lrow__logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: var(--panel-muted);
+  color: var(--text-strong);
+}
+
+.context-panel .quota-lrow__mid {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.context-panel .quota-lrow__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-panel .quota-lrow__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-panel .quota-lrow.is-primary .quota-lrow__name {
+  font-weight: 600;
+}
+
+.context-panel .quota-lrow__val {
+  flex: none;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-panel .quota-lrow__val.is-warn {
+  color: var(--q-warn, var(--tone-warn));
+}
+
+.context-panel .quota-lrow__val.is-hot {
+  color: var(--q-full, var(--tone-hot));
+}
+
+.context-panel .quota-lrow__sub {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+.context-panel .quota-lrow__bar {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  overflow: hidden;
+}
+
+.context-panel .quota-lrow__bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.context-panel .quota-lrow.is-warn .quota-lrow__bar > i {
+  background: var(--q-warn, var(--tone-warn));
+}
+
+.context-panel .quota-lrow.is-hot .quota-lrow__bar > i {
+  background: var(--q-full, var(--tone-hot));
+}
 
 /* ---- Quota pagination dots ---- */
 .context-panel .quota-pager {
@@ -1466,10 +1962,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .context-panel .quota-dial,
-.context-panel .quota-dial__ring,
-.context-panel .quota-dial__arc,
-.context-panel .quota-card,
-.context-panel .quota-pager__dot {
+  .context-panel .quota-dial__ring,
+  .context-panel .quota-dial__arc,
+  .context-panel .quota-card,
+  .context-panel .quota-lrow,
+  .context-panel .quota-pager__dot {
     transition: none;
   }
   .context-panel .quota-dials__detail {

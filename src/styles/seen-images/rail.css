@@ -35,6 +35,14 @@
   aspect-ratio: 4 / 3;
 }
 
+/* closed: one band of four 56x42 thumbs + the "+N" tile */
+.seen-rail__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 2px;
+}
+
 .seen-rail__more {
   display: grid;
   place-items: center;
