@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import type { PlanEntry } from "./acpPlan";
+import { repairUtf8Mojibake, type PlanEntry } from "./acpPlan";
 
 export type TodoStatus = "todo" | "doing" | "done";
 export type TodoSource = "user" | "plan" | "ai";
@@ -68,7 +68,8 @@ export function absorbPlanIntoTodos(
   const byKey = new Map(next.map((it) => [todoKey(it.text), it]));
 
   for (const entry of plan) {
-    const key = todoKey(entry.content);
+    const text = repairUtf8Mojibake(entry.content).trim();
+    const key = todoKey(text);
     if (!key) continue;
     const status = planStatusToTodo(entry.status);
     const existing = byKey.get(key);
@@ -84,7 +85,7 @@ export function absorbPlanIntoTodos(
     } else {
       const item: TodoItem = {
         id: newTodoId(),
-        text: entry.content.trim(),
+        text,
         status,
         source: "plan",
         originSessionId,
