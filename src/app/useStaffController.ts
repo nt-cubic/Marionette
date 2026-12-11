@@ -108,15 +108,21 @@ export function useStaffController({
   // （轮询照旧兜底）。卡是账本的渲染期投影，这里不往任何会话的转录里写东西。
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     let timer = 0;
     void listen<StaffTaskEventPayload>(STAFF_TASK_EVENT, () => {
+      if (disposed) return;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => void refresh(), 150);
+      timer = window.setTimeout(() => {
+        if (!disposed) void refresh();
+      }, 150);
     }).then((stop) => {
-      unlisten = stop;
+      if (disposed) stop();
+      else unlisten = stop;
     });
     return () => {
+      disposed = true;
       unlisten?.();
       window.clearTimeout(timer);
     };

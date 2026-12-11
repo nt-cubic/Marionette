@@ -686,6 +686,7 @@ struct PairingRequest {
 /// 需要串行访问的可变状态（observe 钩子 / 轮询 / 发送三处共享）。
 struct Inner {
     sessions: HashMap<String, SessionTrack>,
+    session_order: VecDeque<String>,
     /// 最近一次收到 user_message 的会话 = 裸文本的默认去向。
     last_user_session: Option<String>,
     /// bot 发出的 tg message_id → session_id（引用回复路由）。
@@ -748,6 +749,7 @@ impl Inner {
     fn new() -> Self {
         Self {
             sessions: HashMap::new(),
+            session_order: VecDeque::new(),
             last_user_session: None,
             routes: HashMap::new(),
             route_order: VecDeque::new(),
@@ -765,6 +767,21 @@ impl Inner {
     }
 
     fn track(&mut self, session_id: &str) -> &mut SessionTrack {
+        const MAX_TRACKED_SESSIONS: usize = 64;
+        if !self.sessions.contains_key(session_id) {
+            self.session_order.push_back(session_id.to_string());
+            while self.sessions.len() >= MAX_TRACKED_SESSIONS {
+                let Some(oldest) = self.session_order.pop_front() else {
+                    break;
+                };
+                if oldest == session_id
+                    || self.last_user_session.as_deref() == Some(oldest.as_str())
+                {
+                    continue;
+                }
+                self.sessions.remove(&oldest);
+            }
+        }
         self.sessions
             .entry(session_id.to_string())
             .or_insert_with(SessionTrack::new)

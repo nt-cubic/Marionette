@@ -21,7 +21,6 @@ export const zh = {
   "memo.emptyHint": "在上面写一条，把文件拖进来，或 Ctrl V 粘贴。",
   "memo.emptyHint2": "之后可以多选，交给新对话，或整理成一篇笔记。",
   "memo.noMatches": "没有匹配的条目",
-  "memo.picked": "已选",
   "memo.makeDoc": "整理成文档",
   "memo.newDialog": "开新对话",
   "memo.dropRelease": "松开即存入",

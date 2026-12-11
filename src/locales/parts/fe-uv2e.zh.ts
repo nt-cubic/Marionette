@@ -30,7 +30,6 @@ export const zh = {
   "usageV2.sessions.searchEmpty": "没有匹配「{q}」的对话。",
   "usageV2.sessions.detailOpen": "详情",
   "usageV2.detail.empty": "这个对话还没有按轮记录——2026-11-09 起结束的轮才会出现在这里。",
-  "usageV2.detail.loadError": "按轮记录读取失败。",
   "usageV2.detail.ctxSeries": "上下文占用（每轮结束时的读数）",
   "usageV2.detail.ctxNone": "没有上下文读数",
   "usageV2.detail.compactions": "压缩 {n} 次",
@@ -39,5 +38,4 @@ export const zh = {
   "usageV2.detail.outcome.cancelled": "中断",
   "usageV2.detail.outcome.failed": "失败",
   "usageV2.detail.tools": "{n} 次工具",
-  "usageV2.legend.reported": "Grok 的费用是它自己上报的账单金额（比牌价准）；DeepSeek 高峰时段（北京时间工作日 9–12 / 14–18）按牌价 ×2，不含法定节假日，略偏高。",
 } as const;

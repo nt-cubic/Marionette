@@ -374,19 +374,6 @@
   box-shadow: var(--sh-sunk), inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
-:root[data-style="soft"] .context-panel .quota-lrow:hover {
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-}
-
-:root[data-style="soft"] .context-panel .quota-lrow.is-primary {
-  background: var(--raised);
-  box-shadow: var(--sh-raise);
-}
-
-:root[data-style="soft"] .context-panel .quota-lrow__logo {
-  background: var(--sunk);
-}
-
 :root[data-style="soft"] .context-panel .quota-pager__btn:hover:not(:disabled) {
   background: var(--sunk);
 }
@@ -459,10 +446,6 @@
   align-items: flex-start;
 }
 
-:root[data-style="soft"] .context-panel .quota-dial__name.quota-dial__name {
-  line-height: 1.45;
-}
-
 /* View tabs after the canvas pill track: a 32px sunk capsule 10px in, 3px
    inner padding, 48px segments 2px apart, the raised block sliding under. */
 :root[data-style="soft"] .context-panel__tabs.context-panel__tabs {
@@ -498,10 +481,6 @@
 
 :root[data-style="soft"] .context-panel__tabs .context-panel__tab.context-panel__tab {
   flex: none;
-}
-
-:root[data-style="soft"] .context-panel .quota-dial__reset {
-  font-variant-numeric: normal;
 }
 
 /* Section actions (任务 … +, 额度 ↻ …, 改动文件 …) stay visible, quiet until
@@ -705,15 +684,4 @@
 :root[data-style="soft"] .context-panel .quota-dials .shelf-clip__more.shelf-clip__more:hover {
   color: var(--text-strong);
   background: var(--sunk);
-}
-
-:root[data-style="soft"] .context-panel .quota-dials .shelf-clip__count {
-  min-width: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  color: var(--text-muted);
-  background: var(--sunk);
-  font-size: 10.5px;
-  line-height: 16px;
-  text-align: center;
 }

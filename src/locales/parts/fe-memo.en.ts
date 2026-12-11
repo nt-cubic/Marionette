@@ -23,7 +23,6 @@ export const en = {
   "memo.emptyHint": "Write a note above, drop files in, or paste with Ctrl V.",
   "memo.emptyHint2": "Later, multi-select items to hand to a new chat, or organize them into a note.",
   "memo.noMatches": "No matching items",
-  "memo.picked": "Selected",
   "memo.makeDoc": "Organize Into a Doc",
   "memo.newDialog": "Start a New Chat",
   "memo.dropRelease": "Release to save",

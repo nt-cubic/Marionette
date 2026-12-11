@@ -39,13 +39,17 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-/// 默认条数上限。Go 没有条数上限（它按 256MB 字节 + 6h TTL 计，见模块头）；
-/// 这里取「几百」量级——一整段会话通常几十轮，够绕几圈，重启即清。
+/// 默认条数上限。
 pub(crate) const DEFAULT_CAPACITY: usize = 512;
+/// 默认总字节上限（32 MiB，与 Go `prevCap` 同口径的字节 LRU 护栏，防止长对话
+/// 累积数百 MB–1GB+）。单条超过 `max_bytes / 2` 直接拒存。
+pub(crate) const DEFAULT_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// 默认存活时间（2 小时）：超期条目惰性淘汰并立即释放内存。
+pub(crate) const DEFAULT_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// 一条被保存的 response：当时请求的 model、它的 input（整段对话条目）与
 /// output（回复的输出条目）。Go prevTurn.items 的精简对应（input 与 output
@@ -57,59 +61,96 @@ pub(crate) struct StoredResponse {
     pub(crate) output: Value,
 }
 
-/// LRU 计龄条目：`last_used` 是全局单调 tick，越大越新。
+/// 紧凑序列化后的内存条目：以紧凑 JSON 字节而非展开的 `serde_json::Value` 树
+/// 驻留内存（单条堆占用降 3–4×），附带字节计账与 TTL 时间戳。
 #[derive(Debug)]
 struct Entry {
-    resp: StoredResponse,
+    model: String,
+    input_json: Vec<u8>,
+    output_json: Vec<u8>,
+    bytes: usize,
     last_used: u64,
+    saved_at: Instant,
 }
 
 struct Inner {
     map: HashMap<String, Entry>,
+    total_bytes: usize,
     tick: u64,
 }
 
-/// previous_response_id 的服务端保存表：条数上限的 LRU，命中刷新新鲜度
-/// （Go prevStore.get 的 MoveToFront，:103）。
+/// previous_response_id 的服务端保存表：条数 + 字节双上限 + TTL 的 LRU，
+/// 命中刷新新鲜度（Go prevStore.get 的 MoveToFront，:103）。
 pub(crate) struct PrevStore {
     inner: Mutex<Inner>,
     capacity: usize,
+    max_bytes: usize,
+    ttl: Duration,
 }
 
 impl PrevStore {
-    /// 指定条数上限建表。容量 0 = 什么都不存（save 静默 no-op）。
+    /// 指定条数上限建表（使用默认 32 MiB 字节上限与 2h TTL）。
+    /// 容量 0 = 什么都不存（save 静默 no-op）。
     pub(crate) fn new(capacity: usize) -> PrevStore {
+        PrevStore::with_limits(capacity, DEFAULT_MAX_BYTES, DEFAULT_TTL)
+    }
+
+    /// 指定条数、字节与 TTL 上限建表（便于单测精准验证字节淘汰与过期）。
+    pub(crate) fn with_limits(capacity: usize, max_bytes: usize, ttl: Duration) -> PrevStore {
         PrevStore {
             inner: Mutex::new(Inner {
                 map: HashMap::new(),
+                total_bytes: 0,
                 tick: 0,
             }),
             capacity,
+            max_bytes,
+            ttl,
         }
     }
 
     /// 保存一条 response。同 id 再存 = 整条替换（Go put 先 drop 旧条目再
-    /// PushFront，:113-117）；超过容量从最老挤起（Go :126-128 从链尾挤）。
+    /// PushFront，:113-117）；单条超 `max_bytes / 2` 拒存；超过条数或字节上限
+    /// 从最老挤起（Go :126-128 从链尾挤）。
     pub(crate) fn save(&self, id: &str, model: &str, input: Value, output: Value) {
-        if self.capacity == 0 {
+        if self.capacity == 0 || self.max_bytes == 0 {
             return;
         }
+        let Ok(input_json) = serde_json::to_vec(&input) else {
+            return;
+        };
+        let Ok(output_json) = serde_json::to_vec(&output) else {
+            return;
+        };
+        let bytes = id.len() + model.len() + input_json.len() + output_json.len();
+        if bytes > self.max_bytes / 2 {
+            // Single entry exceeds half the byte budget — refuse (mirrors Go :108).
+            return;
+        }
+        let now = Instant::now();
         let mut inner = self.lock();
+        sweep_expired(&mut inner, now, self.ttl);
         inner.tick += 1;
         let tick = inner.tick;
+        if let Some(old) = inner.map.remove(id) {
+            inner.total_bytes = inner.total_bytes.saturating_sub(old.bytes);
+        }
         inner.map.insert(
             id.to_string(),
             Entry {
-                resp: StoredResponse {
-                    model: model.to_string(),
-                    input,
-                    output,
-                },
+                model: model.to_string(),
+                input_json,
+                output_json,
+                bytes,
                 last_used: tick,
+                saved_at: now,
             },
         );
-        while inner.map.len() > self.capacity {
-            evict_oldest(&mut inner);
+        inner.total_bytes = inner.total_bytes.saturating_add(bytes);
+        while inner.map.len() > self.capacity || inner.total_bytes > self.max_bytes {
+            if !evict_oldest(&mut inner) {
+                break;
+            }
         }
     }
 
@@ -122,14 +163,29 @@ impl PrevStore {
     /// codex 账号这类不自留 response 的上游拿到被吞掉的 previous_response_id
     /// 会以为对话从零开始。
     pub(crate) fn replay(&self, id: &str) -> Option<StoredResponse> {
+        let now = Instant::now();
         let mut inner = self.lock();
+        if let Some(entry) = inner.map.get(id) {
+            if now.duration_since(entry.saved_at) > self.ttl {
+                if let Some(old) = inner.map.remove(id) {
+                    inner.total_bytes = inner.total_bytes.saturating_sub(old.bytes);
+                }
+                return None;
+            }
+        }
         let tick = {
             inner.tick += 1;
             inner.tick
         };
         let entry = inner.map.get_mut(id)?;
         entry.last_used = tick; // Go get 的 MoveToFront（:103）
-        Some(entry.resp.clone())
+        let input: Value = serde_json::from_slice(&entry.input_json).ok()?;
+        let output: Value = serde_json::from_slice(&entry.output_json).ok()?;
+        Some(StoredResponse {
+            model: entry.model.clone(),
+            input,
+            output,
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -145,15 +201,32 @@ impl Default for PrevStore {
     }
 }
 
+fn sweep_expired(inner: &mut Inner, now: Instant, ttl: Duration) {
+    let mut freed = 0usize;
+    inner.map.retain(|_, entry| {
+        let keep = now.duration_since(entry.saved_at) <= ttl;
+        if !keep {
+            freed = freed.saturating_add(entry.bytes);
+        }
+        keep
+    });
+    inner.total_bytes = inner.total_bytes.saturating_sub(freed);
+}
+
 /// 挤掉 last_used 最老的一条（容量几百的线性扫描，见模块头）。
-fn evict_oldest(inner: &mut Inner) {
+fn evict_oldest(inner: &mut Inner) -> bool {
     if let Some(oldest) = inner
         .map
         .iter()
         .min_by_key(|(_, e)| e.last_used)
         .map(|(k, _)| k.clone())
     {
-        inner.map.remove(&oldest);
+        if let Some(removed) = inner.map.remove(&oldest) {
+            inner.total_bytes = inner.total_bytes.saturating_sub(removed.bytes);
+        }
+        true
+    } else {
+        false
     }
 }
 
@@ -357,5 +430,32 @@ mod tests {
             err["message"],
             "Previous response with id 'resp_abc123' not found."
         );
+    }
+
+    #[test]
+    fn byte_budget_evicts_oldest_and_rejects_oversized_entry() {
+        let store = PrevStore::with_limits(512, 400, Duration::from_secs(3600));
+        let big = json!([{ "text": "x".repeat(300) }]);
+        // Single entry exceeds max_bytes / 2 (200 B) -> refused, never evicts others.
+        store.save("resp_too_big", "m", big, json!([]));
+        assert!(store.replay("resp_too_big").is_none());
+
+        let chunk = |tag: &str| json!([{ "text": format!("{tag}-{}", "a".repeat(120)) }]);
+        store.save("resp_1", "m", chunk("1"), json!([]));
+        store.save("resp_2", "m", chunk("2"), json!([]));
+        // Third ~150 B entry pushes total past 400 B -> oldest (resp_1) evicted.
+        store.save("resp_3", "m", chunk("3"), json!([]));
+        assert!(store.replay("resp_1").is_none());
+        assert!(store.replay("resp_2").is_some());
+        assert!(store.replay("resp_3").is_some());
+    }
+
+    #[test]
+    fn ttl_expires_stale_entries() {
+        let store = PrevStore::with_limits(16, 4096, Duration::ZERO);
+        let (i, o) = resp("stale");
+        store.save("resp_stale", "m", i, o);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(store.replay("resp_stale").is_none());
     }
 }

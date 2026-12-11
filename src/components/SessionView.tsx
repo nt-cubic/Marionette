@@ -35,6 +35,7 @@ import { delegationRollbackTask, getFileDiff, type ChiefTask } from "../lib/api"
 import { detectForceWebSearchInText, stripForceWebSearchPrefix } from "../lib/forceWebSearch";
 import { collectToolImageSrcs, fileNameFromPath } from "../lib/imageAttachments";
 import { cleanAssistantText } from "../lib/markdownText";
+import { resolveToolCallBody } from "../lib/acpTranscript";
 import { type ForkAnchor } from "../lib/sessionFork";
 import { newQuotePinId, type QuotePin } from "../lib/quoteComment";
 import { buildMessagePresentation } from "../lib/messagePresentation";
@@ -2102,6 +2103,27 @@ function mountedTranscriptUnitRects(list: HTMLElement): TranscriptAnchorRect[] {
 }
 
 /** Virtual row that remeasures when a nested fold changes height. */
+const virtMeasureCallbacks = new WeakMap<Element, () => void>();
+let sharedVirtResizeObserver: ResizeObserver | null = null;
+
+function getSharedVirtResizeObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === "undefined") return null;
+  if (!sharedVirtResizeObserver) {
+    sharedVirtResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        virtMeasureCallbacks.get(entry.target)?.();
+      }
+    });
+  }
+  return sharedVirtResizeObserver;
+}
+
+/**
+ * Virtualized row wrapper that reports its own height back to the list's
+ * size map on mount and whenever content reflows (collapsed tool cards
+ * expanding, async markdown/images, streaming text). Shares a single
+ * ResizeObserver across all mounted rows instead of allocating one per row.
+ */
 function VirtItem({
   index,
   unitKey,
@@ -2120,10 +2142,14 @@ function VirtItem({
     const el = ref.current;
     if (!el) return;
     measureRef(index, el);
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measureRef(index, el));
+    const ro = getSharedVirtResizeObserver();
+    if (!ro) return;
+    virtMeasureCallbacks.set(el, () => measureRef(index, el));
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.unobserve(el);
+      virtMeasureCallbacks.delete(el);
+    };
   }, [index, measureRef]);
   return (
     <div
@@ -4744,7 +4770,7 @@ function CleanPlaceholder({
                     {event.type === "tool_call" ? (
                       <ToolCallBody
                         event={event}
-                        body={body}
+                        body={resolveToolCallBody(event)}
                         projectId={projectId}
                         cwd={session.cwd}
                         open={toolOpen}

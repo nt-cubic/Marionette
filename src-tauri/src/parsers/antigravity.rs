@@ -36,7 +36,6 @@
 
 use std::path::{Path, PathBuf};
 
-use prost::Message;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
@@ -50,42 +49,26 @@ pub struct AntigravityParser {
     conversations_dir: PathBuf,
 }
 
+/// Zero-dependency protobuf wire-format decoder for the tiny subset of
+/// `gemini_coder.Step` fields we inspect (replaces `prost` + `prost-derive`).
 mod proto {
-    use prost::Message;
-
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Clone, Default, PartialEq)]
     pub struct Step {
-        #[prost(int32, tag = "1")]
-        pub r#type: i32,
-        #[prost(int32, tag = "4")]
-        pub status: i32,
-        #[prost(message, optional, tag = "5")]
         pub metadata: Option<CortexStepMetadata>,
-        #[prost(message, optional, tag = "19")]
         pub user_input: Option<UserInput>,
-        #[prost(message, optional, tag = "20")]
         pub planner_response: Option<PlannerResponse>,
     }
 
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Clone, Default, PartialEq)]
     pub struct CortexStepMetadata {
-        #[prost(message, optional, tag = "1")]
         pub created: Option<Timestamp>,
-        #[prost(message, optional, tag = "7")]
-        pub ts7: Option<Timestamp>,
-        #[prost(message, optional, tag = "8")]
-        pub ts8: Option<Timestamp>,
-        #[prost(message, optional, tag = "9")]
         pub usage: Option<ModelUsageStats>,
-        #[prost(message, optional, tag = "24")]
         pub model_info: Option<ModelInfo>,
     }
 
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Clone, Default, PartialEq)]
     pub struct Timestamp {
-        #[prost(int64, tag = "1")]
         pub seconds: i64,
-        #[prost(int32, tag = "2")]
         pub nanos: i32,
     }
 
@@ -95,50 +78,243 @@ mod proto {
         }
     }
 
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Clone, Default, PartialEq)]
     pub struct ModelUsageStats {
-        #[prost(uint64, tag = "2")]
         pub input: u64,
-        #[prost(uint64, tag = "3")]
         pub output: u64,
-        #[prost(uint64, tag = "4")]
         pub cache_write: u64,
-        #[prost(uint64, tag = "5")]
         pub cache_read: u64,
-        #[prost(uint64, tag = "9")]
         pub thought: u64,
     }
 
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Clone, Default, PartialEq)]
     pub struct ModelInfo {
-        #[prost(string, tag = "8")]
         pub model_name: String,
     }
 
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Clone, Default, PartialEq)]
     pub struct UserInput {
-        #[prost(string, tag = "2")]
         pub text: String,
     }
 
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Clone, Default, PartialEq)]
     pub struct PlannerResponse {
-        #[prost(string, tag = "1")]
         pub text: String,
-        #[prost(string, tag = "3")]
         pub thinking: String,
-        #[prost(message, repeated, tag = "7")]
         pub tool_calls: Vec<ChatToolCall>,
     }
 
-    #[derive(Clone, PartialEq, Message)]
+    #[derive(Debug, Clone, Default, PartialEq)]
     pub struct ChatToolCall {
-        #[prost(string, tag = "1")]
         pub id: String,
-        #[prost(string, tag = "2")]
         pub name: String,
-        #[prost(string, tag = "3")]
         pub arguments_json: String,
+    }
+
+    fn read_varint(buf: &mut &[u8]) -> Result<u64, ()> {
+        let mut val: u64 = 0;
+        let mut shift = 0u32;
+        for _ in 0..10 {
+            let (&b, rest) = buf.split_first().ok_or(())?;
+            *buf = rest;
+            val |= ((b & 0x7f) as u64) << shift;
+            if b & 0x80 == 0 {
+                return Ok(val);
+            }
+            shift += 7;
+        }
+        Err(())
+    }
+
+    fn read_bytes<'a>(buf: &mut &'a [u8]) -> Result<&'a [u8], ()> {
+        let len = usize::try_from(read_varint(buf)?).map_err(|_| ())?;
+        if buf.len() < len {
+            return Err(());
+        }
+        let (slice, rest) = buf.split_at(len);
+        *buf = rest;
+        Ok(slice)
+    }
+
+    fn read_string(buf: &mut &[u8]) -> Result<String, ()> {
+        let bytes = read_bytes(buf)?;
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| ())
+    }
+
+    fn skip_field(wire_type: u64, buf: &mut &[u8]) -> Result<(), ()> {
+        match wire_type {
+            0 => {
+                read_varint(buf)?;
+                Ok(())
+            }
+            1 => {
+                if buf.len() < 8 {
+                    return Err(());
+                }
+                *buf = &buf[8..];
+                Ok(())
+            }
+            2 => {
+                read_bytes(buf)?;
+                Ok(())
+            }
+            5 => {
+                if buf.len() < 4 {
+                    return Err(());
+                }
+                *buf = &buf[4..];
+                Ok(())
+            }
+            _ => Err(()),
+        }
+    }
+
+    impl Timestamp {
+        fn merge(&mut self, mut buf: &[u8]) -> Result<(), ()> {
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (1, 0) => self.seconds = read_varint(&mut buf)? as i64,
+                    (2, 0) => self.nanos = read_varint(&mut buf)? as i32,
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl ModelUsageStats {
+        fn merge(&mut self, mut buf: &[u8]) -> Result<(), ()> {
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (2, 0) => self.input = read_varint(&mut buf)?,
+                    (3, 0) => self.output = read_varint(&mut buf)?,
+                    (4, 0) => self.cache_write = read_varint(&mut buf)?,
+                    (5, 0) => self.cache_read = read_varint(&mut buf)?,
+                    (9, 0) => self.thought = read_varint(&mut buf)?,
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl ModelInfo {
+        fn merge(&mut self, mut buf: &[u8]) -> Result<(), ()> {
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (8, 2) => self.model_name = read_string(&mut buf)?,
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl CortexStepMetadata {
+        fn merge(&mut self, mut buf: &[u8]) -> Result<(), ()> {
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (1, 2) => {
+                        let sub = read_bytes(&mut buf)?;
+                        self.created.get_or_insert_with(Default::default).merge(sub)?;
+                    }
+                    (9, 2) => {
+                        let sub = read_bytes(&mut buf)?;
+                        self.usage.get_or_insert_with(Default::default).merge(sub)?;
+                    }
+                    (24, 2) => {
+                        let sub = read_bytes(&mut buf)?;
+                        self.model_info.get_or_insert_with(Default::default).merge(sub)?;
+                    }
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl UserInput {
+        fn merge(&mut self, mut buf: &[u8]) -> Result<(), ()> {
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (2, 2) => self.text = read_string(&mut buf)?,
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl ChatToolCall {
+        fn decode(mut buf: &[u8]) -> Result<Self, ()> {
+            let mut out = Self::default();
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (1, 2) => out.id = read_string(&mut buf)?,
+                    (2, 2) => out.name = read_string(&mut buf)?,
+                    (3, 2) => out.arguments_json = read_string(&mut buf)?,
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    impl PlannerResponse {
+        fn merge(&mut self, mut buf: &[u8]) -> Result<(), ()> {
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (1, 2) => self.text = read_string(&mut buf)?,
+                    (3, 2) => self.thinking = read_string(&mut buf)?,
+                    (7, 2) => {
+                        let sub = read_bytes(&mut buf)?;
+                        self.tool_calls.push(ChatToolCall::decode(sub)?);
+                    }
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Step {
+        pub fn decode(mut buf: &[u8]) -> Result<Self, ()> {
+            let mut out = Self::default();
+            while !buf.is_empty() {
+                let tag = read_varint(&mut buf)?;
+                let (field, wt) = (tag >> 3, tag & 7);
+                match (field, wt) {
+                    (5, 2) => {
+                        let sub = read_bytes(&mut buf)?;
+                        out.metadata.get_or_insert_with(Default::default).merge(sub)?;
+                    }
+                    (19, 2) => {
+                        let sub = read_bytes(&mut buf)?;
+                        out.user_input.get_or_insert_with(Default::default).merge(sub)?;
+                    }
+                    (20, 2) => {
+                        let sub = read_bytes(&mut buf)?;
+                        out.planner_response.get_or_insert_with(Default::default).merge(sub)?;
+                    }
+                    _ => skip_field(wt, &mut buf)?,
+                }
+            }
+            Ok(out)
+        }
     }
 }
 

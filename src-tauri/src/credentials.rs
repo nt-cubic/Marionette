@@ -1296,20 +1296,6 @@ pub fn load_store() -> Result<CredentialStore, String> {
     load_store_at(&path)
 }
 
-#[allow(dead_code)]
-pub fn save_store(store: &CredentialStore) -> Result<(), String> {
-    let path = credentials_store_path()
-        .ok_or_else(|| crate::ts!("无法定位用户目录", "Could not locate the user directory"))?;
-    save_store_at(&path, store)
-}
-
-#[allow(dead_code)]
-pub fn add_key_plan(preset: &str, label: &str, key: &str) -> Result<(), String> {
-    let path = credentials_store_path()
-        .ok_or_else(|| crate::ts!("无法定位用户目录", "Could not locate the user directory"))?;
-    add_key_plan_at(&path, preset, label, key)
-}
-
 /// 删除一条凭证（bridge_delete_entry 走这里）。id 不存在时报错。
 pub fn delete_entry(id: &str) -> Result<(), String> {
     let path = credentials_store_path()
@@ -1348,39 +1334,6 @@ pub fn scan_opencode() -> AgentScan {
                 "未检测到 OpenCode（auth.json 不存在）",
                 "OpenCode not detected (auth.json missing)"
             ),
-        ),
-    }
-}
-
-#[allow(dead_code)]
-pub fn scan_claude() -> AgentScan {
-    match home_dir() {
-        Some(home) => scan_claude_at(&home),
-        None => AgentScan::failed(
-            "claude",
-            &crate::ts!("无法定位用户目录", "Could not locate the user directory"),
-        ),
-    }
-}
-
-#[allow(dead_code)]
-pub fn scan_codex() -> AgentScan {
-    match home_dir() {
-        Some(home) => scan_codex_at(&home),
-        None => AgentScan::failed(
-            "codex",
-            &crate::ts!("无法定位用户目录", "Could not locate the user directory"),
-        ),
-    }
-}
-
-#[allow(dead_code)]
-pub fn scan_grok() -> AgentScan {
-    match home_dir() {
-        Some(home) => scan_grok_at(&home),
-        None => AgentScan::failed(
-            "grok",
-            &crate::ts!("无法定位用户目录", "Could not locate the user directory"),
         ),
     }
 }

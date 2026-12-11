@@ -978,6 +978,7 @@ pub fn grant_workspace_root(project_root: &Path, dir: &str) -> Result<Vec<String
     Ok(selection.workspace_roots)
 }
 
+#[cfg(test)]
 pub fn revoke_workspace_root(project_root: &Path, dir: &str) -> Result<Vec<String>, String> {
     let mut selection = load_selection(project_root);
     selection

@@ -24,7 +24,6 @@ export const en = {
   "v2composer.interruptAndSend": "Interrupt turn and send",
   "v2composer.interruptEsc": "Interrupt (or double-press Esc)",
   "v2composer.busy": "Agent is busy",
-  "v2composer.signIn": "Sign in",
   "v2composer.stoppingForUpdate": "Stopping {agent} so the binary can be replaced…",
   "v2composer.resetMinutes": "resets in {n} min",
   "v2composer.resetHours": "resets in {n} h",

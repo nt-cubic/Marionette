@@ -1,9 +1,7 @@
 /** In-app document tab (markdown/text viewer + editor) — fe-doctab batch. */
 export const en = {
-  "doc.tabTitle": "Document",
   "doc.preview": "Preview",
   "doc.edit": "Edit",
-  "doc.save": "Save",
   "doc.saveHint": "Save · Ctrl+S",
   "doc.saved": "Saved",
   "doc.saveFailed": "Save failed",

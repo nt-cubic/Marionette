@@ -62,15 +62,8 @@ const HELPER_JS: &str = concat!(
     include_str!("js/helper.js")
 );
 
-/// Read-only page questions (`state` / `ready` / `setValue`), answered without
-/// walking the tree. Kept out of the vendored aria bundle on purpose — see the
-/// file's own header and js/VENDOR.md.
-const PROBE_JS: &str = include_str!("js/probe.js");
-
-/// The annotate-mode element picker (`js/picker.js`): the user-side DevTools
-/// overlay. Same reasoning as the probe — own script, own binding, the
-/// vendored bundle stays untouched.
-const PICKER_JS: &str = include_str!("js/picker.js");
+use super::pick::PICKER_JS;
+use super::probe::PROBE_JS;
 
 /// Console ring: lines per tab, per document (cleared on navigation).
 const CONSOLE_RING_CAPACITY: usize = 200;

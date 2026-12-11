@@ -37,6 +37,5 @@ export const zh = {
   "allPlugins.skillEnable": "启用",
   "allPlugins.skillDisable": "停用（任何会话都不再注入）",
   "allPlugins.skillDisabledTag": "已停用",
-  "allPlugins.skillRemove": "删除",
   "allPlugins.skillRemoveNamed": "删除技能 {name}",
 } as const;

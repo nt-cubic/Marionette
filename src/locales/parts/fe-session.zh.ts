@@ -14,7 +14,6 @@ export const zh = {
   "session.subagentNoSummary": "\u6ca1\u6709\u52a9\u624b\u6b63\u6587",
   "session.subagentWaitingHint": "\u7b49\u5f85\u4f60\u5904\u7406\u6743\u9650\u6216\u95ee\u9898",
   "session.taskDone": "任务已完成",
-  "session.openRight": "在右侧打开",
   "session.memoBox": "收纳盒",
   "session.openInWindow": "在独立窗口中打开",
   "session.mergeBack": "合并回主窗口",

@@ -279,28 +279,6 @@ pub fn register_context_menu() -> Result<(), String> {
     }
 }
 
-pub fn unregister_context_menu() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        return windows_unregister_context_menu();
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(())
-    }
-}
-
-pub fn is_context_menu_registered() -> bool {
-    #[cfg(windows)]
-    {
-        windows_is_registered()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 #[cfg(windows)]
 fn windows_register_context_menu() -> Result<(), String> {
     let exe = current_exe_string()?;
@@ -321,27 +299,6 @@ fn windows_register_context_menu() -> Result<(), String> {
         reg_set_string(&cmd_path, None, &command)?;
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn windows_unregister_context_menu() -> Result<(), String> {
-    for base in [
-        r"Software\Classes\Directory\shell",
-        r"Software\Classes\Directory\Background\shell",
-    ] {
-        let key_path = format!(r"{base}\{SHELL_KEY_NAME}");
-        // Delete command subkey first, then the shell verb key.
-        let _ = reg_delete_key(&format!(r"{key_path}\command"));
-        let _ = reg_delete_key(&key_path);
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn windows_is_registered() -> bool {
-    reg_key_exists(&format!(
-        r"Software\Classes\Directory\shell\{SHELL_KEY_NAME}"
-    ))
 }
 
 #[cfg(windows)]
@@ -400,49 +357,6 @@ pub(crate) fn reg_set_string(
         return Err(format!("RegSetValueExW failed: {set_status}"));
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn reg_delete_key(subkey: &str) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
-
-    let sub_w: Vec<u16> = std::ffi::OsStr::new(subkey)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let status = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, sub_w.as_ptr()) };
-    // 2 = ERROR_FILE_NOT_FOUND — already gone.
-    if status != ERROR_SUCCESS && status != 2 {
-        return Err(format!("RegDeleteKeyW({subkey}) failed: {status}"));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn reg_key_exists(subkey: &str) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ,
-    };
-
-    let sub_w: Vec<u16> = std::ffi::OsStr::new(subkey)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut hkey = std::ptr::null_mut();
-    let status =
-        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) };
-    if status == ERROR_SUCCESS {
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-        true
-    } else {
-        false
-    }
 }
 
 /// Poll pending open-path file and emit to the frontend (second-instance handoff).

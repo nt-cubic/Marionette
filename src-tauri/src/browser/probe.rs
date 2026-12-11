@@ -20,7 +20,7 @@ use serde_json::Value;
 /// The probe's global; see js/probe.js.
 pub const PROBE_GLOBAL: &str = "__marionetteProbe";
 
-const PROBE_JS: &str = include_str!("js/probe.js");
+pub(super) const PROBE_JS: &str = include_str!("js/probe.js");
 
 /// `typeof __marionetteProbe === 'undefined' ? install-and-ask : ask`.
 ///

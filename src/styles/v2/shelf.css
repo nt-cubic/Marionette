@@ -205,8 +205,7 @@
   font-weight: 600;
 }
 
-.project-list__empty,
-.chat-list__empty {
+.project-list__empty {
   padding: 6px 12px;
   color: var(--text-faint);
   font-size: 11px;
@@ -226,10 +225,6 @@
 .shelf-clip__more.shelf-clip__more:hover {
   background: var(--panel-soft);
   color: var(--text);
-}
-
-.shelf-clip__count {
-  font-variant-numeric: tabular-nums;
 }
 
 /* ── 5 · Bottom block: plain 28px rows, hairline above the block. ── */
@@ -428,7 +423,6 @@
 
 .project-tree .session-row.is-exited:not(.is-active) .session-row__label,
 .project-tree .session-row.is-exited:not(.is-active) .session-row__select,
-.project-tree .chat-row.is-exited:not(.is-active) .chat-row__label,
 .project-tree .chat-row.is-exited:not(.is-active) .chat-row__select {
   color: var(--text-muted);
 }
@@ -485,8 +479,7 @@
    The accent marks what is current: the selected conversation, the open project,
    the active filter, the focused search. Agent ink stays on the dots. */
 .project-tree .project-list,
-.project-tree .chat-list,
-.project-tree .memo-list {
+.project-tree .chat-list {
   padding-right: 0;
   scrollbar-gutter: stable;
 }
@@ -511,8 +504,7 @@
   margin: 0 8px 0 0;
 }
 
-.project-tree .session-row--empty.session-row--empty,
-.project-tree .chat-list__empty {
+.project-tree .session-row--empty.session-row--empty {
   padding-left: 42px;
   color: var(--text-faint);
   font-size: 12px;
@@ -532,11 +524,6 @@
     inset 0 1px 0 var(--hairline),
     inset 0 -1px 0 var(--hairline);
   color: var(--text-strong);
-}
-
-/* The open project: its folder icon carries the accent. */
-.project-tree .project-row.is-active .lucide-folder {
-  color: var(--accent);
 }
 
 /* Active status filter and the focused search pick up the accent too. */
@@ -593,14 +580,6 @@
   font-weight: 500;
 }
 
-.project-tree .chat-row .chat-row__actions {
-  right: 8px;
-}
-
-.project-tree .chat-list__empty.chat-list__empty {
-  padding-left: 34px;
-}
-
 /* ---- Legacy dividers + green icons back (2026-11-06) ---------------------------------
    The old sidebar's structure lines and accent icons return: a full divider above the
    收纳盒 / 圆桌 block and above the 聊天 section, one between the two entries and one under
@@ -646,8 +625,7 @@
   border-color: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
-.shelf-clip__more.shelf-clip__more:hover,
-.shelf-clip__more.shelf-clip__more:hover .shelf-clip__count {
+.shelf-clip__more.shelf-clip__more:hover {
   color: var(--accent);
 }
 

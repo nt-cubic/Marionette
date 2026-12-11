@@ -6,7 +6,6 @@ export const zh = {
   "palette.groupRecent": "最近",
   "palette.groupConversations": "对话",
   "palette.groupProjects": "项目",
-  "palette.groupActions": "操作",
   "palette.noMatches": "没有匹配的对话、项目或操作",
   "palette.footSelect": "选择",
   "palette.footOpen": "打开",

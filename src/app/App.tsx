@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { ChevronLeft, ChevronRight, FolderOpen, Merge, UsersRound, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, memo, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, memo, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
 import { agents, projects, sessions } from "../lib/mockData";
 import { previewScene, sceneAgents, sceneGreetingCapabilities, scenePlanBySession, sceneProjects, sceneSessions, SCENE_SESSION_GREET_ID } from "../lib/mockScene";
@@ -122,12 +122,24 @@ import { useSeenImages } from "../lib/useSeenImages";
 import { bridgeCatalogId, resolveImageSupport } from "../lib/imageSupport";
 import { findSeenEventIndex, type SeenImage, type SeenImageRef } from "../lib/seenImages";
 import { prettyModelTrigger } from "../lib/modelLabel";
-import { SeenImageViewer } from "../components/seen/SeenImageViewer";
-import { ImageAnnotator } from "../components/ImageAnnotator";
-import { UsageAnalysisDialog } from "../components/UsageAnalysisDialog";
-import { CheapTextSettingsDialog } from "../components/CheapTextSettingsDialog";
-import { UsagePage } from "../components/UsagePage";
-import { DiffPage } from "../components/DiffPage";
+const SeenImageViewer = lazy(() =>
+  import("../components/seen/SeenImageViewer").then((m) => ({ default: m.SeenImageViewer })),
+);
+const ImageAnnotator = lazy(() =>
+  import("../components/ImageAnnotator").then((m) => ({ default: m.ImageAnnotator })),
+);
+const UsageAnalysisDialog = lazy(() =>
+  import("../components/UsageAnalysisDialog").then((m) => ({ default: m.UsageAnalysisDialog })),
+);
+const CheapTextSettingsDialog = lazy(() =>
+  import("../components/CheapTextSettingsDialog").then((m) => ({ default: m.CheapTextSettingsDialog })),
+);
+const UsagePage = lazy(() =>
+  import("../components/UsagePage").then((m) => ({ default: m.UsagePage })),
+);
+const DiffPage = lazy(() =>
+  import("../components/DiffPage").then((m) => ({ default: m.DiffPage })),
+);
 import {
   bindDesktopNotifyFocusHandlers,
   subscribeDesktopNotify,
@@ -143,16 +155,31 @@ import {
   syncWindowBehavior,
   toggleAutoHideOnClose,
 } from "../lib/windowBehavior";
-import { MemoBox } from "../components/MemoBox";
-import { CouncilPage } from "../components/CouncilPage";
+const MemoBox = lazy(() =>
+  import("../components/MemoBox").then((m) => ({ default: m.MemoBox })),
+);
+const CouncilPage = lazy(() =>
+  import("../components/CouncilPage").then((m) => ({ default: m.CouncilPage })),
+);
 import { discardDocDraft, DocPage } from "../components/DocPage";
 import { isDocPath, openInDocTabIfEligible, setDocTabOpener } from "../lib/openFile";
 import { setBrowserLinkOpener } from "../lib/openBrowserLink";
-import { BrowserPage, BrowserPermissionDialog } from "../components/BrowserPage";
-import { ComputerShareDialog } from "../components/ComputerShareDialog";
+const BrowserPage = lazy(() =>
+  import("../components/BrowserPage").then((m) => ({ default: m.BrowserPage })),
+);
+const BrowserPermissionDialog = lazy(() =>
+  import("../components/BrowserPage").then((m) => ({ default: m.BrowserPermissionDialog })),
+);
+const ComputerShareDialog = lazy(() =>
+  import("../components/ComputerShareDialog").then((m) => ({ default: m.ComputerShareDialog })),
+);
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { StaffHireDialog } from "../components/StaffHireDialog";
-import { DelegationRoutingDialog } from "../components/DelegationRoutingDialog";
+const StaffHireDialog = lazy(() =>
+  import("../components/StaffHireDialog").then((m) => ({ default: m.StaffHireDialog })),
+);
+const DelegationRoutingDialog = lazy(() =>
+  import("../components/DelegationRoutingDialog").then((m) => ({ default: m.DelegationRoutingDialog })),
+);
 import {
   staffDraftFromProfile,
   staffForSession,
@@ -308,7 +335,9 @@ import { parseLaunchHandoffPayload, type LaunchHandoff } from "../lib/launchHand
 import { useWorkspaceAreaFocus } from "../lib/areaFocus";
 import type { PromptLink } from "../lib/promptLink";
 import { captureShortcutMatchesEvent } from "../lib/captureShortcut";
-import { WindowCaptureDialog } from "../components/WindowCaptureDialog";
+const WindowCaptureDialog = lazy(() =>
+  import("../components/WindowCaptureDialog").then((m) => ({ default: m.WindowCaptureDialog })),
+);
 import type { WindowCaptureDraftPayload } from "../lib/windowCapture";
 import { getLastUsedDefaults } from "../lib/recentModels";
 import {
@@ -384,7 +413,9 @@ import { ProjectShelf } from "../components/ProjectShelf";
 import { CommandPalette } from "../components/CommandPalette";
 import { GettingStartedGuide } from "../components/GettingStartedGuide";
 import { openModelSettings } from "../lib/modelSettings";
-import { DiagnosticDialog } from "../components/DiagnosticDialog";
+const DiagnosticDialog = lazy(() =>
+  import("../components/DiagnosticDialog").then((m) => ({ default: m.DiagnosticDialog })),
+);
 import { withViewTransition } from "../lib/viewTransition";
 import { ToastStack } from "../components/ToastStack";
 import { SessionTabs, SessionView, type ForkAnchor, type UserMessageAnchor } from "../components/SessionView";
@@ -408,7 +439,9 @@ import { showToast, dismissToast } from "../lib/toast";
 import { copyText } from "../lib/clipboard";
 import { exportSessionMarkdown } from "../lib/exportTranscript";
 import { OPEN_SETTINGS_EVENT, requestOpenEngine, requestOpenSettings, type SettingsSection } from "../lib/shellActions";
-import { SettingsDialog } from "../components/SettingsDialog";
+const SettingsDialog = lazy(() =>
+  import("../components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })),
+);
 import { useAppearance, type Scheme, type Style } from "../lib/appearance";
 
 const LEFT_PANEL_MIN = 180;
@@ -2873,10 +2906,23 @@ function AppMain() {
    * Disk is source of truth; re-open reloads via loadSessionTranscript.
    * Never touches open tabs / streaming / delegate children.
    */
+  const recentFocusedSessionIdsRef = useRef<string[]>([]);
+  useEffect(() => {
+    if (!currentSessionId) return;
+    const prev = recentFocusedSessionIdsRef.current;
+    if (prev[0] === currentSessionId) return;
+    recentFocusedSessionIdsRef.current = [
+      currentSessionId,
+      ...prev.filter((id) => id !== currentSessionId),
+    ].slice(0, 32);
+  }, [currentSessionId]);
+
   const pruneColdSessionMemory = useCallback(async () => {
     const hot = collectHotSessionIds({
       currentSessionId: currentSessionIdRef.current,
       openSessionIds: openSessionIdsRef.current,
+      visibleSessionIds: visibleIdsFromTree(splitStateRef.current),
+      recentSessionIds: recentFocusedSessionIdsRef.current,
       sessions: sessionsRef.current,
       delegateMeta: delegateMetaRef.current,
     });
@@ -7244,10 +7290,22 @@ function AppMain() {
   // the Rust side; this is the answering end).
   useEffect(() => {
     if (IS_DETACHED_WINDOW) return;
-    const stop = onBrowserPermission((request) => setBrowserPermission(request));
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    const timers: number[] = [];
+    const trackListen = (p: Promise<() => void>) => {
+      void p.then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      });
+    };
+    trackListen(onBrowserPermission((request) => {
+      if (!disposed) setBrowserPermission(request);
+    }));
     // Rust test hook (MARIONETTE_AUTO_BROWSER_TAB=1): open a browser tab
     // without a click, for E2E tooling.
-    void listen("marionette-dev-cu-check", () => {
+    trackListen(listen("marionette-dev-cu-check", () => {
+      if (disposed) return;
       // Full Computer Use dialog walkthrough (E2E harness): every step logs
       // under [cu-check]; the panel opens at the end for a visual capture.
       setComputerShareOpen(true);
@@ -7260,22 +7318,27 @@ function AppMain() {
           });
         }),
       );
-    });
-    void listen<{ noActivate: boolean; url?: string | null }>("marionette-dev-open-browser", (event) => {
+    }));
+    trackListen(listen<{ noActivate: boolean; url?: string | null }>("marionette-dev-open-browser", (event) => {
+      if (disposed) return;
       browserAutoOpenSuppressActivate = event.payload?.noActivate === true;
       void browserOpenTab(event.payload?.url || "https://example.com").then((result) => {
-        if (result) {
+        if (result && !disposed) {
           if (!browserAutoOpenSuppressActivate) activateBrowserPage(result.tabId);
           for (const delay of [3000, 9000]) {
-            setTimeout(() => {
-              void invoke("browser_debug_state", { tabId: result.tabId }).catch(() => undefined);
-            }, delay);
+            timers.push(window.setTimeout(() => {
+              if (!disposed) {
+                void invoke("browser_debug_state", { tabId: result.tabId }).catch(() => undefined);
+              }
+            }, delay));
           }
         }
       });
-    });
+    }));
     return () => {
-      void stop.then((unlisten) => unlisten());
+      disposed = true;
+      for (const id of timers) window.clearTimeout(id);
+      for (const unlisten of unlisteners) unlisten();
     };
   }, [activateBrowserPage]);
 
@@ -8257,6 +8320,36 @@ function AppMain() {
       for (const id of deletedIds) delete next[id];
       return next;
     });
+    const pruneRecord = <T,>(current: Record<string, T>): Record<string, T> => {
+      let changed = false;
+      for (const id of deletedIds) {
+        if (id in current) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return current;
+      const next = { ...current };
+      for (const id of deletedIds) delete next[id];
+      return next;
+    };
+    setCapsById(pruneRecord);
+    setSlashCommandsById(pruneRecord);
+    setPlanBySessionId(pruneRecord);
+    setComposerImageAttachmentsBySession(pruneRecord);
+    setQuotePinsById(pruneRecord);
+    setTeeHealthBySession(pruneRecord);
+    setTeeRetryBySession(pruneRecord);
+    setTeeNoticeDismissed(pruneRecord);
+    setEventsTick(pruneRecord);
+    for (const id of deletedIds) {
+      delegateMetaRef.current.delete(id);
+      acpSeqBySessionRef.current.delete(id);
+      delete turnEndedAtRef.current[id];
+      delete lastUsageRefreshAt.current[id];
+      delete grokPrevCostUsdRef.current[id];
+      delete ledgerLastRecordRef.current[id];
+    }
     if (removal.closedSessionIds.has(activeSessionId)) {
       const targetProjectId = deletedSession.projectId || currentProject?.id || "";
       const nextSession = remainingSessions.find((session) => session.id === removal.currentSessionId);
@@ -11491,6 +11584,17 @@ function AppMain() {
     // renders the menu items only when both callbacks exist.
     sessionPresentationSignals: useLatestCallback(sessionPresentationSignals),
     onSetSessionPresentation: useLatestCallback(handleSetSessionPresentation),
+    onOpenCouncil: useLatestCallback(() => {
+      leaveWorkspaceSurface();
+      setCouncilOpen(true);
+      setCouncilActive(true);
+    }),
+    onStaffSelect: useLatestCallback((member: Parameters<typeof staffController.select>[0]) => {
+      void staffController.select(member);
+    }),
+    onToggleStaffPause: useLatestCallback(() => {
+      void staffController.togglePause();
+    }),
   };
 
   const tabStable = {
@@ -11501,6 +11605,29 @@ function AppMain() {
     onTabMergeBack: useLatestCallback((s: Session, viaDrag?: boolean) => void handleMergeBack(s, viaDrag === true)),
     onTabDragPreview: useLatestCallback(handleTabDragPreview),
     onTabDragEnd: useLatestCallback(handleTabDragEnd),
+    onCollapsedGroupsChange: useLatestCallback((keys: string[]) => {
+      const pane = findPane(splitStateRef.current, splitStateRef.current.focusedPaneId);
+      if (!pane) return;
+      commitSplit(setPaneCollapsedGroups(splitStateRef.current, pane.id, keys));
+    }),
+    onSelectCouncilTab: useLatestCallback(() => {
+      setCouncilActive(true);
+      setUsageActive(false);
+    }),
+    onCloseCouncilTab: useLatestCallback(() => {
+      setCouncilOpen(false);
+      setCouncilActive(false);
+    }),
+    onSelectDiffTab: useLatestCallback(() => openDiffTab()),
+    onCloseDiffTab: useLatestCallback(() => {
+      setDiffTabOpen(false);
+      setDiffTabActive(false);
+    }),
+    onSelectUsageTab: useLatestCallback(() => openUsageTab()),
+    onCloseUsageTab: useLatestCallback(() => {
+      setUsageOpen(false);
+      setUsageActive(false);
+    }),
   };
 
   const renderConversation = (session: Session) => {
@@ -12081,25 +12208,27 @@ function AppMain() {
 
   /** Shared Memo Box page body. */
   const renderMemoBox = (close: () => void, embedded = false) => (
-    <MemoBox
-      onClose={close}
-      embedded={embedded}
-      revision={memoRevision}
-      onChanged={setMemoCount}
-      onUse={(picked, intent) => {
-        // 开新对话 always lands in the shelf's 收纳盒 group; 整理成文档 keeps
-        // targeting the project in view (falls back to the group when none is).
-        const projectId = currentProjectId && currentProjectId !== CHAT_PROJECT_ID ? currentProjectId : null;
-        const create =
-          intent === "dialog" || !projectId
-            ? handleCreateChatSession(undefined, { origin: "memo" })
-            : createSessionForProject(projectId);
-        void create.then((session) => {
-          if (!session) return;
-          setComposerPrefill({ sessionId: session.id, text: memoPrompt(picked, intent), token: Date.now() });
-        });
-      }}
-    />
+    <Suspense fallback={null}>
+      <MemoBox
+        onClose={close}
+        embedded={embedded}
+        revision={memoRevision}
+        onChanged={setMemoCount}
+        onUse={(picked, intent) => {
+          // 开新对话 always lands in the shelf's 收纳盒 group; 整理成文档 keeps
+          // targeting the project in view (falls back to the group when none is).
+          const projectId = currentProjectId && currentProjectId !== CHAT_PROJECT_ID ? currentProjectId : null;
+          const create =
+            intent === "dialog" || !projectId
+              ? handleCreateChatSession(undefined, { origin: "memo" })
+              : createSessionForProject(projectId);
+          void create.then((session) => {
+            if (!session) return;
+            setComposerPrefill({ sessionId: session.id, text: memoPrompt(picked, intent), token: Date.now() });
+          });
+        }}
+      />
+    </Suspense>
   );
 
   /** One browser page body; the pane tab id carries the backend page id. */
@@ -12111,26 +12240,28 @@ function AppMain() {
       Object.values(browserHandoffs).find((request) => request.tabId === page.id) ??
       null;
     return (
-      <BrowserPage
-        key={page.id}
-        tab={page}
-        visible={tabDropPreview === null}
-        embedded={embedded}
-        onExit={leaveWorkspaceSurface}
-        onSendToChat={sendBrowserPicksToChat}
-        onClosePage={closeBrowserPage}
-        onNewPage={(url) => {
-          void browserOpenTab(url ?? "https://www.bing.com").then((result) => {
-            if (result) activateBrowserPage(result.tabId);
-          });
-        }}
-        handoff={pageHandoff}
-        onHandoffRespond={respondBrowserHandoff}
-        pickModes={browserPickModes}
-        picksByTab={browserPicksByTab}
-        setPickModes={setBrowserPickModes}
-        setPicksByTab={setBrowserPicksByTab}
-      />
+      <Suspense fallback={null}>
+        <BrowserPage
+          key={page.id}
+          tab={page}
+          visible={tabDropPreview === null}
+          embedded={embedded}
+          onExit={leaveWorkspaceSurface}
+          onSendToChat={sendBrowserPicksToChat}
+          onClosePage={closeBrowserPage}
+          onNewPage={(url) => {
+            void browserOpenTab(url ?? "https://www.bing.com").then((result) => {
+              if (result) activateBrowserPage(result.tabId);
+            });
+          }}
+          handoff={pageHandoff}
+          onHandoffRespond={respondBrowserHandoff}
+          pickModes={browserPickModes}
+          picksByTab={browserPicksByTab}
+          setPickModes={setBrowserPickModes}
+          setPicksByTab={setBrowserPicksByTab}
+        />
+      </Suspense>
     );
   };
 
@@ -12222,16 +12353,12 @@ function AppMain() {
             onSetSessionPresentation={shelfStable.onSetSessionPresentation}
             memoCount={memoCount}
             onOpenMemo={activateMemoSurface}
-            onOpenCouncil={IS_DETACHED_WINDOW ? undefined : () => {
-              leaveWorkspaceSurface();
-              setCouncilOpen(true);
-              setCouncilActive(true);
-            }}
+            onOpenCouncil={IS_DETACHED_WINDOW ? undefined : shelfStable.onOpenCouncil}
             staffRoster={staffController.roster}
             staffPaused={staffController.paused}
-            onStaffSelect={(member) => void staffController.select(member)}
+            onStaffSelect={shelfStable.onStaffSelect}
             onHireStaff={staffController.openHire}
-            onToggleStaffPause={() => void staffController.togglePause()}
+            onToggleStaffPause={shelfStable.onToggleStaffPause}
           />
           )}
           {!leftCollapsed && !IS_DETACHED_WINDOW && (
@@ -12656,13 +12783,15 @@ function AppMain() {
         />
 
         {diagnosticOpen && diagnosticSnapshot && (
-          <DiagnosticDialog
-            uiState={diagnosticSnapshot}
-            onClose={() => {
-              setDiagnosticOpen(false);
-              setDiagnosticSnapshot(null);
-            }}
-          />
+          <Suspense fallback={null}>
+            <DiagnosticDialog
+              uiState={diagnosticSnapshot}
+              onClose={() => {
+                setDiagnosticOpen(false);
+                setDiagnosticSnapshot(null);
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Shared titlebar across center + right columns */}
@@ -12776,12 +12905,7 @@ function AppMain() {
             }
             projects={shelfProjects}
             collapsedGroups={focusedPane?.collapsedGroups}
-            onCollapsedGroupsChange={(keys) => {
-              if (!focusedPane) return;
-              commitSplit(
-                setPaneCollapsedGroups(splitStateRef.current, focusedPane.id, keys),
-              );
-            }}
+            onCollapsedGroupsChange={tabStable.onCollapsedGroupsChange}
           />
           ) : (
             <>
@@ -12865,44 +12989,50 @@ function AppMain() {
             // 圆桌 as a tab page: only the conversation-flow column switches
             // (shelf and context panel stay). Esc / × closes the tab.
             <div className="council-tab-page" aria-label={t("council.pageLabel")}>
-              <CouncilPage
-                onClose={() => {
-                  setCouncilOpen(false);
-                  setCouncilActive(false);
-                }}
-              />
+              <Suspense fallback={null}>
+                <CouncilPage
+                  onClose={() => {
+                    setCouncilOpen(false);
+                    setCouncilActive(false);
+                  }}
+                />
+              </Suspense>
             </div>
           ) : diffTabActive && !IS_DETACHED_WINDOW ? (
             <div className="diff-tab-page" aria-label={t("v2pages.diffTab")}>
-              <DiffPage
-                projectId={currentProjectId && currentProjectId !== CHAT_PROJECT_ID ? currentProjectId : null}
-                projectRoot={currentProject?.rootPath ?? null}
-                files={changedFiles}
-                branch={gitBranch}
-                selectedPath={diffTabPath}
-                onSelect={setDiffTabPath}
-                onClose={() => {
-                  setDiffTabOpen(false);
-                  setDiffTabActive(false);
-                }}
-                onRefresh={() => void refreshChangedFiles()}
-                onCommitAndPush={handleCommitAndPush}
-              />
+              <Suspense fallback={null}>
+                <DiffPage
+                  projectId={currentProjectId && currentProjectId !== CHAT_PROJECT_ID ? currentProjectId : null}
+                  projectRoot={currentProject?.rootPath ?? null}
+                  files={changedFiles}
+                  branch={gitBranch}
+                  selectedPath={diffTabPath}
+                  onSelect={setDiffTabPath}
+                  onClose={() => {
+                    setDiffTabOpen(false);
+                    setDiffTabActive(false);
+                  }}
+                  onRefresh={() => void refreshChangedFiles()}
+                  onCommitAndPush={handleCommitAndPush}
+                />
+              </Suspense>
             </div>
           ) : usageActive && !IS_DETACHED_WINDOW ? (
             // Token 用量 pseudo-tab: same center-column takeover as 圆桌.
             <div className="usage-tab-page" aria-label={t("usageLedger.analysisTitle")}>
-              <UsagePage
-                onClose={() => {
-                  setUsageOpen(false);
-                  setUsageActive(false);
-                }}
-                onOpenSession={(id) => {
-                  const target = sessionsRef.current.find((item) => item.id === id);
-                  if (target) openSessionRef.current(target);
-                }}
-                onScheduleAfterReset={handleScheduleAfterReset}
-              />
+              <Suspense fallback={null}>
+                <UsagePage
+                  onClose={() => {
+                    setUsageOpen(false);
+                    setUsageActive(false);
+                  }}
+                  onOpenSession={(id) => {
+                    const target = sessionsRef.current.find((item) => item.id === id);
+                    if (target) openSessionRef.current(target);
+                  }}
+                  onScheduleAfterReset={handleScheduleAfterReset}
+                />
+              </Suspense>
             </div>
           ) : workspaceSplit ? (
             <SplitWorkspace
@@ -12963,18 +13093,21 @@ function AppMain() {
         </section>
 
         {seenViewerIndex != null && seenImages.length > 0 && (
-          <SeenImageViewer
-            images={seenImages}
-            startIndex={Math.min(seenViewerIndex, seenImages.length - 1)}
-            agentId={currentAgent.id}
-            onClose={() => setSeenViewerIndex(null)}
-            onLocate={locateSeenImage}
-            onAnnotate={annotateSeenImage}
-          />
+          <Suspense fallback={null}>
+            <SeenImageViewer
+              images={seenImages}
+              startIndex={Math.min(seenViewerIndex, seenImages.length - 1)}
+              agentId={currentAgent.id}
+              onClose={() => setSeenViewerIndex(null)}
+              onLocate={locateSeenImage}
+              onAnnotate={annotateSeenImage}
+            />
+          </Suspense>
         )}
 
         {annotatingSeenImage && (
-          <ImageAnnotator
+          <Suspense fallback={null}>
+            <ImageAnnotator
             attachment={annotatingSeenImage.attachment}
             saveLabel={t("seenImages.viewer.attachDone")}
             onClose={() => {
@@ -13004,6 +13137,7 @@ function AppMain() {
               setComposerAutoFocus(true);
             }}
           />
+          </Suspense>
         )}
 
         <ContextPanel
@@ -13144,26 +13278,28 @@ function AppMain() {
         />
       )}
       {browserPermission && !IS_DETACHED_WINDOW && (
-        <BrowserPermissionDialog
-          request={browserPermission}
-          sessionLabel={
-            availableSessions.find((session) => session.id === browserPermission.sessionId)?.label ?? null
-          }
-          onClose={(decision) => {
-            const request = browserPermission;
-            setBrowserPermission(null);
-            // "Remember" flips the tab's own grant; the CU path (tab_id
-            // "computer") carries no tab to flip — allow once stands alone.
-            if (decision === "remember" && request.tabId !== "computer") {
-              void browserShareTab(request.tabId, "control");
+        <Suspense fallback={null}>
+          <BrowserPermissionDialog
+            request={browserPermission}
+            sessionLabel={
+              availableSessions.find((session) => session.id === browserPermission.sessionId)?.label ?? null
             }
-            void browserPermissionRespond(
-              request.requestId,
-              decision !== "deny",
-              decision === "remember",
-            );
-          }}
-        />
+            onClose={(decision) => {
+              const request = browserPermission;
+              setBrowserPermission(null);
+              // "Remember" flips the tab's own grant; the CU path (tab_id
+              // "computer") carries no tab to flip — allow once stands alone.
+              if (decision === "remember" && request.tabId !== "computer") {
+                void browserShareTab(request.tabId, "control");
+              }
+              void browserPermissionRespond(
+                request.requestId,
+                decision !== "deny",
+                decision === "remember",
+              );
+            }}
+          />
+        </Suspense>
       )}
       {docCloseConfirmPath && (
         <ConfirmDialog
@@ -13183,23 +13319,31 @@ function AppMain() {
         />
       )}
       {usageDialogOpen && (
-        <UsageAnalysisDialog
-          onClose={() => setUsageDialogOpen(false)}
-          onScheduleAfterReset={handleScheduleAfterReset}
-        />
+        <Suspense fallback={null}>
+          <UsageAnalysisDialog
+            onClose={() => setUsageDialogOpen(false)}
+            onScheduleAfterReset={handleScheduleAfterReset}
+          />
+        </Suspense>
       )}
       {cheapTextSettingsOpen && (
-        <CheapTextSettingsDialog onClose={() => setCheapTextSettingsOpen(false)} />
+        <Suspense fallback={null}>
+          <CheapTextSettingsDialog onClose={() => setCheapTextSettingsOpen(false)} />
+        </Suspense>
       )}
       {windowCaptureOpen && !IS_DETACHED_WINDOW && (
-        <WindowCaptureDialog
-          open
-          onClose={() => setWindowCaptureOpen(false)}
-          onDraftReady={handleWindowCaptureDraft}
-        />
+        <Suspense fallback={null}>
+          <WindowCaptureDialog
+            open
+            onClose={() => setWindowCaptureOpen(false)}
+            onDraftReady={handleWindowCaptureDraft}
+          />
+        </Suspense>
       )}
       {computerShareOpen && !IS_DETACHED_WINDOW && (
-        <ComputerShareDialog onClose={() => setComputerShareOpen(false)} />
+        <Suspense fallback={null}>
+          <ComputerShareDialog onClose={() => setComputerShareOpen(false)} />
+        </Suspense>
       )}
       {appUpdate && (
         <div className="update-banner" role="region" aria-label={t("app.releaseNotes")}>
@@ -13332,7 +13476,8 @@ function AppMain() {
         </div>
       )}
       {settingsSection && !IS_DETACHED_WINDOW && (
-        <SettingsDialog
+        <Suspense fallback={null}>
+          <SettingsDialog
           section={settingsSection}
           onSectionChange={setSettingsSection}
           onClose={() => setSettingsSection(null)}
@@ -13378,29 +13523,34 @@ function AppMain() {
             onEdit: staffController.openEdit,
           }}
         />
+        </Suspense>
       )}
       {delegationRoutingOpen && (
-        <DelegationRoutingDialog onClose={() => setDelegationRoutingOpen(false)} />
+        <Suspense fallback={null}>
+          <DelegationRoutingDialog onClose={() => setDelegationRoutingOpen(false)} />
+        </Suspense>
       )}
       {staffController.editor ? (
-        <StaffHireDialog
-          agents={availableAgents}
-          projects={shelfProjects}
-          defaultProjectId={
-            currentProjectId && currentProjectId !== CHAT_PROJECT_ID
-              ? currentProjectId
-              : undefined
-          }
-          initial={
-            staffController.editor.profile
-              ? staffDraftFromProfile(staffController.editor.profile)
-              : undefined
-          }
-          busy={staffController.saving}
-          error={staffController.error}
-          onClose={staffController.closeEditor}
-          onSave={staffController.save}
-        />
+        <Suspense fallback={null}>
+          <StaffHireDialog
+            agents={availableAgents}
+            projects={shelfProjects}
+            defaultProjectId={
+              currentProjectId && currentProjectId !== CHAT_PROJECT_ID
+                ? currentProjectId
+                : undefined
+            }
+            initial={
+              staffController.editor.profile
+                ? staffDraftFromProfile(staffController.editor.profile)
+                : undefined
+            }
+            busy={staffController.saving}
+            error={staffController.error}
+            onClose={staffController.closeEditor}
+            onSave={staffController.save}
+          />
+        </Suspense>
       ) : null}
       {projectDialogOpen && (
         <div className="project-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !projectAdding) setProjectDialogOpen(false); }}>
@@ -13510,12 +13660,14 @@ function DetachedSurfaceShell({ surface }: { surface: DetachedSurfaceRef }) {
       </div>
       <div className="detached-surface-shell__body">
         {surface.kind === "memo" ? (
-          <MemoBox
-            onClose={hideWindow}
-            onChanged={() => undefined}
-            onUse={() => undefined}
-            hideUseActions
-          />
+          <Suspense fallback={null}>
+            <MemoBox
+              onClose={hideWindow}
+              onChanged={() => undefined}
+              onUse={() => undefined}
+              hideUseActions
+            />
+          </Suspense>
         ) : (
           <DocPage
             key={docPath}

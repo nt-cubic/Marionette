@@ -30,7 +30,7 @@
 irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 | iex
 ```
 
-<p align="center"><sub>One Windows executable, about 6.5 MB, no admin rights. If it helps you, a ⭐ in the top right is appreciated.</sub></p>
+<p align="center"><sub>One Windows executable, under 6 MB (~5.7 MB), no admin rights. If it helps you, a ⭐ in the top right is appreciated.</sub></p>
 
 > The screenshots show the Chinese interface; every screen is also available in English (Ctrl K → Switch language).
 

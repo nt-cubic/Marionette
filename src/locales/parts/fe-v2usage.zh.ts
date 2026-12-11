@@ -24,12 +24,6 @@ export const zh = {
   "usageV2.hero.tokensCell": "Token",
   "usageV2.hero.costCell": "\u8d39\u7528",
 
-  "usageV2.shares.title": "\u8c01\u7528\u5f97\u6700\u591a",
-  "usageV2.shares.meta": "\u6309 token \u8ba1\u7b97\uff1b\u91d1\u989d\u4e3a API \u724c\u4ef7\u6298\u7b97",
-  "usageV2.shares.agents": "\u6309 agent",
-  "usageV2.shares.models": "\u6309\u6a21\u578b",
-  "usageV2.shares.none": "\u8fd9\u6bb5\u65f6\u95f4\u6ca1\u6709\u53ef\u62c6\u5206\u7684\u7528\u91cf",
-  "usageV2.shares.top": "\u6700\u9ad8 {name} {pct}",
 
   "usageV2.more.expand": "\u5c55\u5f00\u8be6\u7ec6\u5206\u6790",
   "usageV2.more.collapse": "\u6536\u8d77\u8be6\u7ec6\u5206\u6790",
@@ -49,7 +43,6 @@ export const zh = {
   "usageV2.limits.quota.empty": "\u6ca1\u6709\u53ef\u7528\u7684\u8ba2\u9605\u989d\u5ea6\u3002\u6253\u5f00\u5bf9\u5e94 agent \u7684\u5bf9\u8bdd\uff0c\u53f3\u680f\u4f1a\u663e\u793a\u5b83\u7684\u989d\u5ea6\u3002",
   "usageV2.limits.quota.balance": "\u4f59\u989d {balance}",
   "usageV2.limits.quota.resets": "{when} \u91cd\u7f6e",
-  "usageV2.limits.quota.used": "\u5df2\u7528 {pct}",
   "usageV2.limits.quota.stale": "\u4e0a\u6b21\u5feb\u7167 {when}",
   "usageV2.limits.quota.staleNoWhen": "\u4e0a\u6b21\u5feb\u7167",
   "usageV2.status.customPrices": "\u542b\u81ea\u5b9a\u4e49\u4ef7\uff08\u4f30\u7b97\uff09\uff1bAgent \u81ea\u62a5\u8d39\u7528\u4f18\u5148",

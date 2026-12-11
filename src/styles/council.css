@@ -1369,19 +1369,11 @@
   color: var(--text-muted);
 }
 
-.council-member-chip__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
 .council-member-chip__name {
   font-weight: 650;
 }
 
-.council-member-chip__chair,
-.council-member-chip__tier {
+.council-member-chip__chair {
   color: var(--text-faint);
 }
 
@@ -1402,10 +1394,6 @@
   background: var(--accent-soft);
 }
 
-.council-member-chip.is-working .council-member-chip__dot {
-  animation: activity-pulse 1.2s ease-in-out infinite;
-}
-
 .council-member-chip.is-working .council-member-chip__status {
   color: var(--accent);
 }
@@ -1420,22 +1408,6 @@
   font-size: 11px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
-}
-
-.council-budget__bar {
-  width: 120px;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--border);
-  overflow: hidden;
-}
-
-.council-budget__bar > span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  border-radius: inherit;
-  transition: width var(--dur-slow) var(--ease-out);
 }
 
 /* ---- 时间线 ---- */
@@ -1503,13 +1475,6 @@
   gap: 6px;
   margin-bottom: 6px;
   font-size: 12px;
-}
-
-.council-msg__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
 }
 
 .council-msg__author {
@@ -1900,10 +1865,6 @@
     flex-basis: 100%;
   }
 
-  .council-budget__bar {
-    width: 100%;
-  }
-
   .council-exec-row {
     flex-direction: column;
   }
@@ -1973,8 +1934,7 @@
   }
 
   .council-badge--live.is-pulse::before,
-  .council-run-row.is-live .council-run-row__title::before,
-  .council-member-chip.is-working .council-member-chip__dot {
+.council-run-row.is-live .council-run-row__title::before {
     animation: none;
   }
 

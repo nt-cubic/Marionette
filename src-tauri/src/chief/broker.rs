@@ -133,6 +133,9 @@ fn touch_worker_progress(session_id: &str) {
             {
                 return false;
             }
+            if last.len() > 256 {
+                last.retain(|_, ts| now.saturating_sub(*ts) < 60_000);
+            }
             last.insert(session_id.to_string(), now);
             true
         })

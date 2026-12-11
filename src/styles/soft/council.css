@@ -941,8 +941,7 @@
   font-weight: 400;
 }
 
-:root[data-style="soft"] .council-member-chip__chair,
-:root[data-style="soft"] .council-member-chip__tier {
+:root[data-style="soft"] .council-member-chip__chair {
   height: 18px;
   border-radius: var(--radius-ctl);
   background: var(--panel-soft);

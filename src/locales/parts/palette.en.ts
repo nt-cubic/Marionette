@@ -8,7 +8,6 @@ export const en = {
   "palette.groupRecent": "Recent",
   "palette.groupConversations": "Conversations",
   "palette.groupProjects": "Projects",
-  "palette.groupActions": "Actions",
   "palette.noMatches": "No matching conversations, projects, or actions",
   "palette.footSelect": "select",
   "palette.footOpen": "open",

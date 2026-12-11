@@ -354,18 +354,26 @@ export function CouncilPage({ onClose }: CouncilPageProps) {
   // <百条消息,简单可靠);list 视图时刷新列表。
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    let disposed = false;
     let un: UnlistenFn | undefined;
     void listen<{ runId: string; kind: string }>(COUNCIL_EVENT, (event) => {
+      if (disposed) return;
       const payload = event.payload;
       if (view.kind === "run" && payload.runId === view.runId) {
-        void councilGetRun(view.runId).then((d) => setDetail(d));
+        void councilGetRun(view.runId).then((d) => {
+          if (!disposed) setDetail(d);
+        });
       } else if (view.kind === "list") {
         void refreshRuns();
       }
     }).then((fn) => {
-      un = fn;
+      if (disposed) fn();
+      else un = fn;
     });
-    return () => un?.();
+    return () => {
+      disposed = true;
+      un?.();
+    };
   }, [view, refreshRuns]);
 
   return (

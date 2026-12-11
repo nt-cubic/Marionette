@@ -59,8 +59,6 @@ export const zh = {
   "app.scheduledTitle": "定时发送 — 到点自动发出",
   "app.scheduledCount": "定时 ×{n}",
   "app.cancelSchedule": "取消定时发送",
-  "app.memoBox": "收纳盒",
-  "app.closeMemoBox": "Close 收纳盒",
   "app.doneUnreadHint": "有对话已完成任务 · 打开侧边栏查看",
   "app.updateNew": "新版本 {version}",
   "app.updateCurrentSuffix": "（当前 {version}）",

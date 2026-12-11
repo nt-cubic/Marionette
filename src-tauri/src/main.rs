@@ -57,7 +57,6 @@ mod plugin_host;
 mod plugins;
 mod preflight;
 mod process_util;
-mod project_actions;
 mod provider_usage;
 mod proxy;
 mod shell_integration;
@@ -698,19 +697,12 @@ fn main() {
             commands::get_default_folder,
             commands::open_here,
             commands::create_chat_session,
-            commands::register_shell_integration,
-            commands::unregister_shell_integration,
-            commands::shell_integration_registered,
             commands::pick_folder,
             commands::save_text_file,
             commands::pick_files,
             commands::delete_project,
             commands::reorder_projects,
             commands::set_project_shelf,
-            project_actions::project_actions_list,
-            project_actions::project_actions_save,
-            project_actions::project_actions_run,
-            project_actions::project_actions_run_worktree_setup,
             commands::list_agents,
             commands::list_custom_agents,
             commands::add_custom_agent,
@@ -719,7 +711,6 @@ fn main() {
             commands::test_agent_command,
             commands::list_agent_commands,
             commands::agent_preflight,
-            commands::list_agent_preflights,
             commands::install_agent,
             commands::agent_versions,
             commands::list_sessions,
@@ -741,8 +732,6 @@ fn main() {
             commands::write_transcript,
             commands::load_transcript,
             commands::probe_agent_auth,
-            commands::antigravity_scan_leaked_temp,
-            commands::antigravity_reclaim_leaked_temp,
             commands::memory_get,
             commands::memory_set_enabled,
             commands::memory_add,
@@ -803,7 +792,6 @@ fn main() {
             commands::save_todos,
             commands::check_outside_project_paths,
             commands::grant_workspace_root,
-            commands::revoke_workspace_root,
             commands::save_provider_key,
             commands::delete_provider_key,
             commands::upsert_provider_meta,

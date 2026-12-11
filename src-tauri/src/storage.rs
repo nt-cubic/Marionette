@@ -909,6 +909,9 @@ impl StorageService {
                 let _ = fs::remove_file(&session.raw_log_path);
                 let _ = fs::remove_file(&session.handoff_path);
             }
+            if let Ok(mut map) = self.transcript_paths.lock() {
+                map.retain(|id, _| !drop_ids.contains(id));
+            }
             sessions.retain(|session| !drop_ids.contains(&session.id));
             return self.write_chat_sessions(&sessions);
         }
@@ -927,6 +930,9 @@ impl StorageService {
             .collect();
         for s in sessions.iter().filter(|s| drop_ids.contains(&s.id)) {
             let _ = fs::remove_file(&s.transcript_path);
+        }
+        if let Ok(mut map) = self.transcript_paths.lock() {
+            map.retain(|id, _| !drop_ids.contains(id));
         }
         sessions.retain(|session| !drop_ids.contains(&session.id));
         self.write_sessions(Path::new(&project.root_path), &sessions)

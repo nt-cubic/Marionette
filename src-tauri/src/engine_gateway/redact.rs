@@ -59,6 +59,7 @@ pub fn enabled() -> bool {
 /// 把 body 里的密钥类模式换成占位符再发。关着原样；开着时体不是合法 UTF-8
 /// = Err（调用方拒发，fails closed）。Go 的失败面更宽（masker 不在/panic/被
 /// 拦截都是错），这里唯一的失败面是没法整体扫描的坏字节。
+#[cfg(test)]
 pub fn scrub(body: &[u8]) -> Result<Vec<u8>, String> {
     Ok(scrub_cow(enabled(), body)?.into_owned())
 }
@@ -99,6 +100,7 @@ pub(crate) fn scrub_cow<'a>(on: bool, body: &'a [u8]) -> Result<Cow<'a, [u8]>, S
 }
 
 /// [`scrub`] 的可注入开关版（测试用，免碰进程环境）。
+#[cfg(test)]
 fn scrub_with(on: bool, body: &[u8]) -> Result<Vec<u8>, String> {
     Ok(scrub_cow(on, body)?.into_owned())
 }

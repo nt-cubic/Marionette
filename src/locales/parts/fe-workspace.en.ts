@@ -35,7 +35,6 @@ export const en = {
   "md.mermaidWaiting": "mermaid diagram · waiting for complete syntax",
   "md.specRenderFailed": "Card failed to render: {error}",
   "md.specIncomplete": "Spec card · data incomplete or malformed",
-  "md.collapseImageAria": "Collapse image: {caption}",
   "md.enlargeImageAria": "Open image viewer: {caption}",
   "md.openOriginalLink": "Open original link",
 } satisfies Record<keyof typeof zh, string>;

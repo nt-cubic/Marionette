@@ -30,7 +30,7 @@
 irm https://github.com/nt-cubic/Marionette/releases/latest/download/install.ps1 | iex
 ```
 
-<p align="center"><sub>Windows 单文件，约 6.5 MB，免管理员。如果它对你有用，请在右上角点个 ⭐。</sub></p>
+<p align="center"><sub>Windows 单文件，不到 6 MB（约 5.7 MB），免管理员。如果它对你有用，请在右上角点个 ⭐。</sub></p>
 
 ---
 

@@ -61,8 +61,6 @@ export const en = {
   "app.scheduledTitle": "Scheduled — sends automatically at the set time",
   "app.scheduledCount": "Scheduled ×{n}",
   "app.cancelSchedule": "Cancel Scheduled Send",
-  "app.memoBox": "Memo Box",
-  "app.closeMemoBox": "Close Memo Box",
   "app.doneUnreadHint": "A conversation finished its task · open the sidebar to take a look",
   "app.updateNew": "New version {version}",
   "app.updateCurrentSuffix": " (current {version})",

@@ -14,7 +14,6 @@ export const en = {
   "session.subagentNoSummary": "No assistant text",
   "session.subagentWaitingHint": "Waiting for you to resolve a permission or question",
   "session.taskDone": "Task done",
-  "session.openRight": "Open to the Right",
   "session.memoBox": "Memo Box",
   "session.openInWindow": "Open in its own window",
   "session.mergeBack": "Merge back to main window",

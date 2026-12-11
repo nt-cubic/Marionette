@@ -98,11 +98,43 @@ function resolveLangId(rawLang: string): string | null {
   return id in LANG_LOADERS ? id : null;
 }
 
-const cache = new Map<string, string | null>();
+const cache = new Map<string, { html: string | null; bytes: number }>();
 const CACHE_LIMIT = 120;
+/** Cap total retained Shiki HTML + key strings (~6 MB UTF-16 chars) so large logs/dumps cannot balloon WebView2 heap. */
+const CACHE_CHAR_BUDGET = 3_000_000;
+/** Skip highlighting/caching huge single blocks (>64 KB) to avoid multi-MB HTML bloat and UI stalls. */
+const MAX_HIGHLIGHT_CODE_CHARS = 65_536;
+let cacheChars = 0;
 let coreLoader: Promise<HighlighterCore> | null = null;
 /** Grammar loads in flight, so parallel blocks don't double-load one lang. */
 const loading = new Map<string, Promise<void>>();
+
+function cacheGet(key: string): string | null | undefined {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  // Refresh LRU order.
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.html;
+}
+
+function cachePut(key: string, html: string | null): void {
+  const prev = cache.get(key);
+  if (prev) {
+    cacheChars -= prev.bytes;
+    cache.delete(key);
+  }
+  const bytes = key.length + (html ? html.length : 0);
+  if (bytes > CACHE_CHAR_BUDGET) return;
+  while (cache.size >= CACHE_LIMIT || (cacheChars + bytes > CACHE_CHAR_BUDGET && cache.size > 0)) {
+    const oldest = cache.entries().next().value;
+    if (!oldest) break;
+    cacheChars -= oldest[1].bytes;
+    cache.delete(oldest[0]);
+  }
+  cache.set(key, { html, bytes });
+  cacheChars += bytes;
+}
 
 function loadCore(): Promise<HighlighterCore> {
   coreLoader ??= Promise.all([
@@ -153,26 +185,21 @@ function cacheKey(lang: string, code: string): string {
  * (engine loading, debounce window, or the language has no grammar).
  */
 export function useShikiHtml(lang: string, code: string): string | null {
-  const key = lang ? cacheKey(lang, code) : "";
+  const id = lang ? resolveLangId(lang) : null;
+  const eligible = id !== null && code.length <= MAX_HIGHLIGHT_CODE_CHARS;
+  const key = eligible ? cacheKey(id, code) : "";
   const [html, setHtml] = useState<string | null>(() =>
-    key ? (cache.get(key) ?? null) : null,
+    key ? (cacheGet(key) ?? null) : null,
   );
 
   useEffect(() => {
-    if (!key) {
+    if (!key || !id) {
       setHtml(null);
       return;
     }
-    const cached = cache.get(key);
+    const cached = cacheGet(key);
     if (cached !== undefined) {
       setHtml(cached);
-      return;
-    }
-    const id = resolveLangId(lang);
-    if (!id) {
-      // Unknown language id → stay plain (cached so it doesn't retry).
-      cache.set(key, null);
-      setHtml(null);
       return;
     }
     let cancelled = false;
@@ -180,17 +207,13 @@ export function useShikiHtml(lang: string, code: string): string | null {
       highlight(code, id)
         .then((out) => {
           if (cancelled) return;
-          if (cache.size >= CACHE_LIMIT) {
-            const oldest = cache.keys().next().value;
-            if (oldest !== undefined) cache.delete(oldest);
-          }
-          cache.set(key, out);
+          cachePut(key, out);
           setHtml(out);
         })
         .catch(() => {
           // Grammar load or highlight failure → stay plain.
           if (!cancelled) {
-            cache.set(key, null);
+            cachePut(key, null);
             setHtml(null);
           }
         });
@@ -199,7 +222,7 @@ export function useShikiHtml(lang: string, code: string): string | null {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [code, key, lang]);
+  }, [code, id, key]);
 
   return html;
 }

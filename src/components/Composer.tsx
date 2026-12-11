@@ -643,29 +643,52 @@ function applyPinnedDisplay(
  * `sessionId:agentId` (hard rule so caps never leak); this cache is keyed by
  * session only so draft follows the dialog, not the agent chip.
  */
+const MAX_COMPOSER_DRAFT_CACHE = 128;
 const draftBySessionId = new Map<string, string>();
 const pillsBySessionId = new Map<string, InlineSubagentPill[]>();
 
 function readDraftCache(sessionId: string): string {
   if (!sessionId) return "";
-  return draftBySessionId.get(sessionId) ?? "";
+  const val = draftBySessionId.get(sessionId);
+  if (val === undefined) return "";
+  draftBySessionId.delete(sessionId);
+  draftBySessionId.set(sessionId, val);
+  return val;
 }
 
 function writeDraftCache(sessionId: string, text: string) {
   if (!sessionId) return;
-  if (text) draftBySessionId.set(sessionId, text);
-  else draftBySessionId.delete(sessionId);
+  draftBySessionId.delete(sessionId);
+  if (text) {
+    while (draftBySessionId.size >= MAX_COMPOSER_DRAFT_CACHE) {
+      const oldest = draftBySessionId.keys().next().value;
+      if (oldest === undefined) break;
+      draftBySessionId.delete(oldest);
+    }
+    draftBySessionId.set(sessionId, text);
+  }
 }
 
 function readPillCache(sessionId: string): InlineSubagentPill[] {
   if (!sessionId) return [];
-  return pillsBySessionId.get(sessionId) ?? [];
+  const val = pillsBySessionId.get(sessionId);
+  if (!val) return [];
+  pillsBySessionId.delete(sessionId);
+  pillsBySessionId.set(sessionId, val);
+  return val;
 }
 
 function writePillCache(sessionId: string, pills: InlineSubagentPill[]) {
   if (!sessionId) return;
-  if (pills.length > 0) pillsBySessionId.set(sessionId, pills);
-  else pillsBySessionId.delete(sessionId);
+  pillsBySessionId.delete(sessionId);
+  if (pills.length > 0) {
+    while (pillsBySessionId.size >= MAX_COMPOSER_DRAFT_CACHE) {
+      const oldest = pillsBySessionId.keys().next().value;
+      if (oldest === undefined) break;
+      pillsBySessionId.delete(oldest);
+    }
+    pillsBySessionId.set(sessionId, pills);
+  }
 }
 
 /** Carry unsent text from the empty placeholder composer onto a new Chat. */
@@ -1309,8 +1332,10 @@ export function Composer({
   useEffect(() => {
     if (!sessionId || sessionId.startsWith("session-empty-") || !isTauriRuntime()) return;
 
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     listen<AcpEvent>("acp-event", (event) => {
+      if (disposed) return;
       const payload = event.payload;
       if (payload.sessionId !== sessionId) return;
       if (payload.kind === "system" && payload.method === "session/ready") {
@@ -1324,9 +1349,16 @@ export function Composer({
         }
       }
     }).then((dispose) => {
-      unlisten = dispose;
+      if (disposed) {
+        dispose();
+      } else {
+        unlisten = dispose;
+      }
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, loadCapabilities]);
 

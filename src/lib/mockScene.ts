@@ -39,6 +39,10 @@ function nextMonth(month: number, day: number): string {
 let cachedScene: "ref" | null | undefined;
 
 export function previewScene(): "ref" | null {
+  // Preview scene (`?scene=ref`) is only served by Vite dev (`scripts/shoot-readme.mjs`).
+  // Returning null on the Vite-defined PROD constant lets Rollup dead-code-eliminate
+  // preview branches in production Tauri builds.
+  if ((import.meta as { env?: { PROD?: boolean } }).env?.PROD) return null;
   if (cachedScene !== undefined) return cachedScene;
   if (typeof window === "undefined" || "__TAURI_INTERNALS__" in window) {
     cachedScene = null;

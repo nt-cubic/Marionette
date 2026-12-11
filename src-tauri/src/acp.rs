@@ -1,5 +1,5 @@
 #[cfg(test)]
-use agent_client_protocol_schema::v1 as acp_schema;
+use acp_capabilities::acp_schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -7385,6 +7385,10 @@ fn unregister_emitter(session_id: &str) {
     if let Ok(mut interests) = stream_interests().lock() {
         interests.remove(session_id);
     }
+    if let Ok(mut detached) = detached_visible().lock() {
+        detached.remove(session_id);
+    }
+    crate::tools_mcp::revoke_session_tokens(session_id);
     crate::acp_journal::unregister(session_id);
 }
 
@@ -7578,12 +7582,51 @@ fn emit_acp_event(app: &AppHandle, mut payload: AcpEvent) {
 /// one that costs no IO; when it no longer reaches back to the caller's cursor,
 /// `replay_events` reads the on-disk journal (`acp_journal`) for the older part.
 const REPLAY_RING_CAP_PER_SESSION: usize = 2048;
-/// Sessions whose rings are kept at once. Least-recently-touched session
-/// (first key of the map) is evicted wholesale past this.
+/// Per-session and global byte caps for in-memory replay rings; older events
+/// still live on disk in `acp_journal`, so capping RAM never loses durability.
+const REPLAY_RING_MAX_BYTES_PER_SESSION: usize = 2 * 1024 * 1024;
+const REPLAY_RING_MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+/// Sessions whose rings are kept at once. Least-recently-touched session is
+/// evicted wholesale past this.
 const REPLAY_RING_MAX_SESSIONS: usize = 48;
 
-static REPLAY_RINGS: OnceLock<Mutex<HashMap<String, VecDeque<AcpEvent>>>> = OnceLock::new();
+struct ReplayRing {
+    events: VecDeque<(AcpEvent, usize)>,
+    bytes: usize,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ReplayRingsState {
+    map: HashMap<String, ReplayRing>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+static REPLAY_RINGS: OnceLock<Mutex<ReplayRingsState>> = OnceLock::new();
 static SESSION_SEQS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+fn estimate_value_bytes(v: &Value) -> usize {
+    match v {
+        Value::Null | Value::Bool(_) => 8,
+        Value::Number(_) => 16,
+        Value::String(s) => s.len() + 24,
+        Value::Array(arr) => 24 + arr.iter().map(estimate_value_bytes).sum::<usize>(),
+        Value::Object(obj) => {
+            32 + obj
+                .iter()
+                .map(|(k, val)| k.len() + 24 + estimate_value_bytes(val))
+                .sum::<usize>()
+        }
+    }
+}
+
+fn estimate_acp_event_bytes(ev: &AcpEvent) -> usize {
+    128 + ev.session_id.len()
+        + ev.kind.len()
+        + ev.method.as_ref().map_or(0, String::len)
+        + estimate_value_bytes(&ev.data)
+}
 
 /// Identifies this app run in delivery cursors. `seq` restarts at 1 in every
 /// run, so a cursor left behind by a previous run must never be read as if it
@@ -7601,8 +7644,8 @@ pub fn run_id() -> &'static str {
     })
 }
 
-fn replay_rings() -> &'static Mutex<HashMap<String, VecDeque<AcpEvent>>> {
-    REPLAY_RINGS.get_or_init(|| Mutex::new(HashMap::new()))
+fn replay_rings() -> &'static Mutex<ReplayRingsState> {
+    REPLAY_RINGS.get_or_init(|| Mutex::new(ReplayRingsState::default()))
 }
 
 fn session_seqs() -> &'static Mutex<HashMap<String, u64>> {
@@ -7621,17 +7664,52 @@ fn bump_session_seq(session_id: &str) -> u64 {
 }
 
 fn file_for_replay(payload: &AcpEvent) {
-    if let Ok(mut rings) = replay_rings().lock() {
-        let ring = rings.entry(payload.session_id.clone()).or_default();
-        ring.push_back(payload.clone());
-        while ring.len() > REPLAY_RING_CAP_PER_SESSION {
-            ring.pop_front();
+    let ev_bytes = estimate_acp_event_bytes(payload);
+    if let Ok(mut state) = replay_rings().lock() {
+        state.tick += 1;
+        let tick = state.tick;
+        let mut removed_bytes = 0usize;
+        {
+            let ring = state
+                .map
+                .entry(payload.session_id.clone())
+                .or_insert_with(|| ReplayRing {
+                    events: VecDeque::new(),
+                    bytes: 0,
+                    last_used: tick,
+                });
+            ring.last_used = tick;
+            ring.events.push_back((payload.clone(), ev_bytes));
+            ring.bytes = ring.bytes.saturating_add(ev_bytes);
+            while ring.events.len() > REPLAY_RING_CAP_PER_SESSION
+                || (ring.bytes > REPLAY_RING_MAX_BYTES_PER_SESSION && ring.events.len() > 1)
+            {
+                if let Some((_, dropped)) = ring.events.pop_front() {
+                    ring.bytes = ring.bytes.saturating_sub(dropped);
+                    removed_bytes = removed_bytes.saturating_add(dropped);
+                } else {
+                    break;
+                }
+            }
         }
-        if rings.len() > REPLAY_RING_MAX_SESSIONS {
-            // HashMap has no recency order; evicting an arbitrary session is
-            // fine at 48 slots — the journal is the durable copy.
-            if let Some(key) = rings.keys().next().cloned() {
-                rings.remove(&key);
+        state.total_bytes = state
+            .total_bytes
+            .saturating_add(ev_bytes)
+            .saturating_sub(removed_bytes);
+        while state.map.len() > REPLAY_RING_MAX_SESSIONS
+            || (state.total_bytes > REPLAY_RING_MAX_TOTAL_BYTES && state.map.len() > 1)
+        {
+            let oldest_key = state
+                .map
+                .iter()
+                .filter(|(k, _)| k.as_str() != payload.session_id.as_str())
+                .min_by_key(|(_, r)| r.last_used)
+                .map(|(k, _)| k.clone());
+            let Some(key) = oldest_key else {
+                break;
+            };
+            if let Some(removed) = state.map.remove(&key) {
+                state.total_bytes = state.total_bytes.saturating_sub(removed.bytes);
             }
         }
     }
@@ -7647,7 +7725,7 @@ fn ring_events(
     target: &str,
     limit: usize,
 ) -> (Vec<AcpEvent>, usize, Option<u64>, bool) {
-    let Some(rings) = replay_rings().lock().ok() else {
+    let Some(state) = replay_rings().lock().ok() else {
         return (Vec::new(), 0, None, true);
     };
     if acp_ui_target(session_id) != target {
@@ -7655,17 +7733,18 @@ fn ring_events(
         // not from the ring, and not from the journal either.
         return (Vec::new(), 0, None, false);
     }
-    let Some(ring) = rings.get(session_id) else {
+    let Some(ring) = state.map.get(session_id) else {
         return (Vec::new(), 0, None, true);
     };
-    let oldest = ring.front().map(|event| event.seq);
+    let oldest = ring.events.front().map(|(event, _)| event.seq);
     let events = ring
+        .events
         .iter()
-        .filter(|event| event.seq > since_seq)
+        .filter(|(event, _)| event.seq > since_seq)
         .take(limit)
-        .cloned()
+        .map(|(event, _)| event.clone())
         .collect();
-    (events, ring.len(), oldest, true)
+    (events, ring.events.len(), oldest, true)
 }
 
 /// Events for one session with `seq > since_seq`, oldest first, at most

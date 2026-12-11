@@ -10,6 +10,9 @@
 //! （loopback-only HTTP/1.1）；出站复用 crate 既有的 ureq（ring-less）。
 //! 本模块当前只被开发/测试二进制 `marionette-engine`（engine_gateway_bin.rs）
 //! 编译；接进 main.rs 的 serve 链是账本里的任务，别提前焊死。
+// Shared between `marionette` (uses `cli::run` / GUI hooks) and the standalone
+// `marionette-engine` contract binary (uses `cli::main`). LTO strips uncalled
+// items per target in release builds.
 #![allow(dead_code)]
 
 pub mod affinity;

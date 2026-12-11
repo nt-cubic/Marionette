@@ -10,6 +10,7 @@ import {
   planTranscriptPersist,
   replayStartCursor,
 } from "../src/app/useSessionRails.ts";
+import { persistableEventsForSession } from "../src/lib/transcript.ts";
 import {
   teeEventsAfterCursor,
   uncoveredTeeEvents,
@@ -52,6 +53,16 @@ check(
 check(
   "truncated head does not force ensure-head when the prefix is identical",
   appendPlan.kind !== "ensure-head",
+);
+
+// 2b. Piping through persistableEventsForSession must preserve prefix object
+//     identity across appends so tail-loaded sessions never fall into ensure-head.
+const pLoaded = persistableEventsForSession(loaded, "s");
+const pGrown = persistableEventsForSession(grown, "s");
+const pAppendPlan = planTranscriptPersist(pGrown, pLoaded, { headTruncated: true });
+check(
+  "persistableEventsForSession preserves prefix identity for append fast-path",
+  pAppendPlan.kind === "append" && pAppendPlan.suffix.length === 1,
 );
 
 // 3. A second flush with the same rail is a no-op (exactly once / no dupes).

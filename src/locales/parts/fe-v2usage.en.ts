@@ -19,12 +19,6 @@ export const en = {
   "usageV2.hero.tokensCell": "Tokens",
   "usageV2.hero.costCell": "Cost",
 
-  "usageV2.shares.title": "Biggest consumers",
-  "usageV2.shares.meta": "By tokens; money is an API list-price conversion",
-  "usageV2.shares.agents": "By agent",
-  "usageV2.shares.models": "By model",
-  "usageV2.shares.none": "Nothing to break down in this period",
-  "usageV2.shares.top": "Top {name} {pct}",
 
   "usageV2.more.expand": "Show detailed analysis",
   "usageV2.more.collapse": "Hide detailed analysis",
@@ -44,7 +38,6 @@ export const en = {
   "usageV2.limits.quota.empty": "No subscription limits available. Open a chat with the agent and its limits show in the right rail.",
   "usageV2.limits.quota.balance": "Balance {balance}",
   "usageV2.limits.quota.resets": "Resets {when}",
-  "usageV2.limits.quota.used": "{pct} used",
   "usageV2.limits.quota.stale": "Last snapshot {when}",
   "usageV2.limits.quota.staleNoWhen": "Last snapshot",
 

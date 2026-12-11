@@ -5,9 +5,72 @@
 //! `super` (CapabilitySnapshot, ModeDef, ModelDef, KnobClaims, …).
 
 use super::*;
-use agent_client_protocol_schema::v1 as acp_schema;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+/// Minimal typed ACP `session/new` response subset (replaces the heavy
+/// `agent-client-protocol-schema` crate which pulled `schemars`, `serde_with`,
+/// `derive_more`, and `strum` into the release binary for this single decode).
+pub(super) mod acp_schema {
+    use super::*;
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct NewSessionResponse {
+        #[serde(default)]
+        pub config_options: Option<Vec<SessionConfigOption>>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct SessionConfigOption {
+        pub id: String,
+        #[serde(default)]
+        pub name: String,
+        #[serde(default)]
+        pub category: Option<String>,
+        #[serde(flatten)]
+        pub kind: SessionConfigKind,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    pub(crate) enum SessionConfigKind {
+        Select(SessionConfigSelect),
+        #[serde(other)]
+        Other,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct SessionConfigSelect {
+        pub current_value: String,
+        pub options: SessionConfigSelectOptions,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    pub(crate) enum SessionConfigSelectOptions {
+        Grouped(Vec<SessionConfigSelectGroup>),
+        Ungrouped(Vec<SessionConfigSelectOption>),
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct SessionConfigSelectGroup {
+        pub options: Vec<SessionConfigSelectOption>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct SessionConfigSelectOption {
+        pub value: String,
+        pub name: String,
+        #[serde(default)]
+        pub description: Option<String>,
+    }
+}
 
 // ─── Capability parsing from session/new response ──────────────────────────
 
@@ -409,27 +472,18 @@ pub(super) fn config_option_knob(
     }
 }
 
-/// Category name as it appears on the wire, for the string-based classifier.
-pub(super) fn category_name(category: &acp_schema::SessionConfigOptionCategory) -> Option<String> {
-    match serde_json::to_value(category) {
-        Ok(Value::String(name)) => Some(name),
-        _ => None,
-    }
-}
-
 /// (value, name, optional description) from a typed select's options.
 pub(super) fn extract_typed_options(
     options: &acp_schema::SessionConfigSelectOptions,
 ) -> Vec<(String, String, Option<String>)> {
     let one = |o: &acp_schema::SessionConfigSelectOption| {
-        (o.value.0.to_string(), o.name.clone(), o.description.clone())
+        (o.value.clone(), o.name.clone(), o.description.clone())
     };
     match options {
         acp_schema::SessionConfigSelectOptions::Ungrouped(list) => list.iter().map(one).collect(),
         acp_schema::SessionConfigSelectOptions::Grouped(groups) => {
             groups.iter().flat_map(|g| &g.options).map(one).collect()
         }
-        _ => vec![],
     }
 }
 
@@ -715,8 +769,8 @@ pub(super) fn parse_capabilities_from_typed(
 
     if let Some(config_options) = &response.config_options {
         for opt in config_options {
-            let id_str = opt.id.0.to_string();
-            let category = opt.category.as_ref().and_then(category_name);
+            let id_str = opt.id.clone();
+            let category = opt.category.as_deref();
             let select_ids: Vec<String> = match &opt.kind {
                 Kind::Select(select) => extract_typed_options(&select.options)
                     .into_iter()
@@ -726,7 +780,7 @@ pub(super) fn parse_capabilities_from_typed(
             };
             let knob = reclassify_mode_if_sandbox(
                 &id_str,
-                config_option_knob(&id_str, category.as_deref(), held),
+                config_option_knob(&id_str, category, held),
                 &select_ids,
             );
             match knob {
@@ -753,7 +807,7 @@ pub(super) fn parse_capabilities_from_typed(
                                 })
                                 .collect();
                         }
-                        current_mode = Some(select.current_value.0.to_string());
+                        current_mode = Some(select.current_value.clone());
                     }
                 }
                 Some(ConfigKnob::Model) => {
@@ -770,7 +824,7 @@ pub(super) fn parse_capabilities_from_typed(
                                 description: desc,
                             })
                             .collect();
-                        current_model = Some(select.current_value.0.to_string());
+                        current_model = Some(select.current_value.clone());
                     }
                 }
                 Some(ConfigKnob::Effort) => {
@@ -799,7 +853,7 @@ pub(super) fn parse_capabilities_from_typed(
                                 default: min_val + (max_val - min_val) * 0.5,
                             });
                         }
-                        let cur = select.current_value.0.to_string();
+                        let cur = select.current_value.clone();
                         current_effort_id = Some(cur.clone());
                         current_effort = cur.parse::<f64>().ok();
                     }
@@ -816,7 +870,7 @@ pub(super) fn parse_capabilities_from_typed(
                                 description,
                             })
                             .collect();
-                        current_permission = Some(select.current_value.0.to_string());
+                        current_permission = Some(select.current_value.clone());
                     }
                 }
                 None => {}

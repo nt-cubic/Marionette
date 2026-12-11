@@ -2,13 +2,19 @@
  * Memory hygiene that must not change user-visible behaviour.
  *
  * Policy:
- * - Never drop events for open tabs, the active dialog, live ACP sessions,
- *   or in-flight @-delegate children.
- * - Cold sessions: after a successful transcript flush, drop their events from
- *   the in-memory array. Re-open reloads from disk (same content).
+ * - Never drop events for currently visible panes, actively running/starting
+ *   ACP sessions, in-flight @-delegate children, or the most-recently-visited
+ *   background tabs (LRU cap).
+ * - Cold sessions (including stale background tabs and idle `"waiting"`
+ *   sessions outside the LRU window): after a successful transcript flush, drop
+ *   their JS rails from memory while keeping any warm ACP process alive on the
+ *   Rust side. Re-focusing reloads tail-800 from disk, and any surprise ACP
+ *   event is held by `holdForHistory` until reload finishes.
  */
 
 import type { Session, SessionEvent } from "./types";
+
+export const MAX_HOT_BACKGROUND_TABS = 5;
 
 export type DelegateMetaLike = {
   finished?: boolean;
@@ -18,20 +24,35 @@ export type DelegateMetaLike = {
 export function collectHotSessionIds(args: {
   currentSessionId: string | undefined | null;
   openSessionIds: string[];
+  visibleSessionIds?: string[];
+  recentSessionIds?: string[];
+  maxBackgroundTabs?: number;
   sessions: Session[];
   delegateMeta: Iterable<[string, DelegateMetaLike]>;
 }): Set<string> {
   const hot = new Set<string>();
   if (args.currentSessionId) hot.add(args.currentSessionId);
-  for (const id of args.openSessionIds) {
-    if (id) hot.add(id);
+  if (args.visibleSessionIds) {
+    for (const id of args.visibleSessionIds) {
+      if (id) hot.add(id);
+    }
+  }
+  const openSet = new Set(args.openSessionIds.filter(Boolean));
+  const bgLimit = args.maxBackgroundTabs ?? MAX_HOT_BACKGROUND_TABS;
+  let keptBg = 0;
+  // Keep the most-recently-focused open tabs hot so recent tab switches are instant,
+  // while letting older background tabs release their JS transcript rails to disk.
+  const recentOrder = args.recentSessionIds && args.recentSessionIds.length > 0
+    ? args.recentSessionIds
+    : [...args.openSessionIds].reverse();
+  for (const id of recentOrder) {
+    if (!id || hot.has(id) || !openSet.has(id)) continue;
+    if (keptBg >= bgLimit) break;
+    hot.add(id);
+    keptBg += 1;
   }
   for (const s of args.sessions) {
-    if (
-      s.status === "running" ||
-      s.status === "starting" ||
-      s.status === "waiting"
-    ) {
+    if (s.status === "running" || s.status === "starting") {
       hot.add(s.id);
     }
   }

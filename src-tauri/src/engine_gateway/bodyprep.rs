@@ -601,6 +601,7 @@ fn walk_webp(v: &mut Value, proto: Proto, changed: &mut bool) {
 /// 借回；scrub 开态扫不了（体不是合法 UTF-8）= Err——调用方拒发
 /// （fails-closed，Go maskStatus 的非拦截分支 503 同款，
 /// internal/gateway/redact.go:229）。
+#[cfg(test)]
 pub fn try_prepare<'a>(
     proto: Proto,
     content_type: Option<&str>,
@@ -642,11 +643,13 @@ fn try_prepare_with<'a>(
 /// responses/count_tokens 的 JSON 解析 400 invalid body），扫不了的体一个
 /// 字节不出门——fails-closed 的语义保住；状态码形不是 Go 的 503。默认关 =
 /// 这里永远 Ok（唯一新增成本 = 一次 env 查询）。
+#[cfg(test)]
 pub fn prepare<'a>(proto: Proto, content_type: Option<&str>, body: &'a [u8]) -> Cow<'a, [u8]> {
     prepare_with(redact::enabled(), proto, content_type, body)
 }
 
 /// [`prepare`] 的可注入开关版（测试用，免碰进程环境）。
+#[cfg(test)]
 fn prepare_with<'a>(
     on: bool,
     proto: Proto,
@@ -674,6 +677,7 @@ fn std_then_webp<'a>(proto: Proto, body: &'a [u8]) -> Cow<'a, [u8]> {
 /// routes.rs 对话臂共用：[`prepare`] 之后带上预处理体的请求。体没变时借回
 /// 原请求（零拷贝）；变了才重建（method/path/headers 浅克隆——对话体几十
 /// MB，头几百字节，不值当为此改 httpd 的读体链）。
+#[cfg(test)]
 pub fn prepared_request<'a>(request: &'a Request, proto: Proto) -> Cow<'a, Request> {
     match try_prepared_request(request, proto) {
         Ok(req) => req,

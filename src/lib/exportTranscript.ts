@@ -12,6 +12,7 @@
  */
 
 import { t } from "./i18n";
+import { resolveToolCallBody } from "./acpTranscript";
 import { loadTranscriptFull, saveTextFile } from "./api";
 import type { SessionEvent } from "./types";
 
@@ -138,7 +139,7 @@ export function transcriptToMarkdown(events: readonly SessionEvent[], sessionLab
         flushFiles();
         const name = e.toolName || e.title || t("export.tool");
         const status = e.status ? ` (${e.status})` : "";
-        const block = details(`${name}${status}`, e.text);
+        const block = details(`${name}${status}`, resolveToolCallBody(e));
         if (block) out.push(block, "");
         break;
       }

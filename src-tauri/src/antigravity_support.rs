@@ -892,17 +892,7 @@ fn dir_in_use(_dir: &Path) -> bool {
 }
 
 /// Delete previously-scanned leftovers. Every path is re-validated: it must
-/// sit directly in the user's temp dir, still carry the `_MEI` /
-/// `__py_binary_resource_` shape, still be past the age floor, and (dirs)
-/// still prove idle — the scan report traveled through the UI, treat it as
-/// untrusted input.
-pub fn reclaim_leaked_temp(paths: &[String]) -> (usize, usize) {
-    match user_temp_dir() {
-        Some(temp) => reclaim_in(&temp, paths),
-        None => (0, 0),
-    }
-}
-
+#[cfg(test)]
 fn reclaim_in(temp: &Path, paths: &[String]) -> (usize, usize) {
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(LEAK_MIN_AGE_SECS);
     let mut reclaimed = 0;

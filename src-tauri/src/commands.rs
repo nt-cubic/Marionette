@@ -139,24 +139,6 @@ pub fn create_chat_session(
     storage.create_chat_session(agent_id, label, &default_folder, origin)
 }
 
-/// (Re)install Explorer context menu entries pointing at this exe.
-#[tauri::command]
-pub fn register_shell_integration() -> Result<(), String> {
-    let _trace = crate::debug_log::CmdTrace::new("register_shell_integration");
-    crate::shell_integration::register_context_menu()
-}
-
-#[tauri::command]
-pub fn unregister_shell_integration() -> Result<(), String> {
-    let _trace = crate::debug_log::CmdTrace::new("unregister_shell_integration");
-    crate::shell_integration::unregister_context_menu()
-}
-
-#[tauri::command]
-pub fn shell_integration_registered() -> bool {
-    crate::shell_integration::is_context_menu_registered()
-}
-
 /// Native folder picker for the Add Project dialog. `None` = user cancelled.
 #[tauri::command]
 pub fn pick_folder() -> Result<Option<String>, String> {
@@ -299,15 +281,6 @@ pub fn agent_preflight(agent_id: String) -> crate::preflight::PreflightResult {
         .find(|a| a.id == agent_id)
         .map(|a| a.command);
     crate::preflight::run_preflight_with_cmd(&agent_id, cmd.as_deref())
-}
-
-/// Preflight every built-in + custom agent (menu / diagnostics).
-#[tauri::command(async)]
-pub fn list_agent_preflights() -> Vec<crate::preflight::PreflightResult> {
-    crate::custom_agents::all_agents_merged()
-        .iter()
-        .map(|a| crate::preflight::run_preflight_with_cmd(&a.id, Some(a.command.as_str())))
-        .collect()
 }
 
 /// Installed + published versions for every agent.
@@ -1493,21 +1466,6 @@ pub fn settle_stale_sessions(state: State<'_, AppState>) -> Result<usize, String
         );
     }
     Ok(settled)
-}
-
-/// PyInstaller leftovers in the user's temp dir (from manual / IDE runs of
-/// the Antigravity server predating Marionette's scratch redirect).
-#[tauri::command(async)]
-pub fn antigravity_scan_leaked_temp() -> Vec<crate::antigravity_support::LeakedTempItem> {
-    crate::antigravity_support::scan_leaked_temp()
-}
-
-/// Reclaim previously scanned leftovers — every path is re-validated (age,
-/// shape, parent == temp root, still idle) inside the support module.
-#[tauri::command(async)]
-pub fn antigravity_reclaim_leaked_temp(paths: Vec<String>) -> Result<serde_json::Value, String> {
-    let (reclaimed, skipped) = crate::antigravity_support::reclaim_leaked_temp(&paths);
-    Ok(serde_json::json!({ "reclaimed": reclaimed, "skipped": skipped }))
 }
 
 /// Best-effort local auth probe: CLI status commands where available, credential
@@ -3638,16 +3596,6 @@ pub fn grant_workspace_root(
         }),
     );
     Ok(serde_json::json!({ "workspaceRoots": roots, "restartNeeded": restart_needed }))
-}
-
-#[tauri::command(async)]
-pub fn revoke_workspace_root(
-    project_id: String,
-    dir: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<String>, String> {
-    let root = project_root_of(&project_id, &state)?;
-    crate::context_inventory::revoke_workspace_root(&root, &dir)
 }
 
 /// Skills preamble for an agent that has no skill system of its own.

@@ -1,4 +1,5 @@
 import { cleanAssistantText, stripSectionMarkers } from "./markdownText";
+import { renderToolCompactText } from "./acpTranscript";
 import type { SessionEvent } from "./types";
 import { parseWebReply } from "./webReply";
 import { t } from "./i18n";
@@ -22,13 +23,15 @@ export function isPersistableEvent(event: SessionEvent): boolean {
 }
 
 /**
- * 引用稳定缓存：同一 events 数组（引用相同）+ 同一 sessionId 的二次调用返回
- * 同一结果数组。下面 map 里的 `{ ...event }` 会重建对象，破坏 rails 落盘的
- * 「前缀引用全等」纯追加判定——曾经因此 append 快路径永不生效、每次 flush
- * 都误判为需要全量重写（2026-10-31 实锤）。rails 的更新是不可变替换，数组
- * 引用一旦变化即重算，缓存天然失效，无脏读风险。
+ * 引用稳定缓存：
+ * 1. 外层 `persistableCache` 缓存同一 events 数组引用的整体结果；
+ * 2. 内层 `persistableEventCache` 按单个事件对象缓存清洗后的结果（且未改字
+ *    时直接返回原对象引用）。这样当新事件追加产生新数组时，未变动的前缀
+ *    元素仍保持 `events[i] === lastPersisted[i]`，让 `planTranscriptPersist`
+ *    的纯追加快路径真正命中，不再把截断头历史整段拉回内存或每 450ms 全量重写。
  */
 const persistableCache = new WeakMap<object, { sessionId: string; result: SessionEvent[] }>();
+const persistableEventCache = new WeakMap<SessionEvent, SessionEvent>();
 
 export function persistableEventsForSession(
   events: SessionEvent[],
@@ -41,25 +44,44 @@ export function persistableEventsForSession(
   return result;
 }
 
+function normalizePersistableEvent(event: SessionEvent): SessionEvent {
+  const cached = persistableEventCache.get(event);
+  if (cached) return cached;
+  let normalized: SessionEvent = event;
+  if (event.type === "assistant_message") {
+    const cleaned = cleanAssistantText(event.text);
+    if (cleaned !== event.text) normalized = { ...event, text: cleaned };
+  } else if (event.type === "thought") {
+    const cleaned = stripSectionMarkers(event.text);
+    if (cleaned !== event.text) normalized = { ...event, text: cleaned };
+  } else if (event.type === "tool_call" && event.images && event.images.length > 0) {
+    let hasInvalid = false;
+    for (const src of event.images) {
+      if (!src || src.startsWith("data:")) {
+        hasInvalid = true;
+        break;
+      }
+    }
+    if (hasInvalid) {
+      const images = event.images.filter((src) => src && !src.startsWith("data:"));
+      normalized = { ...event, images: images.length > 0 ? images : undefined };
+    }
+  }
+  persistableEventCache.set(event, normalized);
+  return normalized;
+}
+
 function computePersistableEvents(
   events: SessionEvent[],
   sessionId: string,
 ): SessionEvent[] {
-  return events
-    .filter((e) => e.sessionId === sessionId && isPersistableEvent(e))
-    .map((event) => {
-      if (event.type === "assistant_message") {
-        return { ...event, text: cleanAssistantText(event.text) };
-      }
-      if (event.type === "thought") {
-        return { ...event, text: stripSectionMarkers(event.text) };
-      }
-      if (event.type === "tool_call" && event.images && event.images.length > 0) {
-        const images = event.images.filter((src) => src && !src.startsWith("data:"));
-        return { ...event, images: images.length > 0 ? images : undefined };
-      }
-      return event;
-    });
+  const out: SessionEvent[] = [];
+  for (const event of events) {
+    if (event.sessionId === sessionId && isPersistableEvent(event)) {
+      out.push(normalizePersistableEvent(event));
+    }
+  }
+  return out;
 }
 
 /** Best-effort revive of a persisted turnStats blob; null when unusable. */
@@ -161,19 +183,31 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
       continue;
     }
     if (type === "tool_call") {
+      const title = typeof e.title === "string" ? e.title : undefined;
+      const status = typeof e.status === "string" ? e.status : undefined;
+      const path = typeof e.path === "string" ? e.path : undefined;
+      const detail = typeof e.detail === "string" ? e.detail : undefined;
+      const input = typeof e.input === "string" ? e.input : undefined;
+      const rawText = typeof e.text === "string" ? e.text : "";
+      // Older JSONL rows duplicated `detail` (up to 200K chars) into `text`.
+      // Drop the duplicate copy on load while preserving legacy rows without `detail`.
+      const text =
+        detail && rawText.length > 512
+          ? renderToolCompactText({ title, status, path, input, detail })
+          : rawText;
       out.push({
         type: "tool_call",
         sessionId,
-        text: typeof e.text === "string" ? e.text : "",
+        text,
         createdAt,
         toolCallId: typeof e.toolCallId === "string" ? e.toolCallId : undefined,
-        status: typeof e.status === "string" ? e.status : undefined,
-        title: typeof e.title === "string" ? e.title : undefined,
+        status,
+        title,
         toolName: typeof e.toolName === "string" ? e.toolName : undefined,
         // Older transcripts only have `text`; the card falls back to it.
-        path: typeof e.path === "string" ? e.path : undefined,
-        detail: typeof e.detail === "string" ? e.detail : undefined,
-        input: typeof e.input === "string" ? e.input : undefined,
+        path,
+        detail,
+        input,
         ...(typeof e.completedAt === "string" ? { completedAt: e.completedAt } : {}),
         ...(Array.isArray(e.images)
           ? (() => {

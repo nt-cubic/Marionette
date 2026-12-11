@@ -35,7 +35,6 @@ export const zh = {
   "md.mermaidWaiting": "mermaid 图表 · 等待语法完整",
   "md.specRenderFailed": "卡片渲染失败：{error}",
   "md.specIncomplete": "spec 卡片 · 数据未完整或格式错误",
-  "md.collapseImageAria": "收起图片：{caption}",
   "md.enlargeImageAria": "打开图片查看器：{caption}",
   "md.openOriginalLink": "打开原始链接",
 } as const;

@@ -585,7 +585,7 @@ function renderToolRawOutput(rawOutput: unknown): string {
 }
 
 /**
- * Compose the tool card body.
+ * Compose the full tool card body on demand (for expanded cards and exports).
  *
  * Line 1 stays `title · status` — App's stuck-tool cleanup rewrites exactly that
  * line and keeps the rest.
@@ -605,6 +605,45 @@ export function renderToolText(fields: {
   if (!fields.detail && fields.input) lines.push(ansiToPlainText(fields.input));
   if (fields.detail) lines.push("", ansiToPlainText(fields.detail));
   return lines.join("\n");
+}
+
+/**
+ * Compact header stored in `tool_call.text` without duplicating `detail`
+ * (which can reach 200K chars). Expanded cards and exports reconstruct the
+ * full text lazily via `resolveToolCallBody`.
+ */
+export function renderToolCompactText(fields: {
+  title?: string;
+  status?: string;
+  path?: string;
+  input?: string;
+  detail?: string;
+}): string {
+  const title = fields.title || "tool";
+  const status = fields.status || "pending";
+  const lines = [`${title} · ${status}`];
+  if (fields.path) lines.push(ansiToPlainText(fields.path));
+  if (!fields.detail && fields.input) lines.push(ansiToPlainText(fields.input));
+  return lines.join("\n");
+}
+
+/**
+ * Full display body for a `tool_call` event. Uses `detail` when present (so
+ * `event.text` never needs to store a second copy of large outputs), and falls
+ * back to `event.text` for legacy persisted transcripts without `detail`.
+ */
+export function resolveToolCallBody(event: {
+  title?: string;
+  status?: string;
+  path?: string;
+  input?: string;
+  detail?: string;
+  text: string;
+}): string {
+  if (event.detail) {
+    return renderToolText(event);
+  }
+  return event.text;
 }
 
 /** ACP tool statuses that mean the call is over. */
@@ -720,7 +759,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     const detail = [meta, output].filter(Boolean).join("\n\n");
     return {
       role: "tool",
-      text: renderToolText({ title, status, detail }),
+      text: renderToolCompactText({ title, status, detail: detail || title }),
       isDelta: false,
       sessionUpdate,
       messageId,
@@ -745,7 +784,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     if (goal) {
       return {
         role: "tool",
-        text: renderToolText({
+        text: renderToolCompactText({
           title: goal.title,
           status: goal.status === "active" ? "in_progress" : "completed",
           detail: goal.objective,
@@ -764,7 +803,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     if (codexSub) {
       return {
         role: "tool",
-        text: renderToolText({
+        text: renderToolCompactText({
           title: codexSub.title,
           status: codexSub.status,
           detail: codexSub.detail,
@@ -785,7 +824,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
       const live = team.find((row) => row.status === "in_progress") ?? team[0]!;
       return {
         role: "tool",
-        text: renderToolText({
+        text: renderToolCompactText({
           title: live.title,
           status: live.status,
           detail: live.detail,
@@ -826,7 +865,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     if (codexSubLoose) {
       return {
         role: "tool",
-        text: renderToolText({
+        text: renderToolCompactText({
           title: codexSubLoose.title,
           status: codexSubLoose.status,
           detail: codexSubLoose.detail,
@@ -847,7 +886,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
       const live = teamLoose.find((row) => row.status === "in_progress") ?? teamLoose[0]!;
       return {
         role: "tool",
-        text: renderToolText({
+        text: renderToolCompactText({
           title: live.title,
           status: live.status,
           detail: live.detail,
@@ -987,7 +1026,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     const agentTx = extractAgentTranscript(update);
     const grokWaitResults = parseGrokTaskOutputResults(update.rawOutput ?? update.raw_output);
     let toolDetail =
-      agentTx ||
+      (agentTx ? clipToolDetail(agentTx) : "") ||
       renderToolContent(update.content) ||
       (grokWaitResults
         ? grokWaitResults
@@ -1038,7 +1077,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
 
     return {
       role: "tool",
-      text: renderToolText({
+      text: renderToolCompactText({
         title: spawnTitle,
         status: toolStatus,
         path: toolPath,
@@ -1576,7 +1615,7 @@ function applySubagentResultPatches(
       title: prev.title ?? row.title,
       status,
       path: prev.path,
-      detail: row.output,
+      detail: clipToolDetail(row.output),
       input: prev.input || `subagent_id: ${row.id}`,
     };
     const copy = [...next];
@@ -1584,7 +1623,7 @@ function applySubagentResultPatches(
       ...prev,
       ...merged,
       ...(prev.completedAt == null ? { completedAt: new Date().toISOString() } : {}),
-      text: renderToolText(merged),
+      text: renderToolCompactText(merged),
     };
     next = copy;
   }
@@ -2018,7 +2057,7 @@ export function applyAcpPartToEvents(
           // Never overwritten by a later summary title. Upgrade a description
           // that was stored as the name once the real spawn identity arrives.
           toolName: preferStableToolName(prev.toolName, part.toolName, part.toolTitle, part.toolInput),
-          text: renderToolText(merged),
+          text: renderToolCompactText(merged),
           ...(images && images.length > 0 ? { images } : {}),
         };
         if (part.subagentResults && part.subagentResults.length > 0) {

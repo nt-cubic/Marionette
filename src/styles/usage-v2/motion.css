@@ -259,8 +259,7 @@
   }
 }
 
-.uv2-act__bar s,
-.uv2-shares__bar s {
+.uv2-act__bar s {
   transform-origin: left;
   animation: uv2-bar-grow 320ms var(--ease-out, ease-out) both;
   animation-delay: calc(var(--i, 0) * 40ms);
@@ -304,11 +303,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .uv2-enter,
-  .uv2-trend__stack,
-  .uv2-ring__arc,
-  .uv2-heat__cell,
-  .uv2-act__bar s,
-  .uv2-shares__bar s {
+.uv2-trend__stack,
+.uv2-ring__arc,
+.uv2-heat__cell,
+.uv2-act__bar s {
     animation: none !important;
   }
 }

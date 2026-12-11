@@ -422,7 +422,6 @@ body.is-pane-splitting * {
   outline-offset: -2px;
 }
 
-.section-heading,
 .composer,
 .composer__toolbar,
 .composer__controls,
@@ -552,17 +551,12 @@ body.is-pane-splitting * {
   margin-top: 8px;
 }
 
-.text-button,
-.icon-button,
-.send-button,
-.composer-chip {
+.send-button {
   border: 1px solid var(--border);
   background: var(--panel-raised);
   cursor: default;
 }
 
-.icon-button,
-.text-button,
 .send-button {
   display: inline-flex;
   gap: 7px;
@@ -572,12 +566,6 @@ body.is-pane-splitting * {
   height: 34px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
-}
-
-.icon-button--small {
-  min-width: 26px;
-  height: 26px;
-  padding: 0;
 }
 
 /*

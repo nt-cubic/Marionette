@@ -6,5 +6,4 @@ export const en = {
   "appUpdate.failed": "Update failed: {error}",
   "appUpdate.failedHint": "Common cause: the connection dropped. Enable a proxy in settings and retry.",
   "appUpdate.applying": "Replacing the program and restarting…",
-  "appUpdate.noPending": "The update package has not finished downloading; retry the download.",
 } satisfies Record<keyof typeof zh, string>;

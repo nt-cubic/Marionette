@@ -169,11 +169,15 @@ export function publishSessionReferenceToComposer(target: SessionReferenceTarget
 
 // --- Per-dialog chip cache (mirrors the draft cache lifecycle) -------------
 
+const MAX_SESSION_REF_CACHE = 64;
 const chipsByComposerSession = new Map<string, SessionReferenceChipState[]>();
 
 export function readSessionReferenceCache(sessionId: string): SessionReferenceChipState[] {
   if (!sessionId) return [];
-  const cached = chipsByComposerSession.get(sessionId) ?? [];
+  const cached = chipsByComposerSession.get(sessionId);
+  if (!cached) return [];
+  chipsByComposerSession.delete(sessionId);
+  chipsByComposerSession.set(sessionId, cached);
   // A remount must not resurrect an in-flight read; it is not sendable and
   // would stay "loading" forever because its promise belonged to the old tree.
   return cached.filter((chip) => chip.status !== "loading");
@@ -184,8 +188,15 @@ export function writeSessionReferenceCache(
   chips: SessionReferenceChipState[],
 ): void {
   if (!sessionId) return;
-  if (chips.length > 0) chipsByComposerSession.set(sessionId, chips);
-  else chipsByComposerSession.delete(sessionId);
+  chipsByComposerSession.delete(sessionId);
+  if (chips.length > 0) {
+    while (chipsByComposerSession.size >= MAX_SESSION_REF_CACHE) {
+      const oldest = chipsByComposerSession.keys().next().value;
+      if (oldest === undefined) break;
+      chipsByComposerSession.delete(oldest);
+    }
+    chipsByComposerSession.set(sessionId, chips);
+  }
 }
 
 export function clearSessionReferenceCache(sessionId: string): void {

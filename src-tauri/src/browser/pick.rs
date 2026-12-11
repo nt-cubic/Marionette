@@ -19,7 +19,7 @@ pub const PICKER_GLOBAL: &str = "__marionettePicker";
 /// `__codegSend` (js/VENDOR.md); helper.js is upstream's and stays theirs.
 pub const PICK_BINDING: &str = "__marionettePick";
 
-const PICKER_JS: &str = include_str!("js/picker.js");
+pub(super) const PICKER_JS: &str = include_str!("js/picker.js");
 
 /// `typeof __marionettePicker === 'undefined' ? install-and-ask : ask` —
 /// the probe.rs shape. The install lives in the same evaluation as the call:

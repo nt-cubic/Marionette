@@ -4,10 +4,27 @@
  */
 import { useSyncExternalStore, type ReactNode, type SVGProps } from "react";
 
+const softStyleListeners = new Set<() => void>();
+let softStyleObserver: MutationObserver | null = null;
+
 function subscribe(onChange: () => void): () => void {
-  const observer = new MutationObserver(onChange);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-style"] });
-  return () => observer.disconnect();
+  softStyleListeners.add(onChange);
+  if (!softStyleObserver && typeof MutationObserver !== "undefined") {
+    softStyleObserver = new MutationObserver(() => {
+      for (const listener of softStyleListeners) listener();
+    });
+    softStyleObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-style"],
+    });
+  }
+  return () => {
+    softStyleListeners.delete(onChange);
+    if (softStyleListeners.size === 0 && softStyleObserver) {
+      softStyleObserver.disconnect();
+      softStyleObserver = null;
+    }
+  };
 }
 
 const readSoft = () => document.documentElement.getAttribute("data-style") === "soft";

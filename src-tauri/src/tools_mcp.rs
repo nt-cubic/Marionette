@@ -80,6 +80,16 @@ pub(crate) fn register_session_token(session_id: &str) -> String {
     token
 }
 
+/// Drop bearer tokens belonging to a stopped session so TOKENS does not grow
+/// unboundedly over long uptime and stopped sessions cannot reuse old tokens.
+pub(crate) fn revoke_session_tokens(session_id: &str) {
+    if let Ok(mut guard) = TOKENS.write() {
+        if let Some(map) = guard.as_mut() {
+            map.retain(|_, sid| sid != session_id);
+        }
+    }
+}
+
 /// Make sure the localhost listener exists and return its port. Independent of
 /// the browser tool toggle — the plugin routes live on the same server.
 pub(crate) fn ensure_listening(app: &AppHandle) -> Option<u16> {

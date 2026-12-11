@@ -23,7 +23,6 @@ export const zh = {
   "v2composer.interruptAndSend": "中断当前回合并发送",
   "v2composer.interruptEsc": "中断（或连按两次 Esc）",
   "v2composer.busy": "Agent 正忙",
-  "v2composer.signIn": "登录",
   "v2composer.stoppingForUpdate": "正在停止 {agent} 以便替换程序…",
   "v2composer.resetMinutes": "{n} 分钟后重置",
   "v2composer.resetHours": "{n} 小时后重置",

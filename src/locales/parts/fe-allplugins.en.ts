@@ -37,6 +37,5 @@ export const en = {
   "allPlugins.skillEnable": "Enable",
   "allPlugins.skillDisable": "Disable (no longer injected into any session)",
   "allPlugins.skillDisabledTag": "disabled",
-  "allPlugins.skillRemove": "Delete",
   "allPlugins.skillRemoveNamed": "Delete skill {name}",
 } as const;

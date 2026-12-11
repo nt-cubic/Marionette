@@ -32,10 +32,6 @@
   pointer-events: none;
 }
 
-.council-member-chip__dot {
-  display: none;
-}
-
 .council-member-chip__name {
   order: 1;
   font-size: 13.5px;
@@ -47,8 +43,7 @@
   font-weight: 500;
 }
 
-.council-member-chip__chair,
-.council-member-chip__tier {
+.council-member-chip__chair {
   order: 2;
   display: inline-flex;
   align-items: center;
@@ -141,10 +136,6 @@
 
 .council-msg::before {
   background: var(--agent-ink, var(--accent));
-}
-
-.council-msg__dot {
-  display: none;
 }
 
 .council-msg__author {

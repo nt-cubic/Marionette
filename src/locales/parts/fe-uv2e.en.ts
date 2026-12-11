@@ -32,7 +32,6 @@ export const en = {
   "usageV2.sessions.searchEmpty": "No sessions match “{q}”.",
   "usageV2.sessions.detailOpen": "Details",
   "usageV2.detail.empty": "No per-turn rows for this session yet — only turns ending after 2026-11-09 (the new ledger) appear here.",
-  "usageV2.detail.loadError": "Failed to read the per-turn rows.",
   "usageV2.detail.ctxSeries": "Context occupancy (reading at each turn end)",
   "usageV2.detail.ctxNone": "No context readings",
   "usageV2.detail.compactions": "{n} compactions",
@@ -41,5 +40,4 @@ export const en = {
   "usageV2.detail.outcome.cancelled": "cancelled",
   "usageV2.detail.outcome.failed": "failed",
   "usageV2.detail.tools": "{n} tool calls",
-  "usageV2.legend.reported": "Grok costs are its own reported invoice figures (more accurate than list price); DeepSeek peak hours (Beijing weekdays 9–12 / 14–18) are list price ×2 — public holidays are not excluded, so it runs slightly high.",
 } satisfies Record<keyof typeof zh, string>;

@@ -785,6 +785,37 @@ fn is_secret_key(key: &str) -> bool {
     )
 }
 
+fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return (haystack.to_string(), 0);
+    }
+    let h_bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut count = 0usize;
+    let mut i = 0usize;
+    let mut last = 0usize;
+    while i + n_bytes.len() <= h_bytes.len() {
+        if haystack.is_char_boundary(i)
+            && haystack.is_char_boundary(i + n_bytes.len())
+            && h_bytes[i..i + n_bytes.len()].eq_ignore_ascii_case(n_bytes)
+        {
+            out.push_str(&haystack[last..i]);
+            out.push_str(replacement);
+            count += 1;
+            i += n_bytes.len();
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    if count == 0 {
+        return (haystack.to_string(), 0);
+    }
+    out.push_str(&haystack[last..]);
+    (out, count)
+}
+
 fn sanitize_text(input: &str, home: Option<&Path>) -> (String, usize) {
     let mut text = input.to_string();
     let mut redactions = 0usize;
@@ -802,11 +833,9 @@ fn sanitize_text(input: &str, home: Option<&Path>) -> (String, usize) {
             if variant.len() < 4 || !seen.insert(variant.to_ascii_lowercase()) {
                 continue;
             }
-            let Ok(pattern) = Regex::new(&format!("(?i){}", regex::escape(&variant))) else {
-                continue;
-            };
-            redactions += pattern.find_iter(&text).count();
-            text = pattern.replace_all(&text, "%USERPROFILE%").into_owned();
+            let (replaced, hits) = replace_ascii_case_insensitive(&text, &variant, "%USERPROFILE%");
+            redactions += hits;
+            text = replaced;
         }
     }
 

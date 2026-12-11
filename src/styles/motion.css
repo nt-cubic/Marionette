@@ -65,7 +65,6 @@
 .project-row__chev.is-open {
   transform: rotate(90deg);
 }
-
 /* The delivery card appears whole like every other row: no entrance travel
    (its file list opens by hand, and virtual remounts come back closed). */
 
@@ -73,9 +72,6 @@
  * Data that changes in place: bars follow the number instead of jumping
  * ------------------------------------------------------------------ */
 
-.usage-meter__track span {
-  transition: width var(--dur-slow) var(--ease-out);
-}
 
 /* ------------------------------------------------------------------
  * Theme switch: the whole window cross-fades (withViewTransition)

@@ -64,7 +64,18 @@ type CachedDocDraft = {
   mtimeMs: number;
 };
 
+const MAX_DOC_DRAFT_CACHE = 24;
 const docDraftCache = new Map<string, CachedDocDraft>();
+
+function putDocDraftCache(path: string, entry: CachedDocDraft): void {
+  docDraftCache.delete(path);
+  while (docDraftCache.size >= MAX_DOC_DRAFT_CACHE) {
+    const oldest = docDraftCache.keys().next().value;
+    if (oldest === undefined) break;
+    docDraftCache.delete(oldest);
+  }
+  docDraftCache.set(path, entry);
+}
 
 export function discardDocDraft(path: string): void {
   docDraftCache.delete(path);
@@ -191,7 +202,7 @@ export function DocPage({
       docDraftCache.delete(path);
       return;
     }
-    docDraftCache.set(path, {
+    putDocDraftCache(path, {
       draft,
       mtimeMs: loaded.mtimeMs,
     });

@@ -18,6 +18,11 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 1_000_000;
+/// Hard ceiling for agent-supplied `outputByteLimit` so a misbehaving tool
+/// cannot allocate hundreds of MB in a single terminal buffer.
+const MAX_OUTPUT_BYTE_LIMIT: usize = 2 * 1024 * 1024;
+/// Cap retained exited terminals per session (oldest exited pruned on new spawn).
+const MAX_EXITED_TERMINALS_PER_SESSION: usize = 16;
 const READER_DRAIN_GRACE: Duration = Duration::from_millis(200);
 /// How often a parked `terminal/wait_for_exit` re-checks exit while NOT
 /// holding the child lock (see `wait_for_exit`).
@@ -105,6 +110,9 @@ impl TerminalInstance {
             }
             snap.output.drain(..end);
             snap.truncated = true;
+            if snap.output.capacity() > self.output_limit.saturating_mul(2) {
+                snap.output.shrink_to(self.output_limit);
+            }
         }
     }
 
@@ -644,7 +652,7 @@ impl TerminalRuntime {
             .get("outputByteLimit")
             .or_else(|| params.get("output_byte_limit"))
             .and_then(Value::as_u64)
-            .map(|n| n as usize)
+            .map(|n| (n as usize).min(MAX_OUTPUT_BYTE_LIMIT))
             .unwrap_or(DEFAULT_OUTPUT_BYTE_LIMIT);
         if output_limit == 0 {
             return Err(TerminalError::InvalidParams(
@@ -703,6 +711,26 @@ impl TerminalRuntime {
         let id_num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let terminal_id = format!("term_{id_num}");
         if let Ok(mut map) = self.terminals.lock() {
+            // Prune oldest exited terminals for this session if past cap so
+            // long coding sessions do not accumulate tens of MB of exited logs.
+            let mut exited: Vec<(u64, String)> = map
+                .iter()
+                .filter(|(_, t)| {
+                    t.marionette_session_id == marionette_session_id
+                        && t.snapshot
+                            .lock()
+                            .map(|s| s.exit_code.is_some() || s.signal.is_some())
+                            .unwrap_or(false)
+                })
+                .map(|(id, t)| (t.created_at_ms, id.clone()))
+                .collect();
+            if exited.len() >= MAX_EXITED_TERMINALS_PER_SESSION {
+                exited.sort_by_key(|(ts, _)| *ts);
+                let drop_count = exited.len() + 1 - MAX_EXITED_TERMINALS_PER_SESSION;
+                for (_, old_id) in exited.into_iter().take(drop_count) {
+                    map.remove(&old_id);
+                }
+            }
             map.insert(terminal_id.clone(), terminal);
         }
 
