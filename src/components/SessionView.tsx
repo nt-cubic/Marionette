@@ -4995,6 +4995,10 @@ function CleanPlaceholder({
                               // one must not be typed out again).
                               live={event.durationMs == null && viewRunning}
                               messageKey={`${event.type}-${event.createdAt}-${index}`}
+                              // The card's bottom stays a card edge: the body
+                              // springs inside it, so the footer room and the
+                              // border never move independently of the text.
+                              grow
                             />
                           ) : (
                             <MarkdownBody text={displayBody} />
@@ -5012,7 +5016,10 @@ function CleanPlaceholder({
                   </>
                 )}
                 {/* Reply footer: meta tags + one-click full-text copy. Only once
-                    the reply's turn has finished; it fades in then. */}
+                    the reply's turn has finished. While the turn runs it is
+                    not there at all — no reserved strip under the streaming
+                    text; at the turn's end it unfolds out of the card's
+                    bottom edge (the growth spring's curve) and fades in. */}
                 {event.type === "assistant_message" &&
                   (() => {
                     const footer = footerState(
@@ -5020,98 +5027,100 @@ function CleanPlaceholder({
                       event.createdAt,
                       event.durationMs != null,
                     );
-                    // While the turn runs the footer already holds its
-                    // room, unseen: when the turn ends it only fades in, and
-                    // nothing below it moves (Rune's turn-end handoff).
+                    if (footer === "hidden") return null;
                     return (
-                  <div
-                    className={`event-card__footer${footer === "hidden" ? " is-pending" : footer === "arriving" ? " is-arriving" : ""}`}
-                    aria-hidden={footer === "hidden" || undefined}
-                    {...(footer === "hidden" ? { inert: "" } : {})}
-                  >
-                    {event.agentId && softStyle ? (
-                      <div className="event-card__meta event-card__meta--soft">
-                        {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel].some(Boolean) && (
-                          <span className="meta-soft__route">
-                            {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </span>
-                        )}
-                        {(replyDurationMs != null || replyTokens != null) && (
-                          <>
-                            <span className="meta-soft__sep" aria-hidden />
-                            <span className="meta-soft__stats">
-                              {[
-                                replyDurationMs != null
-                                  ? replyDurationMs < 60_000
-                                    ? `${(replyDurationMs / 1000).toFixed(1)}s`
-                                    : formatStepDuration(replyDurationMs)
-                                  : null,
-                                replyTokens != null
-                                  ? t("session.replyTokens", { tokens: formatTokenCount(replyTokens) })
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    ) : event.agentId ? (
-                      <div className="event-card__meta">
-                        {event.modeLabel && (
-                          <>
-                            <span
-                              className="meta-tag__symbol"
-                              data-mode-tone={modeTone(event.modeLabel)}
-                            >
-                              ▣
-                            </span>
-                            <span
-                              className="meta-tag meta-tag--mode"
-                              data-mode-tone={modeTone(event.modeLabel)}
-                            >
-                              {event.modeLabel}
-                            </span>
-                          </>
-                        )}
-                        {replyModel && (
-                          <span className="meta-tag meta-tag--model">{replyModel}</span>
-                        )}
-                        {event.effortLabel && (
-                          <span className="meta-tag meta-tag--effort">{event.effortLabel}</span>
-                        )}
-                        {replyDurationMs != null && (
-                          <span className="meta-tag meta-tag--stat">{formatStepDuration(replyDurationMs)}</span>
-                        )}
-                        {replyTokens != null && (
-                          <span className="meta-tag meta-tag--stat">
-                            {t("session.replyTokens", { tokens: formatTokenCount(replyTokens) })}
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="event-card__footer-spacer" />
-                    )}
-                    {onForkReply && (
-                      <button
-                        type="button"
-                        className="pill-action pill-action--icon event-card__fork"
-                        title={t("session.forkHereTitle")}
-                        aria-label="Fork from this reply"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() =>
-                          onForkReply({ text: event.text, messageId: event.messageId })
-                        }
+                      <div
+                        className={`event-card__footer-slot${footer === "arriving" ? " is-arriving" : ""}`}
                       >
-                        <Split size={13} aria-hidden />
-                      </button>
-                    )}
-                    {typeof body === "string" && body.trim() && (
-                      <CopyReplyButton text={body} />
-                    )}
-                  </div>
+                        <div className="event-card__footer-slot__inner">
+                          <div
+                            className="event-card__footer"
+                          >
+                            {event.agentId && softStyle ? (
+                              <div className="event-card__meta event-card__meta--soft">
+                                {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel].some(Boolean) && (
+                                  <span className="meta-soft__route">
+                                    {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </span>
+                                )}
+                                {(replyDurationMs != null || replyTokens != null) && (
+                                  <>
+                                    <span className="meta-soft__sep" aria-hidden />
+                                    <span className="meta-soft__stats">
+                                      {[
+                                        replyDurationMs != null
+                                          ? replyDurationMs < 60_000
+                                            ? `${(replyDurationMs / 1000).toFixed(1)}s`
+                                            : formatStepDuration(replyDurationMs)
+                                          : null,
+                                        replyTokens != null
+                                          ? t("session.replyTokens", { tokens: formatTokenCount(replyTokens) })
+                                          : null,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" · ")}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            ) : event.agentId ? (
+                              <div className="event-card__meta">
+                                {event.modeLabel && (
+                                  <>
+                                    <span
+                                      className="meta-tag__symbol"
+                                      data-mode-tone={modeTone(event.modeLabel)}
+                                    >
+                                      ▣
+                                    </span>
+                                    <span
+                                      className="meta-tag meta-tag--mode"
+                                      data-mode-tone={modeTone(event.modeLabel)}
+                                    >
+                                      {event.modeLabel}
+                                    </span>
+                                  </>
+                                )}
+                                {replyModel && (
+                                  <span className="meta-tag meta-tag--model">{replyModel}</span>
+                                )}
+                                {event.effortLabel && (
+                                  <span className="meta-tag meta-tag--effort">{event.effortLabel}</span>
+                                )}
+                                {replyDurationMs != null && (
+                                  <span className="meta-tag meta-tag--stat">{formatStepDuration(replyDurationMs)}</span>
+                                )}
+                                {replyTokens != null && (
+                                  <span className="meta-tag meta-tag--stat">
+                                    {t("session.replyTokens", { tokens: formatTokenCount(replyTokens) })}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="event-card__footer-spacer" />
+                            )}
+                            {onForkReply && (
+                              <button
+                                type="button"
+                                className="pill-action pill-action--icon event-card__fork"
+                                title={t("session.forkHereTitle")}
+                                aria-label="Fork from this reply"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() =>
+                                  onForkReply({ text: event.text, messageId: event.messageId })
+                                }
+                              >
+                                <Split size={13} aria-hidden />
+                              </button>
+                            )}
+                            {typeof body === "string" && body.trim() && (
+                              <CopyReplyButton text={body} />
+                            )}
+                          </div>
+                        </div>
+                      </div>
                     );
                   })()}
               </div>
@@ -5264,8 +5273,12 @@ function CleanPlaceholder({
             // Every row sits in the same wrapper; only the row the stream ends
             // in springs its height, so a wrapped line slides instead of the
             // transcript hopping a line. A new row is not grown in: it mounts
-            // at its full height and only later growth moves.
-            const growing = viewRunning && absoluteIndex === renderUnits.length - 1;
+            // at its full height and only later growth moves. A reply grows
+            // its own body inside the card (PacedMarkdown `grow`), so the row
+            // must leave it alone: a row clip would cut the card's bottom
+            // border and footer room off from the text.
+            const replyBody = !staffChat && unit.kind === "row" && unit.event.type === "assistant_message";
+            const growing = viewRunning && absoluteIndex === renderUnits.length - 1 && !replyBody;
             const row = (
               <GrowingRow key={unit.key} active={growing}>
                 {node}

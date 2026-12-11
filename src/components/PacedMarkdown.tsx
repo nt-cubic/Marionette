@@ -13,6 +13,7 @@
  */
 import { memo } from "react";
 import { useStreamPacer } from "../lib/useStreamPacer";
+import { GrowingRow } from "./GrowingRow";
 import { MarkdownBody } from "./MarkdownBody";
 
 export const PacedMarkdown = memo(function PacedMarkdown({
@@ -20,6 +21,7 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   live,
   messageKey,
   className,
+  grow,
 }: {
   text: string;
   /** The turn that produces this text is still running. */
@@ -27,12 +29,19 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   /** Stable across remounts of the card: what was shown is remembered under it. */
   messageKey: string;
   className?: string;
+  /**
+   * A reply card's body: its height springs and clips its own bottom, so the
+   * card's bottom edge (border, footer room) stays intact and moves steadily
+   * down. The row must not spring too (SessionView skips it), or its clip
+   * would cut the card's chrome away.
+   */
+  grow?: boolean;
 }) {
   const { shown, freshMount } = useStreamPacer(text, live, messageKey);
   // The tail patch and the word fade stay active until the last held-back
   // words have drained, not just until the turn ends. No cursor is drawn.
   const streaming = live || shown.length < text.length;
-  return (
+  const body = (
     <MarkdownBody
       text={shown}
       immediate
@@ -41,5 +50,11 @@ export const PacedMarkdown = memo(function PacedMarkdown({
       fadeMount={freshMount}
       className={`md-body--reply${streaming ? " is-streaming" : ""}${className ? ` ${className}` : ""}`}
     />
+  );
+  if (!grow) return body;
+  return (
+    <GrowingRow active={streaming} className="growing-row--body">
+      {body}
+    </GrowingRow>
   );
 });

@@ -25,10 +25,13 @@ const FEATHER_MAX = 16;
 
 export function GrowingRow({
   active,
+  className,
   children,
 }: {
   /** The row's height is still changing (streaming, or a running turn). */
   active: boolean;
+  /** Extra class on the outer element (`growing-row--body` for a text body). */
+  className?: string;
   children: ReactNode;
 }) {
   const outer = useRef<HTMLDivElement>(null);
@@ -39,6 +42,8 @@ export function GrowingRow({
   const last = useRef(0);
   const initialized = useRef(false);
   const clipped = useRef(false);
+  /** The stream just ended while the spring was still closing: finish it. */
+  const finishing = useRef(false);
   const [isClipped, setClipped] = useState(false);
 
   useLayoutEffect(() => {
@@ -67,6 +72,7 @@ export function GrowingRow({
       }
     };
     const settle = () => {
+      finishing.current = false;
       row.style.height = "";
       row.style.removeProperty("--growth-feather");
       clip(false);
@@ -106,11 +112,13 @@ export function GrowingRow({
       // `useFold`), and the growth caps — built to slide one wrapped line —
       // made a fold crawl open at ~110px/s (2026-12-10).
       if (live) warm();
+      else if (finishing.current && Math.abs(spring.current.height - target.current) >= 0.5) warm();
       else settle();
     };
 
     target.current = content.getBoundingClientRect().height;
-    if (!initialized.current) {
+    const firstLayout = !initialized.current;
+    if (firstLayout) {
       initialized.current = true;
       // Arrive whole: the first layout height is the content's own height.
       spring.current = growthAt(target.current);
@@ -123,8 +131,24 @@ export function GrowingRow({
     // Leaving the growing slot: always return to `auto`, even when the last
     // frame was not clipped. A live card that settled before the reply
     // arrived still carries its last pixel height; if it stays, the card
-    // below appears a whole card's height too far down.
-    if (!live) settle();
+    // below appears a whole card's height too far down. A row that was mid
+    // growth when the stream ended finishes its spring first — settling at
+    // once snapped the last few points down at every turn end.
+    if (!live) {
+      // A row that leaves the growing slot with *less* content than the spring
+      // is holding (the live trace and thought unmount the moment the reply
+      // mounts) settles at once. Finishing that spring would keep a phantom
+      // strip of the vanished card's height under it, and the reply that just
+      // mounted below would slide up through the empty strip to attach to the
+      // card above — the "card floats into place" the eye catches. A row that
+      // left while still *growing* (the stream ended mid-line) finishes its
+      // spring first: settling at once snapped the last points down.
+      if (firstLayout || target.current <= spring.current.height + 0.5) settle();
+      else {
+        finishing.current = true;
+        warm();
+      }
+    }
 
     return () => {
       disposed = true;
@@ -137,7 +161,7 @@ export function GrowingRow({
   return (
     <div
       ref={outer}
-      className={`growing-row${isClipped ? " is-clipped" : ""}${active ? " is-live" : ""}`}
+      className={`growing-row${className ? ` ${className}` : ""}${isClipped ? " is-clipped" : ""}${active ? " is-live" : ""}`}
     >
       <div ref={inner} className="growing-row__inner">
         {children}

@@ -662,6 +662,18 @@
   max-width: 100%;
 }
 
+/* A reply body inside its card (PacedMarkdown `grow`): the body's own top
+   margin moves onto the wrapper, so the spring measures the text's height
+   alone and the clip edge lands on the last line. The card's border, footer
+   room and padding stay outside the wrapper and never move on their own. */
+.growing-row--body {
+  margin-top: 4px;
+}
+
+.growing-row--body > .growing-row__inner > .md-body {
+  margin-top: 0;
+}
+
 .growing-row.is-clipped {
   overflow: hidden;
   -webkit-mask-image: linear-gradient(
@@ -2377,16 +2389,60 @@
   margin-top: 7px;
 }
 
-/* Turn-end handoff (Rune working/fade.rs): while the turn runs the footer
-   already holds its room, unseen, so when the turn ends nothing moves — the
-   live work quietens (0–90ms) and the footer fades in over it (60–200ms).
-   Opacity only. Footers that were already there just show. */
-.event-card__footer.is-pending {
-  visibility: hidden;
-  pointer-events: none;
+/* Turn-end handoff: the footer takes no room while its turn runs — no blank
+   strip under streaming text. When the turn ends it unfolds out of the card's
+   bottom edge, the grid track riding the growth spring's curve (0.32s,
+   critically damped, sampled), and the row fades in after a short beat.
+   Footers that were already there just show. */
+.event-card__footer-slot {
+  display: grid;
+  grid-template-rows: 1fr;
 }
 
-.event-card__footer.is-arriving {
+.event-card__footer-slot.is-arriving {
+  animation: m-footer-open 320ms
+    linear(
+      0,
+      0.0292 4.17%,
+      0.0988 8.33%,
+      0.1885 12.5%,
+      0.2855 16.67%,
+      0.3816 20.83%,
+      0.472 25%,
+      0.5543 29.17%,
+      0.6275 33.33%,
+      0.6913 37.5%,
+      0.7462 41.67%,
+      0.7929 45.83%,
+      0.8323 50%,
+      0.8653 54.17%,
+      0.8927 58.33%,
+      0.9154 62.5%,
+      0.934 66.67%,
+      0.9493 70.83%,
+      0.9618 75%,
+      0.9719 79.17%,
+      0.9801 83.33%,
+      0.9868 87.5%,
+      0.9922 91.67%,
+      0.9965 95.83%,
+      1 100%
+    )
+    both;
+}
+
+.event-card__footer-slot__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes m-footer-open {
+  from {
+    grid-template-rows: 0fr;
+  }
+}
+
+.event-card__footer-slot.is-arriving .event-card__footer {
   animation: m-footer-in 140ms cubic-bezier(0.33, 1, 0.68, 1) 60ms both;
 }
 
@@ -2437,7 +2493,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .event-card__footer.is-arriving,
+  .event-card__footer-slot.is-arriving,
+  .event-card__footer-slot.is-arriving .event-card__footer,
   .event-card--user_message.is-arrived::after,
   .copy-tick {
     animation: none;

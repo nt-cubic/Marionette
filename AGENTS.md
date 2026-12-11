@@ -2192,6 +2192,22 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   growthAt(target)`——2026-12-10 实锤：活动卡从 live（trace+thought）塌成一行时，wrapper
   留着旧的 200+px 内联高度，回复卡因此出现在一张卡之外；不把 spring 同步到新 target，
   迟到的 ResizeObserver 回调还会把旧高度再「复活」一次。这两条缺一条，gap 就回来。
+  ⑦**回复卡长的是卡里的正文，不是卡片本身**（2026-12-11 用户反馈「回答卡片底部的那个高度
+  总是不断改变，没有稳定往下」）：`PacedMarkdown grow` 把 `.md-body` 包进
+  `growing-row--body`（同一个弹簧），裁切与羽化只作用在正文底边；卡片的边框、内边距、底栏
+  占位留在 wrapper 外面，所以卡片底边是一条稳定的边，随正文一起往下走。行级 `GrowingRow`
+  对回复行必须 `active=false`（SessionView `replyBody`）——行级裁切会把卡片底部边框切掉、
+  羽化带落在底栏空白上，底边随「裁/不裁」反复淡入淡出（实测每段 43 次裁切开关）。正文的
+  上边距挪到 wrapper（默认 4px，soft 0），量到的就是正文自身高度。⑧**流式结束不要立刻
+  `settle()`**：弹簧还在追内容时（用户看到的是每次回合末尾掉 20–30px），让 tick 先追到
+  target 再回到 `auto`；`finishing` 记这个状态，`measure()` 在 finishing 期间也继续 warm。
+  只有「从未生长过」的行才立刻 settle。⑨**内容变少的行离开生长槽要立刻 settle**
+  （2026-12-11 用户反馈「结果卡先出现、再往上滑一段接到工具思考轮上」）：回复一挂上，
+  活动卡的 live 轨迹与思考预览就在同一帧卸载；这时若还走 `finishing`，wrapper 会带着已
+  消失内容的 150–200px 高度慢慢收，刚出现的回复卡就悬在这截空档下面往上滑。判据是
+  **target 比弹簧短就 settle、长得更快才 finishing**（`target <= spring.height + 0.5`）；
+  实测每张回复卡的位移从 120–210px 降到 0–20px（长段落约 100px），落地时就已经贴在
+  过程卡下面。
 - **跟随到底时列表只增不减**（SessionView `holdSpare` + `.event-list__spare`，Rune 的
   growth `spare`）：回合进行中、视图跟着末尾时，底部某行变矮（活动卡塌成一行、尾部补丁
   撤掉、重测）会让浏览器把钉住的滚动往回夹，屏幕上每张卡先往下掉、回复长出来再顶上去——
@@ -2199,11 +2215,15 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   缩掉的高度由列表末尾一块看不见的留白接住，内容长回来时还回去，回合结束剩下的在 220ms
   内缓出。修后同口径 0–9 次，多为一行高的小抖。量法：`--feel --trace` 后统计 trace 里
   `scrollTop` 相邻帧的负增量。别为「更贴底」把它删掉。
-- **回复卡底栏等回合结束才出现 = Rune 的收尾交接**（SessionView `footerState` + `.event-card__footer.is-pending/.is-arriving`，
+- **回复卡底栏等回合结束才出现 = Rune 的收尾交接**（SessionView `footerState` + `.event-card__footer-slot`，
   opencode-rune `working/fade.rs`）：路由 · 耗时 · token 和分叉/复制按钮属于「答完的回复」——回复所在
-  的回合还在跑时底栏**已经占着位置但看不见**（`is-pending`：visibility hidden + inert），回合一结束只做
-  透明度淡入（60ms 后 140ms），**下面什么都不动**。别改回「运行中不渲染」——那样回合结束时整列会
-  被底栏顶上去一截。历史回复、重挂载的卡直接显示不放动效。
+  的回合还在跑时**底栏连位置都不占**（不渲染；2026-12-11 用户否掉了「先占位、看不见」的白条），回合
+  一结束它从卡片底边展开：`grid-template-rows` 0fr→1fr 走增长弹簧采样出的 `linear()` 曲线（0.32s），
+  槽高包含 footer 自己的 margin，同时 60ms 后淡入 140ms。**必须保留高度展开**——直接插入的话回合结束时
+  最后一行会一帧跳起一整行（老 `is-pending` 占位方案就是为躲这一跳，代价是流式期间一条白条）。
+  展开期间卡底被钉住、正文上移一格，ResizeObserver 每帧钉底接住。历史回复、重挂载的卡直接显示；
+  `prefers-reduced-motion` 直接落位。回归口径：e2e `--feel --trace` 流式期间 `footerH=-1`（没有槽位），
+  回合末 `cardH` 只增不减、无单帧大跳。
 - **活动卡折叠 = Rune 的 disclosure**（ActivityPanel `useFold`，opencode-rune `disclosure.rs`：
   0.20s 临界阻尼弹簧、无速度帽、移动的底边羽化 24px）：summary 的点击由我们接管（原生 toggle
   会先把内容藏掉，动画无从谈起），只动 body 的高度，曲线是弹簧采样成的 CSS `linear()`；收起时

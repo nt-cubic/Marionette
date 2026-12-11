@@ -124,6 +124,20 @@ type FrameSample = {
   replyLen: number;
   /** Top edge of the anchored row; NaN once that row is no longer mounted. */
   anchorTop: number;
+  /**
+   * The newest row (the tail the stream is writing into) and the row above it,
+   * in viewport px from the transcript's top edge. `tailGap` is the empty strip
+   * between them; `tailKey` says which unit the numbers belong to.
+   */
+  tailKey: string;
+  tailKind: string;
+  tailTop: number;
+  tailH: number;
+  prevBottom: number;
+  prevH: number;
+  prevKind: string;
+  /** Invisible room under the transcript (SessionView `holdSpare`), px. */
+  spare: number;
 };
 
 /** The text the reader had at the viewport's top edge when the anchor was taken. */
@@ -185,6 +199,57 @@ function replyLength(list: HTMLElement | null): number {
 }
 
 const EDGE_BLOCK = "p, li, h1, h2, h3, h4, h5, h6, pre, td, th, dt, dd";
+
+/**
+ * Where the newest row (the tail the stream writes into) and the row above it
+ * sit right now, in px from the transcript's own top edge. The tail's top edge
+ * is what the eye reads as "the card moving" while text streams into it.
+ */
+function tailLayout(list: HTMLElement | null): {
+  tailKey: string;
+  tailKind: string;
+  tailTop: number;
+  tailH: number;
+  prevBottom: number;
+  prevH: number;
+  prevKind: string;
+  spare: number;
+} {
+  const blank = {
+    tailKey: "",
+    tailKind: "",
+    tailTop: NaN,
+    tailH: -1,
+    prevBottom: NaN,
+    prevH: -1,
+    prevKind: "",
+    spare: -1,
+  };
+  if (!list) return blank;
+  const top = list.getBoundingClientRect().top;
+  const units = list.querySelectorAll<HTMLElement>("[data-unit-key]");
+  const last = units.length > 0 ? units[units.length - 1]! : null;
+  const prev = units.length > 1 ? units[units.length - 2]! : null;
+  const kindOf = (node: HTMLElement | null) => {
+    if (!node) return "";
+    if (node.querySelector(".event-card--assistant_message")) return "reply";
+    if (node.querySelector(".activity-group")) return "activity";
+    return "other";
+  };
+  const spare = list.querySelector<HTMLElement>(".event-list__spare");
+  const lastRect = last?.getBoundingClientRect();
+  const prevRect = prev?.getBoundingClientRect();
+  return {
+    tailKey: last?.dataset.unitKey ?? "",
+    tailKind: kindOf(last),
+    tailTop: lastRect ? lastRect.top - top : NaN,
+    tailH: lastRect ? lastRect.height : -1,
+    prevBottom: prevRect ? prevRect.bottom - top : NaN,
+    prevH: prevRect ? prevRect.height : -1,
+    prevKind: kindOf(prev),
+    spare: spare ? spare.offsetHeight : -1,
+  };
+}
 
 /** The text position under a point, whatever the DOM shape around it. */
 function caretAt(x: number, y: number): { node: Text; offset: number } | null {
@@ -589,6 +654,7 @@ const OPS: Record<string, Op> = {
         scrollTop: list ? list.scrollTop : -1,
         replyLen: replyLength(list),
         anchorTop: run.anchor?.row.isConnected ? run.anchor.row.getBoundingClientRect().top : NaN,
+        ...tailLayout(list),
       });
       if (run.edge) trackEdge(run);
       run.raf = requestAnimationFrame(tick);
@@ -675,6 +741,14 @@ const OPS: Record<string, Op> = {
               bottom: samples.map((sample) => Math.round(sample.bottom)),
               replyLen: samples.map((sample) => sample.replyLen),
               anchorTop: samples.map((sample) => Math.round(sample.anchorTop)),
+              tailKey: samples.map((sample) => sample.tailKey),
+              tailKind: samples.map((sample) => sample.tailKind),
+              tailTop: samples.map((sample) => Math.round(sample.tailTop)),
+              tailH: samples.map((sample) => Math.round(sample.tailH)),
+              prevBottom: samples.map((sample) => Math.round(sample.prevBottom)),
+              prevH: samples.map((sample) => Math.round(sample.prevH)),
+              prevKind: samples.map((sample) => sample.prevKind),
+              spare: samples.map((sample) => Math.round(sample.spare)),
               laidAt: run.laid.map((row) => relative(row.at)),
               laidBottom: run.laid.map((row) => Math.round(row.bottom)),
               scrollTaps: scrollTap ? scrollTap.entries.slice() : null,

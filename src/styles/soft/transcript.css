@@ -502,6 +502,12 @@
   line-height: 1.45;
 }
 
+/* The soft reply body carries no top margin; its growth wrapper (PacedMarkdown
+   `grow`) must not add the standard 4px back. */
+:root[data-style="soft"] .event-list .growing-row--body {
+  margin-top: 0;
+}
+
 :root[data-style="soft"] .event-list .event-card--user_message .md-body__p,
 :root[data-style="soft"] .event-list .event-card--assistant_message .md-body__p {
   margin: 0;
