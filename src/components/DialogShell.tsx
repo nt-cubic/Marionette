@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 /** Matches `--dur-fast` in motion.css; the exit fade must finish before onClose runs. */
 const DIALOG_EXIT_MS = 120;
@@ -120,7 +121,7 @@ export function DialogShell({
 
   const state = closing ? "closing" : undefined;
 
-  return (
+  const node = (
     <div
       className={className}
       data-state={state}
@@ -144,4 +145,8 @@ export function DialogShell({
       </div>
     </div>
   );
+
+  // Portal to document.body so modals mounted inside Composer / SessionView /
+  // ContextPanel are never trapped behind workspace-titlebar or rail stacking contexts.
+  return typeof document !== "undefined" ? createPortal(node, document.body) : node;
 }
