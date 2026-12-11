@@ -82,6 +82,16 @@ check("OpenCode keyed-provider error names that provider", () => {
   assert.doesNotMatch(err.actionHint ?? "", /Zen/);
 });
 
+check("bridge 401 from the local engine points at the stale bridge token", () => {
+  const err = classifyAgentError(
+    "Unauthorized (401) from http://127.0.0.1:3425/v1/chat/completions: authentication_error: engine bearer token missing or wrong",
+    { agentId: "grok-build" },
+  );
+  assert.equal(err.kind, "auth");
+  assert.match(err.actionHint ?? "", /旧令牌/);
+  assert.doesNotMatch(err.actionHint ?? "", /凭据页/);
+});
+
 check("Claude Authentication required stays login", () => {
   const err = classifyAgentError("Authentication required", {
     agentId: "claude-code",

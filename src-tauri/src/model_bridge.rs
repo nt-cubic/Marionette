@@ -2601,6 +2601,44 @@ fn model_table_name(header: &str) -> Option<String> {
     parse_quoted_key(rest)
 }
 
+/// 解析指向某模型子表的表头（`[model."<name>".x]` / `[[model."<name>".x]]`）
+/// → 所属模型名。grok 自己会把我们写的内联 `reasoning_efforts` 展开成
+/// `[[model."marionette/…".reasoning_efforts]]` 子表；重写 owned 主表时必须
+/// 连带收走这些子表——只换主表会让 `reasoning_efforts` 双写，整份 TOML
+/// 校验失败、写入放弃、表停在旧令牌上（2026-12-11 实锤：Grok 发 401）。
+fn model_subtable_owner(header: &str) -> Option<String> {
+    let trimmed = header.trim();
+    let inner = if let Some(rest) = trimmed.strip_prefix("[[") {
+        rest.strip_suffix("]]")?
+    } else if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.strip_suffix(']')?
+    } else {
+        return None;
+    };
+    let rest = inner.trim().strip_prefix("model")?;
+    let rest = rest.strip_prefix('.')?.trim_start();
+    if let Some(after) = rest.strip_prefix('"') {
+        let mut name = String::new();
+        let mut chars = after.chars();
+        loop {
+            match chars.next()? {
+                '\\' => name.push(chars.next()?),
+                '"' => break,
+                c => name.push(c),
+            }
+        }
+        return chars.as_str().trim_start().starts_with('.').then_some(name);
+    }
+    if let Some(after) = rest.strip_prefix('\'') {
+        let (name, remainder) = after.split_once('\'')?;
+        return remainder
+            .trim_start()
+            .starts_with('.')
+            .then(|| name.to_string());
+    }
+    rest.split_once('.').map(|(name, _)| name.trim().to_string())
+}
+
 /// 解析 dotted key 的余段：`"quoted"`（含转义）、`'literal'` 或裸 key。
 fn parse_quoted_key(part: &str) -> Option<String> {
     if let Some(quoted) = part.strip_prefix('"') {
@@ -2777,6 +2815,17 @@ fn ensure_grok_block_at(
     }
 
     let mut blocks = split_blocks(&original);
+    // grok 会把内联 `reasoning_efforts` 重写成同模型的子表块；它们属于我们
+    // 这张 owned 表，重写时整组收走。留着就会与新版内联菜单双写，
+    // TOML 报 duplicate key，写入放弃，表永远停在旧 base/token 上。
+    blocks.retain(|block| {
+        block
+            .header
+            .as_deref()
+            .and_then(model_subtable_owner)
+            .map(|owner| owner != wanted_name)
+            .unwrap_or(true)
+    });
     let existing = blocks.iter().position(|block| {
         block
             .header
@@ -2915,19 +2964,53 @@ pub fn refresh_grok_engine_tables_at(
         )
     })?;
 
-    let wanted: Vec<String> = split_blocks(&original)
-        .into_iter()
+    let blocks = split_blocks(&original);
+    let wanted: Vec<String> = blocks
+        .iter()
         .filter_map(|block| {
             let name = block.header.as_deref().and_then(model_table_name)?;
             if !name.starts_with(GROK_MODEL_PREFIX) {
                 return None;
             }
-            let current_base = toml_field_in_block(&block, "base_url")?;
+            let current_base = toml_field_in_block(block, "base_url")?;
             is_local_engine_v1(current_base).then(|| name.to_string())
         })
         .collect();
 
+    // 旧版 remove 只删主表，grok 展开出来的 `[[model."marionette/…".efforts]]`
+    // 子表会孤零零留下——菜单里是没有 base_url 的假模型。主表不在就一并收走。
+    let owned_main: std::collections::HashSet<String> = blocks
+        .iter()
+        .filter_map(|block| block.header.as_deref().and_then(model_table_name))
+        .filter(|name| name.starts_with(GROK_MODEL_PREFIX))
+        .collect();
     let mut changed = 0usize;
+    let before_prune = blocks.len();
+    let pruned: Vec<TomlBlock> = blocks
+        .into_iter()
+        .filter(|block| {
+            match block.header.as_deref().and_then(model_subtable_owner) {
+                Some(owner) => {
+                    !(owner.starts_with(GROK_MODEL_PREFIX) && !owned_main.contains(&owner))
+                }
+                None => true,
+            }
+        })
+        .collect();
+    if pruned.len() != before_prune {
+        let pruned_text = blocks_to_text(&pruned);
+        if !pruned_text.trim().is_empty() {
+            toml::from_str::<toml::Value>(&pruned_text).map_err(|e| {
+                crate::ts!(
+                    "Generated grok config.toml failed TOML validation ({e}) — write abandoned",
+                    "Generated grok config.toml failed TOML validation ({e}) — write abandoned"
+                )
+            })?;
+        }
+        write_text_atomic(config_path, &pruned_text)?;
+        changed += 1;
+    }
+
     for table_name in wanted {
         let model_id = table_name
             .strip_prefix(GROK_MODEL_PREFIX)
@@ -3005,14 +3088,20 @@ pub fn remove_grok_model_tables_at(config_path: &Path) -> Result<bool, String> {
     })?;
 
     let mut blocks = split_blocks(&original);
-    // 只删 marionette/ 前缀的 model 表；序言、非 model 表（[cli]/[models]/
+    // 只删 marionette/ 前缀的 model 表及其子表（grok 会把内联菜单展开成
+    // `[[model."marionette/…".reasoning_efforts]]`，主表删了子表留着就是
+    // 没有 base_url 的假模型）；序言、非 model 表（[cli]/[models]/
     // [marketplace]/用户自定义表）一律保留。
-    blocks.retain(
-        |block| match block.header.as_deref().and_then(model_table_name) {
-            Some(name) => !name.starts_with(GROK_MODEL_PREFIX),
-            None => true,
-        },
-    );
+    blocks.retain(|block| {
+        let header = block.header.as_deref();
+        if let Some(name) = header.and_then(model_table_name) {
+            return !name.starts_with(GROK_MODEL_PREFIX);
+        }
+        if let Some(owner) = header.and_then(model_subtable_owner) {
+            return !owner.starts_with(GROK_MODEL_PREFIX);
+        }
+        true
+    });
     for block in &mut blocks {
         block.lines.retain(|line| line.trim() != GROK_OWNED_MARKER);
     }
@@ -5434,6 +5523,105 @@ api_key = "user-key"
         assert!(remove_grok_model_tables_at(&config).unwrap());
         let text = fs::read_to_string(&config).unwrap();
         assert!(!text.contains("marionette/"));
+        assert!(text.contains("user-own-key"));
+        toml::from_str::<toml::Value>(&text).unwrap();
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// grok 自己会把内联 `reasoning_efforts` 改写成
+    /// `[[model."…".reasoning_efforts]]` 子表（2026-12-11 用户 config.toml 实测）。
+    /// 此后 ensure/refresh 若只换主表，内联菜单与旧子表双写 → TOML duplicate
+    /// key → 写入放弃 → 表停在旧 `api_key`（安全迁移前的 `magpie`），Grok 每次
+    /// 请求引擎都吃 401。重写必须先收走同模型的子表；refresh 还要清历史遗孤。
+    #[test]
+    fn grok_engine_table_reclaims_grok_expanded_effort_subtables() {
+        let dir = temp_dir("engsubtable");
+        let config = dir.join("config.toml");
+        let _engine = crate::engine::test_running(Vec::new());
+        fs::write(
+            &config,
+            format!(
+                concat!(
+                    "{user}\n",
+                    "[model.\"marionette/engine/a\"]\n",
+                    "model = \"engine/a\"\n",
+                    "name = \"翻译引擎 (via Marionette)\"\n",
+                    "base_url = \"http://127.0.0.1:3425/v1\"\n",
+                    "api_backend = \"chat_completions\"\n",
+                    "api_key = \"magpie\"\n",
+                    "\n",
+                    "[[model.\"marionette/engine/a\".reasoning_efforts]]\n",
+                    "id = \"low\"\n",
+                    "value = \"low\"\n",
+                    "label = \"Low\"\n",
+                    "description = \"Fast responses with lighter reasoning\"\n",
+                    "\n",
+                    "[[model.\"marionette/engine/a\".reasoning_efforts]]\n",
+                    "id = \"high\"\n",
+                    "value = \"high\"\n",
+                    "label = \"High\"\n",
+                    "description = \"Thorough reasoning and quality (recommended)\"\n",
+                    "default = true\n"
+                ),
+                user = USER_CONFIG
+            ),
+        )
+        .unwrap();
+
+        assert!(
+            ensure_grok_engine_table_at(&config, "engine/a", "http://127.0.0.1:40001/v1", None)
+                .unwrap(),
+            "重写必须成功：grok 展开的子表要一起收走"
+        );
+        let text = fs::read_to_string(&config).unwrap();
+        assert_eq!(
+            text.matches("reasoning_efforts").count(),
+            1,
+            "只剩内联菜单一处:\n{text}"
+        );
+        assert!(!text.contains("[[model."), "展开的子表应删除:\n{text}");
+        assert!(text.contains("40001"), "端口跟着引擎走");
+        let value: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(
+            value["model"]["marionette/engine/a"]["api_key"].as_str(),
+            Some(crate::engine::ENGINE_TOKEN),
+            "旧令牌被换成当前令牌"
+        );
+        assert_eq!(
+            grok_bridge_effort_menu_at(&config, "marionette/engine/a"),
+            Some(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+                "max".to_string()
+            ])
+        );
+        assert!(text.contains("user-own-key"), "用户表原样保留");
+
+        // 历史遗孤：主表被旧版 remove 删掉、子表还在。refresh 收走孤儿，
+        // 用户表不动。
+        fs::write(
+            &config,
+            format!(
+                concat!(
+                    "{user}\n",
+                    "[[model.\"marionette/engine/a\".reasoning_efforts]]\n",
+                    "id = \"low\"\n",
+                    "value = \"low\"\n"
+                ),
+                user = USER_CONFIG
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            refresh_grok_engine_tables_at(&config, "http://127.0.0.1:40001/v1", &[], "token2")
+                .unwrap(),
+            1,
+            "孤儿 effort 子表算一次清理"
+        );
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(!text.contains("marionette/"), "孤儿不应再出现在菜单里:\n{text}");
         assert!(text.contains("user-own-key"));
         toml::from_str::<toml::Value>(&text).unwrap();
 

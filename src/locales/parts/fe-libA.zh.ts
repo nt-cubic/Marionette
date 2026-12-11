@@ -38,6 +38,7 @@ export const zh = {
   "errors.genericTitle": "Agent 错误",
   "errors.bridgeGoKeyExpired": "（上游是 OpenCode Go：这把 API Key 已在服务端过期，重新登录不会续期——去 OpenCode Console 换新 Key）",
   "errors.bridgeCredentialHint": "当前模型走 Marionette 模型共享引擎（跨用）{expiry}。这个认证错误出在引擎的上游凭据，不是 {agent} 登录——在设置的凭据页更新对应渠道的 Key 后重试，或把模型换回 {agent} 原生渠道。",
+  "errors.bridgeEngineTokenHint": "这个 401 是本机模型共享引擎的令牌校验：Agent 侧保存的桥接配置里还是旧令牌。把模型切走再切回（会重启 Agent 进程并重写表），或在模型菜单里重新选一次当前模型；仍然失败就重启 Marionette。",
   "errors.openCodeZenHint": "当前模型是 OpenCode Zen（opencode/…）。点 Sign in 登录 Zen，或把模型换成 opencode-go/…、deepseek/… 这类已有 Key 的渠道。登录完成后会自动重连。",
   "errors.openCodeProviderHint": "当前模型走 {provider}。点 Sign in 登录该渠道，或在 Provider keys 里填 Key。登录完成后会自动重连。",
   "errors.grokApiKeyHint": "当前会话按 API Key 启动但没有可用的 Key。点 Sign in 登录 grok.com（完成后会自动重连），或换一个走 API 的模型。",

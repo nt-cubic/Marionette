@@ -156,7 +156,12 @@ export function classifyAgentError(
     )
   ) {
     let hint = authHint;
-    if (isBridgeNativeModelId(opts?.currentModel)) {
+    // The local gateway's own token error names its cause outright; trust it
+    // even when the chip has already fallen back to a native model id.
+    if (
+      isBridgeNativeModelId(opts?.currentModel) ||
+      /engine bearer token (missing|wrong)/i.test(message)
+    ) {
       hint = bridgeCredentialHint(message, agentLabel);
     } else if (opts?.agentId === "opencode") {
       hint = openCodeAuthHint(opts.currentModel, authHint);
@@ -373,6 +378,13 @@ export function isBridgeNativeModelId(id: string | null | undefined): boolean {
  * the user to re-login uselessly).
  */
 function bridgeCredentialHint(message: string, agentLabel: string): string {
+  // The LOCAL gateway rejected the caller's own bearer token: the agent's
+  // saved table/config is stale (e.g. Grok rewrote the bridge table and the
+  // rewrite failed, keeping the pre-migration token). Updating an upstream
+  // key cannot fix this.
+  if (/engine bearer token (missing|wrong)/i.test(message)) {
+    return t("errors.bridgeEngineTokenHint");
+  }
   const goKeyExpired =
     /opencode\s*go/i.test(message) && /expired|过期/i.test(message);
   const expiry = goKeyExpired

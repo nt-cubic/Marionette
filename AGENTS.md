@@ -1274,9 +1274,15 @@ codex 把截图整段 base64 内联、**每轮全量重发**；ollama.com 单请
 
 1. **model_bridge**：`grok_engine_owned_block` 写 `reasoning_efforts` **内联数组**
    （`GROK_BRIDGE_EFFORT_MENU` 四档 low/medium/high/max、default high，与前端
-   acpSupplements grok fallback 同域）——内联形态与 `[[…]]` TOML 等价，单块
-   手术/幂等/删除零改动（`model_table_name` 不认 `[[` 表头，**别写成数组块**，
-   会留孤儿 + 每次重写）。preset 直连表（key-plan 引用端点）**不写菜单**：
+   acpSupplements grok fallback 同域）。**写内联数组，但手术必须能收走数组块**：
+   grok 自己保存配置时会把内联菜单重写成 `[[model."…".reasoning_efforts]]`
+   子表（2026-12-11 用户 config.toml 实测）。`model_subtable_owner` 让
+   ensure / remove / refresh 连带处理同模型的子表——只换主表会让
+   `reasoning_efforts` 双写、TOML duplicate key、写入放弃，表就停在旧
+   `api_key`（安全迁移前的 `magpie`）上，Grok 每次请求引擎都吃 401
+   「engine bearer token missing or wrong」（opencode 走 spawn 时的 env，
+   所以同机正常）。remove 只删主表会留下没有 base_url 的假模型孤儿子表。
+   preset 直连表（key-plan 引用端点）**不写菜单**：
    grok 对无菜单模型默认不发该参数，别替任意第三方端点打开它。旧表无菜单 →
    ensure 字节比较不相等 → 下次 spawn 原位升级，无需迁移。
    `grok_bridge_effort_menu(_at)` 读回菜单（入参是**完整桥接 id**＝表名）。

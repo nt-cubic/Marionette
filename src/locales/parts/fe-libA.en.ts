@@ -35,6 +35,7 @@ export const en = {
   "errors.genericTitle": "Agent error",
   "errors.bridgeGoKeyExpired": " (upstream is OpenCode Go: this API key has expired on the server and signing in again won't renew it — get a new key from OpenCode Console)",
   "errors.bridgeCredentialHint": "The current model runs through the Marionette Model Share engine (cross-use){expiry}. This auth error comes from the engine's upstream credentials, not from the {agent} sign-in — update that channel's key on the Credentials page in Settings and retry, or switch the model back to a native {agent} channel.",
+  "errors.bridgeEngineTokenHint": "This 401 came from the local Model Share engine's token check: the agent's saved bridge config still holds an old token. Switch the model away and back (this restarts the agent process and rewrites the table), or re-select the current model in the model menu; if it still fails, restart Marionette.",
   "errors.openCodeZenHint": "The current model is OpenCode Zen (opencode/…). Click Sign in to sign in to Zen, or switch to a channel that already has a key, such as opencode-go/… or deepseek/…. It reconnects automatically once you're signed in.",
   "errors.openCodeProviderHint": "The current model runs on {provider}. Click Sign in to sign in to that channel, or enter a key under Provider keys. It reconnects automatically once you're signed in.",
   "errors.grokApiKeyHint": "This session started with an API key but none is available. Click Sign in to sign in to grok.com (it reconnects automatically afterwards), or switch to a model that uses the API.",
