@@ -160,6 +160,11 @@ export const zh = {
   "session.tabGroupChat": "聊天",
   "session.tabGroupOther": "其它",
   "session.tabGroupToggle": "折叠或展开「{name}」分组",
+  "session.tabMenuClose": "关闭标签",
+  "session.tabMenuCloseOthers": "关闭其它标签",
+  "session.tabMenuCloseGroup": "关闭「{name}」分组",
+  "session.tabMenuCollapseGroup": "折叠分组",
+  "session.tabMenuExpandGroup": "展开分组",
 
   "trace.group": "运行轨迹",
   "trace.livePanel": "实时轨迹面板",

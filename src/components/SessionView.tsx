@@ -1,4 +1,4 @@
-import { BarChart3, Check, ChevronDown, ChevronUp, Copy, ExternalLink, FileText, Folder, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Pin, Plus, Search, Split, Square, UsersRound, X, FileDiff } from "lucide-react";
+import { BarChart3, Check, ChevronDown, ChevronUp, CircleX, Columns2, Copy, ExternalLink, FileText, Folder, FolderX, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Pin, Plus, Rows2, Search, Split, Square, SquareArrowOutUpRight, UsersRound, X, FileDiff } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type WheelEvent as ReactWheelEvent,
@@ -93,10 +94,12 @@ import { observeSubagent, type SubagentObservationState } from "../lib/subagentO
 import { isCursorOverWindow, setMergeHighlight } from "../lib/detachedWindow";
 import { useLocale, useT } from "../lib/i18n";
 import { useSoftStyle } from "./soft/softIcons";
-import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
+import { TabMenu, type OpenBesideEdge, type TabMenuItem } from "./SplitBesideMenu";
 import type { DropEdge } from "../lib/splitWorkspace";
 import type { AgentConfig, Project, Session, SessionEvent, SessionStatus } from "../lib/types";
 import { documentSurfaceTabId } from "../lib/workspaceSurface";
+import { MEMO_TAB_ID } from "../lib/splitWorkspace";
+import { closeOthersIds, groupMenuRows, tabMenuRows } from "../lib/tabMenu";
 import {
   groupForTab,
   groupTabs,
@@ -282,6 +285,7 @@ export function SessionTabs({
   doneUnreadIds,
   onTabSelect,
   onTabClose,
+  onCloseTabs,
   onNewTab,
   onRenameSession,
   onTabPopOut,
@@ -313,6 +317,12 @@ export function SessionTabs({
   doneUnreadIds?: ReadonlySet<string>;
   onTabSelect: (session: Session) => void;
   onTabClose: (sessionId: string) => void;
+  /**
+   * Close a set of strip tabs in one commit (tab / group menu). Session tabs
+   * join the Ctrl+Shift+T history; a document with unsaved changes keeps its
+   * page and raises the usual confirm instead.
+   */
+  onCloseTabs?: (tabIds: readonly string[]) => void;
   onNewTab: () => void;
   onRenameSession?: (sessionId: string, label: string) => void;
   /**
@@ -427,10 +437,11 @@ export function SessionTabs({
   /** Detached drag is currently over the main window → merge affordance. */
   const [mergeHover, setMergeHover] = useState(false);
   const mergeHoverRef = useRef(false);
-  const [besideMenu, setBesideMenu] = useState<{
-    session: Session;
+  /** Floating strip menu: one tab's rows or a group's rows, built on open. */
+  const [stripMenu, setStripMenu] = useState<{
     x: number;
     y: number;
+    items: TabMenuItem[];
   } | null>(null);
   const tabDragRef = useRef<{
     session: Session;
@@ -1066,6 +1077,170 @@ export function SessionTabs({
     }
   };
 
+  /** Close strip tabs through the parent (it routes sessions / documents /
+   *  browser pages and keeps the Ctrl+Shift+T history). */
+  const closeMany = (tabIds: readonly string[]) => {
+    const ids = tabIds.filter(Boolean);
+    if (ids.length === 0) return;
+    if (onCloseTabs) {
+      onCloseTabs(ids);
+      return;
+    }
+    for (const id of ids) {
+      const target = sessionById.get(id);
+      if (target) onTabClose(target.id);
+    }
+  };
+
+  /** The tab's named group. Surface / flat groups have no header, so they never
+   *  offer "close the group" and their tabs keep to their own row.
+   */
+  const namedGroupOf = (tabId: string): TabGroup | null => {
+    if (!groupingEnabled) return null;
+    const group = groupForTab(groups, tabId);
+    if (!group || group.kind === "surface" || group.kind === "flat") return null;
+    return group;
+  };
+
+  /** Row list and the actions each row runs, for any strip tab. */
+  const openTabMenu = (
+    event: ReactMouseEvent,
+    tabId: string,
+    actions: {
+      canSplit?: boolean;
+      canPopOut?: boolean;
+      onSplit?: (edge: OpenBesideEdge) => void;
+      onPopOut?: () => void;
+    } = {},
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    tabDragRef.current = null;
+    clearTabDragUi();
+    const group = namedGroupOf(tabId);
+    const rows = tabMenuRows({
+      tabId,
+      group: group ? { key: group.key, label: group.label, tabIds: group.tabIds } : null,
+      canSplit: Boolean(actions.canSplit && actions.onSplit),
+      canPopOut: Boolean(actions.canPopOut && actions.onPopOut),
+    });
+    const items: TabMenuItem[] = rows.map((row) => {
+      switch (row.id) {
+        case "close":
+          return {
+            key: row.id,
+            label: t("session.tabMenuClose"),
+            icon: <X size={13} aria-hidden />,
+            danger: true,
+            separatorBefore: row.separatorBefore,
+            run: () => closeMany([tabId]),
+          };
+        case "close-others":
+          return {
+            key: row.id,
+            label: t("session.tabMenuCloseOthers"),
+            icon: <CircleX size={13} aria-hidden />,
+            danger: true,
+            separatorBefore: row.separatorBefore,
+            run: () =>
+              closeMany(
+                closeOthersIds({
+                  tabId,
+                  group: group ? { tabIds: group.tabIds } : null,
+                }),
+              ),
+          };
+        case "close-group":
+          return {
+            key: row.id,
+            label: t("session.tabMenuCloseGroup", { name: group?.label ?? "" }),
+            icon: <FolderX size={13} aria-hidden />,
+            danger: true,
+            separatorBefore: row.separatorBefore,
+            run: () => closeMany(group?.tabIds ?? []),
+          };
+        case "open-right":
+          return {
+            key: row.id,
+            label: t("split.openRight"),
+            icon: <Columns2 size={13} aria-hidden />,
+            separatorBefore: row.separatorBefore,
+            run: () => actions.onSplit?.("right"),
+          };
+        case "open-bottom":
+          return {
+            key: row.id,
+            label: t("split.openBottom"),
+            icon: <Rows2 size={13} aria-hidden />,
+            separatorBefore: row.separatorBefore,
+            run: () => actions.onSplit?.("bottom"),
+          };
+        default:
+          return {
+            key: row.id,
+            label: t("split.openWindow"),
+            icon: <SquareArrowOutUpRight size={13} aria-hidden />,
+            separatorBefore: row.separatorBefore,
+            run: () => actions.onPopOut?.(),
+          };
+      }
+    });
+    setStripMenu({ x: event.clientX, y: event.clientY, items });
+  };
+
+  /** Whole-page tabs (roundtable / usage / changes) hold no tree tab: one close row. */
+  const openPageTabMenu = (event: ReactMouseEvent, onClose: () => void) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setStripMenu({
+      x: event.clientX,
+      y: event.clientY,
+      items: [
+        {
+          key: "close",
+          label: t("session.tabMenuClose"),
+          icon: <X size={13} aria-hidden />,
+          danger: true,
+          run: onClose,
+        },
+      ],
+    });
+  };
+
+  /** Right-click on a group header: close everything in it, or fold it. */
+  const openGroupMenu = (event: ReactMouseEvent, group: TabGroup) => {
+    event.preventDefault();
+    event.stopPropagation();
+    groupDragMovedRef.current = false;
+    const collapsed = collapsedSet.has(group.key);
+    const items: TabMenuItem[] = groupMenuRows().map((row) =>
+      row.id === "toggle-group"
+        ? {
+            key: row.id,
+            label: collapsed
+              ? t("session.tabMenuExpandGroup")
+              : t("session.tabMenuCollapseGroup"),
+            icon: collapsed ? (
+              <ChevronDown size={13} aria-hidden />
+            ) : (
+              <ChevronUp size={13} aria-hidden />
+            ),
+            separatorBefore: row.separatorBefore,
+            run: () => toggleGroup(group),
+          }
+        : {
+            key: row.id,
+            label: t("session.tabMenuCloseGroup", { name: group.label }),
+            icon: <FolderX size={13} aria-hidden />,
+            danger: true,
+            disabled: group.tabIds.length === 0,
+            separatorBefore: row.separatorBefore,
+            run: () => closeMany(group.tabIds),
+          },
+    );
+    setStripMenu({ x: event.clientX, y: event.clientY, items });
+  };
+
   const renderSessionTab = (openSession: Session) => {
     const busy = openSession.status === "running" || openSession.status === "starting";
     const isRenaming = renamingId === openSession.id;
@@ -1080,12 +1255,17 @@ export function SessionTabs({
         aria-selected={openSession.id === session.id && !memoTab?.active && !councilTab?.active}
         data-tauri-drag-region="false"
         onContextMenu={(e) => {
-          if (detachedMode || (!onTabPopOut && (!onOpenBeside || openSessions.length <= 1))) return;
-          e.preventDefault();
-          e.stopPropagation();
-          tabDragRef.current = null;
-          clearTabDragUi();
-          setBesideMenu({ session: openSession, x: e.clientX, y: e.clientY });
+          if (detachedMode) return;
+          openTabMenu(e, openSession.id, {
+            canSplit: Boolean(onOpenBeside) && openSessions.length > 1,
+            canPopOut: Boolean(onTabPopOut),
+            onSplit: onOpenBeside
+              ? (edge) => onOpenBeside(openSession, edge)
+              : undefined,
+            onPopOut: onTabPopOut
+              ? () => void onTabPopOut(openSession, false)
+              : undefined,
+          });
         }}
         onMouseDown={(e) => {
           if (e.button === 1) e.preventDefault();
@@ -1195,6 +1375,15 @@ export function SessionTabs({
       role="tab"
       aria-selected={tab.active}
       data-tauri-drag-region="false"
+      onContextMenu={(e) => {
+        if (detachedMode) return;
+        openTabMenu(e, documentSurfaceTabId(tab.path), {
+          canPopOut: Boolean(onSurfaceTabPopOut),
+          onPopOut: onSurfaceTabPopOut
+            ? () => void onSurfaceTabPopOut(documentSurfaceTabId(tab.path))
+            : undefined,
+        });
+      }}
     >
       <button
         className="editor-tab__select"
@@ -1234,6 +1423,13 @@ export function SessionTabs({
         role="tab"
         aria-selected={memoTab.active}
         data-tauri-drag-region="false"
+        onContextMenu={(e) => {
+          if (detachedMode) return;
+          openTabMenu(e, MEMO_TAB_ID, {
+            canPopOut: Boolean(onSurfaceTabPopOut),
+            onPopOut: onSurfaceTabPopOut ? () => void onSurfaceTabPopOut(MEMO_TAB_ID) : undefined,
+          });
+        }}
       >
         <button
           className="editor-tab__select"
@@ -1289,6 +1485,7 @@ export function SessionTabs({
         role="tab"
         aria-selected={councilTab.active}
         data-tauri-drag-region="false"
+        onContextMenu={(e) => openPageTabMenu(e, councilTab.onClose)}
       >
         <button
           className="editor-tab__select"
@@ -1324,6 +1521,7 @@ export function SessionTabs({
         role="tab"
         aria-selected={usageTab.active}
         data-tauri-drag-region="false"
+        onContextMenu={(e) => openPageTabMenu(e, usageTab.onClose)}
       >
         <button
           className="editor-tab__select"
@@ -1359,6 +1557,7 @@ export function SessionTabs({
         role="tab"
         aria-selected={diffTab.active}
         data-tauri-drag-region="false"
+        onContextMenu={(e) => openPageTabMenu(e, diffTab.onClose)}
       >
         <button
           className="editor-tab__select"
@@ -1394,6 +1593,10 @@ export function SessionTabs({
       role="tab"
       aria-selected={tab.active}
       data-tauri-drag-region="false"
+      onContextMenu={(e) => {
+        if (detachedMode) return;
+        openTabMenu(e, tab.tabId);
+      }}
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault();
       }}
@@ -1488,6 +1691,7 @@ export function SessionTabs({
             title={t("session.tabGroupToggle", { name: group.label })}
             data-tauri-drag-region="false"
             onPointerDown={(event) => startGroupDrag(event, group)}
+            onContextMenu={(event) => openGroupMenu(event, group)}
             onClick={() => toggleGroup(group)}
           >
             {group.kind === "browser" ? (
@@ -1555,14 +1759,12 @@ export function SessionTabs({
         </div>,
         document.body
       )}
-    {besideMenu && (onOpenBeside || onTabPopOut) && (
-      <SplitBesideMenu
-        x={besideMenu.x}
-        y={besideMenu.y}
-        canSplit={Boolean(onOpenBeside) && openSessions.length > 1}
-        onPick={(edge: OpenBesideEdge) => onOpenBeside?.(besideMenu.session, edge)}
-        onPopOut={onTabPopOut ? () => onTabPopOut(besideMenu.session, false) : undefined}
-        onClose={() => setBesideMenu(null)}
+    {stripMenu && (
+      <TabMenu
+        x={stripMenu.x}
+        y={stripMenu.y}
+        items={stripMenu.items}
+        onClose={() => setStripMenu(null)}
       />
     )}
     </>

@@ -2562,12 +2562,28 @@ body.is-project-reordering .project-list {
   font: inherit;
   font-size: 12px;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.split-beside-menu button svg {
+  flex: 0 0 auto;
 }
 
 .split-beside-menu button:hover,
 .split-beside-menu button:focus-visible {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* Destructive rows (close tab / close group): the label carries the red, the
+   row keeps the menu's own hover tint so it never reads as a second selection. */
+.split-beside-menu button.is-danger:not(:disabled) {
+  color: var(--red);
+}
+
+.split-beside-menu button.is-danger:not(:disabled):hover,
+.split-beside-menu button.is-danger:not(:disabled):focus-visible {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
 }
 
 .split-beside-menu__sep {

@@ -929,6 +929,30 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
   （标签筛选纯函数/拖拽契约/存盒入口）+ `npx tsx scripts/verify-split-workspace.mts`
   （tab 编解码/openSessionIds 过滤/纯 surface 树/恢复闸门）。
 
+## 标签右键菜单（2026-12-12）
+
+标签行与分组头右键出菜单（浏览器式）。单个标签：关闭本标签 / 关闭其它标签（只限本组）/
+关闭整个组 / 在右侧打开 / 在下方打开 / 在新窗口打开；分组头：关闭整个组 / 折叠或展开。
+整页伪标签（圆桌 / 用量 / 改动）与收纳盒 / 文档 / 浏览器页各有自己的行。改前先记：
+
+- **行计划是纯函数**：`src/lib/tabMenu.ts`（`tabMenuRows` / `groupMenuRows` /
+  `closeOthersIds`）只产出 `{id, danger, separatorBefore}`，`SessionTabs` 负责翻译成
+  文案与动作。改行的增删/排序/危险色/分隔线 = 改这个文件 + `verify-tab-menu.mts`，
+  别在组件里写条件分支。回归：`npx tsx scripts/verify-tab-menu.mts`。
+- **「关闭其它标签」绝不跨组**：它只关当前命名分组（项目 / 聊天 / 其它 / 浏览器）里的
+  其它标签。标签条上还有整页伪标签与别的项目的对话，一次点击不能把它们卷走。
+  surface / flat 组（无组头）与未分组标签不提供这一行。
+- **批量关闭只有一处实现**：`App.tsx::closeStripTabs`（经 `onCloseTabs` 传给标签条）。
+  它把会话标签推进 Ctrl+Shift+T 历史、对文档做 `discardDocDraft` 并清 dirty、
+  浏览器页交给 `browser_close_tab`（后端事件随后对账删树标签）、其余一次 `closeTabs`
+  提交；树被关空时按与单标签关闭相同的规则建占位对话。**有未保存草稿的文档
+  不在这里静默关**——保留页面并走原有的放弃确认。
+- **菜单材质只有一套**：`components/SplitBesideMenu.tsx` 的 `TabMenu`（`.split-beside-menu`
+  + `is-danger` 行），沿用标签右键原有的浮层；不要再造第二套 context menu 组件或
+  另一套危险色（`--red`）。分组头的左键仍是折叠/展开，右键才是菜单。
+- **折叠中的组也能关**（组头右键）；展开时组头菜单第二行是「折叠分组」。两行的输出
+  顺序与 `separatorBefore` 被 `verify-tab-menu.mts` 钉着。
+
 ## 浏览器窗格标签（2026-11-17 P1–P4；2026-11-18 起为分屏树窗格标签；2026-12-08 起浏览器是标签组）
 
 Browser / Document / Memo 不再有独立布局组件（`SurfaceWorkspace` 已删）：三者是

@@ -160,6 +160,11 @@ export const en = {
   "session.tabGroupChat": "Chat",
   "session.tabGroupOther": "Other",
   "session.tabGroupToggle": "Collapse or expand the {name} group",
+  "session.tabMenuClose": "Close tab",
+  "session.tabMenuCloseOthers": "Close other tabs",
+  "session.tabMenuCloseGroup": "Close the {name} group",
+  "session.tabMenuCollapseGroup": "Collapse group",
+  "session.tabMenuExpandGroup": "Expand group",
 
   "trace.group": "Activity trace",
   "trace.livePanel": "Live trace panel",

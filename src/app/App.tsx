@@ -363,6 +363,7 @@ import {
   addTabToPane,
   adoptExternalSession,
   closeTab,
+  closeTabs,
   collectLeaves,
   documentTabPath,
   emptyWorkspace,
@@ -391,6 +392,7 @@ import {
   type SplitWorkspaceState,
 } from "../lib/splitWorkspace";
 import { planDeletedSessionTabs } from "../lib/sessionDeletion";
+import { planBatchClose } from "../lib/tabMenu";
 import type { QuotePin } from "../lib/quoteComment";
 import { canPark, lastActiveMs, shouldAutoSuspend, TRIM_QUIET_MS, TRIM_REPEAT_MS } from "../lib/sessionSuspend";
 import { listLiveSubagents, sessionHasLiveSubagents, sessionProcessAlive } from "../lib/liveSubagents";
@@ -8111,6 +8113,75 @@ function AppMain() {
   };
 
   /** Drag project A to a line before/after B — persist array order in projects.json. */
+  /**
+   * Close several strip tabs in one commit (tab / group right-click menus).
+   * Sessions join the Ctrl+Shift+T history; a document with unsaved changes
+   * stays open and raises its usual discard confirm; browser pages close
+   * through the backend (its tab event then reconciles the tree).
+   */
+  const closeStripTabs = (tabIds: readonly string[]) => {
+    if (IS_DETACHED_WINDOW || tabIds.length === 0) return;
+    // A dirty document keeps its page: closing it here would silently drop the
+    // draft, so the existing discard confirm handles that one tab instead.
+    const { closable, dirtyDocPaths } = planBatchClose({
+      tabIds,
+      documentPathOf: documentTabPath,
+      isDocDirty: (path) => docDirtyPaths.has(path),
+    });
+    if (dirtyDocPaths[0]) setDocCloseConfirmPath(dirtyDocPaths[0]);
+    if (closable.length === 0) return;
+
+    const sessionIds = closable.filter((id) => splitTabKind(id) === "session");
+    if (sessionIds.length > 0) {
+      lastClosedTabsRef.current = [
+        ...sessionIds,
+        ...lastClosedTabsRef.current.filter((id) => !sessionIds.includes(id)),
+      ].slice(0, 20);
+      saveClosedTabs(lastClosedTabsRef.current);
+    }
+
+    const closedDocPaths = closable
+      .map((id) => documentTabPath(id))
+      .filter((path): path is string => Boolean(path));
+    if (closedDocPaths.length > 0) {
+      for (const path of closedDocPaths) discardDocDraft(path);
+      setDocTabs((tabs) => tabs.filter((tab) => !closedDocPaths.includes(tab.path)));
+      setDocDirtyPaths((current) => {
+        if (!closedDocPaths.some((path) => current.has(path))) return current;
+        const next = new Set(current);
+        for (const path of closedDocPaths) next.delete(path);
+        return next;
+      });
+      setDocCloseConfirmPath((current) =>
+        current && closedDocPaths.includes(current) ? null : current,
+      );
+    }
+
+    for (const pageId of closable.map((id) => browserTabPageId(id))) {
+      if (pageId) void browserCloseTab(pageId).catch(() => undefined);
+    }
+
+    const tree = splitStateRef.current;
+    const base =
+      leafCount(tree) > 1 || openTabIds(tree).some(isSurfaceTabId)
+        ? tree
+        : migrateFromFlat(openSessionIdsRef.current, currentSessionIdRef.current);
+    const result = closeTabs(base, closable);
+    commitSplit(result.state);
+    if (result.needPlaceholderChat) {
+      const closedProject = availableSessions.find((session) =>
+        closable.includes(session.id),
+      )?.projectId;
+      if (closedProject === CHAT_PROJECT_ID || currentProjectIdRef.current === CHAT_PROJECT_ID) {
+        void handleCreateChatSession();
+      } else {
+        void createSessionForProject(currentProject?.id ?? availableProjects[0]?.id ?? "");
+      }
+      return;
+    }
+    void pruneColdSessionMemory();
+  };
+
   const handleReorderProjects = useCallback(
     (fromProjectId: string, toProjectId: string, place: "before" | "after") => {
       setAvailableProjects((current) => {
@@ -11600,6 +11671,7 @@ function AppMain() {
   const tabStable = {
     onTabSelect: useLatestCallback(openSession),
     onTabClose: useLatestCallback(closeSessionTab),
+    onCloseTabs: useLatestCallback(closeStripTabs),
     onNewTab: useLatestCallback(() => newTabForSession(displaySession)),
     onTabPopOut: useLatestCallback((s: Session, viaDrag?: boolean) => void handleTabPopOut(s, viaDrag === true)),
     onTabMergeBack: useLatestCallback((s: Session, viaDrag?: boolean) => void handleMergeBack(s, viaDrag === true)),
@@ -12130,6 +12202,7 @@ function AppMain() {
           applyFocusedSession(s);
         }}
         onTabClose={closeSessionTab}
+        onCloseTabs={closeStripTabs}
         titlebarDragRegion={atTop}
         onNewTab={() => {
           commitSplit(focusPane(splitStateRef.current, leaf.id));
@@ -12803,6 +12876,7 @@ function AppMain() {
             doneUnreadIds={doneUnreadIds}
             onTabSelect={tabStable.onTabSelect}
             onTabClose={tabStable.onTabClose}
+            onCloseTabs={tabStable.onCloseTabs}
             onNewTab={tabStable.onNewTab}
             onRenameSession={handleRenameSession}
             onTabPopOut={

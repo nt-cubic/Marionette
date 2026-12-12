@@ -114,6 +114,18 @@
   box-shadow: var(--sh-sunk);
 }
 
+/* Destructive rows keep their red label through idle/hover/press. */
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button.is-danger:not(:disabled),
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button.is-danger:not(:disabled):hover,
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button.is-danger:not(:disabled):focus-visible {
+  color: var(--red);
+}
+
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button.is-danger:not(:disabled):hover,
+:root[data-style="soft"] .split-beside-menu:not(.appearance-menu) button.is-danger:not(:disabled):focus-visible {
+  background: color-mix(in srgb, var(--red) 9%, var(--raised));
+}
+
 :root[data-style="soft"] .composer-menu__search {
   border-color: transparent;
   border-radius: var(--radius-ctl);
