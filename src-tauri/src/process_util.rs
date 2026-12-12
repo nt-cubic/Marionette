@@ -103,6 +103,46 @@ pub fn resolve_spawn_command(command: &str) -> Result<ResolvedCommand, String> {
     ))
 }
 
+/// Every distinct launcher-shaped path for `command` (`.exe` / `.cmd` / `.bat`),
+/// across the active npm prefix, PATH and the usual npm locations.
+///
+/// [`resolve_spawn_command`] deliberately returns **one** candidate, ranked so
+/// the active npm prefix wins. That is right for "run this CLI", but wrong for
+/// "which install is newest": a stale copy sitting in the npm prefix hides a
+/// newer one further down PATH. Callers that must compare (e.g. picking the
+/// Codex CLI by version) enumerate here and probe each.
+pub fn launcher_candidates(command: &str) -> Vec<String> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    dirs.extend(active_npm_bin_dirs());
+    if let Ok(path) = env::var("PATH") {
+        dirs.extend(env::split_paths(&path));
+    }
+    if let Some(appdata) = env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("npm"));
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in dirs {
+        // A native binary beats a shell shim in the same directory, so that a
+        // tie on version resolves to the more spawnable file.
+        for ext in ["exe", "cmd", "bat"] {
+            let candidate = dir.join(format!("{command}.{ext}"));
+            if !candidate.is_file() {
+                continue;
+            }
+            let text = strip_extended_prefix(&candidate.to_string_lossy());
+            if seen.insert(text.clone()) {
+                out.push(text);
+            }
+        }
+    }
+    out
+}
+
 /// PATH lookup used by the settings "test agent command" UI.
 pub fn resolve_command_display_path(command: &str) -> Result<Option<String>, String> {
     match resolve_spawn_command(command) {

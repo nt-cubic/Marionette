@@ -87,6 +87,20 @@ Agent 在回合结束后自己续跑（它起的后台指令回来了，触发�
 - **一种便携版**（`tools\build-portable.bat` → `release\<版本号>\Marionette.exe`）：默认把 Rust 网关直接编进 exe，不下载、不落位第二个引擎进程；打包也不需要 Go/Magpie 载荷。一个发布周期的回退用 `MARIONETTE_ENGINE=magpie`，此时才走 `import-magpie.ps1` + 精简种子载荷。发布统一用 `tools\publish-release.bat`。
 - **引擎形态切换（运行时逃生口，2026-11-19）**：默认内置 Rust 引擎；模型共享面板新增「引擎形态」——可切到 **magpie 子进程形态**（面板的「检查更新/更新」即从 GitHub 下载安装 magpie，与旧版一致），随时切回。偏好存 `~/.marionette/engine-preference.json`（一行 `rust`/`magpie`，读失败按 rust）；切换 = 写偏好 + 停当前网关 + 按新形态拉起。偏好 magpie 但未下载时引擎保持未运行（绝不偷偷用另一个引擎顶包），面板引导下载或切回。serve/唤醒/CLI/检查更新/下载共八处按偏好运行时分流；magpie 回退 SKU 构建行为不变。
 - **引擎版本**：Rust 引擎随 `marionette.exe` 发布和更新；默认形态下面板不出现 Magpie 下载/恢复出厂入口（切到 magpie 形态后恢复，恢复出厂仍仅内嵌种子构建可用）。`~/.marionette/engine/data/` 继续保存 Magpie 兼容的 `providers.json`、登录桥缓存和各引擎账本；配置损坏时编辑 fail-closed，`providers.json.bak` 保留最后正确版本。Magpie 回退 SKU 才保留旧的 3425 端口复用、下载和恢复出厂路径。
+- **Codex 会话的模型菜单跟着本机 CLI 走（2026-12-12）**：ChatGPT 按客户端自报的
+  `client_version` 决定返回哪些模型行，`gpt-6.3-astra` 的门槛是 **0.177.1**（同账号 token
+  只换版本号逐版实测：0.177.0 及以下整行缺失）。`codex-acp` 默认驱动**自己包内那份**
+  `@openai/codex`，依赖写的是 `^0.176.0`——0.x 的 caret 等于 `>=0.176.0 <0.177.0`，所以
+  它**结构上到不了门槛**，升级适配器或升级全局 codex 都不改变会话菜单。现在 spawn 时
+  `CODEX_PATH` 指向本机 CLI，**前提是它不低于 0.177.1**：更旧的版本（如 0.171.0）菜单更短、
+  app-server schema 也更旧，宁可留在适配器自带那份。用户自设 `CODEX_PATH` 永远优先。
+  只影响 Codex **自己的会话**，与跨用目录（`codex_account.rs::CLIENT_VERSION`，那是给别的
+  agent 用订阅模型的口径）互不相干。实现：`acp.rs::codex_cli_for_acp`（遍历
+  `process_util::launcher_candidates` 的全部候选，`newest_codex_candidate` 取版本最高的
+  那一份过闸——只认排第一的会被 stale 的 npm 前缀钉死）；回归
+  `cargo test --bin marionette codex_cli newest_codex`。
+  逃生门 `MARIONETTE_CODEX_CLI=bundle` 钉回适配器自带副本（适配器的 app-server 类型
+  按单一 codex 版本生成，未来 CLI 大改是唯一可能漂移处）。
 - **额度行（2026-11-22）**：同一把钥匙被登记成多个来源（预设 + 从各 CLI 配置发现的）时只显示一个额度圈；Claude 订阅额度经本机 `claude -p /usage` 读取，任何对话里都可见（首次读得慢时下一次刷新补上）。
 - **中转安全批（2026-11-22）**：四件事一批——① Claude 订阅桥的 CLI 解析修复：对话桥与 /usage 共用主程序注入的可靠查找（.exe 优先、npm 垫片解包成 exe / node+cli.js、空格与中文路径安全），spawn 不再经 `cmd /C` 重拼接（「找不到 Claude，请安装」误报的根因）。② 模型名注入闸：`claude/*` 的模型名只放行字母/数字与 `._:+-`（首字符必须字母数字），空格、引号、`&|<>^%` 等 cmd 元字符一律 400。③ 网关 Bearer 令牌：`~/.marionette/engine/serve-token.txt` 每安装一枚（引擎回收再唤醒不换，活会话注入不失效）；除 CORS preflight 外所有端点要求 `Authorization: Bearer <令牌>`，本机其它进程与浏览器插件既读不到模型列表、也用不了订阅额度；magpie 子进程回退形态维持旧字面量（Go 网关本就任意 token 放行）。④ 订阅共享默认关：**claude（Claude 订阅）/ codex（ChatGPT 订阅）/ grok / gemini 四族默认不共享到其他 agent**——菜单/注入（engine.rs 目录过滤，唯一过滤点）与网关执行闸（关 = 直连请求也与未安装无异）三层一致；模型共享面板左栏新增「订阅共享」区块，逐族开启且开启前有账号/条款风险警告；DeepSeek 等按量来源不受影响、默认可用；额度展示行不受影响；厂商自家 agent 会话（如 Claude Code）即使开了共享也看不到本族桥组（原生模型已覆盖，不再「两个都显示」）。
 - **首次启动引导（2026-11-27）**：还没有任何会话时自动弹一页「开始使用」（Ctrl K「开始使用」可随时重开）——自动检测本机已登录订阅 / 已有 API 来源 / 已启用 agent，有任何一条就只推「开始第一场对话」（用当前 agent 默认模型），一条都没有才给三条路（登录订阅 / 加 API Key 或自定义来源 / 先直接看看）；不拦路，跳过即进主界面。

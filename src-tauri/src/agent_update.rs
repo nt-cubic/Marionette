@@ -40,8 +40,28 @@ pub fn installed_version(command: &str) -> Option<String> {
         return None;
     }
     let resolved = crate::process_util::resolve_spawn_command(command).ok()?;
-    let mut cmd = Command::new(&resolved.program);
-    resolved.apply_to(&mut cmd);
+    version_of_program(&resolved.program, &resolved.prefix_args)
+}
+
+/// `--version` of one specific launcher path, for callers comparing several
+/// installs of the same CLI (see `acp::newest_codex_candidate`).
+///
+/// Unlike [`installed_version`] this never runs `resolve_spawn_command`, so it
+/// reports on *that* file rather than on whatever the ranking would pick.
+pub fn installed_version_at(path: &str) -> Option<String> {
+    // A path we cannot spawn (no exec bit, a `.js` entry) still answers through
+    // the general resolver's launcher shape when it names the same directory.
+    if let Ok(resolved) = crate::process_util::resolve_spawn_command(path) {
+        if let Some(version) = version_of_program(&resolved.program, &resolved.prefix_args) {
+            return Some(version);
+        }
+    }
+    version_of_program(path, &[])
+}
+
+fn version_of_program(program: &str, prefix_args: &[String]) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(prefix_args);
     cmd.arg("--version");
     #[cfg(target_os = "windows")]
     {

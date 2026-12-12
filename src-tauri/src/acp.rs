@@ -783,6 +783,34 @@ impl AcpService {
                     ),
                 }
             }
+            // Codex: `codex-acp` drives its own bundled `@openai/codex` unless
+            // CODEX_PATH says otherwise, and that bundle is pinned below the
+            // version ChatGPT needs to list gpt-6.3-astra (see
+            // CODEX_ACP_MIN_CLIENT). Point it at a new-enough ambient CLI so the
+            // session's own model menu picks up the newer models; an older one
+            // stays ignored so the menu never shrinks.
+            if matches!(id, "codex" | "codex-acp") {
+                match codex_cli_for_acp() {
+                    Some((path, version)) => {
+                        child_command.env("CODEX_PATH", &path);
+                        crate::debug_log::append(
+                            "acp",
+                            "info",
+                            &session_id,
+                            "Codex session runs the ambient CLI (model menu follows it)",
+                            Some(&format!("{path} {version}")),
+                        );
+                    }
+                    None => crate::debug_log::append(
+                        "acp",
+                        "info",
+                        &session_id,
+                        "Codex session uses the adapter's bundled CLI \
+                         (ambient codex missing, older, or CODEX_PATH already set)",
+                        None,
+                    ),
+                }
+            }
             // ── DSH 原生跨用（2026-10-22 改版，docs/research/research-dsh-cross-use.md §8.7）：
             //    与 opencode 的 OPENCODE_CONFIG_CONTENT 同款姿势——不看绑定，
             //    引擎在跑就把 provider「marionette」（openai-completions → 引擎
@@ -6371,6 +6399,89 @@ mod tests {
         }
     }
 
+    /// Codex model rows are gated by the CLI version, and `codex-acp` ships its
+    /// own pinned copy — so the ambient CLI is only worth handing over when it
+    /// reaches the floor. An older one must stay ignored (its menu is shorter,
+    /// never longer). See `CODEX_ACP_MIN_CLIENT`.
+    #[test]
+    fn codex_cli_floor_keeps_short_menus_off_the_adapter() {
+        // The version this machine actually has: below the floor.
+        assert!(!codex_cli_passes_floor("0.171.0"));
+        // The adapter's own bundle: also below.
+        assert!(!codex_cli_passes_floor("0.176.1"));
+        // One patch short of gpt-6.3-astra (probed: the row is missing).
+        assert!(!codex_cli_passes_floor("0.177.0"));
+        // The floor itself and anything newer.
+        assert!(codex_cli_passes_floor("0.177.1"));
+        assert!(codex_cli_passes_floor("0.177.3"));
+        assert!(codex_cli_passes_floor("1.0.0"));
+        // Prereleases order by their numeric core: a newer core passes, an
+        // older minor does not. A prerelease of the floor itself is treated as
+        // older than the floor — `is_newer` ranks a stable release above the
+        // prerelease of the same number, and only stable builds were probed.
+        assert!(!codex_cli_passes_floor("0.177.1-beta.2"));
+        assert!(codex_cli_passes_floor("0.177.2-alpha.1"));
+        assert!(!codex_cli_passes_floor("0.176.9-alpha.4"));
+        // No usable version → keep the bundle.
+        assert!(!codex_cli_passes_floor(""));
+        assert!(!codex_cli_passes_floor("garbage"));
+
+        // Escape hatch: any of these spellings pins the adapter's own copy.
+        assert!(force_bundled_codex(Some("bundle")));
+        assert!(force_bundled_codex(Some(" BUNDLE ")));
+        assert!(force_bundled_codex(Some("builtin")));
+        assert!(force_bundled_codex(Some("off")));
+        assert!(!force_bundled_codex(Some("ambient")));
+        assert!(!force_bundled_codex(None));
+    }
+
+    /// The stale copy in the active npm prefix must not veto a newer one further
+    /// down PATH (2026-12-12: `D:\npm-global` 0.171.0 outranked a 0.177.3 that
+    /// was genuinely usable, and a first-match gate rejected the machine).
+    #[test]
+    fn newest_codex_candidate_skips_the_ranked_but_stale_copy() {
+        let versions = |path: &str| -> Option<String> {
+            match path {
+                "stale" => Some("0.171.0".to_string()),
+                "bundle-ish" => Some("0.176.1".to_string()),
+                "good" => Some("0.177.3".to_string()),
+                "better" => Some("0.178.0".to_string()),
+                "unreadable" => None,
+                _ => Some("garbage".to_string()),
+            }
+        };
+        let all = [
+            "stale",
+            "bundle-ish",
+            "unreadable",
+            "good",
+            "better",
+            "garbage",
+        ];
+        let picked = newest_codex_candidate(&all.iter().map(|s| s.to_string()).collect::<Vec<_>>(), versions);
+        assert_eq!(
+            picked,
+            Some(("better".to_string(), "0.178.0".to_string()))
+        );
+
+        // Only the stale ones present → nothing to hand over.
+        let stale_only = ["stale", "bundle-ish"];
+        assert_eq!(
+            newest_codex_candidate(
+                &stale_only.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                versions
+            ),
+            None
+        );
+
+        // Ties keep the earlier (higher-ranked) candidate.
+        let tie = ["good", "good"];
+        assert_eq!(
+            newest_codex_candidate(&tie.iter().map(|s| s.to_string()).collect::<Vec<_>>(), versions),
+            Some(("good".to_string(), "0.177.3".to_string()))
+        );
+    }
+
     /// Codex advertises its own read-only/agent/full-access switch as `mode`,
     /// a `collaboration_mode` plan switch and a `model_config` fast-mode toggle
     /// (probed 2026-09-25, codex-acp 1.10.0). Only `mode` may fill the mode knob.
@@ -8196,6 +8307,97 @@ fn zcode_shortcuts() -> Vec<PathBuf> {
         shortcuts.push(PathBuf::from(home).join("Desktop").join("ZCode.lnk"));
     }
     shortcuts
+}
+
+/// Backend floor for the CLI that decides the Codex session model menu.
+///
+/// `codex-acp` runs its **own bundled** `@openai/codex` unless `CODEX_PATH` says
+/// otherwise, and that copy is pinned by the adapter's `^0.176.0` caret — which
+/// on 0.x means `>=0.176.0 <0.177.0`. ChatGPT gates model rows by the
+/// `client_version` the CLI reports, and `gpt-6.3-astra` starts at 0.177.1
+/// (probed 2026-12-12 against this machine's Plus account: 0.177.0 and below
+/// omit the row entirely; the same version string is also what `/responses`
+/// sends, where 0.176.1 answers 400 `model is not supported`). So a bundle at
+/// 0.176.x can never show 6.3 Astra, no matter how new the user's global CLI is.
+const CODEX_ACP_MIN_CLIENT: &str = "0.177.1";
+
+/// Escape hatch for the CLI choice below: `MARIONETTE_CODEX_CLI=bundle` (or
+/// `builtin` / `off`) pins the adapter's own copy back. The adapter generates
+/// its app-server typings from one Codex version, so a much newer ambient CLI
+/// is the one thing that could drift — this is the way back without a rebuild.
+const CODEX_CLI_ENV: &str = "MARIONETTE_CODEX_CLI";
+
+fn force_bundled_codex(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("bundle") | Some("builtin") | Some("off")
+    )
+}
+
+/// Is this ambient Codex CLI new enough to be worth overriding the adapter's
+/// bundled copy with? Unparsable input loses (keep the bundle).
+fn codex_cli_passes_floor(version: &str) -> bool {
+    let v = version.trim();
+    if v.is_empty() || crate::agent_update::parse_version(v).is_none() {
+        return false;
+    }
+    !crate::agent_update::is_newer(CODEX_ACP_MIN_CLIENT, v)
+}
+
+/// Which `codex` binary the ACP adapter should drive, if the ambient one is
+/// worth overriding its bundled copy with.
+///
+/// Handing `CODEX_PATH` to a copy **older** than the bundle makes things worse:
+/// the model menu shrinks (probed with 0.171.0 → still 8 rows, no 6.3 Astra) and
+/// it drags the app-server JSON-RPC schema backwards. So the gate is "at least
+/// [`CODEX_ACP_MIN_CLIENT`]", not "whatever is on PATH". A user-set `CODEX_PATH`
+/// always wins — this only fills the gap.
+///
+/// Enumerates **every** candidate rather than taking the first: on this machine
+/// the stale copy in the active npm prefix (`D:\npm-global`, 0.171.0) outranks a
+/// newer one further down PATH, so a "first match" gate would reject the whole
+/// machine on the strength of the copy that happens to be ranked first
+/// (2026-12-12, found while verifying this very change).
+///
+/// Returns the path to put in `CODEX_PATH` plus its version, for the log line.
+fn codex_cli_for_acp() -> Option<(String, String)> {
+    if std::env::var_os("CODEX_PATH").is_some() {
+        return None;
+    }
+    if force_bundled_codex(std::env::var(CODEX_CLI_ENV).ok().as_deref()) {
+        return None;
+    }
+    newest_codex_candidate(
+        &crate::process_util::launcher_candidates("codex"),
+        |path| crate::agent_update::installed_version_at(path),
+    )
+}
+
+/// Pick the newest candidate that clears [`CODEX_ACP_MIN_CLIENT`].
+///
+/// Separate from the probing so it can be tested without a filesystem: `probe`
+/// supplies each candidate's version (`None` = could not tell).
+fn newest_codex_candidate(
+    candidates: &[String],
+    probe: impl Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    let mut best: Option<(String, String)> = None;
+    for path in candidates {
+        let Some(version) = probe(path) else { continue };
+        if !codex_cli_passes_floor(&version) {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            // Ties keep the earlier candidate: the ranking already decides
+            // which install a plain `codex` would run.
+            Some((_, current)) => crate::agent_update::is_newer(&version, current),
+        };
+        if better {
+            best = Some((path.clone(), version));
+        }
+    }
+    best
 }
 
 /// Every install-dir candidate buried in a .lnk. Windows LinkInfo stores

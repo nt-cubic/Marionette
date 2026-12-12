@@ -537,6 +537,50 @@ magpie 120–160MB——前两个是「运行时入场费」，调不掉，能�
    任何菜单，无害。回归：`cargo test catalog_direct_hides_auto` +
    `drop_auto_bindings_clears_only_auto_rows`。
 
+## Codex 会话菜单跟着本机 CLI 的版本走（2026-12-12）
+
+用户问「为什么模型列表里没有 GPT-6.3 Astra」。根因不在账号、不在 ACP 协议，而在
+**适配器自带的那份 codex 太旧**：
+
+- ChatGPT 按客户端自报的 `client_version` 决定返回哪些模型行。`gpt-6.3-astra` 的门槛是
+  **0.177.1**（同账号 token 只换 `client_version=` 逐版实测：0.177.0 及以下整行缺失；
+  同一版本串也进 `/responses` 出站头，0.176.1 配 6.3 Astra 回 400
+  `model is not supported when using Codex with a ChatGPT account`，0.177.1 正常出正文）。
+- `codex-acp` 2.14.0 的 `spawnCodexProcess`：设了 `CODEX_PATH` 就用它（win32 走
+  cross-spawn，`.cmd` 可以），否则 `require.resolve("@openai/codex/bin/codex.js")` 用
+  **自己包内的嵌套副本**。依赖写 `^0.176.0`，而 0.x 的 caret = `>=0.176.0 <0.177.0`，
+  **结构上到不了门槛**。PATH 上的 `codex` 完全不参与，所以升级全局 codex、点 Marionette
+  的「→ 最新」、升级适配器都不改变会话菜单。
+- 修法在 `acp.rs::codex_cli_for_acp()`（Codex 分支，与 DSH/ZCode 的注入同处）：`CODEX_PATH`
+  指向本机 CLI，**前提是 `codex_cli_passes_floor` 放行（≥ 0.177.1）**。更旧的版本一律
+  留在适配器自带那份——0.171.0 那份菜单更短（实测仍是 8 项、无 6.3 Astra），且
+  app-server schema 更旧。用户自设 `CODEX_PATH` 永远优先，这条只补空缺。
+- **必须遍历全部候选，不能只取排第一的**（2026-12-12 实锤）：`process_util::
+  resolve_spawn_command` 会让 active npm prefix 下的候选无条件胜过 PATH 顺序，本机
+  `D:\npm-global\codex`（0.171.0）因此永远排在 PATH 上更新的那份前面 —— 只认第一名等于
+  拿最旧那份做判定，整机被否掉。现在用 `process_util::launcher_candidates("codex")`
+  枚举（同样按前缀优先排序以保证同版本时选更可执行的），`acp::newest_codex_candidate`
+  再取其中**版本最高**且过闸的那一份；版本相同时保留靠前的候选。
+- **路径要用 launcher 形状，不能用 `resolve_spawn_command()` 的 `resolved_path`**：后者把
+  npm `.cmd` 解包成 `node codex.js`（管道 stdio 需要），交出的是个 `.js`，适配器起不来。
+  `launcher_candidates` 只返回 `.exe`/`.cmd`/`.bat`，实测适配器两种都能交叉 spawn。
+- **与跨用目录是两件事**，别互相改：`codex_account.rs::CLIENT_VERSION` 是引擎直连
+  `/models?client_version=` 用的口径，服务「把订阅模型分给别的 agent」；而且
+  `model_bridge::home_family_of` 会把 codex 本族从 Codex 会话里剔除，所以那条路就算抬了
+  版本，Codex 自己的菜单也看不到——用户的诉求是后者，别再去改前者。
+- 真机验证：设置 `CODEX_PATH`（或让闸门放行）后新开 Codex 会话，菜单第一项是
+  `gpt-6.3-astra`。探针：node 起 `codex-acp/dist/index.js`，stdin 发 `initialize`
+  （protocolVersion 1）再 `session/new`（cwd 绝对路径、`mcpServers: []`），读 `id=2` 的
+  `configOptions` 里 `id:"model"` 的 `options`。
+- 逃生门 `MARIONETTE_CODEX_CLI=bundle`（`builtin` / `off` 同义）：钉回适配器自带那份。
+  适配器的 app-server 类型是从**一个** codex 版本生成的，未来 CLI 大改是唯一可能漂移的
+  地方，这条路不用重新构建就能回退。
+- **本机现状**：全局 `codex` 是 0.171.0、适配器自带 0.176.1，两份都低于闸门，所以这台
+  机器在装新版之前行为与改动前一致（仍是 8 项、无 6.3 Astra）。要让菜单出现 6.3 Astra，
+  先 `npm install -g @openai/codex@latest`（当前 registry 是 0.177.3）。2026-12-12 在
+  dev 版上用临时 0.177.3 验证通过：日志 `Codex session runs the ambient CLI … 0.177.3`，
+  菜单出现 `gpt-6.3-astra`。
+
 ## 跨用桥 ID 与发送 fail-closed（2026-11-18）
 
 - **绑定存储 / 芯片 / wire 是两种 id**：`bridge-bindings.json` 与菜单标签保存
