@@ -195,7 +195,7 @@ export const zh = {
   "models.familyLogin": "登录",
   "models.familySwitchAccount": "切换账号",
   "models.familySwitchHint": "有两个已登录账号时，点「切换账号」会在它们之间来回切（例如 Plus ↔ Business）；只有一个账号时会打开 Codex 登录窗口添加另一个，登录完成后自动生效。",
-  "models.familySwitchHint_gemini": "Antigravity 一次只登录一个 Google 账号；重新授权会替换当前账号。浏览器里自动选错账号时，先在那里切到想要的那个再继续。",
+  "models.familySwitchHint_gemini": "Antigravity 一次只登录一个 Google 账号；点「切换账号」会重新打开浏览器授权，在里面换成想要的账号再继续。新账号授权完成前当前账号仍然可用，取消则不变。",
   "models.familyLoginStarting": "正在打开登录…",
   "models.familyLoginStarted": "已打开登录窗口；完成后回到这里点「刷新」。",
   "models.familyLoginFailed": "登录没能打开。",

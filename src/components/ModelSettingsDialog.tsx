@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, ChevronRight, Image as ImageIcon, Plus, RefreshCw, Search, X } from "lucide-react";
 import {
+  antigravitySwitchAccount,
   bridgeAddKey,
   bridgeDeleteEntry,
   bridgeListEntries,
@@ -324,6 +325,25 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
       setLoginBusy(null);
     }
   }
+  /** Gemini/Antigravity「切换账号」：始终重新打开 Google 授权，浏览器里换成
+   *  另一个账号；完成前当前账号仍然有效，取消不变（隔离 home 里跑）。 */
+  async function switchGeminiAccount() {
+    setLoginBusy("gemini");
+    setLoginNote(previous => ({ ...previous, gemini: "" }));
+    try {
+      const outcome = await antigravitySwitchAccount();
+      setLoginNote(previous => ({
+        ...previous,
+        gemini: outcome?.message || t("models.familyLoginFailed"),
+      }));
+      if (outcome?.started) window.setTimeout(() => void refresh(), 8000);
+      if (outcome?.started) window.setTimeout(() => void refresh(), 24000);
+    } catch (error) {
+      setLoginNote(previous => ({ ...previous, gemini: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setLoginBusy(null);
+    }
+  }
   const checkSource = async (id: string) => {
     setChecks(previous => ({ ...previous, [id]: { state: t("creds.checking") } }));
     try {
@@ -462,7 +482,7 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
               agent={agents.find(candidate => candidate.id === FAMILY_AGENT_ID[current.family]) ?? null}
               loginBusy={loginBusy === current.family} loginNote={loginNote[current.family] ?? ""}
               onLogin={() => void loginFamily(current.family)}
-              onSwitch={() => void switchCodexAccount()}
+              onSwitch={() => void (current.family === "gemini" ? switchGeminiAccount() : switchCodexAccount())}
               onToggleShare={() => { const on = subscriptionShareEnabled(preferences, current.family); if (on) void applyShare(current.family, false); else setPendingShare(current.family); }}
               onReload={() => { setFamilyModels(previous => { const next = { ...previous }; delete next[current.family]; return next; }); void refresh(); }} />
           : current.kind === "add"
@@ -678,7 +698,7 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
       </div>}
       {family === "codex" && accounts.length > 1 && <p className="model-library-dialog__hint">{t("models.accountPinHint")}</p>}
       {(!signedIn || family === "codex" || family === "gemini") && <div className="model-library-dialog__login">
-        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={signedIn && family === "codex" ? onSwitch : onLogin}>{loginBusy ? t("models.familyLoginStarting") : signedIn ? t("models.familySwitchAccount") : t("models.familyLogin")}</button>
+        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={signedIn && (family === "codex" || family === "gemini") ? onSwitch : onLogin}>{loginBusy ? t("models.familyLoginStarting") : signedIn ? t("models.familySwitchAccount") : t("models.familyLogin")}</button>
         <span className="model-library-dialog__faint" title={t(FAMILY_LOGIN_HOW_KEY[family])}>{loginNote || (!agent ? t("models.familyLoginNoAgent") : t(signedIn ? FAMILY_SWITCH_HINT_KEY[family] : "models.familyLoginHint"))}</span>
       </div>}
     </div>

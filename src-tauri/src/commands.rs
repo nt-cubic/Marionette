@@ -2294,6 +2294,13 @@ pub fn start_agent_login(agent_id: String) -> Result<serde_json::Value, String> 
     start_cli_login(bin, args, id, message)
 }
 
+/// Gemini/Antigravity「切换账号」：强制重走一次 Google OAuth（浏览器），
+/// 新账号授权完成后才替换本机登录文件；中途取消不影响当前账号。
+#[tauri::command(async)]
+pub fn antigravity_switch_account() -> Result<serde_json::Value, String> {
+    crate::antigravity_login::start_switch()
+}
+
 /// `node <zcode.cjs> login` in its own console — for machines where only the
 /// ZCode desktop install exists (no `zcode` shim on PATH).
 fn start_zcode_cjs_login(cjs: &Path) -> Result<serde_json::Value, String> {

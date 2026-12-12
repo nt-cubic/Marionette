@@ -1148,6 +1148,18 @@ fn lock_state() -> std::sync::MutexGuard<'static, State> {
         .unwrap_or_else(|p| p.into_inner())
 }
 
+/// Drop the in-memory access token and catalog after a real login replaced the
+/// credential file on disk. The relay is otherwise read-only; this is the one
+/// point where the switch path tells it the account changed.
+pub(crate) fn invalidate_account_caches() {
+    if let Ok(mut guard) = ACCESS_TOKEN.lock() {
+        *guard = None;
+    }
+    let mut state = lock_state();
+    state.cache = None;
+    state.backoff_until = None;
+}
+
 #[cfg(test)]
 fn reset_bridge_for_tests() {
     let mut s = lock_state();

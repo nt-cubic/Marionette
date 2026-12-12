@@ -47,7 +47,10 @@ pub fn start_login() -> Result<serde_json::Value, String> {
     std::thread::Builder::new()
         .name("agy-login".into())
         .spawn(move || {
-            let result = drive(&exe, scratch.as_deref());
+            let result = drive(&exe, scratch.as_deref(), None);
+            if let Some(scratch) = scratch.as_deref() {
+                crate::antigravity_support::cleanup_scratch(scratch);
+            }
             match &result {
                 Ok(()) => crate::debug_log::append(
                     "auth",
@@ -75,6 +78,116 @@ pub fn start_login() -> Result<serde_json::Value, String> {
     }))
 }
 
+/// Forced Google re-authorization used by Model Settings → Gemini → Switch
+/// account. The OAuth flow runs against an isolated `GEMINI_HOME` scratch, so
+/// the currently signed-in account keeps working until the browser flow
+/// completes; only then is the new token installed into the live login file.
+/// Cancelling (or a timeout) removes the scratch and leaves the account as-is.
+pub fn start_switch() -> Result<serde_json::Value, String> {
+    let exe = resolve_server_exe()?;
+    let scratch = crate::antigravity_support::create_scratch(&format!(
+        "switch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ))
+    .ok_or_else(|| "could not create a scratch directory for the switch".to_string())?;
+    let scratch_home = scratch.join("gemini");
+    if let Err(error) = prepare_scratch_home(&scratch_home) {
+        crate::antigravity_support::cleanup_scratch(&scratch);
+        return Err(error);
+    }
+    std::thread::Builder::new()
+        .name("agy-switch".into())
+        .spawn(move || {
+            let result =
+                drive(&exe, Some(&scratch), Some(&scratch_home)).and_then(|()| {
+                    install_token_from_scratch(&scratch_home)
+                });
+            match &result {
+                Ok(()) => {
+                    #[cfg(engine_rust_active)]
+                    crate::engine_gateway::antigravity_account::invalidate_account_caches();
+                    crate::debug_log::append(
+                        "auth",
+                        "info",
+                        "",
+                        "antigravity account switched (new token installed)",
+                        None,
+                    );
+                }
+                Err(error) => crate::debug_log::append(
+                    "auth",
+                    "warn",
+                    "",
+                    "antigravity account switch failed; current account left unchanged",
+                    Some(error),
+                ),
+            }
+            crate::antigravity_support::cleanup_scratch(&scratch);
+        })
+        .map_err(|e| format!("spawn switch driver failed: {e}"))?;
+    Ok(serde_json::json!({
+        "started": true,
+        "message": crate::ts!(
+            "已重新发起 Google 授权——在浏览器里换成你想用的那个账号再继续。完成前当前账号仍然可用，取消则不变。",
+            "Google authorization reopened — switch to the account you want in the browser and continue. The current account stays active until then; cancelling changes nothing."
+        ),
+    }))
+}
+
+/// An isolated `.gemini` tree for the switch flow. The one-shot server reads
+/// `settings.json` from here and writes its token beside it, never into the
+/// live login directory.
+fn prepare_scratch_home(gemini_home: &std::path::Path) -> Result<(), String> {
+    let acp = gemini_home.join("antigravity-acp");
+    std::fs::create_dir_all(&acp).map_err(|e| format!("create scratch home: {e}"))?;
+    std::fs::write(
+        acp.join("settings.json"),
+        br#"{"auth":{"type":"oauth-personal"}}"#,
+    )
+    .map_err(|e| format!("write scratch settings: {e}"))?;
+    Ok(())
+}
+
+fn install_token_from_scratch(gemini_home: &std::path::Path) -> Result<(), String> {
+    let src = gemini_home.join("antigravity-acp").join("acp_token.json");
+    install_token(&src, &crate::antigravity_support::antigravity_acp_dir())
+}
+
+/// Validate a freshly minted token and atomically replace the live one. A token
+/// without a refresh token is a half-finished flow, not a new account — refuse
+/// it so the old credential survives.
+fn install_token(
+    src: &std::path::Path,
+    dest_dir: &std::path::Path,
+) -> Result<(), String> {
+    let bytes = std::fs::read(src).map_err(|e| format!("no new token written: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("new token is not valid JSON: {e}"))?;
+    let has_refresh = value
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_refresh {
+        return Err("new token has no refresh_token".to_string());
+    }
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("create login dir: {e}"))?;
+    let dest = dest_dir.join("acp_token.json");
+    let tmp = dest_dir.join(format!(
+        "acp_token.json.marionette-tmp-{}",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("write new token temp: {e}"))?;
+    if let Err(error) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("install new token: {error}"));
+    }
+    Ok(())
+}
+
 /// Installed tree first, PATH second — but never a download (a settings-panel
 /// click must not silently pull ~105 MB).
 fn resolve_server_exe() -> Result<std::path::PathBuf, String> {
@@ -95,7 +208,16 @@ fn resolve_server_exe() -> Result<std::path::PathBuf, String> {
     Ok(std::path::PathBuf::from(&resolved.program))
 }
 
-fn drive(exe: &std::path::Path, scratch: Option<&std::path::Path>) -> Result<(), String> {
+/// Assemble the one-shot server command. `gemini_home` is the switch-flow
+/// redirection: the server then reads settings and writes its token under that
+/// isolated tree instead of the live login directory (keep it `None` for a
+/// normal login; per AGENTS.md the scratch TMP redirect must never leak into
+/// ordinary spawns either).
+fn base_command(
+    exe: &std::path::Path,
+    scratch: Option<&std::path::Path>,
+    gemini_home: Option<&std::path::Path>,
+) -> Command {
     let mut command = Command::new(exe);
     command
         .stdin(Stdio::piped())
@@ -110,12 +232,24 @@ fn drive(exe: &std::path::Path, scratch: Option<&std::path::Path>) -> Result<(),
             .env("TEMP", &value)
             .env("TMPDIR", &value);
     }
+    if let Some(gemini_home) = gemini_home {
+        command.env("GEMINI_HOME", gemini_home);
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    command
+}
+
+fn drive(
+    exe: &std::path::Path,
+    scratch: Option<&std::path::Path>,
+    gemini_home: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let mut command = base_command(exe, scratch, gemini_home);
     let mut child = command.spawn().map_err(|e| format!("spawn server: {e}"))?;
     #[cfg(target_os = "windows")]
     let _job = crate::process_util::KillJobGuard::create(&child, "agy-login");
@@ -145,9 +279,6 @@ fn drive(exe: &std::path::Path, scratch: Option<&std::path::Path>) -> Result<(),
     let result = run_handshake(&mut stdin, lines_rx);
     let _ = child.kill();
     let _ = child.wait();
-    if let Some(scratch) = scratch {
-        crate::antigravity_support::cleanup_scratch(scratch);
-    }
     result
 }
 
@@ -293,7 +424,7 @@ mod tests {
         let exe = resolve_server_exe().expect("installed agy server");
         println!("server: {}", exe.display());
         let scratch = crate::antigravity_support::create_scratch("login-oracle");
-        let outcome = drive(&exe, scratch.as_deref());
+        let outcome = drive(&exe, scratch.as_deref(), None);
         println!("driver outcome: {outcome:?}");
         assert!(outcome.is_ok(), "{outcome:?}");
     }
@@ -325,5 +456,105 @@ mod tests {
             seen.into_inner().as_deref(),
             Some("https://accounts.google.com/o/oauth2/v2/auth?x=1")
         );
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "marionette-agy-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The switch flow's survival condition is the isolated `GEMINI_HOME`:
+    /// without it the one-shot server sees the cached live token and answers
+    /// `already_signed_in` without ever opening the browser.
+    #[test]
+    fn switch_sets_gemini_home_and_plain_login_does_not() {
+        let exe = std::path::Path::new("agy_acp_server.exe");
+        let scratch = std::path::Path::new("D:/scratch/switch");
+        let home = std::path::Path::new("D:/scratch/switch/gemini");
+
+        let switch = base_command(exe, Some(scratch), Some(home));
+        let env: Vec<(String, Option<String>)> = switch
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().to_string(),
+                    value.map(|value| value.to_string_lossy().to_string()),
+                )
+            })
+            .collect();
+        assert!(env.iter().any(|(key, value)| key == "GEMINI_HOME"
+            && value.as_deref() == Some("D:/scratch/switch/gemini")));
+        for key in ["TMP", "TEMP", "TMPDIR"] {
+            assert!(
+                env.iter()
+                    .any(|(name, value)| name == key
+                        && value.as_deref() == Some("D:/scratch/switch")),
+                "{key} should point at the scratch dir"
+            );
+        }
+
+        let login = base_command(exe, None, None);
+        assert!(
+            !login
+                .get_envs()
+                .any(|(key, _)| key.to_string_lossy() == "GEMINI_HOME"),
+            "plain login must inherit the live GEMINI_HOME, not override it"
+        );
+    }
+
+    #[test]
+    fn scratch_home_seeds_personal_auth_settings() {
+        let root = temp_root("scratch-home");
+        let home = root.join("gemini");
+        prepare_scratch_home(&home).unwrap();
+        let raw =
+            std::fs::read_to_string(home.join("antigravity-acp").join("settings.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            value
+                .pointer("/auth/type")
+                .and_then(serde_json::Value::as_str),
+            Some("oauth-personal")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_token_refuses_half_tokens_and_replaces_complete_ones() {
+        let root = temp_root("install-token");
+        let src_dir = root.join("scratch").join("antigravity-acp");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let dest_dir = root.join("live").join("antigravity-acp");
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        let dest = dest_dir.join("acp_token.json");
+        let old: &[u8] = br#"{"refresh_token":"old"}"#;
+        std::fs::write(&dest, old).unwrap();
+
+        // A half-finished flow has no refresh token: refuse, keep the old file.
+        std::fs::write(src_dir.join("acp_token.json"), br#"{"access_token":"x"}"#).unwrap();
+        assert!(install_token(&src_dir.join("acp_token.json"), &dest_dir).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), old);
+
+        // A complete token replaces the old credential in place.
+        let fresh: &[u8] = br#"{"refresh_token":"new","project_id":"p2"}"#;
+        std::fs::write(src_dir.join("acp_token.json"), fresh).unwrap();
+        install_token(&src_dir.join("acp_token.json"), &dest_dir).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), fresh);
+        let stray = std::fs::read_dir(&dest_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains("marionette-tmp"))
+            .count();
+        assert_eq!(stray, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

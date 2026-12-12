@@ -742,6 +742,7 @@ fn main() {
             commands::memory_import_run,
             commands::memory_distill,
             commands::start_agent_login,
+            commands::antigravity_switch_account,
             commands::codex_switch_account,
             commands::start_grok_update,
             commands::start_acp_session,

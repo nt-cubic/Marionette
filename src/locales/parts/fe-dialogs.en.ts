@@ -196,7 +196,7 @@ export const en = {
   "models.familyLogin": "Sign in",
   "models.familySwitchAccount": "Switch account",
   "models.familySwitchHint": "With two signed-in accounts, Switch account alternates between them (for example Plus ↔ Business). With only one, it opens the Codex login window to add the other; the new account takes over once you sign in.",
-  "models.familySwitchHint_gemini": "Antigravity signs in to one Google account at a time; re-authorizing replaces the current one. If the browser picks the wrong account, switch it there before continuing.",
+  "models.familySwitchHint_gemini": "Antigravity signs in to one Google account at a time. Switch account reopens the browser authorization — choose the account you want there and continue. The current account keeps working until the new one finishes; cancelling changes nothing.",
   "models.familyLoginStarting": "Opening sign-in…",
   "models.familyLoginStarted": "The sign-in window is open; come back and refresh when done.",
   "models.familyLoginFailed": "Could not open the sign-in flow.",
