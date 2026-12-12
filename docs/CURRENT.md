@@ -120,6 +120,12 @@ Google 官方 `agy_acp_server`（dl.google.com 二进制 zip，非 npm）作为�
   默认 `~/.gemini`。settings 写好后 `session/new` 直接成功，OAuth 由 server 自己触发（弹浏览器 +
   stderr 打授权 URL）；浏览器没弹时对话里出现「等待 Google 授权」通知卡兜底（URL 可选中复制）。
   登录探测 = `acp_token.json` 存在性。
+- **切换账号（2026-12-10）**：模型设置 → Gemini 订阅 → 「切换账号」= 在隔离的
+  `GEMINI_HOME`（scratch）里强制重走一次 Google OAuth，浏览器里换成另一个账号；因为
+  隔离 home 没有缓存 token，服务端不会直接回 already_signed_in。流程完成、token 带
+  `refresh_token` 后才原子替换真实的 `<GEMINI_HOME>/antigravity-acp/acp_token.json`
+  并清掉转接侧的内存 access token/目录缓存；取消或超时只删 scratch，当前账号不受影响。
+  与 Codex「切换账号」不同：Antigravity 一次只登录一个 Google 账号，切换即替换。
 - **scratch 红线**：Windows 构建是 PyInstaller onefile，**每次启动解压 ~100MB 进 %TEMP% 且杀树
   不清**（1.5.0 实测 ~90-150MB/次）——spawn 时 `TMP/TEMP/TMPDIR` 重定向进
   `~/.marionette/scratch/antigravity/<sessionId>`，stop/stdout-EOF 两处树死回收 + 启动清扫孤儿。

@@ -384,6 +384,15 @@ icacls D:\Apps\Marionette /setintegritylevel (OI)(CI)Medium
   **别改回扁平形状**；mock 测试钉着 UA 断言。对话桥 / 模型清单（Code Assist）用的是另一个
   UA `hub_user_agent()`——magpie 的扁平形状，两个别合并（见文末「Antigravity（Gemini
   订阅）对话桥」节）。
+- **切换 Google 账号 = 在隔离 home 里重走授权**（2026-12-10）：已有 token 时
+  `authenticate` 直接回 already_signed_in、不开浏览器，所以「切换账号」不能复用
+  `start_login`。`antigravity_login::start_switch()` 先用 `create_scratch` 造临时根、写
+  `<scratch>/gemini/antigravity-acp/settings.json`，让 driver 以 `GEMINI_HOME=<scratch>/gemini`
+  跑（`drive` 的第三个参数）；授权成功、token 带 `refresh_token` 才原子替换真实
+  `acp_token.json` 并 `antigravity_account::invalidate_account_caches()`（清 ACCESS_TOKEN +
+  目录缓存，`#[cfg(engine_rust_active)]`）；取消/超时只清 scratch，现有账号不变。
+  空白/半截 token 一律拒绝（`install_token` 有测试）。**别把这个 scratch 重定向扩到普通
+  spawn**（会话的 GEMINI_HOME 必须是真的）。
 - 回归：`cargo test --bin marionette antigravity`；真机 oracle（#[ignore]）：
   `antigravity_oracle`（真库解析）/ `antigravity_backfill_oracle`（真库回填）/
   `antigravity_quota_oracle`（真账号额度，断言 aidev UA 下应答多于一个族）/
