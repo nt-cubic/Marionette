@@ -14,6 +14,7 @@ import {
 import { ansiToPlainText } from "./ansi";
 import { isSubagentTool, isToolInProgress } from "./activityHealth";
 import { stripSectionMarkers } from "./markdownText";
+import { repairUtf8Mojibake, repairUtf8MojibakeValue } from "./utf8Mojibake";
 import { looksLikeUnifiedDiff } from "./toolBody";
 import { isImagePath, stripFileUri } from "./imageAttachments";
 import { inferToolNameFromMeta } from "./toolCallNormalize";
@@ -476,6 +477,27 @@ const RAW_OLD_TEXT_KEYS = [
   "oldContents",
   "old_contents",
 ] as const;
+
+/**
+ * Keys under a tool's `content` / `rawOutput` that echo what the model asked to
+ * write. Everything else there is genuine output and is left exactly as sent.
+ */
+const TOOL_ARGUMENT_ECHO_KEYS: ReadonlySet<string> = new Set([
+  "newText",
+  "new_text",
+  "newString",
+  "new_string",
+  "oldText",
+  "old_text",
+  "oldString",
+  "old_string",
+  "oldContents",
+  "old_contents",
+  "diff",
+  "patch",
+  "unifiedDiff",
+  "unified_diff",
+]);
 
 function firstStringField(record: UpdateObj, keys: readonly string[]): string | undefined {
   for (const key of keys) {
@@ -976,7 +998,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     // and a fabricated fallback here would rename a finished tool back to
     // "tool" (or flip "completed" to "updated") on a bare status ping.
     const displayTitle =
-      (typeof update.title === "string" && update.title) ||
+      (typeof update.title === "string" && repairUtf8Mojibake(update.title)) ||
       undefined;
     const wireName =
       (typeof update.name === "string" && update.name) ||
@@ -995,7 +1017,13 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     const status =
       (typeof update.status === "string" && update.status) ||
       (sessionUpdate === "tool_call" ? "pending" : undefined);
-    const rawInput = update.rawInput ?? update.raw_input ?? update.input;
+    // Grok Build echoes the model's tool-call *arguments* (title, rawInput, the
+    // text it asked to write) as UTF-8 decoded byte-by-byte as Latin-1: its own
+    // history and its ACP output both say `ä»»åŠ¡` for `任务`, while tool output
+    // arrives clean and the file on disk is written correctly. Repair those
+    // echoes as they come in — before anything clips them, because a cut inside
+    // a multi-byte sequence can no longer be repaired.
+    const rawInput = repairUtf8MojibakeValue(update.rawInput ?? update.raw_input ?? update.input);
     const normalizedTool = looksLikeCommandExecutionInput(rawInput) ? "bash" : normalized;
     const codexCollab = parseCodexCollabSnapshot(rawInput);
     const inputPreview =
@@ -1030,22 +1058,27 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     // card used to throw it away, which is why long tools looked frozen.
     const imageSrcs = extractToolImageSrcs(update.content);
     const toolPath =
-      firstToolLocation(update) ||
-      pathFromRawInput(rawInput) ||
-      imageSrcs[0];
+      repairUtf8Mojibake(
+        firstToolLocation(update) || pathFromRawInput(rawInput) || imageSrcs[0] || "",
+      ) || undefined;
     if (toolPath && isImagePath(toolPath) && !imageSrcs.some((src) => samePath(src, toolPath))) {
       imageSrcs.push(stripFileUri(toolPath));
     }
     const agentTx = extractAgentTranscript(update);
-    const grokWaitResults = parseGrokTaskOutputResults(update.rawOutput ?? update.raw_output);
+    const contentEcho = repairUtf8MojibakeValue(update.content, TOOL_ARGUMENT_ECHO_KEYS);
+    const rawOutputEcho = repairUtf8MojibakeValue(
+      update.rawOutput ?? update.raw_output,
+      TOOL_ARGUMENT_ECHO_KEYS,
+    );
+    const grokWaitResults = parseGrokTaskOutputResults(rawOutputEcho);
     let toolDetail =
       (agentTx ? clipToolDetail(agentTx) : "") ||
-      renderToolContent(update.content) ||
+      renderToolContent(contentEcho) ||
       (grokWaitResults
         ? grokWaitResults
             .map((row) => `${row.status}: ${row.title || row.id}`)
             .join("\n")
-        : renderToolRawOutput(update.rawOutput ?? update.raw_output));
+        : renderToolRawOutput(rawOutputEcho));
     // Codex streams command output as `_meta.terminal_output_delta` chunks (and
     // whole chunks via `terminal_output` for Zed-style clients), with the exit
     // in `terminal_exit`. Append them to the command card: without this a shell

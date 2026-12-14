@@ -1,5 +1,6 @@
 import { t } from "./i18n";
-import { repairUtf8Mojibake, type PlanEntry } from "./acpPlan";
+import type { PlanEntry } from "./acpPlan";
+import { repairUtf8Mojibake } from "./utf8Mojibake";
 
 export type TodoStatus = "todo" | "doing" | "done";
 export type TodoSource = "user" | "plan" | "ai";

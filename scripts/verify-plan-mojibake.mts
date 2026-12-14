@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { parseAcpPlanUpdate, repairUtf8Mojibake } from "../src/lib/acpPlan";
+import { parseAcpPlanUpdate } from "../src/lib/acpPlan";
+import { repairUtf8Mojibake } from "../src/lib/utf8Mojibake";
 
 const cp1252Dec = new TextDecoder("windows-1252");
 const latin1Dec = new TextDecoder("iso-8859-1");
@@ -38,4 +39,22 @@ const parsed = parseAcpPlanUpdate({
   },
 });
 assert.equal(parsed?.[0]?.content, "用 Node 验证构建");
+
+// Repair happens before `trim()`: `传` ends in the byte 0xA0 (NBSP), which a
+// trim-first pipeline cuts off and leaves unrepairable. A whitespace-only field
+// still falls through to the next one.
+const latin1 = (text: string) => Array.from(enc.encode(text), (byte) => String.fromCharCode(byte)).join("");
+const order = parseAcpPlanUpdate({
+  params: {
+    update: {
+      sessionUpdate: "plan",
+      entries: [
+        { content: latin1("把构建产物回传"), status: "pending" },
+        { content: "   ", text: cp1252Dec.decode(enc.encode("回退到 text 字段")), status: "pending" },
+      ],
+    },
+  },
+});
+assert.equal(order?.[0]?.content, "把构建产物回传");
+assert.equal(order?.[1]?.content, "回退到 text 字段");
 console.log("verify-plan-mojibake: OK");
