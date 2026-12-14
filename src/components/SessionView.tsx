@@ -32,7 +32,8 @@ import {
   stallBannerCopy,
 } from "../lib/activityHealth";
 import { isLiveSubagentEvent, sessionProcessAlive } from "../lib/liveSubagents";
-import { delegationRollbackTask, getFileDiff, type ChiefTask } from "../lib/api";
+import { codexGoalControl, delegationRollbackTask, getFileDiff, type ChiefTask } from "../lib/api";
+import { goalStatusLabel, type CodexGoalSnapshot } from "../lib/acpMeta";
 import { detectForceWebSearchInText, stripForceWebSearchPrefix } from "../lib/forceWebSearch";
 import { collectToolImageSrcs, fileNameFromPath } from "../lib/imageAttachments";
 import { cleanAssistantText } from "../lib/markdownText";
@@ -104,6 +105,7 @@ import {
   groupForTab,
   groupTabs,
   nextAutoCollapseKey,
+  withoutActiveGroup,
   type TabGroup,
   type TabLookupEntry,
 } from "../lib/tabGroups";
@@ -191,6 +193,8 @@ type SessionViewProps = {
   onForkReply?: (anchor: ForkAnchor) => void;
   /** Last ACP activity ms for this session (heartbeat / stale). */
   lastActivityAt?: number | null;
+  /** Codex goal snapshot from `_meta.jetbrains.air.goal` (null = none). */
+  goal?: CodexGoalSnapshot | null;
   /** Pending inline quote-comments for this dialog (sent with Composer text). */
   quotePins?: QuotePin[];
   onQuotePinsChange?: (pins: QuotePin[]) => void;
@@ -848,9 +852,6 @@ export function SessionTabs({
   const [groupDrag, setGroupDrag] = useState<{ key: string; dx: number } | null>(null);
   const groupDragMovedRef = useRef(false);
   const collapsedKey = (collapsedGroups ?? []).join("|");
-  useEffect(() => {
-    if (collapsedGroups) setLocalCollapsed(collapsedGroups);
-  }, [collapsedKey]);
 
   const surfaceTabIds = [
     ...(memoTab ? ["memo"] : []),
@@ -962,11 +963,51 @@ export function SessionTabs({
     onCollapsedGroupsChange?.(next);
   };
 
+  /**
+   * The pane's fold list is the truth. Adopt every external change — including
+   * "nothing is folded": the single-leaf tree is rebuilt from the flat tab
+   * list when that list changes, which drops `collapsedGroups`; keeping the
+   * stale local folds afterwards hides the tab that was just opened (a project
+   * group folded earlier stays folded around the new active conversation).
+   * Our own writes echo back equal to `localCollapsed`, so a fold the user
+   * just made sticks. A fold can never hide the tab the pane is showing: the
+   * active group is unfolded on adoption.
+   */
+  useEffect(() => {
+    const incoming = collapsedGroups ?? [];
+    // Equal to the local list = this is our own write echoing back (a fold the
+    // user just made included); leave it alone. A real external change (pane
+    // restored, tree rebuilt from the flat list) may bring folds, and then the
+    // active tab's group must not stay folded around it.
+    if (collapsedKey === localCollapsed.join("|")) return;
+    const list = withoutActiveGroup(incoming, groups, activeStripTabId);
+    setLocalCollapsed(list);
+    if (list.length !== incoming.length) onCollapsedGroupsChange?.(list);
+  }, [collapsedKey]);
+
+  /**
+   * Switching to a tab inside a folded group unfolds that group: the strip
+   * must show which conversation is current. A fold made while its tab is
+   * already active is left alone (the active id did not change).
+   */
+  const lastRevealedTabRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!groupingEnabled || !activeStripTabId) return;
+    if (lastRevealedTabRef.current === activeStripTabId) return;
+    lastRevealedTabRef.current = activeStripTabId;
+    const next = withoutActiveGroup(localCollapsed, groups, activeStripTabId);
+    if (next.length !== localCollapsed.length) updateCollapsed(next);
+  }, [activeStripTabId, groups]);
+
   useEffect(() => {
     if (!groupingEnabled) return;
-    // A restored fold list arrives as a prop after mount; wait until the local
-    // copy has caught up, or this run folds on the stale list and overwrites it.
-    if (collapsedGroups && collapsedKey !== localCollapsed.join("|")) return;
+    // Wait for any pending external adoption (restore / a rebuilt leaf) or
+    // reveal: folding on the stale list overwrites what that write carries.
+    if (collapsedKey !== localCollapsed.join("|")) return;
+    const activeGroupNow = activeStripTabId ? groupForTab(groups, activeStripTabId) : undefined;
+    // A fold the user made on the group holding the active tab is deliberate;
+    // do not fold more around it (the reveal above only runs on a change).
+    if (activeGroupNow && collapsedSet.has(activeGroupNow.key)) return;
     const listEl = tablistRef.current;
     if (!listEl || listEl.clientWidth <= 0) return;
     // The effect re-runs after each fold, so groups fold one at a time, least
@@ -1786,6 +1827,7 @@ export function SessionView({
   onEditResend,
   onForkReply,
   lastActivityAt = null,
+  goal = null,
   quotePins = [],
   onQuotePinsChange,
   onInterrupt,
@@ -1856,6 +1898,8 @@ export function SessionView({
         </div>
       )}
 
+      {goal && <GoalStrip goal={goal} sessionId={session.id} />}
+
       <div className="session-stage">
         <MarkdownImageCwdContext.Provider value={session.cwd ?? null}>
         <div className="session-stage__clean">
@@ -1874,6 +1918,7 @@ export function SessionView({
             onEditResend={onEditResend}
             onForkReply={onForkReply}
             lastActivityAt={lastActivityAt}
+            longRunning={goal?.status === "active"}
             quotePins={quotePins}
             onQuotePinsChange={onQuotePinsChange}
             onInterrupt={onInterrupt}
@@ -1903,6 +1948,96 @@ export function SessionView({
         </MarkdownImageCwdContext.Provider>
       </div>
     </section>
+  );
+}
+
+/**
+ * Codex goal / persistent strip.
+ *
+ * Persistent mode keeps a turn open for a long time; the goal is the one piece
+ * of state the user needs in front of them (what is it working toward, is it
+ * still going, how much has it spent). Pause / resume / clear go over the
+ * adapter's `_session/goal` extension; the snapshot comes back as an event.
+ */
+function GoalStrip({ goal, sessionId }: { goal: CodexGoalSnapshot; sessionId: string }) {
+  const t = useT();
+  const [busy, setBusy] = useState<"pause" | "resume" | "clear" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const status = goal.status.trim().toLowerCase();
+  const running = status === "active";
+  const paused = status === "paused";
+  const run = (action: "pause" | "resume" | "clear") => {
+    if (busy) return;
+    setBusy(action);
+    setError(null);
+    void codexGoalControl(sessionId, action)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBusy(null));
+  };
+  const used =
+    goal.tokensUsed != null
+      ? goal.tokenBudget != null && goal.tokenBudget > 0
+        ? `${formatTokenCount(goal.tokensUsed)}/${formatTokenCount(goal.tokenBudget)}`
+        : formatTokenCount(goal.tokensUsed)
+      : null;
+  const elapsed = (() => {
+    const seconds = goal.timeUsedSeconds;
+    if (seconds == null || seconds <= 0) return null;
+    const totalMinutes = Math.floor(seconds / 60);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return hours > 0 ? `${hours}h ${minutes}m` : `${Math.max(1, totalMinutes)}m`;
+  })();
+  return (
+    <div
+      className={`session-goal${running ? " is-active" : ""}${paused ? " is-paused" : ""}`}
+      role="status"
+    >
+      <span className="session-goal__mark" aria-hidden>
+        ∞
+      </span>
+      <div className="session-goal__copy">
+        <span className="session-goal__label">
+          {t("session.goalLabel")} · {goalStatusLabel(status)}
+          {used ? <span className="session-goal__meta"> · {used}</span> : null}
+          {elapsed ? <span className="session-goal__meta"> · {elapsed}</span> : null}
+        </span>
+        <span className="session-goal__objective" title={goal.objective}>
+          {goal.objective}
+        </span>
+        {error && <span className="session-goal__error">{error}</span>}
+      </div>
+      <div className="session-goal__actions">
+        {running && (
+          <button
+            type="button"
+            className="session-goal__button"
+            disabled={busy != null}
+            onClick={() => run("pause")}
+          >
+            {t("session.goalPause")}
+          </button>
+        )}
+        {paused && (
+          <button
+            type="button"
+            className="session-goal__button"
+            disabled={busy != null}
+            onClick={() => run("resume")}
+          >
+            {t("session.goalResume")}
+          </button>
+        )}
+        <button
+          type="button"
+          className="session-goal__button session-goal__button--quiet"
+          disabled={busy != null}
+          onClick={() => run("clear")}
+        >
+          {t("session.goalClear")}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -2796,6 +2931,7 @@ function CleanPlaceholder({
   onEditResend,
   onForkReply,
   lastActivityAt = null,
+  longRunning = false,
   quotePins = [],
   onQuotePinsChange,
   onInterrupt,
@@ -2835,6 +2971,8 @@ function CleanPlaceholder({
   onEditResend?: (anchor: UserMessageAnchor, newText: string) => void | Promise<void>;
   onForkReply?: (anchor: ForkAnchor) => void;
   lastActivityAt?: number | null;
+  /** Long-running work (persistent goal): quiet is expected, do not cry stuck early. */
+  longRunning?: boolean;
   quotePins?: QuotePin[];
   onQuotePinsChange?: (pins: QuotePin[]) => void;
   onInterrupt?: () => void | Promise<void>;
@@ -5578,6 +5716,7 @@ function CleanPlaceholder({
             openToolTitle={openTool != null && openTool.type === "tool_call" ? openTool.title : null}
             openToolIsSubagent={openToolIsSubagent}
             lastActivityAt={lastActivityAt}
+            longRunning={longRunning}
             onInterrupt={onInterrupt}
           />
         )}
@@ -5903,6 +6042,7 @@ function StallBanner({
   openToolTitle,
   openToolIsSubagent = false,
   lastActivityAt,
+  longRunning = false,
   onInterrupt,
 }: {
   status: SessionStatus;
@@ -5911,6 +6051,8 @@ function StallBanner({
   openToolTitle?: string | null;
   openToolIsSubagent?: boolean;
   lastActivityAt: number | null;
+  /** Persistent goal: sleeping between checks is the expected shape. */
+  longRunning?: boolean;
   onInterrupt?: () => void | Promise<void>;
 }) {
   const t = useT();
@@ -5920,7 +6062,11 @@ function StallBanner({
     const id = window.setInterval(() => setNow(Date.now()), 2000);
     return () => window.clearInterval(id);
   }, []);
-  const healthOpts = openToolIsSubagent ? { openSubagent: true as const } : undefined;
+  const healthOpts = openToolIsSubagent
+    ? { openSubagent: true as const }
+    : longRunning
+      ? { longRunning: true as const }
+      : undefined;
   const health = activityHealth(status, lastActivityAt, now, healthOpts);
   // First-chunk waiting always shows; mid-turn only when quiet/stalled/stuck.
   // Subagent "live" silence is intentional — no banner until quiet+ (90s).

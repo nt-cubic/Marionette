@@ -518,6 +518,7 @@ export async function updateSessionPrefs(
     preferredMode: prefs.preferredMode ?? null,
     preferredEffort: prefs.preferredEffort ?? null,
     preferredEffortId: prefs.preferredEffortId ?? null,
+    preferredSpeed: prefs.preferredSpeed ?? null,
     preferredAlwaysApprove: prefs.preferredAlwaysApprove ?? null,
   });
 }
@@ -988,6 +989,26 @@ export async function getSessionCapabilities(sessionId: string): Promise<Capabil
 export async function updateAcpSession(sessionId: string, config: Record<string, unknown>): Promise<unknown> {
   if (!isTauriRuntime()) return null;
   return invoke("update_acp_session", { sessionId, config });
+}
+
+/**
+ * Codex goal control (`_session/goal`): set / pause / resume / clear.
+ *
+ * The adapter publishes the goal snapshot back as a `session_info_update`
+ * (`_meta.jetbrains.air.goal`), so this call only changes it — the strip and
+ * the transcript card follow the event.
+ */
+export async function codexGoalControl(
+  sessionId: string,
+  action: "set" | "pause" | "resume" | "clear",
+  objective?: string | null,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("codex_goal_control", {
+    sessionId,
+    action,
+    objective: objective ?? null,
+  });
 }
 
 /** Probe provider balance/usage for an OpenCode-style `provider/model` id. */

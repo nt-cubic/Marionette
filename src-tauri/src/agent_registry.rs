@@ -290,17 +290,25 @@ pub fn build_client_capabilities_json(agent_id: Option<&str>) -> Value {
             "notices": {}
         }
     });
-    // Always advertise AIR sessionFailure so Claude (and adapters that
-    // follow it) can name connection / auth / limit failures instead of
-    // dumping a generic RPC error. subagent-transcript stays Claude-only.
+    // AIR extension: typed session failures, and (codex-acp 2.14+) the goal
+    // contract + AIR-namespaced session metadata.
+    //
+    // `isAirClient` on codex-acp reads `_meta.jetbrains.air` as a *nested*
+    // object; a literal `"jetbrains.air"` key is invisible to it. That made the
+    // whole extension a no-op: no typed failures, and goal snapshots were never
+    // published at all (2026-12-14 probe). Send the nested shape, and keep the
+    // dotted key as an alias for any reader that indexes it literally.
     let mut meta_obj = serde_json::Map::new();
-    meta_obj.insert(
-        "jetbrains.air".into(),
-        json!({
-            "version": 1,
-            "capabilities": ["sessionFailure"]
-        }),
-    );
+    let air = json!({
+        "version": 1,
+        "capabilities": ["sessionFailure"]
+    });
+    meta_obj.insert("jetbrains".into(), json!({ "air": air.clone() }));
+    meta_obj.insert("jetbrains.air".into(), air);
+    // Command output chunks. Without this an AIR client gets NO output stream for
+    // a shell command (codex-acp's `terminalOutputKey` returns null), and the
+    // command card would only ever show the exit code.
+    meta_obj.insert("terminal_output_delta".into(), json!(true));
     if meta
         .as_ref()
         .map(|m| m.subagent_transcript)
@@ -403,16 +411,23 @@ mod tests {
     #[test]
     fn client_capabilities_advertise_air_session_failure() {
         let caps = build_client_capabilities_json(Some("claude-code"));
+        // Nested is the shape codex-acp's `isAirClient` reads; the dotted key
+        // stays as an alias.
+        assert_eq!(
+            caps["_meta"]["jetbrains"]["air"]["capabilities"][0],
+            "sessionFailure"
+        );
         assert_eq!(
             caps["_meta"]["jetbrains.air"]["capabilities"][0],
             "sessionFailure"
         );
         assert_eq!(caps["_meta"]["subagent-transcript"], true);
+        assert_eq!(caps["_meta"]["terminal_output_delta"], true);
         let grok = build_client_capabilities_json(Some("grok-build"));
         assert!(grok["_meta"]["subagent-transcript"].is_null());
         assert!(grok["_meta"]["opencode/child-session-updates"].is_null());
         assert_eq!(
-            grok["_meta"]["jetbrains.air"]["capabilities"][0],
+            grok["_meta"]["jetbrains"]["air"]["capabilities"][0],
             "sessionFailure"
         );
         let opencode = build_client_capabilities_json(Some("opencode"));

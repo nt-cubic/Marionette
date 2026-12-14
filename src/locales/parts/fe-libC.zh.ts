@@ -48,4 +48,10 @@ export const zh = {
   "acpmeta.compactPlain": "上下文已压缩。",
   "acpmeta.retryingHttp": "正在重试（HTTP {status}）",
   "acpmeta.retrying": "正在重试…",
+  "acpmeta.goalUpdated": "目标已更新（{status}）：{objective}",
+  "acpmeta.goalActive": "进行中",
+  "acpmeta.goalPaused": "已暂停",
+  "acpmeta.goalBlocked": "受阻",
+  "acpmeta.goalComplete": "已完成",
+  "acpmeta.goalLimited": "额度受限",
 } as const;

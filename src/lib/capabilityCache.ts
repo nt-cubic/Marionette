@@ -66,6 +66,11 @@ function normalize(snapshot: CapabilitySnapshot): CapabilitySnapshot {
     modelConfigId: snapshot.modelConfigId ?? null,
     modeConfigId: snapshot.modeConfigId ?? null,
     effortConfigId: snapshot.effortConfigId ?? null,
+    speedOptions: snapshot.speedOptions ?? [],
+    // Not cached: the tier belongs to the model that advertised it, and the
+    // agent reports the current one on every session/new. A cached `fast`
+    // would paint a switch the live session may not have.
+    currentSpeed: null,
     // Deliberately NOT cached: the latch is learned live from a rejected write
     // and self-heals on the next session/new (e.g. after a grok update lifts
     // the per-model effort gate). A cached rejection would keep the knob
@@ -185,6 +190,8 @@ function overlayPrefs(
     typeof prefs.preferredEffort === "number" && Number.isFinite(prefs.preferredEffort)
       ? prefs.preferredEffort
       : null;
+  const speed = prefs.preferredSpeed?.trim().toLowerCase() || null;
+  const speedOptions = snapshot.speedOptions ?? [];
   return {
     ...snapshot,
     // Only restore a saved choice the agent still advertises.
@@ -201,6 +208,8 @@ function overlayPrefs(
         ? effortId
         : snapshot.currentEffortId,
     currentEffort: effort ?? snapshot.currentEffort,
+    currentSpeed:
+      speed && speedOptions.some((o) => o.id === speed) ? speed : snapshot.currentSpeed ?? null,
   };
 }
 

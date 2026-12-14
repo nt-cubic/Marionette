@@ -197,6 +197,21 @@ pub struct ThinkingEffort {
     pub default: f64,
 }
 
+/// One speed tier an agent advertises for the current model (Codex: Fast /
+/// Ultrafast). A tier is a boolean config option on the wire; the Composer only
+/// ever shows what the agent published for *this* model.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedOption {
+    /// Tier id the Composer selects: `fast` / `ultrafast`.
+    pub id: String,
+    /// Wire config id (`fast-mode`, `ultrafast-mode`) for session/set_config_option.
+    pub config_id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilitySnapshot {
@@ -215,6 +230,11 @@ pub struct CapabilitySnapshot {
     pub model_config_id: Option<String>,
     pub mode_config_id: Option<String>,
     pub effort_config_id: Option<String>,
+    /// Speed tiers the agent advertises for the current model (Codex `fast-mode`
+    /// / `ultrafast-mode` booleans). Empty = no speed control (every other agent).
+    pub speed_options: Vec<SpeedOption>,
+    /// The tier currently on (`fast` / `ultrafast`); `None` = standard speed.
+    pub current_speed: Option<String>,
     /// The agent's file-permission select (DeepSeek Harness `sandbox`:
     /// 只读 / 可写工作区 / 完全访问).
     ///
@@ -2137,6 +2157,51 @@ impl AcpService {
         }
     }
 
+    /// Codex goal control over the adapter's `_session/goal` extension.
+    ///
+    /// The adapter publishes the goal snapshot as a `session_info_update`
+    /// (`_meta.jetbrains.air.goal`), which the UI renders; this call only
+    /// changes it. `set` / `resume` start a Codex turn, `pause` / `clear` do not.
+    pub fn codex_goal_control(
+        &self,
+        session_id: &str,
+        action: &str,
+        objective: Option<&str>,
+    ) -> Result<Value, String> {
+        let process = self.process(session_id)?;
+        let agent_session_id = process
+            .agent_session_id
+            .lock()
+            .map_err(|_| "ACP session id lock poisoned".to_string())?
+            .clone()
+            .ok_or_else(|| "ACP session is not initialized".to_string())?;
+        let agent_is_codex = matches!(
+            process.agent_id.as_deref(),
+            Some("codex") | Some("codex-acp")
+        );
+        if !agent_is_codex {
+            return Err("Goal control is only available for Codex sessions".to_string());
+        }
+        let action = action.trim().to_ascii_lowercase();
+        let mut params = json!({
+            "sessionId": agent_session_id,
+            "action": action,
+        });
+        if action == "set" {
+            let objective = objective.unwrap_or("").trim();
+            if objective.is_empty() {
+                return Err("A goal needs an objective".to_string());
+            }
+            if objective.chars().count() > 4000 {
+                return Err("Goal text is limited to 4000 characters".to_string());
+            }
+            params["objective"] = json!(objective);
+        } else if !matches!(action.as_str(), "pause" | "resume" | "clear") {
+            return Err(format!("Unknown goal action: {action}"));
+        }
+        request_quiet(&process, "_session/goal", params)
+    }
+
     /// Caps of a process that is still alive. Stale caps after a crash or park
     /// must not look like a live session — the UI's `ensureAcpReady` would skip
     /// spawn and the next prompt would fail with "ACP session is not running".
@@ -2243,11 +2308,8 @@ impl AcpService {
                     Some(config_id) => {
                         let advertised =
                             config_id_is_advertised(caps.as_ref(), update.target, config_id);
-                        let params = json!({
-                            "sessionId": agent_session_id,
-                            "configId": config_id,
-                            "value": update.value,
-                        });
+                        let params =
+                            config_option_params(&agent_session_id, config_id, &update.value);
                         // Quiet: a -32601 here is an expected capability answer, not a
                         // fault. Without this the UI renders "Agent error: Method not
                         // found" even when the legacy fallback succeeds.
@@ -2328,6 +2390,7 @@ impl AcpService {
                             ConfigTarget::Mode => "mode",
                             ConfigTarget::Effort => "effort",
                             ConfigTarget::Permission => "permission",
+                            ConfigTarget::Speed => "speed",
                             ConfigTarget::Other => "",
                         }
                         .to_string()
@@ -2632,7 +2695,7 @@ impl AcpService {
                 }
                 request(process, "session/set_model", params)
             }
-            ConfigTarget::Other | ConfigTarget::Permission => Err(format!(
+            ConfigTarget::Other | ConfigTarget::Permission | ConfigTarget::Speed => Err(format!(
                 "Agent does not support session/set_config_option, and \"{}\" has no legacy equivalent",
                 update.config_id.as_deref().unwrap_or("(unknown)")
             )),
@@ -3205,6 +3268,8 @@ enum ConfigTarget {
     Mode,
     Effort,
     Permission,
+    /// Speed tier (Codex Fast / Ultrafast). Boolean config option.
+    Speed,
     Other,
 }
 
@@ -3219,6 +3284,7 @@ fn config_target_for_id(id: &str) -> ConfigTarget {
         Some(ConfigKnob::Mode) => ConfigTarget::Mode,
         Some(ConfigKnob::Effort) => ConfigTarget::Effort,
         Some(ConfigKnob::Permission) => ConfigTarget::Permission,
+        Some(ConfigKnob::Speed) => ConfigTarget::Speed,
         None => ConfigTarget::Other,
     }
 }
@@ -3294,6 +3360,43 @@ fn expand_config_updates(
             value: permission.clone(),
         });
     }
+    // Speed tier (Codex Fast / Ultrafast). Only ids the agent advertised for
+    // this model are ever sent: a fabricated `fast-mode` would come back -32602
+    // with a chip that flipped for nothing. `null` / empty = back to standard,
+    // which means turning off every tier that is currently advertised.
+    if let Some(speed) = obj.get("speed") {
+        let tier = speed.as_str().map(str::trim).filter(|s| !s.is_empty());
+        match tier {
+            Some(tier) => {
+                let option = caps.and_then(|c| {
+                    c.speed_options
+                        .iter()
+                        .find(|o| o.id.eq_ignore_ascii_case(tier))
+                });
+                let Some(option) = option else {
+                    return Err(format!(
+                        "This model does not advertise a \"{tier}\" speed"
+                    ));
+                };
+                updates.push(ConfigUpdate {
+                    target: ConfigTarget::Speed,
+                    config_id: Some(option.config_id.clone()),
+                    value: Value::Bool(true),
+                });
+            }
+            None => {
+                if let Some(caps) = caps {
+                    for option in &caps.speed_options {
+                        updates.push(ConfigUpdate {
+                            target: ConfigTarget::Speed,
+                            config_id: Some(option.config_id.clone()),
+                            value: Value::Bool(false),
+                        });
+                    }
+                }
+            }
+        }
+    }
     Ok(updates)
 }
 
@@ -3335,6 +3438,24 @@ fn effort_write_rejected(caps: &CapabilitySnapshot, model: Option<&str>) -> bool
     model.is_some_and(|m| caps.effort_reject_models.iter().any(|x| x == m))
 }
 
+/// Wire params for one `session/set_config_option`.
+///
+/// ACP v1 has two value forms: the string-id form (`{value: "high"}`) and the
+/// boolean form, which additionally requires `type: "boolean"`. Sending a bool
+/// without the discriminator answers -32602 ("expected string") — probed
+/// 2026-12-14 against codex-acp 2.14.1 for `fast-mode`.
+fn config_option_params(agent_session_id: &str, config_id: &str, value: &Value) -> Value {
+    let mut params = json!({
+        "sessionId": agent_session_id,
+        "configId": config_id,
+        "value": value,
+    });
+    if value.is_boolean() {
+        params["type"] = json!("boolean");
+    }
+    params
+}
+
 /// Did the agent advertise this config id for the knob?
 ///
 /// Only an *invented* id may fall back to the legacy per-knob RPC on Invalid
@@ -3349,6 +3470,8 @@ fn config_id_is_advertised(
         ConfigTarget::Mode => caps.and_then(|c| c.mode_config_id.as_deref()),
         ConfigTarget::Effort => caps.and_then(|c| c.effort_config_id.as_deref()),
         ConfigTarget::Permission => caps.and_then(|c| c.permission_config_id.as_deref()),
+        ConfigTarget::Speed => return caps
+            .is_some_and(|c| c.speed_options.iter().any(|o| o.config_id == config_id)),
         ConfigTarget::Other => None,
     };
     advertised == Some(config_id)
@@ -3889,6 +4012,26 @@ fn apply_local_config_change(caps: &mut CapabilitySnapshot, config_id: &str, val
     {
         if let Some(text) = text.clone() {
             caps.current_permission = Some(text);
+        }
+    }
+    // Speed tier: boolean option (Codex Fast). `false` clears only the tier it
+    // belongs to, so turning Fast off cannot stomp a simultaneously-on Ultrafast.
+    if let Some(option) = caps
+        .speed_options
+        .iter()
+        .find(|o| o.config_id == config_id)
+        .map(|o| o.id.clone())
+    {
+        let enabled = value.as_bool().unwrap_or_else(|| {
+            matches!(
+                value.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+                Some("on") | Some("true")
+            )
+        });
+        if enabled {
+            caps.current_speed = Some(option);
+        } else if caps.current_speed.as_deref() == Some(option.as_str()) {
+            caps.current_speed = None;
         }
     }
     normalize_combined_model_ids(caps);
@@ -5696,6 +5839,8 @@ mod tests {
             model_config_id: None,
             mode_config_id: None,
             effort_config_id: None,
+            speed_options: Vec::new(),
+            current_speed: None,
             permission_options: Vec::new(),
             permission_config_id: None,
             current_permission: None,
@@ -6551,6 +6696,135 @@ mod tests {
         // permission axis — so nothing may invent a second control for it.
         assert_eq!(caps.permission_config_id, None);
         assert!(caps.permission_options.is_empty());
+    }
+
+    /// Codex Fast / Ultrafast are boolean config options. They must parse into
+    /// their own knob (never steal mode/effort), and the current tier must come
+    /// from the boolean currentValue.
+    #[test]
+    fn speed_boolean_options_land_on_their_own_knob() {
+        let response = json!({
+            "sessionId": "s1",
+            "configOptions": [
+                { "id": "model", "name": "Model", "category": "model", "type": "select",
+                  "currentValue": "gpt-6.3-astra",
+                  "options": [ { "value": "gpt-6.3-astra", "name": "GPT-6.3 Astra" } ] },
+                { "id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level",
+                  "type": "select", "currentValue": "medium",
+                  "options": [
+                      { "value": "low", "name": "Low" },
+                      { "value": "medium", "name": "Medium" },
+                      { "value": "persistent", "name": "Persistent",
+                        "description": "Keep working on long-running tasks" }
+                  ] },
+                { "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                  "currentValue": "agent",
+                  "options": [ { "value": "agent", "name": "Agent" } ] },
+                { "id": "fast-mode", "name": "Fast mode", "description": "2x speed, increased usage",
+                  "category": "speed", "type": "boolean", "currentValue": true }
+            ]
+        });
+        let caps = parse_session_capabilities(&response);
+        assert_eq!(
+            caps.speed_options
+                .iter()
+                .map(|o| (o.id.as_str(), o.config_id.as_str(), o.label.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("fast", "fast-mode", "Fast mode")]
+        );
+        assert_eq!(
+            caps.speed_options[0].description.as_deref(),
+            Some("2x speed, increased usage")
+        );
+        assert_eq!(caps.current_speed.as_deref(), Some("fast"));
+        // The speed toggle did not steal another knob.
+        assert_eq!(caps.effort_config_id.as_deref(), Some("reasoning_effort"));
+        assert_eq!(caps.current_effort_id.as_deref(), Some("medium"));
+        assert_eq!(caps.mode_config_id.as_deref(), Some("mode"));
+        assert_eq!(caps.current_mode.as_deref(), Some("agent"));
+        // Persistent is a normal effort level, carried as the agent wrote it.
+        assert!(caps
+            .effort_options
+            .iter()
+            .any(|o| o.id == "persistent"
+                && o.description.as_deref() == Some("Keep working on long-running tasks")));
+    }
+
+    /// A client that does not advertise boolean config options gets the same
+    /// tier as an on/off select. The tier still parses.
+    #[test]
+    fn speed_select_fallback_picks_the_on_description() {
+        let response = json!({
+            "sessionId": "s1",
+            "configOptions": [{
+                "id": "fast-mode", "name": "Fast mode", "category": "speed", "type": "select",
+                "currentValue": "off",
+                "options": [
+                    { "value": "off", "name": "Off", "description": "Default speed, normal usage" },
+                    { "value": "on", "name": "On", "description": "1.5x speed, increased usage" }
+                ]
+            }]
+        });
+        let caps = parse_session_capabilities(&response);
+        assert_eq!(caps.speed_options.len(), 1);
+        assert_eq!(caps.speed_options[0].id, "fast");
+        assert_eq!(
+            caps.speed_options[0].description.as_deref(),
+            Some("1.5x speed, increased usage")
+        );
+        assert_eq!(caps.current_speed, None);
+    }
+
+    /// A speed patch only ever names tiers the agent advertised: a named tier
+    /// maps to its own config id with `true`, and "standard" turns every
+    /// advertised tier off. An unadvertised tier fails closed.
+    #[test]
+    fn speed_patch_uses_advertised_ids_and_fails_closed() {
+        let response = json!({
+            "sessionId": "s1",
+            "configOptions": [
+                { "id": "fast-mode", "name": "Fast mode", "category": "speed", "type": "boolean",
+                  "currentValue": false },
+                { "id": "ultrafast-mode", "name": "Ultrafast mode", "category": "speed",
+                  "type": "boolean", "currentValue": false }
+            ]
+        });
+        let caps = parse_session_capabilities(&response);
+
+        let on = expand_config_updates(&json!({ "speed": "fast" }), Some(&caps)).unwrap();
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].target, ConfigTarget::Speed);
+        assert_eq!(on[0].config_id.as_deref(), Some("fast-mode"));
+        assert_eq!(on[0].value, Value::Bool(true));
+
+        let ultra = expand_config_updates(&json!({ "speed": "ultrafast" }), Some(&caps)).unwrap();
+        assert_eq!(ultra[0].config_id.as_deref(), Some("ultrafast-mode"));
+
+        let off = expand_config_updates(&json!({ "speed": null }), Some(&caps)).unwrap();
+        assert_eq!(off.len(), 2);
+        assert!(off.iter().all(|u| u.value == Value::Bool(false)));
+        assert_eq!(
+            off.iter()
+                .map(|u| u.config_id.clone().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["fast-mode", "ultrafast-mode"]
+        );
+
+        let err = expand_config_updates(&json!({ "speed": "warp" }), Some(&caps)).unwrap_err();
+        assert!(err.contains("does not advertise"));
+    }
+
+    /// ACP v1 boolean options need the `type: "boolean"` discriminator; without
+    /// it codex-acp answers -32602 ("expected string, received boolean").
+    #[test]
+    fn boolean_config_option_carries_its_type_discriminator() {
+        let on = config_option_params("s1", "fast-mode", &Value::Bool(true));
+        assert_eq!(on["type"], "boolean");
+        assert_eq!(on["value"], true);
+        assert_eq!(on["configId"], "fast-mode");
+        let id = config_option_params("s1", "model", &json!("gpt-6.3-astra"));
+        assert!(id.get("type").is_none());
+        assert_eq!(id["value"], "gpt-6.3-astra");
     }
 
     /// Codex ACP 2.x with an empty catalog (gateway listed none of the ChatGPT

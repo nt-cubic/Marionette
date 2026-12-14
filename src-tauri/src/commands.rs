@@ -1118,7 +1118,7 @@ pub fn update_session_agent(
     storage.update_session_agent(&session_id, &agent_id)
 }
 
-/// Persist per-dialog Composer prefs (model / mode / effort / always-approve).
+/// Persist per-dialog Composer prefs (model / mode / effort / speed / always-approve).
 #[tauri::command(async)]
 pub fn update_session_prefs(
     session_id: String,
@@ -1126,6 +1126,7 @@ pub fn update_session_prefs(
     preferred_mode: Option<String>,
     preferred_effort: Option<f64>,
     preferred_effort_id: Option<String>,
+    preferred_speed: Option<String>,
     preferred_always_approve: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -1140,6 +1141,7 @@ pub fn update_session_prefs(
         preferred_mode,
         preferred_effort,
         preferred_effort_id,
+        preferred_speed,
         preferred_always_approve,
     )
 }
@@ -2963,6 +2965,25 @@ pub fn get_session_capabilities(
 ) -> Result<Option<crate::acp::CapabilitySnapshot>, String> {
     let _trace = crate::debug_log::CmdTrace::new("get_session_capabilities");
     Ok(state.acp.live_capabilities(&session_id))
+}
+
+/// Codex goal control: `set` / `pause` / `resume` / `clear` over the adapter's
+/// `_session/goal` extension. Returns the goal snapshot the adapter publishes
+/// separately, so the UI keeps following `session_info_update` events.
+#[tauri::command]
+pub async fn codex_goal_control(
+    session_id: String,
+    action: String,
+    objective: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let acp = state.acp.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        acp.codex_goal_control(&session_id, &action, objective.as_deref())
+    })
+    .await
+    .map_err(|error| format!("Goal control task failed: {error}"))?
+    .map(|_| ())
 }
 
 /// Blocks on a 60s RPC round-trip, and `expand_config_updates` can issue several

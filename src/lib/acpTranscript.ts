@@ -56,6 +56,12 @@ export type AcpTextPart = {
   parentToolCallId?: string;
   /** Append toolDetail instead of replace (subagent stream). */
   toolDetailAppend?: boolean;
+  /**
+   * Append only onto a card that already exists (command output chunks).
+   * A chunk that outlived its `tool_call` (truncated head, replay gap) must not
+   * mint a shell card titled "Agent" — dropping it is the honest outcome.
+   */
+  toolDetailAppendToExisting?: boolean;
   /** Replace the parent card body (Grok subagent_finished / wait MultiResult). */
   toolDetailReplace?: boolean;
   /** Split wait-tool MultiResult onto the matching spawn cards. */
@@ -104,9 +110,16 @@ export function getSessionUpdateKind(update: UpdateObj): string {
 export function parseBackgroundSubagentStart(
   text: string | null | undefined,
 ): { id: string; description: string } | null {
-  const raw = (text ?? "").trim();
-  if (!raw) return null;
+  const full = (text ?? "").trim();
+  if (!full) return null;
+  // Announcements are short and lead: scan only the opening so a file's
+  // contents can never be mistaken for one (reading this module used to make
+  // its own read card a "Subagent").
+  const raw = full.length > 600 ? full.slice(0, 600) : full;
   const firstLine = raw.split(/\n/)[0]?.trim() ?? "";
+  // The trigger words must LEAD. Announcements are messages; a file dump that
+  // happens to contain the detector's own source has them lines deep.
+  const lead = raw.split(/\n/).slice(0, 2).join("\n");
   if (/^\[background\]/i.test(firstLine)) {
     const description = firstLine.replace(/^\[background\]\s*/i, "").trim();
     const id =
@@ -116,7 +129,7 @@ export function parseBackgroundSubagentStart(
       "";
     return { id, description };
   }
-  if (/Subagent started in background/i.test(raw)) {
+  if (/Subagent started in background/i.test(lead)) {
     const id = raw.match(/subagent_id:\s*(\S+)/i)?.[1]?.trim() ?? "";
     if (!id) return null;
     const description =
@@ -124,7 +137,7 @@ export function parseBackgroundSubagentStart(
     return { id, description };
   }
   // ZCode Agent (run_in_background): "working in the background" + agentId.
-  if (/working in the background/i.test(raw)) {
+  if (/working in the background/i.test(lead)) {
     const id =
       raw.match(/agentId["\s:=]+([A-Za-z0-9._-]+)/i)?.[1]?.trim() ||
       raw.match(/agent_id["\s:=]+([A-Za-z0-9._-]+)/i)?.[1]?.trim() ||
@@ -1033,6 +1046,30 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
             .map((row) => `${row.status}: ${row.title || row.id}`)
             .join("\n")
         : renderToolRawOutput(update.rawOutput ?? update.raw_output));
+    // Codex streams command output as `_meta.terminal_output_delta` chunks (and
+    // whole chunks via `terminal_output` for Zed-style clients), with the exit
+    // in `terminal_exit`. Append them to the command card: without this a shell
+    // command shows its title and nothing it printed. Non-zero exits get a line
+    // of their own; success stays quiet.
+    const metaRec = meta && typeof meta === "object" ? (meta as Record<string, unknown>) : null;
+    const terminalChunk = (() => {
+      const delta = asRecord(metaRec?.terminal_output_delta);
+      const whole = asRecord(metaRec?.terminal_output);
+      const data = delta?.data ?? whole?.data;
+      return typeof data === "string" ? data : "";
+    })();
+    const terminalEnd = asRecord(metaRec?.terminal_exit);
+    const exitCode =
+      typeof terminalEnd?.exit_code === "number" ? terminalEnd.exit_code : null;
+    let detailAppend = false;
+    if (terminalChunk) {
+      toolDetail = `${toolDetail ?? ""}${terminalChunk}`;
+      detailAppend = true;
+    }
+    if (exitCode != null && exitCode !== 0) {
+      toolDetail = `${toolDetail ?? ""}\n[exit ${exitCode}]`;
+      detailAppend = true;
+    }
     if (/list_agents/i.test(normalizedTool || title || "")) {
       toolDetail = formatListAgentsRoster(toolDetail);
     }
@@ -1052,15 +1089,10 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     const toolInput =
       codexCollabInput || (synthesized || inputIsOnlyPath(rawInput, toolPath) ? "" : clippedInput);
 
-    const bgStart =
-      parseBackgroundSubagentStart(toolDetail) || parseBackgroundSubagentStart(displayTitle);
-    const toolStatus = bgStart ? "in_progress" : status;
-    const spawnInput = bgStart?.id ? `subagent_id: ${bgStart.id}` : toolInput;
-    const spawnTitle =
-      (displayTitle && /^\[background\]/i.test(displayTitle) ? displayTitle : null) ||
-      bgStart?.description ||
-      displayTitle ||
-      title;
+    // Announcement text is only a spawn when the tool already looks like one.
+    // Reading this very file used to make its card a "Subagent": the source
+    // contains both the trigger sentence and `subagent_id:` (2026-12-14, the
+    // read of acpTranscript.ts lines 1000-1080 stayed in_progress forever).
     const recovered = recoverSubagentToolName({
       name: wireName,
       title: displayTitle || title,
@@ -1068,6 +1100,20 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
       input: inputPreview,
       meta,
     });
+    const spawnShaped =
+      recovered != null ||
+      isSubagentTool(wireName || displayTitle || kindName, displayTitle || title, toolInput);
+    const bgStart = spawnShaped
+      ? parseBackgroundSubagentStart(toolDetail) ||
+        parseBackgroundSubagentStart(displayTitle)
+      : null;
+    const toolStatus = bgStart ? "in_progress" : status;
+    const spawnInput = bgStart?.id ? `subagent_id: ${bgStart.id}` : toolInput;
+    const spawnTitle =
+      (displayTitle && /^\[background\]/i.test(displayTitle) ? displayTitle : null) ||
+      bgStart?.description ||
+      displayTitle ||
+      title;
     const grokSpawn =
       recovered === "spawn_subagent" ||
       Boolean(
@@ -1095,6 +1141,9 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
       toolPath,
       toolDetail,
       toolInput: spawnInput,
+      ...(detailAppend
+        ? { toolDetailAppend: true, toolDetailAppendToExisting: true }
+        : {}),
       ...(imageSrcs.length > 0 ? { toolImages: imageSrcs } : {}),
       ...(grokWaitResults ? { subagentResults: grokWaitResults } : {}),
     };
@@ -2006,7 +2055,11 @@ export function applyAcpPartToEvents(
         part.toolTitle && !/^(spawn_subagent|task|agent|subagent)$/i.test(part.toolTitle)
           ? part.toolTitle
           : undefined;
-      if (idx < 0 && (part.toolDetailAppend || part.toolDetailReplace)) {
+      if (
+        idx < 0 &&
+        !part.toolDetailAppendToExisting &&
+        (part.toolDetailAppend || part.toolDetailReplace)
+      ) {
         idx = findNestedSubagentCard(base, sessionId, part.toolCallId, nestTitleHint);
       }
       if (idx >= 0) {
@@ -2066,7 +2119,10 @@ export function applyAcpPartToEvents(
         return next;
       }
       // Parented subagent chunk arrived before parent tool card — open a shell card.
-      if (part.toolDetailAppend || part.toolDetailReplace) {
+      if (
+        (part.toolDetailAppend || part.toolDetailReplace) &&
+        !part.toolDetailAppendToExisting
+      ) {
         const minted = [
           ...base,
           toolCallEvent(

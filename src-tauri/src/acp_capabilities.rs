@@ -30,6 +30,8 @@ pub(super) mod acp_schema {
         pub name: String,
         #[serde(default)]
         pub category: Option<String>,
+        #[serde(default)]
+        pub description: Option<String>,
         #[serde(flatten)]
         pub kind: SessionConfigKind,
     }
@@ -38,8 +40,17 @@ pub(super) mod acp_schema {
     #[serde(tag = "type", rename_all = "snake_case")]
     pub(crate) enum SessionConfigKind {
         Select(SessionConfigSelect),
+        /// Boolean toggle (Codex `fast-mode` / `ultrafast-mode`).
+        Boolean(SessionConfigBoolean),
         #[serde(other)]
         Other,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(crate) struct SessionConfigBoolean {
+        #[serde(default)]
+        pub current_value: bool,
     }
 
     #[derive(Debug, Deserialize)]
@@ -351,6 +362,9 @@ pub(super) enum ConfigKnob {
     /// File permission / sandbox level. Never a mode: the two are separate axes
     /// (a session can be in plan mode with full file access).
     Permission,
+    /// Speed tier (Codex Fast / Ultrafast). Its own axis: it changes how fast
+    /// tokens come back, never how hard the model thinks.
+    Speed,
 }
 
 /// Knobs already spoken for: the model/mode/effort control has been found.
@@ -383,6 +397,11 @@ pub(super) fn knob_by_id(id: &str) -> Option<ConfigKnob> {
         "sandbox" | "sandbox_mode" | "sandbox-mode" | "permission_mode" | "permission-mode" => {
             return Some(ConfigKnob::Permission)
         }
+        // Codex speed toggles (booleans). `speed` is the category name; the ids
+        // are the concrete tiers. Never `category: "model_config"` — that label
+        // is how the old code deliberately kept fast-mode off the mode knob.
+        "fast-mode" | "fast_mode" | "ultrafast-mode" | "ultrafast_mode" | "speed"
+        | "speed_tier" | "speed-tier" => return Some(ConfigKnob::Speed),
         _ => {}
     }
     if lower.contains("effort")
@@ -441,6 +460,7 @@ pub(super) fn knob_by_category(category: Option<&str>) -> Option<ConfigKnob> {
         "model" => Some(ConfigKnob::Model),
         "mode" => Some(ConfigKnob::Mode),
         "thought_level" => Some(ConfigKnob::Effort),
+        "speed" => Some(ConfigKnob::Speed),
         _ => None,
     }
 }
@@ -468,7 +488,25 @@ pub(super) fn config_option_knob(
         ConfigKnob::Model if !held.model => Some(ConfigKnob::Model),
         ConfigKnob::Mode if !held.mode => Some(ConfigKnob::Mode),
         ConfigKnob::Effort if !held.effort => Some(ConfigKnob::Effort),
+        // Several tiers can coexist (fast + ultrafast), so the knob is never
+        // "held": each option is its own switch.
+        ConfigKnob::Speed => Some(ConfigKnob::Speed),
         _ => None,
+    }
+}
+
+/// Tier id a speed config option stands for (`fast-mode` → `fast`).
+///
+/// The adapter names them `fast-mode` / `ultrafast-mode`; anything else that
+/// still lands on the speed knob keeps its own id so the UI can show it.
+pub(super) fn speed_tier_from_config_id(id: &str) -> String {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.contains("ultrafast") {
+        "ultrafast".to_string()
+    } else if lower.contains("fast") {
+        "fast".to_string()
+    } else {
+        lower.trim_end_matches("-mode").trim_end_matches("_mode").to_string()
     }
 }
 
@@ -748,6 +786,8 @@ pub(super) fn parse_capabilities_from_typed(
     let mut permission_config_id: Option<String> = None;
     let mut current_permission: Option<String> = None;
     let mut permission_label: Option<String> = None;
+    let mut speed_options: Vec<SpeedOption> = Vec::new();
+    let mut current_speed: Option<String> = None;
 
     let mut held = held;
     if let Some((legacy, current)) = legacy_modes {
@@ -873,6 +913,43 @@ pub(super) fn parse_capabilities_from_typed(
                         current_permission = Some(select.current_value.clone());
                     }
                 }
+                Some(ConfigKnob::Speed) => {
+                    let tier = speed_tier_from_config_id(&id_str);
+                    if tier.is_empty() {
+                        // Nothing usable to name the tier; do not invent one.
+                    } else {
+                        let (description, enabled) = match &opt.kind {
+                            Kind::Boolean(boolean) => (opt.description.clone(), boolean.current_value),
+                            Kind::Select(select) => {
+                                let extracted = extract_typed_options(&select.options);
+                                let on = extracted.iter().find(|(value, _, _)| {
+                                    matches!(
+                                        value.trim().to_ascii_lowercase().as_str(),
+                                        "on" | "true"
+                                    )
+                                });
+                                let description = on
+                                    .and_then(|(_, _, desc)| desc.clone())
+                                    .or_else(|| opt.description.clone());
+                                let enabled = matches!(
+                                    select.current_value.trim().to_ascii_lowercase().as_str(),
+                                    "on" | "true"
+                                );
+                                (description, enabled)
+                            }
+                            _ => (opt.description.clone(), false),
+                        };
+                        speed_options.push(SpeedOption {
+                            id: tier.clone(),
+                            config_id: id_str.clone(),
+                            label: opt.name.clone(),
+                            description,
+                        });
+                        if enabled {
+                            current_speed = Some(tier);
+                        }
+                    }
+                }
                 None => {}
             }
         }
@@ -905,6 +982,8 @@ pub(super) fn parse_capabilities_from_typed(
         model_config_id,
         mode_config_id,
         effort_config_id,
+        speed_options,
+        current_speed,
         permission_options,
         permission_config_id,
         current_permission,
@@ -944,6 +1023,8 @@ pub(super) fn parse_capabilities_fallback(
     let mut permission_config_id: Option<String> = None;
     let mut current_permission: Option<String> = None;
     let mut permission_label: Option<String> = None;
+    let mut speed_options: Vec<SpeedOption> = Vec::new();
+    let mut current_speed: Option<String> = None;
 
     let mut held = held;
     if let Some((legacy, current)) = legacy_modes {
@@ -1076,6 +1157,61 @@ pub(super) fn parse_capabilities_fallback(
                     }
                     current_permission = current_value;
                 }
+                Some(ConfigKnob::Speed) => {
+                    let tier = speed_tier_from_config_id(&id);
+                    if !tier.is_empty() {
+                        let kind = opt.get("type").and_then(Value::as_str).unwrap_or("");
+                        let (description, enabled) = if kind == "boolean" {
+                            let enabled = opt
+                                .get("currentValue")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            (
+                                opt.get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                enabled,
+                            )
+                        } else {
+                            let on = select_options.iter().find(|(value, _, _)| {
+                                matches!(
+                                    value.trim().to_ascii_lowercase().as_str(),
+                                    "on" | "true"
+                                )
+                            });
+                            let description = on
+                                .and_then(|(_, _, desc)| desc.clone())
+                                .or_else(|| {
+                                    opt.get("description")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string)
+                                });
+                            let enabled = current_value
+                                .as_deref()
+                                .map(|value| {
+                                    matches!(
+                                        value.trim().to_ascii_lowercase().as_str(),
+                                        "on" | "true"
+                                    )
+                                })
+                                .unwrap_or(false);
+                            (description, enabled)
+                        };
+                        speed_options.push(SpeedOption {
+                            id: tier.clone(),
+                            config_id: id.clone(),
+                            label: opt
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or(tier.as_str())
+                                .to_string(),
+                            description,
+                        });
+                        if enabled {
+                            current_speed = Some(tier);
+                        }
+                    }
+                }
                 None => {}
             }
         }
@@ -1107,6 +1243,8 @@ pub(super) fn parse_capabilities_fallback(
         model_config_id,
         mode_config_id,
         effort_config_id,
+        speed_options,
+        current_speed,
         permission_options,
         permission_config_id,
         current_permission,

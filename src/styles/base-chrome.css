@@ -552,6 +552,106 @@ body.is-pane-splitting * {
   margin-top: 8px;
 }
 
+/* Codex persistent goal strip (goal / ∞). Same shape as the auth banner:
+   one 1px border, 3px radius, no shadow; identity colour only on the mark. */
+.session-goal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin: 0 10px 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.session-goal.is-active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+
+.session-goal.is-paused {
+  background: color-mix(in srgb, var(--panel-raised) 70%, var(--panel));
+}
+
+.session-goal__mark {
+  flex: 0 0 auto;
+  font-size: 15px;
+  line-height: 1;
+  color: color-mix(in srgb, var(--accent) 80%, var(--text-faint));
+}
+
+.session-goal__copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+
+.session-goal__label {
+  color: var(--text-faint);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.session-goal__meta {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.session-goal__objective {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.session-goal__error {
+  color: #e25555;
+}
+
+.session-goal__actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.session-goal__button {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel-raised));
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.session-goal__button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 32%, var(--panel-raised));
+}
+
+.session-goal__button--quiet {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.session-goal__button--quiet:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-raised);
+}
+
+.session-goal__button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
 .text-button,
 .icon-button,
 .send-button,

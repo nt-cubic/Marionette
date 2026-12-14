@@ -188,12 +188,29 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
       const path = typeof e.path === "string" ? e.path : undefined;
       const detail = typeof e.detail === "string" ? e.detail : undefined;
       const input = typeof e.input === "string" ? e.input : undefined;
+      // 2026-12-14: the background-announcement heuristic used to scan any tool
+      // output, so reading/editing `acpTranscript.ts` (which contains the
+      // trigger sentence) made its own card a "spawn_subagent" stuck at
+      // in_progress. A real id is a plain token — the artifacts were regex
+      // fragments (`\s*(\S+)/i)?.[1]?.trim()`), a lone backtick, `${…}`.
+      const falseSpawn =
+        e.toolName === "spawn_subagent" &&
+        typeof input === "string" &&
+        input.startsWith("subagent_id:") &&
+        !/^subagent_id:\s*[A-Za-z0-9._-]+$/.test(input);
+      const toolName = falseSpawn
+        ? undefined
+        : typeof e.toolName === "string"
+          ? e.toolName
+          : undefined;
+      const repairedStatus =
+        falseSpawn && status === "in_progress" && detail ? "completed" : status;
       const rawText = typeof e.text === "string" ? e.text : "";
       // Older JSONL rows duplicated `detail` (up to 200K chars) into `text`.
       // Drop the duplicate copy on load while preserving legacy rows without `detail`.
       const text =
         detail && rawText.length > 512
-          ? renderToolCompactText({ title, status, path, input, detail })
+          ? renderToolCompactText({ title, status: repairedStatus, path, input, detail })
           : rawText;
       out.push({
         type: "tool_call",
@@ -201,9 +218,9 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
         text,
         createdAt,
         toolCallId: typeof e.toolCallId === "string" ? e.toolCallId : undefined,
-        status,
+        status: repairedStatus,
         title,
-        toolName: typeof e.toolName === "string" ? e.toolName : undefined,
+        toolName,
         // Older transcripts only have `text`; the card falls back to it.
         path,
         detail,

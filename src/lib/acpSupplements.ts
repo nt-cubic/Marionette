@@ -215,6 +215,8 @@ export function mergeAcpCapabilities(
     modelConfigId: null,
     modeConfigId: null,
     effortConfigId: null,
+    speedOptions: [],
+    currentSpeed: null,
     permissionOptions: [],
     permissionConfigId: null,
     currentPermission: null,
@@ -502,6 +504,13 @@ export function expandAcpConfigAttempts(
       attempts.push({ configId: caps.effortConfigId, value: level });
       attempts.push({ configId: caps.effortConfigId, value: n });
     }
+  }
+
+  // Speed tier (Codex Fast / Ultrafast). Hand Rust the logical knob so it can
+  // map the tier onto the advertised config id, and `null` onto "turn every
+  // tier off". No tier advertised → no attempt → the Composer says so.
+  if ("speed" in patch && (caps?.speedOptions?.length ?? 0) > 0) {
+    attempts.push({ speed: patch.speed ?? null });
   }
 
   // Passthrough if already configId form

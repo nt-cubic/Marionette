@@ -33,6 +33,37 @@ export type CodexGoalMarker = {
   detailJson: string;
 };
 
+/** Structured goal snapshot (Codex persistent / `/goal`). */
+export type CodexGoalSnapshot = {
+  objective: string;
+  /** active | paused | blocked | complete | limited */
+  status: string;
+  tokenBudget: number | null;
+  tokensUsed: number | null;
+  timeUsedSeconds: number | null;
+  /** Epoch ms, as the adapter publishes them. */
+  createdAt: number | null;
+  updatedAt: number | null;
+};
+
+/** Localized status word for the goal strip / card. */
+export function goalStatusLabel(status: string): string {
+  switch (status.trim().toLowerCase()) {
+    case "active":
+      return t("acpmeta.goalActive");
+    case "paused":
+      return t("acpmeta.goalPaused");
+    case "blocked":
+      return t("acpmeta.goalBlocked");
+    case "complete":
+      return t("acpmeta.goalComplete");
+    case "limited":
+      return t("acpmeta.goalLimited");
+    default:
+      return status;
+  }
+}
+
 export type CodexRetryInfo = {
   message: string;
   httpStatus?: number | null;
@@ -56,36 +87,94 @@ function getCodexMeta(update: Record<string, unknown>): Record<string, unknown> 
 }
 
 /**
- * Parse Codex goal from session_info_update (or any update carrying _meta.codex.goal).
+ * `_meta.jetbrains.air` — the AIR extension namespace.
+ *
+ * codex-acp publishes goal snapshots here (not under `_meta.codex`) whenever the
+ * client advertised `_meta.jetbrains.air` at initialize, which Marionette does
+ * for typed session failures. Both the nested and the flattened spelling occur.
+ */
+function getAirMeta(update: Record<string, unknown>): Record<string, unknown> | null {
+  const meta = getMeta(update);
+  if (!meta) return null;
+  const jetbrains = asRecord(meta.jetbrains) ?? asRecord(meta["jetbrains.air"]);
+  if (!jetbrains) return null;
+  return asRecord(jetbrains.air) ?? jetbrains;
+}
+
+function goalNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Read a Codex goal snapshot.
+ *
+ * `undefined` = this update says nothing about a goal, `null` = the goal was
+ * cleared. The adapter keeps `_meta.codex.goal` for older builds; the AIR
+ * namespace is what 2.14.x actually sends.
+ */
+export function parseCodexGoalSnapshot(
+  update: Record<string, unknown>,
+): CodexGoalSnapshot | null | undefined {
+  const meta = getMeta(update);
+  if (!meta) return undefined;
+  const air = getAirMeta(update);
+  const codex = asRecord(meta.codex);
+  let raw: unknown;
+  let found = false;
+  if (air && "goal" in air) {
+    raw = air.goal;
+    found = true;
+  } else if (codex && "goal" in codex) {
+    raw = codex.goal;
+    found = true;
+  }
+  if (!found) return undefined;
+  if (raw == null) return null;
+  const goal = asRecord(raw);
+  if (!goal) return undefined;
+  const objective = typeof goal.objective === "string" ? goal.objective.trim() : "";
+  if (!objective) return null;
+  const rawStatus =
+    typeof goal.status === "string" && goal.status.trim()
+      ? goal.status.trim().toLowerCase()
+      : "active";
+  // The adapter's own vocabulary; anything else is passed through verbatim.
+  const status =
+    rawStatus === "usagelimited" || rawStatus === "budgetlimited"
+      ? "limited"
+      : rawStatus;
+  return {
+    objective,
+    status,
+    tokenBudget: goalNumber(goal.tokenBudget),
+    tokensUsed: goalNumber(goal.tokensUsed),
+    timeUsedSeconds: goalNumber(goal.timeUsedSeconds),
+    createdAt: goalNumber(goal.createdAt),
+    updatedAt: goalNumber(goal.updatedAt),
+  };
+}
+
+/**
+ * Parse Codex goal from session_info_update (or any update carrying
+ * `_meta.jetbrains.air.goal` / `_meta.codex.goal`).
  * Call once per update; returns null when absent / unusable.
  */
 export function parseCodexGoalUpdate(update: Record<string, unknown>): CodexGoalMarker | null {
-  const codex = getCodexMeta(update);
-  if (!codex) return null;
-  const goal = codex.goal;
-  if (goal == null) {
-    // Null goal = clear. Without remembered objective we skip (no blank card).
-    return null;
-  }
-  const g = asRecord(goal);
-  if (!g) return null;
-  const objective =
-    typeof g.objective === "string" ? g.objective.trim() : "";
-  if (!objective) return null;
-  let status =
-    typeof g.status === "string" && g.status.trim()
-      ? g.status.trim().toLowerCase()
-      : "active";
-  if (!status) status = "active";
+  const snapshot = parseCodexGoalSnapshot(update);
+  if (!snapshot) return null;
+  const { objective, status } = snapshot;
   const toolName = status === "active" ? "create_goal" : "update_goal";
   goalOccurrence += 1;
   return {
     toolName,
     toolCallId: `codex-goal-${goalOccurrence}-${goalOccurrenceSuffix}`,
-    title: `Goal updated (${status}): ${objective}`,
+    title: t("acpmeta.goalUpdated", {
+      status: goalStatusLabel(status),
+      objective,
+    }),
     objective,
     status,
-    detailJson: JSON.stringify({ goal: { ...g, objective, status } }),
+    detailJson: JSON.stringify({ goal: snapshot }),
   };
 }
 
@@ -371,7 +460,7 @@ export function parseLiveNotice(update: Record<string, unknown>): SessionNotice 
   if (failure) {
     const extra = failure.details ? ` ${failure.details}` : "";
     return {
-      severity: "error",
+      severity: failure.severity,
       title: failure.title,
       description: `${failure.category}${extra}`.trim(),
     };
@@ -384,6 +473,8 @@ export type SessionFailureMarker = {
   details: string;
   category: string;
   actions: string[];
+  /** `warning` for retry incidents (the turn continues), `error` otherwise. */
+  severity: "warning" | "error";
 };
 
 /** Claude AIR `sessionFailure` (client advertised jetbrains.air.sessionFailure). */
@@ -406,7 +497,13 @@ export function parseSessionFailureUpdate(update: Record<string, unknown>): Sess
   const actions = Array.isArray(failure.actions)
     ? failure.actions.filter((a): a is string => typeof a === "string")
     : [];
-  return { title, details, category, actions };
+  // Codex sends retry incidents as `severity: "warning"` — the turn is still
+  // alive. Rendering those red made every transient retry look like a failure.
+  const severity =
+    typeof failure.severity === "string" && failure.severity.trim().toLowerCase() === "warning"
+      ? "warning"
+      : "error";
+  return { title, details, category, actions, severity };
 }
 
 /**

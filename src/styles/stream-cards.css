@@ -1768,6 +1768,8 @@ body.is-composer-resizing .composer {
 .composer.is-compact .composer-mode-chip,
 .composer.is-compact .composer-select--model,
 .composer.is-compact .composer-select--effort,
+.composer.is-compact .composer-select--speed,
+.composer.is-compact .composer-select--persist,
 .composer.is-compact .composer-select--agent {
   display: none;
 }
@@ -1918,6 +1920,37 @@ body.is-composer-resizing .composer {
   transform: translateY(1px);
 }
 
+/* Speed tier + persistent chips share the effort chip's box; "on" is an
+   accent border, never a filled pill (ui-language: identity colour on 1px). */
+.composer-select--speed,
+.composer-select--persist {
+  flex: none;
+  padding: 0 6px;
+}
+
+.composer-select--speed .composer-select__effort,
+.composer-select--persist .composer-select__effort {
+  margin-left: 0;
+}
+
+.composer-select--speed.is-on,
+.composer-select--persist.is-on {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--text);
+}
+
+.composer-select--speed.is-on .composer-select__effort,
+.composer-select--persist.is-on .composer-select__effort {
+  color: var(--text);
+}
+
+.composer-menu__hint {
+  display: block;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .composer-select--effort:active {
     transform: none;
@@ -1950,6 +1983,8 @@ body.is-composer-resizing .composer {
   .composer-mode-chip,
   .composer-select.composer-select--model,
   .composer-select.composer-select--effort,
+  .composer-select.composer-select--speed,
+  .composer-select.composer-select--persist,
   .composer-select.composer-select--agent {
     display: none;
   }

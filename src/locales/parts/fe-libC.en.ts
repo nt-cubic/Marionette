@@ -48,4 +48,10 @@ export const en = {
   "acpmeta.compactPlain": "Context compacted.",
   "acpmeta.retryingHttp": "Retrying (HTTP {status})",
   "acpmeta.retrying": "Retrying…",
+  "acpmeta.goalUpdated": "Goal updated ({status}): {objective}",
+  "acpmeta.goalActive": "active",
+  "acpmeta.goalPaused": "paused",
+  "acpmeta.goalBlocked": "blocked",
+  "acpmeta.goalComplete": "complete",
+  "acpmeta.goalLimited": "usage limited",
 } satisfies Record<keyof typeof zh, string>;

@@ -247,6 +247,25 @@ export function groupForTab(
 }
 
 /**
+ * Fold list minus the group holding the active tab.
+ *
+ * A folded group does not render its chips, so an active tab inside one shows
+ * no selected tab at all. Both "adopt the pane's fold list" and "the active
+ * tab changed" paths run this before applying a list; a fold the user made on
+ * purpose stays until the active tab actually moves.
+ */
+export function withoutActiveGroup(
+  collapsedKeys: readonly string[],
+  groups: readonly TabGroup[],
+  activeTabId: string | null | undefined,
+): string[] {
+  if (!activeTabId) return [...collapsedKeys];
+  const active = groupForTab(groups, activeTabId);
+  if (!active) return [...collapsedKeys];
+  return collapsedKeys.filter((key) => key !== active.key);
+}
+
+/**
  * Visual order for Ctrl+Tab / Ctrl+1..9. Collapsed groups disappear entirely
  * (plan 2.5: keyboard follows the strip and skips folded tabs).
  */

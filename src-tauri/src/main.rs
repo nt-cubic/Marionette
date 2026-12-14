@@ -762,6 +762,7 @@ fn main() {
             commands::list_acp_terminal_outputs,
             commands::kill_acp_terminal,
             commands::get_session_capabilities,
+            commands::codex_goal_control,
             commands::update_acp_session,
             commands::append_debug_log,
             commands::report_ui_frames,

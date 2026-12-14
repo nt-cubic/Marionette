@@ -15,6 +15,7 @@ import {
   keyboardTabOrder,
   nextAutoCollapseKey,
   projectForPath,
+  withoutActiveGroup,
   type ProjectRef,
   type TabLookupEntry,
 } from "../src/lib/tabGroups.ts";
@@ -240,6 +241,25 @@ check("auto-collapse picks the least recently used non-active group", () => {
       BROWSER_GROUP_KEY,
     ]),
     null,
+  );
+});
+
+check("the active tab's group is never left folded", () => {
+  const groups = groupTabs(allTabIds, lookup, { activeTabId: "sA", projects });
+  // sA lives in project:p1 — adopting the pane's folds must uncover it.
+  assert.deepEqual(
+    withoutActiveGroup(["project:p1", CHAT_GROUP_KEY], groups, "sA"),
+    [CHAT_GROUP_KEY],
+  );
+  // Its group is already unfolded: the rest of the list is untouched.
+  assert.deepEqual(withoutActiveGroup([CHAT_GROUP_KEY], groups, "sA"), [CHAT_GROUP_KEY]);
+  // No active tab, or one the strip does not know: untouched.
+  assert.deepEqual(withoutActiveGroup(["project:p1"], groups, null), ["project:p1"]);
+  assert.deepEqual(withoutActiveGroup(["project:p1"], groups, "ghost"), ["project:p1"]);
+  // A browser page reveals the fixed browser group like a project group.
+  assert.deepEqual(
+    withoutActiveGroup([BROWSER_GROUP_KEY, CHAT_GROUP_KEY], groups, "browser:page-1"),
+    [CHAT_GROUP_KEY],
   );
 });
 

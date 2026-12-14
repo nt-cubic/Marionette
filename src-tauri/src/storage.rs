@@ -281,6 +281,7 @@ impl StorageService {
             preferred_mode: None,
             preferred_effort: None,
             preferred_effort_id: None,
+            preferred_speed: None,
             preferred_always_approve: None,
             parent_session_id: None,
             lineage,
@@ -726,6 +727,7 @@ impl StorageService {
             preferred_mode: None,
             preferred_effort: None,
             preferred_effort_id: None,
+            preferred_speed: None,
             preferred_always_approve: None,
             parent_session_id: None,
             lineage,
@@ -798,6 +800,7 @@ impl StorageService {
                 preferred_mode: None,
                 preferred_effort: None,
                 preferred_effort_id: None,
+                preferred_speed: None,
                 preferred_always_approve: None,
                 parent_session_id: Some(parent_session_id.to_string()),
                 lineage: None,
@@ -857,6 +860,7 @@ impl StorageService {
             preferred_mode: None,
             preferred_effort: None,
             preferred_effort_id: None,
+            preferred_speed: None,
             preferred_always_approve: None,
             parent_session_id: Some(parent_session_id.to_string()),
             lineage: None,
@@ -1041,6 +1045,7 @@ impl StorageService {
             preferred_mode: None,
             preferred_effort: None,
             preferred_effort_id: None,
+            preferred_speed: None,
             preferred_always_approve: None,
             parent_session_id: None,
             lineage: None,
@@ -1196,6 +1201,7 @@ impl StorageService {
         preferred_mode: Option<String>,
         preferred_effort: Option<f64>,
         preferred_effort_id: Option<String>,
+        preferred_speed: Option<String>,
         preferred_always_approve: Option<bool>,
     ) -> Result<(), String> {
         let Some(mut session) = self.find_session(session_id)? else {
@@ -1210,6 +1216,9 @@ impl StorageService {
         session.preferred_effort = preferred_effort.filter(|v| v.is_finite());
         session.preferred_effort_id = preferred_effort_id
             .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        session.preferred_speed = preferred_speed
+            .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
         session.preferred_always_approve = preferred_always_approve;
         session.last_active_at = now_string();

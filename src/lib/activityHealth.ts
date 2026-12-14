@@ -30,6 +30,14 @@ export const ACTIVITY_THRESHOLDS = {
   subagentQuietMs: SILENCE_WARN_MS,
   subagentStalledMs: SILENCE_WARN_MS + 60_000,
   subagentStuckMs: SILENCE_WARN_MS + 3 * 60_000,
+  /**
+   * Persistent goal (`Persistent` effort / an active goal): the agent sleeps
+   * between checks by design. 30 / 45 / 60 minutes of total silence is still a
+   * fault worth surfacing, but nothing shorter is.
+   */
+  longRunningQuietMs: 30 * 60_000,
+  longRunningStalledMs: 45 * 60_000,
+  longRunningStuckMs: 60 * 60_000,
 } as const;
 
 /** "6+ minutes" style label for warning copy, derived from a threshold. */
@@ -40,6 +48,12 @@ export function silenceLabel(ms: number): string {
 export type ActivityHealthOpts = {
   /** An in-progress tool is a nested agent (task/subagent) with no parent stream. */
   openSubagent?: boolean;
+  /**
+   * Persistent goal: the agent legitimately sleeps between checks for minutes
+   * to hours. Same ladder as a subagent, but far longer — a real wedged turn
+   * still gets caught, just not before the work has had a chance to resume.
+   */
+  longRunning?: boolean;
 };
 
 export function activityHealth(
@@ -51,6 +65,12 @@ export function activityHealth(
   if (status !== "running" && status !== "starting") return "idle";
   if (lastActivityAt == null) return "live";
   const silentFor = now - lastActivityAt;
+  if (opts?.longRunning) {
+    if (silentFor >= ACTIVITY_THRESHOLDS.longRunningStuckMs) return "stuck";
+    if (silentFor >= ACTIVITY_THRESHOLDS.longRunningStalledMs) return "stalled";
+    if (silentFor >= ACTIVITY_THRESHOLDS.longRunningQuietMs) return "quiet";
+    return "live";
+  }
   if (opts?.openSubagent) {
     // Expected silence while nested agent runs inside the process.
     if (silentFor >= ACTIVITY_THRESHOLDS.subagentStuckMs) return "stuck";

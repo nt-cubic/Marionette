@@ -48,6 +48,10 @@ pub struct Session {
     /// Discrete effort id (e.g. Claude low/high) when agent uses select options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_effort_id: Option<String>,
+    /// Codex speed tier last picked for this dialog (`fast` / `ultrafast`;
+    /// absent = standard). Only applied while the current model advertises it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_speed: Option<String>,
     /// Grok `/always-approve` (permission auto-approve). Not a session mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_always_approve: Option<bool>,

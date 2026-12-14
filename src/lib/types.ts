@@ -156,6 +156,8 @@ export type Session = {
   preferredEffort?: number | null;
   /** Discrete effort id (e.g. low / high) when agent uses select options. */
   preferredEffortId?: string | null;
+  /** Codex speed tier (`fast` / `ultrafast`); absent/null = standard speed. */
+  preferredSpeed?: string | null;
   /**
    * Grok `/always-approve` (and similar permission auto-approve). Separate from
    * plan/build mode — restored by replaying the slash command on warm-up.
@@ -192,6 +194,8 @@ export type SessionComposerPrefs = {
   preferredMode?: string | null;
   preferredEffort?: number | null;
   preferredEffortId?: string | null;
+  /** Codex speed tier (`fast` / `ultrafast`); absent/null = standard speed. */
+  preferredSpeed?: string | null;
   preferredAlwaysApprove?: boolean | null;
 };
 
@@ -611,6 +615,20 @@ export type ThinkingEffort = {
   default: number;
 };
 
+/**
+ * One speed tier the agent advertises for the current model (Codex Fast /
+ * Ultrafast). Only what the agent published for *this* model is ever shown; a
+ * tier that is not advertised has no chip and cannot be selected.
+ */
+export type SpeedOption = {
+  /** Tier id the Composer selects: `fast` / `ultrafast`. */
+  id: string;
+  /** Wire config id (`fast-mode`, `ultrafast-mode`). */
+  configId: string;
+  label: string;
+  description?: string | null;
+};
+
 export type CapabilitySnapshot = {
   modes: ModeDef[];
   models: ModelDef[];
@@ -629,6 +647,10 @@ export type CapabilitySnapshot = {
   modelConfigId: string | null;
   modeConfigId: string | null;
   effortConfigId: string | null;
+  /** Speed tiers advertised for the current model; empty = no speed control. */
+  speedOptions?: SpeedOption[] | null;
+  /** Tier currently on (`fast` / `ultrafast`); null = standard speed. */
+  currentSpeed?: string | null;
   /**
    * Models whose reasoning-effort writes the agent itself rejected (grok ≥1.0.5x
    * answers -32602 "the session's current model does not support reasoning

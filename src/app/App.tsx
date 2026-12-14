@@ -406,7 +406,7 @@ import {
 } from "../lib/delegateCards";
 import type { AcpTerminalRow } from "../lib/api";
 import { Composer, transferEmptyDraft } from "../components/Composer";
-import { isAcpTranscriptMethod } from "../lib/acpMeta";
+import { isAcpTranscriptMethod, parseCodexGoalSnapshot, type CodexGoalSnapshot } from "../lib/acpMeta";
 import { ContextPanel } from "../components/ContextPanel";
 import { PermissionDialog, type PermissionPrompt } from "../components/PermissionDialog";
 import { type PlanApprovalPrompt } from "../components/PlanApprovalCard";
@@ -1422,6 +1422,16 @@ function AppMain() {
   const lastActivityByIdRef = useRef(lastActivityById);
   lastActivityByIdRef.current = lastActivityById;
   /**
+   * Latest Codex goal snapshot per session (`_meta.jetbrains.air.goal`).
+   * Missing key = the agent has not spoken about a goal this run; `null` = it
+   * was cleared. Never persisted: the adapter republishes on session setup.
+   */
+  const [goalBySession, setGoalBySession] = useState<
+    Record<string, CodexGoalSnapshot | null>
+  >({});
+  const goalBySessionRef = useRef(goalBySession);
+  goalBySessionRef.current = goalBySession;
+  /**
    * P0-3: worker tee health + the recovery action's own state. The notice is
    * session chrome (never a transcript card), so reopening or retrying cannot
    * insert duplicate rows.
@@ -1484,6 +1494,22 @@ function AppMain() {
       if (sess) setCurrentProjectId(sess.projectId);
       setSessionCapabilities(capsByIdRef.current[focused] ?? null);
     }
+  });
+
+  /**
+   * Fold list of one pane. Pane chrome only: it must not rewrite the flat
+   * session list or the focused session. The strip can send this in the same
+   * commit that a new conversation is still entering the flat list, and
+   * `commitSplit` would then copy a stale tree's session ids over it (the new
+   * tab disappears). The functional update also keeps any tree change queued
+   * in the same batch.
+   */
+  const applyPaneCollapsedGroups = useLatestCallback((paneId: string, keys: string[]) => {
+    setSplitState((cur) => {
+      const next = setPaneCollapsedGroups(cur, paneId, keys);
+      if (next !== cur) splitStateRef.current = next;
+      return next;
+    });
   });
 
   // ── Surface tabs as tree operations (2026-11-18) ────────────────────────
@@ -3065,6 +3091,37 @@ function AppMain() {
       // ACP wire already logged in Rust emit_event → dev.log
       if (payload.sessionId) touchActivity(payload.sessionId);
 
+      // Codex goal snapshot: `session_info_update` under the AIR namespace.
+      // Kept off the transcript scan — this state drives the goal strip and the
+      // long-running turn hygiene, and only changes when the goal itself does.
+      if (payload.sessionId && isAcpTranscriptMethod(payload.method)) {
+        const update = getSessionUpdate(payload.data);
+        const kind = update ? getSessionUpdateKind(update) : "";
+        if (update && kind.toLowerCase().replace(/[_-]/g, "") === "sessioninfoupdate") {
+          const goal = parseCodexGoalSnapshot(update as Record<string, unknown>);
+          if (goal !== undefined) {
+            const sid = payload.sessionId;
+            setGoalBySession((current) => {
+              const prev = current[sid];
+              if (goal === null) {
+                if (!(sid in current) || prev === null) return current;
+                return { ...current, [sid]: null };
+              }
+              if (
+                prev &&
+                prev.objective === goal.objective &&
+                prev.status === goal.status &&
+                prev.tokenBudget === goal.tokenBudget &&
+                prev.tokensUsed === goal.tokensUsed
+              ) {
+                return current;
+              }
+              return { ...current, [sid]: goal };
+            });
+          }
+        }
+      }
+
       // A cancel closes the visible turn immediately, but some adapters keep
       // the old prompt handler alive for several seconds. Rust forwards the
       // eventual JSON-RPC response as this private boundary; only now is the
@@ -3114,6 +3171,15 @@ function AppMain() {
           releaseTurnSlotWaiters(turnSlotWaitersRef.current, payload.sessionId);
         }
         turnEndedAtRef.current[payload.sessionId] = Date.now();
+        if (payload.method === "process/ended" || payload.method === "process/stopped") {
+          // The goal lived in that process; a stale "active" strip would lie
+          // until the next spawn republishes it.
+          const ended = payload.sessionId;
+          setGoalBySession((current) => {
+            if (!(ended in current) || current[ended] === null) return current;
+            return { ...current, [ended]: null };
+          });
+        }
         // A re-entry segment ends here too — adapters that do send a boundary
         // for the continuation let the normal turn/complete path below seal
         // and notify (it already sees status "running" from the arm).
@@ -4730,6 +4796,7 @@ function AppMain() {
         preferredMode: source.preferredMode ?? null,
         preferredEffort: source.preferredEffort ?? null,
         preferredEffortId: source.preferredEffortId ?? null,
+        preferredSpeed: source.preferredSpeed ?? null,
         preferredAlwaysApprove: source.preferredAlwaysApprove ?? null,
       };
       setAvailableSessions((current) => [
@@ -4768,6 +4835,7 @@ function AppMain() {
           preferredMode: forked.preferredMode ?? null,
           preferredEffort: forked.preferredEffort ?? null,
           preferredEffortId: forked.preferredEffortId ?? null,
+          preferredSpeed: forked.preferredSpeed ?? null,
           preferredAlwaysApprove: forked.preferredAlwaysApprove ?? null,
         });
       } catch (error) {
@@ -5553,6 +5621,17 @@ function AppMain() {
       // the flat list — rebuilding from it would wipe the memo/doc/browser tab.
       if (openTabIds(cur).some(isSurfaceTabId)) return cur;
       const next = migrateFromFlat(openSessionIds, currentSessionId);
+      // Folds are pane state, not flat-list state: opening or closing a
+      // conversation rebuilds this leaf and must carry them over, or the
+      // strip forgets every fold and re-folds from scratch on each change.
+      if (
+        cur.root.type === "leaf" &&
+        next.root.type === "leaf" &&
+        cur.root.collapsedGroups?.length &&
+        next.root.tabIds.length > 0
+      ) {
+        next.root = { ...next.root, collapsedGroups: cur.root.collapsedGroups };
+      }
       if (cur.root.type === "leaf" && next.root.type === "leaf") {
         const curTabs = cur.root.tabIds;
         const nextTabs = next.root.tabIds;
@@ -6732,6 +6811,7 @@ function AppMain() {
             preferredMode: source.preferredMode ?? null,
             preferredEffort: source.preferredEffort ?? null,
             preferredEffortId: source.preferredEffortId ?? null,
+            preferredSpeed: source.preferredSpeed ?? null,
             preferredAlwaysApprove: source.preferredAlwaysApprove ?? null,
           }
         : null;
@@ -6771,6 +6851,7 @@ function AppMain() {
         preferredMode: resolvedPrefs.preferredMode ?? null,
         preferredEffort: resolvedPrefs.preferredEffort ?? null,
         preferredEffortId: resolvedPrefs.preferredEffortId ?? null,
+        preferredSpeed: resolvedPrefs.preferredSpeed ?? null,
         preferredAlwaysApprove: resolvedPrefs.preferredAlwaysApprove ?? null,
       };
       sessionWithPrefs = next;
@@ -6779,6 +6860,7 @@ function AppMain() {
         preferredMode: next.preferredMode,
         preferredEffort: next.preferredEffort,
         preferredEffortId: next.preferredEffortId,
+        preferredSpeed: next.preferredSpeed,
         preferredAlwaysApprove: next.preferredAlwaysApprove,
       }).catch((error) => {
         pushDebug({
@@ -6797,7 +6879,14 @@ function AppMain() {
       ...current.filter((s) => s.id !== sessionWithPrefs.id),
     ]);
     const tree = splitStateRef.current;
-    if (!IS_DETACHED_WINDOW && leafCount(tree) > 1) {
+    // Tree mode for real splits OR any surface tab, the same rule every other
+    // opener uses. Without the surface check a single-leaf tree showing the
+    // memo box keeps the flat list, and the new conversation never reaches the
+    // pane (the flat list cannot be migrated while a surface tab lives there).
+    if (
+      !IS_DETACHED_WINDOW &&
+      (leafCount(tree) > 1 || openTabIds(tree).some(isSurfaceTabId))
+    ) {
       commitSplit(addTabToPane(tree, tree.focusedPaneId, sessionWithPrefs.id));
     } else {
       setOpenSessionIds((current) => [
@@ -7646,7 +7735,17 @@ function AppMain() {
         if (link.model) {
           // Best-effort model hint; the send-side fail-closed guards still own
           // the truth (an unavailable model refuses to send with a reason).
-          void updateSessionPrefs(sessionId, { preferredModel: link.model }).catch((error) => {
+          // Merge the row's other prefs: `update_session_prefs` writes every
+          // field it is given, and an omitted one comes back as null.
+          const row = sessionsRef.current.find((s) => s.id === sessionId);
+          void updateSessionPrefs(sessionId, {
+            preferredModel: link.model,
+            preferredMode: row?.preferredMode ?? null,
+            preferredEffort: row?.preferredEffort ?? null,
+            preferredEffortId: row?.preferredEffortId ?? null,
+            preferredSpeed: row?.preferredSpeed ?? null,
+            preferredAlwaysApprove: row?.preferredAlwaysApprove ?? null,
+          }).catch((error) => {
             pushDebug({
               sessionId,
               level: "warn",
@@ -7832,6 +7931,13 @@ function AppMain() {
   const finalizeAgentReentry = (sessionId: string, reason: "idle") => {
     const armed = agentReentryRef.current[sessionId];
     if (!armed) return;
+    // A persistent goal keeps its turn open across long sleeps. Quiet here is
+    // the mode working, not the turn ending — extend the segment instead of
+    // sealing a Reply that is still producing.
+    if ((goalBySessionRef.current[sessionId]?.status ?? "").toLowerCase() === "active") {
+      armAgentReentryRef.current(sessionId);
+      return;
+    }
     if (armed.timer) clearTimeout(armed.timer);
     delete agentReentryRef.current[sessionId];
     const prev = sessionsRef.current.find((s) => s.id === sessionId);
@@ -7901,6 +8007,8 @@ function AppMain() {
           patch.preferredEffort !== undefined ? patch.preferredEffort : row.preferredEffort,
         preferredEffortId:
           patch.preferredEffortId !== undefined ? patch.preferredEffortId : row.preferredEffortId,
+        preferredSpeed:
+          patch.preferredSpeed !== undefined ? patch.preferredSpeed : row.preferredSpeed,
         preferredAlwaysApprove:
           patch.preferredAlwaysApprove !== undefined
             ? patch.preferredAlwaysApprove
@@ -10783,6 +10891,22 @@ function AppMain() {
         ) {
           await pushConfig({ thinkingEffort: sendEffort });
         }
+        // Speed tier (Codex Fast / Ultrafast). Per-dialog, and the tier set is
+        // per-model, so only re-assert when the live session advertises tiers.
+        // A switch to a model without tiers implicitly drops back to standard
+        // on the adapter side; prefs stay for when a capable model returns.
+        const speedOptions = liveCaps?.speedOptions ?? [];
+        if (speedOptions.length > 0) {
+          const preferredSpeed = sendRow?.preferredSpeed?.trim().toLowerCase() || null;
+          const currentSpeed = liveCaps?.currentSpeed?.trim().toLowerCase() || null;
+          if (preferredSpeed && speedOptions.some((o) => o.id.toLowerCase() === preferredSpeed)) {
+            if (currentSpeed !== preferredSpeed) {
+              await pushConfig({ speed: preferredSpeed });
+            }
+          } else if (currentSpeed) {
+            await pushConfig({ speed: null });
+          }
+        }
       }
 
       // The reconnect send already carries the whole transcript — then the
@@ -11137,6 +11261,7 @@ function AppMain() {
                   preferredMode: modeId ?? session.preferredMode ?? null,
                   preferredEffort: session.preferredEffort ?? null,
                   preferredEffortId: session.preferredEffortId ?? null,
+                  preferredSpeed: session.preferredSpeed ?? null,
                   preferredAlwaysApprove: session.preferredAlwaysApprove ?? null,
                 };
                 setAvailableSessions((current) =>
@@ -11164,6 +11289,7 @@ function AppMain() {
                       preferredMode: modeId,
                       preferredEffort: null,
                       preferredEffortId: null,
+                      preferredSpeed: null,
                       preferredAlwaysApprove: null,
                     }
                   : null,
@@ -11680,7 +11806,7 @@ function AppMain() {
     onCollapsedGroupsChange: useLatestCallback((keys: string[]) => {
       const pane = findPane(splitStateRef.current, splitStateRef.current.focusedPaneId);
       if (!pane) return;
-      commitSplit(setPaneCollapsedGroups(splitStateRef.current, pane.id, keys));
+      applyPaneCollapsedGroups(pane.id, keys);
     }),
     onSelectCouncilTab: useLatestCallback(() => {
       setCouncilActive(true);
@@ -11845,6 +11971,7 @@ function AppMain() {
             window.localStorage.setItem("marionette-web-reply-width-percent", String(value));
           }}
           lastActivityAt={lastActivityById[session.id] ?? null}
+          goal={goalBySession[session.id] ?? null}
           authBanner={agentBanner[agent.id]?.message ?? null}
           bannerKind={agentBanner[agent.id]?.kind ?? "auth"}
           onSignIn={
@@ -12104,6 +12231,7 @@ function AppMain() {
             preferredMode: session.preferredMode,
             preferredEffort: session.preferredEffort,
             preferredEffortId: session.preferredEffortId,
+            preferredSpeed: session.preferredSpeed,
             preferredAlwaysApprove: session.preferredAlwaysApprove,
           }}
           onSessionPrefsChange={(patch: SessionComposerPrefs) => {
@@ -12246,7 +12374,7 @@ function AppMain() {
         projects={shelfProjects}
         collapsedGroups={leaf.collapsedGroups}
         onCollapsedGroupsChange={(keys) =>
-          commitSplit(setPaneCollapsedGroups(splitStateRef.current, leaf.id, keys))
+          applyPaneCollapsedGroups(leaf.id, keys)
         }
       />
     );

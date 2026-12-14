@@ -581,6 +581,76 @@ magpie 120–160MB——前两个是「运行时入场费」，调不掉，能�
   dev 版上用临时 0.177.3 验证通过：日志 `Codex session runs the ambient CLI … 0.177.3`，
   菜单出现 `gpt-6.3-astra`。
 
+## 背景子代理误判（2026-12-14 修）
+
+**症状**：读/改 `src/lib/acpTranscript.ts`（或任何含 `Subagent started in background` /
+`subagent_id:` 字样的文件）时，工具卡被标成「Subagent」并永远停在 `in_progress`；右栏后台
+也会出现幽灵子代理。
+
+**根因**：`parseBackgroundSubagentStart` 被直接喂了**任意工具输出**。这个文件的本体就包含
+触发器句子和 `subagent_id: ${…}` 模板，读完自己的源码就把自己判成后台子代理，
+`toolStatus` 又被强行改成 `in_progress`。
+
+**修法**：① 公告文本只在工具**本身就像 spawn** 时才解析（`recoverSubagentToolName` /
+`isSubagentTool` 先行）；② `parseBackgroundSubagentStart` 只看开头 600 字符、且触发器必须
+出现在前两行；③ `parseTranscriptEvents` 加载时修复旧账：`toolName=spawn_subagent` 且
+`input` 以 `subagent_id: ${` 开头的行去掉 toolName，有 detail 的从 in_progress 落回
+completed。回归在 `scripts/verify-codex-speed-goal.mts`（含真公告正例）。
+
+## Codex Fast / Persistent（2026-12-14）
+
+ChatGPT 订阅那边的两个「速度与长跑」功能，都走 codex-acp 的 `configOptions` / AIR 扩展，
+不另开通道。改前先记：
+
+- **Fast 是布尔 config option，按模型宣告**：`fast-mode`（`category: "speed"`，
+  `type: "boolean"`），有 Ultrafast 的模型再加 `ultrafast-mode`。目录里
+  `service_tiers: [{id:"priority"}]` + `additional_speed_tiers: "fast"` 决定出现与否
+  （2026-12-14 本机目录：12 个原生模型全带 Fast；只有 gpt-6.3-astra 带 persistent）。
+  Rust 把它们解析成 `CapabilitySnapshot.speedOptions` / `currentSpeed`（`SpeedOption`
+  带 tier id + wire config id），Composer 只在当前模型宣告档位时显示芯片；切到不宣告的
+  模型（含引擎桥接模型，目录里 `service_tiers: []`）芯片自动消失。
+- **布尔值上线要带 `type: "boolean"`**：ACP v1 的 `session/set_config_option` 有
+  字符串 id 与布尔两种形状，只发 `{configId:"fast-mode", value:true}` 会得到
+  -32602「expected string, received boolean」（2026-12-14 实测 codex-acp 2.14.1）。
+  `config_option_params()` 是唯一拼参数的地方，别在别处再拼一份。
+- **档位是每会话偏好**（`Session.preferredSpeed`）：`update_session` 接受
+  `{speed:"fast"|"ultrafast"|null}`，`null` = 关掉所有已宣告档位；发送前 `performSend`
+  按 live caps 重新断言，和 model/effort 同一条线。不写 agent 自己的 `config.toml`。
+- **Persistent 就是 reasoning effort 的一档 `persistent`**（描述 "Keep working on
+  long-running tasks"，只有 gpt-6.3-astra 有）。它不是 `/goal`：goal 是「目标」状态，
+  persistent 是「回合不结束」的模式。Composer 的 ∞ 芯片 = 把 effort 设成 persistent
+  （桌面端叫 infinity button）；关掉时回到开启前的档位。
+- **AIR 扩展的名字是嵌套对象**：codex-acp 的 `isAirClient` 读
+  `clientCapabilities._meta.jetbrains.air`，字面 `"jetbrains.air"` 键它看不见
+  （2026-12-14 探针：发扁平键时 agent 回的 `_meta` 里没有 goal，`sessionFailure` 也
+  从没生效）。现在两份都发；**嵌套那份才是真的**。改这里先跑探针确认 agent 的
+  initialize 应答里出现 `jetbrains.air.goal.controlMethod = "_session/goal"`。
+- **goal 快照走 AIR 命名空间**：`session_info_update` 的 `_meta.jetbrains.air.goal`
+  （旧适配器用 `_meta.codex.goal`，保留回退）。`parseCodexGoalSnapshot` 三种拼写都认，
+  返回 `undefined`（这条更新没提 goal）/ `null`（已清除）/ 快照。**别按
+  `_meta.codex.goal` 一处写死**——那正是它一直没有卡片的原因。
+- **目标条**：`SessionView` 顶部的 `GoalStrip`（目标 / 状态 / token 预算 / 已用时长 /
+  暂停·继续·清除），按钮走 `codex_goal_control` → `_session/goal`
+  （`set|pause|resume|clear`；set/resume 会起回合，目前 UI 只做 pause/resume/clear，
+  设目标仍用 `/goal <文本>`）。状态词在 `acpMeta.goalStatusLabel`。
+- **长跑卫生**：goal active 时 re-entry 的 6 分钟静默封口改成**再续一段**（不封 Reply、
+  不标 waiting），活动健康度换成 30/45/60 分钟三档（`activityHealth` 的
+  `longRunning`），否则持续模式会被当成卡死。
+- **typed sessionFailure 开始真的生效**（airClient 修好后）：retry 事件带
+  `severity: "warning"`，`parseLiveNotice` 按它出黄条而不是红条。别再把所有
+  sessionFailure 当 error。
+- **AIR 会切到 airToolCallContract**（`airClient` 同为 true）：Codex 的 tool call 不再
+  走 `standard` 字段，命令输出只剩 `_meta.terminal_output_delta` / `terminal_exit`。
+  所以故意声明了 `_meta.terminal_output_delta: true`（不给它，AIR 客户端**一条输出都
+  收不到**，`terminalOutputKey` 对 AIR 返回 null），转录侧也把这两个 meta 拼进工具卡
+  （`extractAcpUpdateText`，非零退出追加 `[exit N]`）。2026-12-14 探针对照：带/不带
+  AIR 的 `tool_call` 字段逐项相同，只有输出通道不同。
+- 回归：`cargo test --bin marionette speed_` + `boolean_config_option` +
+  `client_capabilities`；`npx tsx scripts/verify-codex-speed-goal.mts`（AIR/legacy
+  goal 解析、清除语义、severity、状态词、terminal 输出拼接）。真机：新开 Codex 会话
+  点 ⚡ 选 Fast，下一轮请求体带 `service_tier: priority`；GPT-6.3 Astra 上点 ∞ 后
+  回合不结束、目标条出现、暂停/清除可用。
+
 ## 跨用桥 ID 与发送 fail-closed（2026-11-18）
 
 - **绑定存储 / 芯片 / wire 是两种 id**：`bridge-bindings.json` 与菜单标签保存
@@ -952,6 +1022,31 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
   另一套危险色（`--red`）。分组头的左键仍是折叠/展开，右键才是菜单。
 - **折叠中的组也能关**（组头右键）；展开时组头菜单第二行是「折叠分组」。两行的输出
   顺序与 `separatorBefore` 被 `verify-tab-menu.mts` 钉着。
+
+## 标签分组的折叠不变量（2026-12-14）
+
+**折叠可以收起别的组，永远不能把当前标签藏起来。** 2026-12-14 实锤：新建一个项目会话后
+顶部标签条看不到、也选不中它——单叶树从平铺列表重建时丢了折叠清单，标签条却把「清单变空」
+当成「没收到」，本地旧折叠（正好包着新会话所在的项目组）一直留着；同时激活新标签没有任何
+展开动作。五条红线：
+
+- **面板的折叠清单是唯一真相**：`SessionTabs` 的同步 effect 必须采纳**空清单**（prop 变
+  `undefined` / `[]` 都算外部变化），只在 `collapsedKey === localCollapsed.join("|")`（自己
+  写出去的回声，含用户刚点的折叠）时保持本地不动。别改回 `if (collapsedGroups)`——那就是
+  上面的事故。
+- **当前标签换人时必须展开它所在的组**：`lib/tabGroups.ts::withoutActiveGroup` + 记住
+  上一个 active id（`lastRevealedTabRef`）。手动折叠当前组仍有效（active id 没变，不再展开）；
+  自动折叠在「当前组仍折着」时暂停，避免在展开/采纳的同一次提交上叠写。
+- **单叶树从平铺列表重建（`migrateFromFlat`）时把 `leaf.collapsedGroups` 带过去**，否则
+  每次开关会话折叠都清零，标签条每换一次 active 就重折一遍。
+- **折叠清单的写入只动树上的折叠字段**（`App.tsx::applyPaneCollapsedGroups`），**不要走
+  `commitSplit`**：标签条可能在「新会话刚进平铺列表、树还没同步」的同一次提交里发这次
+  写入，`commitSplit` 会用旧树覆盖 `openSessionIds`，新会话直接消失。
+- **新会话入口的树判定统一为 `leafCount > 1 || 任意 surface tab`**：`createSessionForProject`
+  2026-12-14 补上后者（`openSession` / 关闭 / 拖拽早已如此）；单叶树里有收纳盒/文档/浏览器页
+  时，新会话必须真正进树并激活，不能只躺在平铺列表里。
+
+回归：`npx tsx scripts/verify-tab-groups.mts`（含 `withoutActiveGroup` 的展开断言）。
 
 ## 浏览器窗格标签（2026-11-17 P1–P4；2026-11-18 起为分屏树窗格标签；2026-12-08 起浏览器是标签组）
 

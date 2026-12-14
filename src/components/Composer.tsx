@@ -503,6 +503,7 @@ function applyCapabilities(
     setCurrentEffort: (e: number | null) => void;
     setCurrentEffortId: (e: string | null) => void;
     setCurrentPermission: (p: string | null) => void;
+    setCurrentSpeed: (s: string | null) => void;
   },
 ) {
   if (!result) return;
@@ -521,6 +522,8 @@ function applyCapabilities(
     modelConfigId: result.modelConfigId ?? null,
     modeConfigId: result.modeConfigId ?? null,
     effortConfigId: result.effortConfigId ?? null,
+    speedOptions: result.speedOptions ?? [],
+    currentSpeed: result.currentSpeed ?? null,
     effortRejectModels: result.effortRejectModels ?? [],
     permissionOptions: result.permissionOptions ?? [],
     permissionConfigId: result.permissionConfigId ?? null,
@@ -532,6 +535,7 @@ function applyCapabilities(
   setters.setCurrentModel(normalized.currentModel);
   setters.setCurrentEffortId(normalized.currentEffortId);
   setters.setCurrentPermission(normalized.currentPermission);
+  setters.setCurrentSpeed(normalized.currentSpeed ?? null);
   if (normalized.currentEffort != null) {
     setters.setCurrentEffort(normalized.currentEffort);
   } else if (normalized.thinkingEffort) {
@@ -562,6 +566,7 @@ type OptionPins = {
   effortId?: string;
   effort?: number;
   permission?: string;
+  speed?: string | null;
 };
 
 /** How long a local pick outranks server echoes (agents settle within ~1–2s). */
@@ -591,6 +596,7 @@ function applyPreferredDisplay(
     setCurrentModel: (m: string | null) => void;
     setCurrentEffort: (e: number | null) => void;
     setCurrentEffortId: (e: string | null) => void;
+    setCurrentSpeed?: (s: string | null) => void;
   },
   agentId?: string | null,
 ) {
@@ -604,6 +610,7 @@ function applyPreferredDisplay(
     : undefined;
   const effortId = prefs.preferredEffortId?.trim();
   const effort = prefs.preferredEffort;
+  const speed = prefs.preferredSpeed?.trim().toLowerCase() || null;
   if (model && (caps.models ?? []).some((m) => m.id === model)) setters.setCurrentModel(model);
   if (mode && (caps.modes ?? []).some((m) => m.id === mode)) setters.setCurrentMode(mode);
   if (effortId && (caps.effortOptions ?? []).some((o) => o.id === effortId)) {
@@ -617,6 +624,9 @@ function applyPreferredDisplay(
   ) {
     setters.setCurrentEffort(effort);
   }
+  setters.setCurrentSpeed?.(
+    speed && (caps.speedOptions ?? []).some((o) => o.id === speed) ? speed : null,
+  );
 }
 
 /** A pick made seconds ago outranks both the snapshot and the saved prefs. */
@@ -628,6 +638,7 @@ function applyPinnedDisplay(
     setCurrentEffort: (e: number | null) => void;
     setCurrentEffortId: (e: string | null) => void;
     setCurrentPermission: (p: string | null) => void;
+    setCurrentSpeed?: (s: string | null) => void;
   },
 ) {
   if (!pin || Date.now() >= pin.until) return;
@@ -636,6 +647,10 @@ function applyPinnedDisplay(
   if (pin.pins.effortId != null) setters.setCurrentEffortId(pin.pins.effortId);
   if (pin.pins.effort != null) setters.setCurrentEffort(pin.pins.effort);
   if (pin.pins.permission != null) setters.setCurrentPermission(pin.pins.permission);
+  // Speed's "off" is a meaningful pick too, hence the explicit undefined check.
+  if ("speed" in pin.pins && setters.setCurrentSpeed) {
+    setters.setCurrentSpeed(pin.pins.speed ?? null);
+  }
 }
 
 /**
@@ -783,6 +798,16 @@ export function Composer({
   const [currentPermission, setCurrentPermission] = useState<string | null>(
     initialCaps?.currentPermission ?? null,
   );
+  /**
+   * Speed tier (Codex Fast / Ultrafast). Per-dialog + per-model: only a tier
+   * the current model advertises is ever shown, and the agent's own echo is the
+   * truth after every write.
+   */
+  const [currentSpeed, setCurrentSpeed] = useState<string | null>(
+    initialCaps?.currentSpeed ?? null,
+  );
+  /** Effort that was on before Persistent was switched on (for switching back). */
+  const effortBeforePersistentRef = useRef<string | null>(null);
   /** Fresh chip snapshot for side effects that must not dep-track every setter. */
   const chipStateRef = useRef<{
     model: string | null;
@@ -828,7 +853,7 @@ export function Composer({
     void setSessionApproval(sessionId, autoApprovesToolPrompts);
   }, [sessionId, autoApprovesToolPrompts]);
   const [menu, setMenu] = useState<
-    "mode" | "model" | "effort" | "permission" | "agent" | "send" | "hub" | "info" | null
+    "mode" | "model" | "effort" | "permission" | "speed" | "agent" | "send" | "hub" | "info" | null
   >(null);
   const [scheduleCustom, setScheduleCustom] = useState("");
   const [modelQuery, setModelQuery] = useState("");
@@ -1061,6 +1086,7 @@ export function Composer({
     setCurrentEffort,
     setCurrentEffortId,
     setCurrentPermission,
+    setCurrentSpeed,
   };
 
   /**
@@ -1232,6 +1258,7 @@ export function Composer({
       setCurrentEffort(null);
       setCurrentEffortId(null);
       setCurrentPermission(null);
+      setCurrentSpeed(null);
     }
     return () => {
       // Unmounting this composer also ends any restore job it started.
@@ -1618,6 +1645,9 @@ export function Composer({
           if (patch.permission != null) {
             throw new Error("This agent exposes no file-permission control");
           }
+          if ("speed" in patch) {
+            throw new Error("This model does not expose a speed control");
+          }
           throw new Error("No config mapping for this control");
         }
         let lastError: unknown = null;
@@ -1656,6 +1686,12 @@ export function Composer({
         }
         if (typeof patch.thinkingEffort === "number") prefsPatch.preferredEffort = patch.thinkingEffort;
         if (typeof patch.effortId === "string") prefsPatch.preferredEffortId = patch.effortId;
+        if ("speed" in patch) {
+          prefsPatch.preferredSpeed =
+            typeof patch.speed === "string" && patch.speed.trim()
+              ? patch.speed.trim()
+              : null;
+        }
         if (typeof patch.alwaysApprove === "boolean") {
           prefsPatch.preferredAlwaysApprove = patch.alwaysApprove;
         }
@@ -2960,6 +2996,47 @@ export function Composer({
   const hasModes = caps != null && caps.modes.length > 1;
   const hasModels = (caps?.models.length ?? 0) > 0 || (bridgeCatalog?.models.length ?? 0) > 0;
   const effortOptions = caps?.effortOptions ?? [];
+  const speedOptions = caps?.speedOptions ?? [];
+  const hasSpeed = speedOptions.length > 0;
+  const speedLabel =
+    speedOptions.find((o) => o.id === (currentSpeed ?? caps?.currentSpeed ?? ""))?.label ??
+    null;
+  // Codex persistent mode is an *effort level* ("Keep working on long-running
+  // tasks"), advertised by the model itself. The chip is the shortcut; the menu
+  // keeps the agent's own list.
+  const persistentOption = effortOptions.find(
+    (o) => o.id.trim().toLowerCase() === "persistent",
+  );
+  const persistentOn = (currentEffortId ?? "").trim().toLowerCase() === "persistent";
+  const togglePersistent = () => {
+    if (!persistentOption) return;
+    const prev = currentEffortId;
+    if (persistentOn) {
+      const remember = effortBeforePersistentRef.current;
+      const fallback =
+        (remember && effortOptions.some((o) => o.id === remember) ? remember : null) ??
+        effortOptions.find((o) => o.id.trim().toLowerCase() !== "persistent")?.id ??
+        null;
+      if (!fallback) {
+        flash("This model has no other effort level to return to");
+        return;
+      }
+      setCurrentEffortId(fallback);
+      pinOptions({ effortId: fallback });
+      void commitUpdate({ effortId: fallback }, () => {
+        unpinOption("effortId");
+        setCurrentEffortId(prev);
+      });
+    } else {
+      effortBeforePersistentRef.current = currentEffortId;
+      setCurrentEffortId(persistentOption.id);
+      pinOptions({ effortId: persistentOption.id });
+      void commitUpdate({ effortId: persistentOption.id }, () => {
+        unpinOption("effortId");
+        setCurrentEffortId(prev);
+      });
+    }
+  };
   const agentSupplement = getAcpSupplement(agent.id);
   const alwaysApproveSpec = agentSupplement?.alwaysApprove ?? null;
   // Only show effort when the live agent registered the option. Claude omits
@@ -3016,10 +3093,12 @@ export function Composer({
     onActiveModelChange?.(displayModel);
   }, [displayModel, onActiveModelChange]);
   const displayEffort = hasStringEffort
-    ? prettyEffortLabel(
-        effortOptions.find((o) => o.id === currentEffortId)?.label,
-        currentEffortId,
-      ) || null
+    ? (currentEffortId ?? "").trim().toLowerCase() === "persistent"
+      ? t("v2composer.persistentShort")
+      : prettyEffortLabel(
+          effortOptions.find((o) => o.id === currentEffortId)?.label,
+          currentEffortId,
+        ) || null
     : hasEffort && currentEffort != null
       ? effortLabel(currentEffort)
       : null;
@@ -4195,6 +4274,37 @@ export function Composer({
                         <ChevronRight size={13} aria-hidden />
                       </button>
                     )}
+                    {hasSpeed && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu__hub-row"
+                        onClick={() => setMenu("speed")}
+                      >
+                        <span className="composer-menu__hub-name">{t("v2composer.speed")}</span>
+                        <span className="composer-menu__hub-value">
+                          {currentSpeed ? speedLabel ?? currentSpeed : t("v2composer.speedStandard")}
+                        </span>
+                        <ChevronRight size={13} aria-hidden />
+                      </button>
+                    )}
+                    {persistentOption && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu__hub-row"
+                        aria-pressed={persistentOn}
+                        onClick={togglePersistent}
+                      >
+                        <span className="composer-menu__hub-name">
+                          {t("v2composer.persistentShort")}
+                        </span>
+                        <span className="composer-menu__hub-value">
+                          {persistentOn ? t("common.on") : t("common.off")}
+                        </span>
+                        {persistentOn ? <Check size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
+                      </button>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -4655,6 +4765,7 @@ export function Composer({
                             className={currentEffortId === opt.id ? "is-selected" : ""}
                             type="button"
                             role="menuitem"
+                            title={opt.description ?? undefined}
                             onClick={() => {
                               const prev = currentEffortId;
                               pinOptions({ effortId: opt.id });
@@ -4666,7 +4777,12 @@ export function Composer({
                               });
                             }}
                           >
-                            {prettyEffortLabel(opt.label, opt.id)}
+                            {opt.id.trim().toLowerCase() === "persistent"
+                              ? t("v2composer.persistentShort")
+                              : prettyEffortLabel(opt.label, opt.id)}
+                            {opt.id.trim().toLowerCase() === "persistent" && opt.description ? (
+                              <span className="composer-menu__hint">{opt.description}</span>
+                            ) : null}
                           </button>
                         ))
                       : numericEffortPresets.map((preset) => (
@@ -4697,6 +4813,100 @@ export function Composer({
                   </div>
                 )}
               </div>
+            )}
+
+            {/* ── Speed tier (Codex Fast / Ultrafast) ─────────────────── */}
+            {/* Only shown when the *current model* advertises a tier. Codex's
+                fast mode is a per-turn service tier: it changes speed and usage,
+                never reasoning. */}
+            {hasSpeed && (
+              <div className="composer-menu-anchor composer-menu-anchor--speed">
+                <button
+                  className={
+                    currentSpeed
+                      ? "composer-select composer-select--speed is-on"
+                      : "composer-select composer-select--speed"
+                  }
+                  type="button"
+                  title={
+                    currentSpeed
+                      ? `${t("v2composer.speed")}: ${speedLabel ?? currentSpeed}`
+                      : t("v2composer.speedStandard")
+                  }
+                  aria-expanded={menu === "speed"}
+                  onClick={() => setMenu(menu === "speed" ? null : "speed")}
+                >
+                  <span className="composer-select__effort">
+                    {currentSpeed ? speedLabel ?? currentSpeed : "1×"}
+                  </span>
+                </button>
+                {menu === "speed" && (
+                  <div className="composer-menu" role="menu" aria-label={t("v2composer.speed")}>
+                    <span className="composer-menu__label">{t("v2composer.speed")}</span>
+                    <button
+                      className={!currentSpeed ? "is-selected" : ""}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const prev = currentSpeed;
+                        pinOptions({ speed: null });
+                        setCurrentSpeed(null);
+                        setMenu(null);
+                        void commitUpdate({ speed: null }, () => {
+                          unpinOption("speed");
+                          setCurrentSpeed(prev);
+                        });
+                      }}
+                    >
+                      {t("v2composer.speedStandard")}
+                    </button>
+                    {speedOptions.map((option) => (
+                      <button
+                        key={option.id}
+                        className={currentSpeed === option.id ? "is-selected" : ""}
+                        type="button"
+                        role="menuitem"
+                        title={option.description ?? undefined}
+                        onClick={() => {
+                          const prev = currentSpeed;
+                          pinOptions({ speed: option.id });
+                          setCurrentSpeed(option.id);
+                          setMenu(null);
+                          void commitUpdate({ speed: option.id }, () => {
+                            unpinOption("speed");
+                            setCurrentSpeed(prev);
+                          });
+                        }}
+                      >
+                        {option.label}
+                        {option.description ? (
+                          <span className="composer-menu__hint">{option.description}</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ── Persistent mode (Codex `persistent` effort level) ────── */}
+            {/* The agent models "keep working on long-running tasks" as an
+                effort level; this chip is the shortcut the desktop app calls
+                the infinity button. The effort menu keeps the full list. */}
+            {persistentOption && (
+              <button
+                className={
+                  persistentOn
+                    ? "composer-select composer-select--persist is-on"
+                    : "composer-select composer-select--persist"
+                }
+                type="button"
+                title={persistentOption.description ?? t("v2composer.persistentTitle")}
+                aria-pressed={persistentOn}
+                onClick={togglePersistent}
+              >
+                <span className="composer-select__effort">∞</span>
+              </button>
             )}
 
             {/* ── Agent switcher ──────────────────────────────────────── */}
