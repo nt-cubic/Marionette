@@ -629,6 +629,13 @@ const MarkdownBlock = memo(function MarkdownBlock({
     // their running fades finish.
     state.freshFrom = streamTail ? wordLastLen.current : Number.MAX_SAFE_INTEGER;
     wordLastLen.current = text.length;
+  } else {
+    // No fade on this render (catch-up after a hidden page, plain text): the
+    // block may still have grown. Remember where it ended, and drop any fade
+    // that was in flight, so a later fade starts at genuinely new words
+    // instead of sweeping everything that was settled in one piece.
+    wordState.current?.scheduled?.clear();
+    wordLastLen.current = text.length;
   }
 
   return useMemo(

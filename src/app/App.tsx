@@ -45,6 +45,13 @@ import {
   shouldArmAgentReentry,
 } from "../lib/agentReentry";
 import {
+  beginRevealCatchUp,
+  CATCH_UP_FALLBACK_END_MS,
+  endRevealCatchUpSoon,
+  extendRevealCatchUp,
+  isRevealSettled,
+} from "../lib/revealCatchUp";
+import {
   chunkKindFromRole,
   flushShadowsIntoPaintSet,
   paintSet,
@@ -4121,6 +4128,27 @@ function AppMain() {
     const ACP_FLUSH_CHUNK = 200;
     const acpInbox: AcpEvent[] = [];
     let acpFlushTimer: number | undefined;
+    /** 这一轮 flush 是什么时候排上的：定时器明显晚到 = 页面刚被冻过。 */
+    let acpFlushScheduledAt = 0;
+    /** 页面离开 / 回来的时刻：回来一瞬到达的事件属于补账，不是直播。 */
+    let hiddenAt = 0;
+    let resumedAt = 0;
+    // ── 恢复补账（2026-12-14，lib/revealCatchUp.ts）───────────────────────
+    // 最小化 / 托盘隐藏会冻住页面，整场回合的事件在 WebView2 里排队，回来
+    // 时一次灌入。按 200 条一片演出，用户看到的是「已完成的内容从头到尾
+    // 再流一遍」。恢复窗口内整批落定、一次渲染：补账要么一次吃完（3000
+    // 条以内），要么下一轮继续，全程静止；窗口关闭后新到的字才恢复节拍。
+    const ACP_CATCH_UP_CHUNK = 3000;
+    /** flush 定时器比排定时间晚这么多，说明主线程/页面停过。 */
+    const ACP_LATE_FLUSH_MS = 1000;
+    /** 回到可见后这段时间内到达的事件算挂起期间积压的。 */
+    const RESUME_BACKLOG_MS = 800;
+    /** 真的离开过（不是一闪而过），且刚回来——这批是积压。 */
+    const wasAway = (now: number): boolean =>
+      resumedAt > 0 &&
+      hiddenAt > 0 &&
+      resumedAt - hiddenAt > 500 &&
+      now - resumedAt < RESUME_BACKLOG_MS;
     // ── 投递缺口恢复（2026-11-18：主线程冻结静默吞掉一条完整回复）──
     // 后端给每条 acp-event 盖了按会话递增的 seq；看到 seq 跳跃 = 有投递被
     // 丢（emit 卡死 / 主线程冻结 / 页面重载。**挂起不算**：被 TrySuspend 的页面
@@ -4206,8 +4234,28 @@ function AppMain() {
         acpInbox.length = 0;
         return;
       }
-      if (acpInbox.length === 0) return;
-      const batch = acpInbox.splice(0, ACP_FLUSH_CHUNK);
+      if (acpInbox.length === 0) {
+        // 补发全部结束、也没有积压：给一小段安静期后恢复演出。
+        if (isRevealSettled() && replayInflight.size === 0) endRevealCatchUpSoon();
+        return;
+      }
+      const flushNow = performance.now();
+      // 定时器明显晚到且堆积成山：页面刚被冻过（没等到 visibilitychange 的
+      // 兜底——主线程长阻塞、极长挂起都走这条）。
+      if (
+        !isRevealSettled(flushNow) &&
+        acpInbox.length >= 40 &&
+        flushNow - acpFlushScheduledAt > ACP_LATE_FLUSH_MS
+      ) {
+        beginRevealCatchUp(flushNow);
+        endRevealCatchUpSoon(CATCH_UP_FALLBACK_END_MS, flushNow);
+      }
+      const catchingUp = isRevealSettled(flushNow);
+      if (catchingUp) extendRevealCatchUp(flushNow);
+      const batch = acpInbox.splice(
+        0,
+        catchingUp ? Math.min(acpInbox.length, ACP_CATCH_UP_CHUNK) : ACP_FLUSH_CHUNK,
+      );
       livePaintSetRef.current = currentPaintSet();
       // One bad event must not drop the rest of the batch.
       for (const payload of batch) {
@@ -4299,16 +4347,28 @@ function AppMain() {
           const last = lastSeqBySession.get(sessionId);
           if (last !== undefined) requestAcpReplay(sessionId, last);
         }
+        // 补账落定：再给一小段安静期（后面的投递波次还在路上），然后恢复
+        // 正常的流式演出。只缩短不延长——持续输出的回合不会把窗口撑大。
+        // 还有补发在飞就先等它：缺口那批也属于「没人在看时到的」。
+        if (catchingUp && replayInflight.size === 0) endRevealCatchUpSoon();
       }
     };
     const scheduleAcpFlush = () => {
       if (acpFlushTimer === undefined) {
+        acpFlushScheduledAt = performance.now();
         acpFlushTimer = window.setTimeout(flushAcpInbox, ACP_EVENT_FLUSH_MS);
       }
     };
 
     void listen<AcpEvent>("acp-event", (event) => {
       if (disposed) return;
+      const now = performance.now();
+      // 回到可见后一瞬到达 = 挂起期间排队的那批：补账，不演出。投递分几波
+      // 到也接得住（每次都在窗口内重新计时）。
+      if (!isRevealSettled(now) && wasAway(now)) {
+        beginRevealCatchUp(now);
+        endRevealCatchUpSoon(CATCH_UP_FALLBACK_END_MS, now);
+      }
       acpInbox.push(event.payload);
       scheduleAcpFlush();
     }).then((dispose) => {
@@ -4325,16 +4385,25 @@ function AppMain() {
       }
     });
 
-    // 回到可见时主动对账（2026-12-06）：seq 缺口平时只会在该会话的**下一条**
-    // 事件到达时才被发现——回合若已经在缺口之后结束，就永远没有下一条。
-    // 最小化（TrySuspend）本身**不丢**事件：挂起期间的事件由 WebView2 排队、
-    // 恢复时原样送达（2026-12-06 实测，S1/S4：2608 条一条不少）。这里只兜
-    // 实测没覆盖的情况（极长挂起、队列溢出）；没缺就是一次空 invoke。
-    const reconcileOnResume = () => {
-      if (document.visibilityState !== "visible") return;
+    // 回到可见（2026-12-14）：先把挂起期间的积压按「最终态」落定（见
+    // lib/revealCatchUp.ts），再对账投递缺口。挂起本身不丢事件（WebView2
+    // 代为排队）；这里的 replay 只兜队列溢出 / 极长挂起。
+    const onVisibilityChange = () => {
+      const now = performance.now();
+      if (document.visibilityState !== "visible") {
+        hiddenAt = now;
+        return;
+      }
+      resumedAt = now;
+      // 一闪而过的隐藏不算「没人在看」：没冻住、也没错过什么，不压演出。
+      if (hiddenAt > 0 && now - hiddenAt > 500) {
+        beginRevealCatchUp(now);
+        endRevealCatchUpSoon(CATCH_UP_FALLBACK_END_MS, now);
+      }
       for (const [sessionId, last] of lastSeqBySession) requestAcpReplay(sessionId, last);
+      scheduleAcpFlush();
     };
-    document.addEventListener("visibilitychange", reconcileOnResume);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       // Drain whatever is still in the inbox so teardown (unmount / detached
@@ -4344,7 +4413,7 @@ function AppMain() {
       flushAcpInbox();
       disposed = true;
       if (acpReplayRef.current === requestAcpReplay) acpReplayRef.current = null;
-      document.removeEventListener("visibilitychange", reconcileOnResume);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
         void setDetachedSessionOwner(DETACHED_SESSION_ID, false);
       }

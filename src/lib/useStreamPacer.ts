@@ -77,6 +77,13 @@ export function useStreamPacer(
   text: string,
   live: boolean,
   messageKey: string,
+  /**
+   * Catch-up after the page was hidden (lib/revealCatchUp.ts): what arrived
+   * while nobody was looking is shown at once, never replayed. A card that
+   * mounts during catch-up starts with all of it; a card that grows during
+   * catch-up snaps the jump. Once the window closes, new text streams again.
+   */
+  settle = false,
 ): StreamPacerView {
   const pacing = pacingEnabled(text, live);
   const [, commit] = useState(0);
@@ -86,7 +93,7 @@ export function useStreamPacer(
     // Mounting into a reply that is already on screen: continue from what was
     // shown. A lot held back at once (a reply this page never showed, or one
     // that is finished) is shown, not replayed.
-    const start = live && text.length - seen <= RESUME_MAX ? seen : text.length;
+    const start = settle ? text.length : live && text.length - seen <= RESUME_MAX ? seen : text.length;
     const pacer = createStreamPacer(text, live, performance.now(), true);
     pacer.cursor = start;
     pacer.shownLength = start;
@@ -96,8 +103,11 @@ export function useStreamPacer(
       text,
       frame: 0,
       tickAt: performance.now(),
-      freshMount: live && start === 0,
+      freshMount: !settle && live && start === 0,
     };
+    // The settled card has shown all of it; a later remount (virtual window,
+    // tab switch) must continue from there, not from a pre-minimize length.
+    if (settle) rememberShown(messageKey, start);
   }
   const state = held.current;
 
@@ -118,7 +128,9 @@ export function useStreamPacer(
         dt: (now - state.tickAt) / 1000,
         // After the turn, text that is still held back drains; only reduced
         // motion and a block too large to parse per frame show everything now.
-        instant: !pacing && live,
+        // Catch-up is the third case: the page was hidden while this text
+        // arrived, so it is already old news and lands in one piece.
+        instant: settle || (!pacing && live),
       });
       state.tickAt = now;
       state.text = text;
@@ -136,11 +148,12 @@ export function useStreamPacer(
       if (state.frame) cancelAnimationFrame(state.frame);
       state.frame = 0;
     };
-  }, [live, messageKey, pacing, state, text]);
+  }, [live, messageKey, pacing, settle, state, text]);
 
   // Until a step has run for a new text, the card shows what it showed.
+  // Catch-up never waits a frame: the settled text is the final state.
   return {
-    shown: pacing && text.startsWith(state.text) ? state.shown : text,
+    shown: settle ? text : pacing && text.startsWith(state.text) ? state.shown : text,
     freshMount: state.freshMount,
   };
 }

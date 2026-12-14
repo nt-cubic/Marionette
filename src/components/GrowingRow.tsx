@@ -25,11 +25,18 @@ const FEATHER_MAX = 16;
 
 export function GrowingRow({
   active,
+  settle = false,
   className,
   children,
 }: {
   /** The row's height is still changing (streaming, or a running turn). */
   active: boolean;
+  /**
+   * Catch-up after the page was hidden: take the new height at once, never
+   * finish an old spring. The content jumped while nobody was looking; sliding
+   * it in now would be a performance of something that already happened.
+   */
+  settle?: boolean;
   /** Extra class on the outer element (`growing-row--body` for a text body). */
   className?: string;
   children: ReactNode;
@@ -142,8 +149,9 @@ export function GrowingRow({
       // mounted below would slide up through the empty strip to attach to the
       // card above — the "card floats into place" the eye catches. A row that
       // left while still *growing* (the stream ended mid-line) finishes its
-      // spring first: settling at once snapped the last points down.
-      if (firstLayout || target.current <= spring.current.height + 0.5) settle();
+      // spring first: settling at once snapped the last points down. Catch-up
+      // (the page was hidden while the text arrived) always settles at once.
+      if (settle || firstLayout || target.current <= spring.current.height + 0.5) settle();
       else {
         finishing.current = true;
         warm();
@@ -156,7 +164,7 @@ export function GrowingRow({
       if (frame.current) cancelAnimationFrame(frame.current);
       frame.current = 0;
     };
-  }, [active]);
+  }, [active, settle]);
 
   return (
     <div

@@ -123,6 +123,7 @@ import { MessageOutline } from "./MessageOutline";
 import { MessageTimestamp } from "./MessageTimestamp";
 import { ToolImageStrip } from "./ToolImageStrip";
 import { findSeenEventIndex, type SeenImageRef } from "../lib/seenImages";
+import { isRevealSettled } from "../lib/revealCatchUp";
 import { showToast } from "../lib/toast";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { TurnDeliveryCard } from "./TurnDeliveryCard";
@@ -3992,6 +3993,13 @@ function CleanPlaceholder({
     }
     const at = settled.get(key);
     if (at === -1) {
+      // The turn ended while the page was hidden (minimized / tray): the
+      // footer belongs to a finished answer the moment the user comes back —
+      // it just appears, no unfold. See lib/revealCatchUp.ts.
+      if (isRevealSettled()) {
+        settled.set(key, performance.now() - 600);
+        return "shown";
+      }
       settled.set(key, performance.now());
       return "arriving";
     }

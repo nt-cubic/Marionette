@@ -12,6 +12,7 @@
  * text back behind a queue, so nothing needs to switch modes mid-message.
  */
 import { memo } from "react";
+import { isRevealSettled } from "../lib/revealCatchUp";
 import { useStreamPacer } from "../lib/useStreamPacer";
 import { GrowingRow } from "./GrowingRow";
 import { MarkdownBody } from "./MarkdownBody";
@@ -37,7 +38,12 @@ export const PacedMarkdown = memo(function PacedMarkdown({
    */
   grow?: boolean;
 }) {
-  const { shown, freshMount } = useStreamPacer(text, live, messageKey);
+  // The page just came back from being hidden (minimized, parked in the tray,
+  // suspended by WebView2): everything that queued up while nobody was
+  // looking is shown as already finished — no pacing, no word fade, no growth
+  // spring. See lib/revealCatchUp.ts.
+  const settle = isRevealSettled();
+  const { shown, freshMount } = useStreamPacer(text, live, messageKey, settle);
   // The tail patch and the word fade stay active until the last held-back
   // words have drained, not just until the turn ends. No cursor is drawn.
   const streaming = live || shown.length < text.length;
@@ -46,14 +52,14 @@ export const PacedMarkdown = memo(function PacedMarkdown({
       text={shown}
       immediate
       streaming={streaming}
-      wordFade
+      wordFade={!settle}
       fadeMount={freshMount}
       className={`md-body--reply${streaming ? " is-streaming" : ""}${className ? ` ${className}` : ""}`}
     />
   );
   if (!grow) return body;
   return (
-    <GrowingRow active={streaming} className="growing-row--body">
+    <GrowingRow active={streaming && !settle} settle={settle} className="growing-row--body">
       {body}
     </GrowingRow>
   );
