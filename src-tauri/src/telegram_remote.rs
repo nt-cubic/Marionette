@@ -42,6 +42,7 @@
 //! 发送与通知都额外要求已配对且开关打开。
 
 use crate::acp::AcpService;
+use crate::chief::types::TaskStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -120,6 +121,9 @@ const BACKOFF_409_START: Duration = Duration::from_secs(15);
 const OUTBOUND_QUEUE_CAP: usize = 64;
 /// 队列满以来丢弃的消息总数（留痕用）。
 static OUTBOUND_DROPS: AtomicU64 = AtomicU64::new(0);
+/// 每个任务的卡片消息在 `Inner.task_cards` 里保留的上限（FIFO 淘汰）。
+/// 淘汰后该任务再变化时会重发一条新卡，终态仍然出得来，不会静默丢掉。
+const MAX_TASK_CARDS: usize = 64;
 
 /// 前端收文本路由的事件名（App.tsx 监听 → performSend → ack）。
 pub const INBOUND_EVENT: &str = "telegram-remote-inbound";
@@ -603,6 +607,11 @@ enum CallbackAction {
     StopTurn { session_id: String, label: String },
     /// 总控面板：置顶消息原地切换到该会话的详情视图。
     ViewSession { session_id: String, label: String },
+    /// Dashboard: switch the pinned panel to one task's details.
+    ViewTask { task_id: String, label: String },
+    /// Dashboard / detail: stop one task (staff tasks go through the broker,
+    /// AI-delegated tasks through delegation).
+    StopTask { task_id: String, label: String },
     /// 详情视图：返回总控清单。
     PanelBack,
     /// 总控面板：手动刷新面板文本。
@@ -658,6 +667,7 @@ impl CallbackAction {
             | CallbackAction::BindSession { session_id, .. }
             | CallbackAction::StopTurn { session_id, .. }
             | CallbackAction::ViewSession { session_id, .. } => session_id,
+            CallbackAction::ViewTask { .. } | CallbackAction::StopTask { .. } => "task",
             // 无会话上下文的动作：日志里给个可读名。
             CallbackAction::PanelBack | CallbackAction::RefreshDashboard => "dashboard",
             CallbackAction::NewDestChat
@@ -695,6 +705,10 @@ struct Inner {
     /// callback 短 id → 按下后要做的事。
     callbacks: HashMap<u64, CallbackAction>,
     callback_order: VecDeque<u64>,
+    /// Stable logical key ("task:<id>:stop") -> callback id. Re-rendering the
+    /// same card or panel must keep its buttons live instead of orphaning them.
+    callback_keys: HashMap<String, u64>,
+    callback_key_by_id: HashMap<u64, String>,
     /// 已推送、还在等人的权限请求（提醒去重 + 已答清理）。
     pending_permissions: HashMap<String, PendingPermissionPush>,
     /// 挂起中的 ask / plan 请求（request_id → session_id；清理 waiting 计数用）。
@@ -702,6 +716,9 @@ struct Inner {
     pending_plans: HashMap<String, String>,
     /// 总控面板消息（None = 还没发过；用户删了会在下次 edit 失败时重建）。
     dashboard: Option<DashboardHandle>,
+    /// taskId -> Telegram message_id of that task's single live card.
+    task_cards: HashMap<String, i64>,
+    task_card_order: VecDeque<String>,
     /// 置顶面板当前展示的视图：总控清单，或某个会话的详情页。
     view: PanelView,
     pending_pairing: Option<PairingRequest>,
@@ -732,6 +749,7 @@ enum WizardDest {
 enum PanelView {
     Dashboard,
     Session(String),
+    Task(String),
 }
 
 /// 已发出的总控面板消息。
@@ -755,10 +773,14 @@ impl Inner {
             route_order: VecDeque::new(),
             callbacks: HashMap::new(),
             callback_order: VecDeque::new(),
+            callback_keys: HashMap::new(),
+            callback_key_by_id: HashMap::new(),
             pending_permissions: HashMap::new(),
             pending_questions: HashMap::new(),
             pending_plans: HashMap::new(),
             dashboard: None,
+            task_cards: HashMap::new(),
+            task_card_order: VecDeque::new(),
             view: PanelView::Dashboard,
             pending_pairing: None,
             last_error: None,
@@ -813,8 +835,34 @@ impl Inner {
             match self.callback_order.pop_front() {
                 Some(oldest) => {
                     self.callbacks.remove(&oldest);
+                    if let Some(key) = self.callback_key_by_id.remove(&oldest) {
+                        self.callback_keys.remove(&key);
+                    }
                 }
                 None => break,
+            }
+        }
+    }
+
+    /// Register an action under a stable key. The same key keeps its callback
+    /// id across re-renders, so an edited card never hands out dead buttons; a
+    /// new key allocates the next id and evicts the oldest entry.
+    fn remember_stable_callback(&mut self, id: u64, key: &str, action: CallbackAction) {
+        if self.callback_keys.get(key).copied() == Some(id) {
+            self.callbacks.insert(id, action);
+            return;
+        }
+        self.callback_keys.insert(key.to_string(), id);
+        self.callback_key_by_id.insert(id, key.to_string());
+        self.callbacks.insert(id, action);
+        self.callback_order.push_back(id);
+        while self.callbacks.len() > MAX_CALLBACKS {
+            let Some(oldest) = self.callback_order.pop_front() else {
+                break;
+            };
+            self.callbacks.remove(&oldest);
+            if let Some(stale) = self.callback_key_by_id.remove(&oldest) {
+                self.callback_keys.remove(&stale);
             }
         }
     }
@@ -857,6 +905,14 @@ enum Outbound {
         reply_to: Option<i64>,
     },
     /// 总控面板更新：有 message_id 就 edit，没有就发新 + 置顶。
+    /// One task card: edit that task's message in place (send if none yet).
+    TaskCard {
+        task_id: String,
+        /// Registered on first send so replying to the card talks to the owner.
+        route_for_session: Option<String>,
+        text: String,
+        keyboard: Vec<Vec<TgButton>>,
+    },
     Dashboard {
         text: String,
         /// inline_keyboard 的行分组（会话行 = [名字, 📄, ⏹]，末行 = [🔄]）。
@@ -998,7 +1054,10 @@ fn ensure_threads(slot: &'static Telegram) {
                     .values()
                     .any(|track| track.waiting > 0 || track.turn_started.is_some())
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || crate::chief::store::load_tasks()
+                .iter()
+                .any(|task| !task.status.is_terminal() && task.status != TaskStatus::Interrupted);
         if busy {
             schedule_dashboard(ticker_slot);
         }
@@ -1008,10 +1067,6 @@ fn ensure_threads(slot: &'static Telegram) {
 
 // ─── UI 事件钩子（acp.rs emit_now 调用）────────────────────────────────────
 
-/// 标记该会话刚发出的回合是本地探针（额度面板刷新发的 `/status` /
-/// `/usage`，发送方在 `send_prompt` 成功后调用）。回合完成时
-/// `observe_turn_complete` 据此跳过推送——否则每次刷新额度都会给
-/// Telegram 发一条「✅ 跑完 · 0秒」+ 整张状态卡。
 /// Chief 任务卡（broker 推送的唯一出口；relay 模式的逐会话推送不走这里）。
 /// 只有 chief 模式才推——relay 模式下 worker 通知走 observe_turn_complete
 /// 老路，两条路互斥，不会双推。路由：任务卡登记 chief 会话路由，
@@ -1044,32 +1099,120 @@ pub fn chief_task_notify(task: &crate::chief::types::Task, kind: &str, summary: 
         );
         return;
     }
-    let (icon, head) = match kind {
-        "task.created" => ("🫡", "已接单"),
-        "task.started" => ("▶️", "任务开始"),
-        "task.completed" => ("✅", "任务完成"),
-        "task.failed" => ("❌", "任务失败"),
-        "task.cancelled" => ("🛑", "任务已停止"),
-        "task.interrupted" => ("⏸", "任务中断（可恢复）"),
-        _ => ("•", kind),
+    refresh_task_card(task, summary);
+}
+
+/// Render one task card. The card is the task's only message: every lifecycle
+/// kind edits it in place, so a five-state task leaves one entry in the chat.
+fn render_task_card(
+    task: &crate::chief::types::Task,
+    summary: Option<&str>,
+) -> String {
+    use crate::chief::types::TaskStatus;
+    let (icon, head) = match task.status {
+        TaskStatus::Proposed => ("\u{1F7E1}", "已接单"),
+        TaskStatus::Starting => ("\u{1F7E1}", "正在准备"),
+        TaskStatus::Running => ("\u{25B6}\u{FE0F}", "进行中"),
+        TaskStatus::WaitingUser => ("\u{23F8}", "等你决定"),
+        TaskStatus::Completed => ("\u{2705}", "已完成"),
+        TaskStatus::Failed => ("\u{274C}", "失败"),
+        TaskStatus::Cancelled => ("\u{1F6D1}", "已停止"),
+        TaskStatus::Interrupted => ("\u{23F1}", "中断（可恢复）"),
     };
-    let mut text = format!("{icon} {} — {head}", task.title);
-    if let Some(body) = summary.filter(|s| !s.trim().is_empty()) {
-        text.push('\n');
-        text.push_str(&clip(body.trim(), 800));
+    let agent = if task.agent_id.is_empty() {
+        String::new()
+    } else {
+        format!(" \u{00B7} {}", clip(&task.agent_id, 24))
+    };
+    let mut out = format!("{icon} {}{agent}\n{head}", clip(&task.title, 60));
+    if let Some(reason) = task.waiting_reason.as_deref().filter(|r| !r.trim().is_empty()) {
+        let line = match reason {
+            "permission" => "需要你批准一个操作".to_string(),
+            "question" => "agent 有问题要问你".to_string(),
+            "plan_approval" => "计划等你审".to_string(),
+            other => clip(other, 80),
+        };
+        out.push('\n');
+        out.push_str(&line);
     }
+    if let Some(body) = summary
+        .filter(|s| !s.trim().is_empty())
+        .or(task.last_summary.as_deref())
+    {
+        out.push('\n');
+        out.push_str(&clip(body.trim(), 700));
+    }
+    for artifact in task.artifacts.iter().take(6) {
+        out.push('\n');
+        out.push_str(&clip(artifact, 120));
+    }
+    if let Some(error) = task.error.as_deref().filter(|e| !e.trim().is_empty()) {
+        out.push('\n');
+        out.push_str(&clip(error.trim(), 300));
+    }
+    out
+}
+
+/// Card keyboard: stop while it can still be stopped, details always.
+fn task_card_keyboard(
+    slot: &'static Telegram,
+    task: &crate::chief::types::Task,
+) -> Vec<Vec<TgButton>> {
+    use crate::chief::types::TaskStatus;
+    let mut rows = Vec::new();
+    let label = clip(&task.title, 24);
+    let stoppable = !task.status.is_terminal() && task.status != TaskStatus::Interrupted;
+    if stoppable {
+        rows.push(vec![make_stable_button(
+            slot,
+            &format!("task:{}:stop", task.task_id),
+            CallbackAction::StopTask {
+                task_id: task.task_id.clone(),
+                label: label.clone(),
+            },
+            &crate::ts!("\u{23F9} \u{505C}\u{6B62}", "\u{23F9} Stop"),
+        )]);
+    }
+    rows.push(vec![make_stable_button(
+        slot,
+        &format!("task:{}:view", task.task_id),
+        CallbackAction::ViewTask {
+            task_id: task.task_id.clone(),
+            label,
+        },
+        &crate::ts!("\u{1F4C4} \u{8BE6}\u{60C5}", "\u{1F4C4} Details"),
+    )]);
+    rows
+}
+
+/// Refresh (or create) one task card. Editing is the default: the same task
+/// never leaves a trail of near-identical messages in the chat.
+fn refresh_task_card(task: &crate::chief::types::Task, summary: Option<&str>) {
+    let Some(slot) = TELEGRAM.get() else { return };
+    let text = render_task_card(task, summary);
+    let keyboard = task_card_keyboard(slot, task);
     let route_session = task
         .staff_id
         .as_deref()
         .and_then(crate::chief::staff_commands::profile_for_staff_id)
         .map(|profile| profile.session_id)
-        .unwrap_or_else(|| task.chief_session_id.clone());
-    enqueue_send(&live, text, Vec::new(), Some(route_session), None);
+        .or_else(|| Some(task.chief_session_id.clone()));
+    try_enqueue(Outbound::TaskCard {
+        task_id: task.task_id.clone(),
+        route_for_session: route_session,
+        text,
+        keyboard,
+    });
+    schedule_dashboard(slot);
 }
 
+/// Mark the turn this session just sent as a local probe (the quota panel's
+/// `/status` / `/usage` refresh). The completion path skips the push entirely;
+/// the caller invokes this after the prompt was accepted.
 pub fn mark_probe_turn(session_id: &str) {
     let Some(slot) = TELEGRAM.get() else { return };
-    // 未生效时不留标记：残留标记会误吞启用后第一条真实回合的推送。
+    // Do not leave a marker while disabled: a stale marker would swallow the
+    // first real turn after the switch is turned back on.
     let live_on = slot
         .live
         .lock()
@@ -1695,6 +1838,13 @@ fn observe_plan_prompt(slot: &'static Telegram, session_id: &str, data: &Value, 
 
 /// 面板最多列出的会话行数（防按钮/文本爆长；多余的并进「其余 N 空闲」）。
 const DASHBOARD_MAX_ROWS: usize = 8;
+/// Active task rows on the pinned panel (finished ones get a small tail).
+const DASHBOARD_MAX_TASKS: usize = 4;
+/// Recently finished task rows kept on the panel so a phone glance still
+/// shows what the last thing was.
+const DASHBOARD_DONE_TASKS: usize = 2;
+/// How long a finished task keeps its slot on the panel.
+const DASHBOARD_DONE_WINDOW_MS: u64 = 6 * 60 * 60 * 1000;
 /// /status 全量清单的行数上限（按最近动静排序截断）。
 const STATUS_MAX_ROWS: usize = 20;
 /// 面板心跳：有会话在跑时每 60s 重画一次（「跑了 N 分钟」保鲜）。
@@ -1714,8 +1864,104 @@ struct DashRow {
     bound: bool,
 }
 
-/// 纯渲染：面板文本。行序 = Running → Waiting → 绑定。
-fn render_dashboard(rows: &[DashRow], idle_count: usize) -> String {
+/// One task row on the pinned panel / status list.
+struct TaskRow {
+    task_id: String,
+    title: String,
+    agent: String,
+    status: TaskStatus,
+    waiting_reason: Option<String>,
+    age_secs: u64,
+}
+
+impl TaskRow {
+    fn is_active(&self) -> bool {
+        !self.status.is_terminal() && self.status != TaskStatus::Interrupted
+    }
+
+    fn icon(&self) -> &'static str {
+        match self.status {
+            TaskStatus::Proposed | TaskStatus::Starting => "\u{1F7E1}",
+            TaskStatus::Running => "\u{25B6}",
+            TaskStatus::WaitingUser => "\u{23F8}",
+            TaskStatus::Completed => "\u{2705}",
+            TaskStatus::Failed => "\u{274C}",
+            TaskStatus::Cancelled => "\u{1F6D1}",
+            TaskStatus::Interrupted => "\u{23F1}",
+        }
+    }
+
+    fn state_text(&self) -> String {
+        match self.status {
+            TaskStatus::Proposed => "已接单".to_string(),
+            TaskStatus::Starting => "正在准备".to_string(),
+            TaskStatus::Running => "进行中".to_string(),
+            TaskStatus::WaitingUser => match self.waiting_reason.as_deref() {
+                Some("permission") => "需要你批准".to_string(),
+                Some("question") => "agent 有问题".to_string(),
+                Some("plan_approval") => "计划待审".to_string(),
+                _ => "等你决定".to_string(),
+            },
+            TaskStatus::Completed => "已完成".to_string(),
+            TaskStatus::Failed => "失败".to_string(),
+            TaskStatus::Cancelled => "已停止".to_string(),
+            TaskStatus::Interrupted => "中断（可恢复）".to_string(),
+        }
+    }
+}
+
+/// Task-section snapshot: active tasks first (oldest touched first, so the
+/// list does not jump), then the newest finished ones inside the window.
+fn task_snapshot(max_active: usize, max_done: usize) -> (Vec<TaskRow>, usize) {
+    let now = crate::chief::types::now_ms();
+    let tasks = crate::chief::store::load_tasks();
+    let mut active: Vec<TaskRow> = Vec::new();
+    let mut done: Vec<TaskRow> = Vec::new();
+    let mut outside_window = 0usize;
+    for task in tasks {
+        let age_secs = now.saturating_sub(task.updated_at) / 1000;
+        let row = TaskRow {
+            task_id: task.task_id.clone(),
+            title: clip(&task.title, 28),
+            agent: if task.agent_id.is_empty() {
+                String::new()
+            } else {
+                clip(&task.agent_id, 18)
+            },
+            status: task.status,
+            waiting_reason: task.waiting_reason.clone(),
+            age_secs,
+        };
+        if row.is_active() {
+            active.push(row);
+        } else if now.saturating_sub(task.updated_at) <= DASHBOARD_DONE_WINDOW_MS {
+            done.push(row);
+        } else {
+            outside_window += 1;
+        }
+    }
+    active.sort_by(|a, b| a.age_secs.cmp(&b.age_secs));
+    done.sort_by(|a, b| a.age_secs.cmp(&b.age_secs));
+    let done_total = done.len();
+    active.truncate(max_active);
+    done.truncate(max_done);
+    let mut rows = active;
+    rows.extend(done);
+    let hidden = outside_window + done_total.saturating_sub(max_done);
+    (rows, hidden)
+}
+/// 纯渲染：面板文本。先任务（活动中 → 最近完成），再会话行。
+fn render_dashboard(
+    tasks: &[TaskRow],
+    rows: &[DashRow],
+    idle_count: usize,
+    hidden_tasks: usize,
+) -> String {
+    let running_tasks = tasks.iter().filter(|t| t.is_active()).count();
+    let waiting_tasks = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::WaitingUser)
+        .count();
     let running = rows
         .iter()
         .filter(|r| r.state == DashState::Running)
@@ -1725,12 +1971,65 @@ fn render_dashboard(rows: &[DashRow], idle_count: usize) -> String {
         .filter(|r| r.state == DashState::Waiting)
         .count();
     let mut head = crate::ts!("📌 Marionette 总控", "📌 Marionette Dashboard");
-    if running + waiting > 0 {
-        head.push_str(&format!(" · ▶{running} ⏸{waiting}"));
+    let mut counts = String::new();
+    if running_tasks > 0 {
+        counts.push_str(&format!(" · ▶{running_tasks}"));
     }
+    if waiting_tasks > 0 {
+        counts.push_str(&format!(" ⏸{waiting_tasks}"));
+    }
+    if running > 0 || waiting > 0 {
+        counts.push_str(&format!(" / ▶{running} ⏸{waiting}"));
+    }
+    head.push_str(&counts);
     let mut out = String::new();
     out.push_str(&head);
     out.push_str("\n\n");
+
+    // Tasks first: with several tasks in flight this is the overview that
+    // matters; the session rows stay underneath for relay mode.
+    if tasks.is_empty() {
+        out.push_str(&crate::ts!(
+            "── 任务 ──\n没有活动中的任务\n",
+            "── Tasks ──\nNo active tasks\n"
+        ));
+    } else {
+        out.push_str(&crate::ts!(
+            "── 任务 ──\n",
+            "── Tasks ──\n"
+        ));
+        for task in tasks {
+            let agent = if task.agent.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", task.agent)
+            };
+            let age = if task.is_active() {
+                String::new()
+            } else {
+                format!(" · {}", format_age_short(task.age_secs))
+            };
+            out.push_str(&format!(
+                "{} [{}]{agent} · {}{age}\n",
+                task.icon(),
+                task.title,
+                task.state_text()
+            ));
+        }
+        if hidden_tasks > 0 {
+            out.push_str(&crate::ts!(
+                "另有 {} 个早些的任务\n",
+                "{} earlier tasks\n",
+                hidden_tasks
+            ));
+        }
+        out.push('\n');
+    }
+
+    out.push_str(&crate::ts!(
+        "── 会话 ──\n",
+        "── Sessions ──\n"
+    ));
     let mut lines = Vec::new();
     for row in rows {
         let marker = if row.bound { "⏎ " } else { "" };
@@ -1762,21 +2061,61 @@ fn render_dashboard(rows: &[DashRow], idle_count: usize) -> String {
         lines.push(line);
     }
     if lines.is_empty() {
-        out.push_str(&crate::ts!("💤 没有会话在跑\n", "💤 No sessions running\n"));
+        out.push_str(&crate::ts!(
+            "💤 没有会话在跑\n",
+            "💤 No sessions running\n"
+        ));
     } else {
         out.push_str(&lines.join("\n"));
         out.push('\n');
     }
     if idle_count > 0 {
         out.push_str(&crate::ts!(
-            "\n💤 其余 {idle_count} 个会话空闲",
-            "\n💤 {idle_count} other sessions idle"
+            "\n\u{1F4A4} \u{5176}\u{4F59} {} \u{4E2A}\u{4F1A}\u{8BDD}\u{7A7A}\u{95F2}",
+            "\n\u{1F4A4} {} other sessions idle",
+            idle_count
         ));
     }
     out.push_str(&crate::ts!(
-        "\n💡 点会话名 = 切换绑定 · 📄 = 会话详情 · /status 看全部",
-        "\n💡 Tap a session name = rebind · 📄 = session details · /status for all"
+        "\n\u{1F4A1} \u{70B9}\u{4EFB}\u{52A1} = \u{8BE6}\u{60C5} \u{00B7} \u{23F9} = \u{505C}\u{6B62} \u{00B7} \u{70B9}\u{4F1A}\u{8BDD}\u{540D} = \u{5207}\u{6362}\u{7ED1}\u{5B9A} \u{00B7} /status \u{770B}\u{5168}\u{90E8}",
+        "\n\u{1F4A1} Tap a task = details \u{00B7} \u{23F9} = stop \u{00B7} tap a session = rebind \u{00B7} /status for all"
     ));
+    out
+}
+
+/// Full task list for /status (active + everything finished today).
+fn render_status_tasks(tasks: &[TaskRow]) -> String {
+    if tasks.is_empty() {
+        return String::new();
+    }
+    let mut out = crate::ts!(
+        "\u{2500}\u{2500} \u{4EFB}\u{52A1}\u{FF08}{}\u{FF09}\u{2500}\u{2500}\n",
+        "\u{2500}\u{2500} Tasks ({})\u{2500}\u{2500}\n",
+        tasks.len()
+    );
+    for task in tasks.iter().take(STATUS_MAX_ROWS) {
+        let agent = if task.agent.is_empty() {
+            String::new()
+        } else {
+            format!(" \u{00B7} {}", task.agent)
+        };
+        out.push_str(&format!(
+            "{} [{}]{agent} \u{00B7} {} \u{00B7} {}\n",
+            task.icon(),
+            task.title,
+            task.state_text(),
+            format_age_short(task.age_secs)
+        ));
+    }
+    if tasks.len() > STATUS_MAX_ROWS {
+        out.push_str(&crate::ts!(
+            "\u{2026}\u{5171} {} \u{4E2A}\u{4EFB}\u{52A1}\u{FF0C}\u{53EA}\u{5217}\u{6700}\u{8FD1} {} \u{4E2A}\n",
+            "\u{2026}{} tasks total, showing the latest {}\n",
+            tasks.len(),
+            STATUS_MAX_ROWS
+        ));
+    }
+    out.push('\n');
     out
 }
 
@@ -1839,6 +2178,10 @@ fn schedule_dashboard(slot: &'static Telegram) {
     }
     let view = slot.inner.lock().ok().map(|inner| inner.view.clone());
     let (text, keyboard, rich) = match view {
+        Some(PanelView::Task(task_id)) => match task_detail_parts(slot, &task_id) {
+            Some(parts) => parts,
+            None => dashboard_parts(slot),
+        },
         Some(PanelView::Session(session_id)) => {
             match session_detail_parts(slot, &session_id, live.prefs.content_preview) {
                 Some(parts) => parts,
@@ -1859,58 +2202,167 @@ fn schedule_dashboard(slot: &'static Telegram) {
 /// 总控面板的文本与键盘（会话行 = [名字, 📄, ⏹]，末行 = [🔄]）。
 fn dashboard_parts(slot: &'static Telegram) -> (String, Vec<Vec<TgButton>>, bool) {
     let (rows, idle_count) = dashboard_snapshot(slot, DASHBOARD_MAX_ROWS, false);
-    let text = render_dashboard(&rows, idle_count);
+    let (tasks, hidden_tasks) = task_snapshot(DASHBOARD_MAX_TASKS, DASHBOARD_DONE_TASKS);
+    let text = render_dashboard(&tasks, &rows, idle_count, hidden_tasks);
 
     let mut keyboard: Vec<Vec<TgButton>> = Vec::new();
-    let mut actions: Vec<(TgButton, u64, CallbackAction)> = Vec::new();
-    for row in &rows {
-        let (bind_btn, bind_id, bind_action) = make_button(
+    for task in &tasks {
+        let detail_btn = make_stable_button(
             slot,
-            CallbackAction::BindSession {
-                session_id: row.session_id.clone(),
-                label: row.label.clone(),
+            &format!("panel-task:{}:view", task.task_id),
+            CallbackAction::ViewTask {
+                task_id: task.task_id.clone(),
+                label: task.title.clone(),
             },
-            &clip(&row.label, 26),
+            &clip(&task.title, 26),
         );
-        actions.push((bind_btn.clone(), bind_id, bind_action));
-        let (view_btn, view_id, view_action) = make_button(
-            slot,
-            CallbackAction::ViewSession {
-                session_id: row.session_id.clone(),
-                label: row.label.clone(),
-            },
-            "📄",
-        );
-        actions.push((view_btn.clone(), view_id, view_action));
-        let mut line = vec![bind_btn, view_btn];
-        if row.state != DashState::Idle {
-            let (stop_btn, stop_id, stop_action) = make_button(
+        let mut line = vec![detail_btn];
+        if task.is_active() {
+            line.push(make_stable_button(
                 slot,
+                &format!("panel-task:{}:stop", task.task_id),
+                CallbackAction::StopTask {
+                    task_id: task.task_id.clone(),
+                    label: task.title.clone(),
+                },
+                "\u{23F9}",
+            ));
+        }
+        keyboard.push(line);
+    }
+    for row in &rows {
+        let mut line = vec![
+            make_stable_button(
+                slot,
+                &format!("panel-session:{}:bind", row.session_id),
+                CallbackAction::BindSession {
+                    session_id: row.session_id.clone(),
+                    label: row.label.clone(),
+                },
+                &clip(&row.label, 26),
+            ),
+            make_stable_button(
+                slot,
+                &format!("panel-session:{}:view", row.session_id),
+                CallbackAction::ViewSession {
+                    session_id: row.session_id.clone(),
+                    label: row.label.clone(),
+                },
+                "\u{1F4C4}",
+            ),
+        ];
+        if row.state != DashState::Idle {
+            line.push(make_stable_button(
+                slot,
+                &format!("panel-session:{}:stop", row.session_id),
                 CallbackAction::StopTurn {
                     session_id: row.session_id.clone(),
                     label: row.label.clone(),
                 },
-                "⏹",
-            );
-            actions.push((stop_btn.clone(), stop_id, stop_action));
-            line.push(stop_btn);
+                "\u{23F9}",
+            ));
         }
         keyboard.push(line);
     }
-    let (refresh_btn, refresh_id, refresh_action) = make_button(
+    keyboard.push(vec![make_stable_button(
         slot,
+        "panel:refresh",
         CallbackAction::RefreshDashboard,
-        &crate::ts!("🔄 刷新", "🔄 Refresh"),
+        &crate::ts!("\u{1F504} \u{5237}\u{65B0}", "\u{1F504} Refresh"),
+    )]);
+    (text, keyboard, false)
+}
+
+/// Task detail page (the pinned message's second view).
+fn task_detail_parts(
+    slot: &'static Telegram,
+    task_id: &str,
+) -> Option<(String, Vec<Vec<TgButton>>, bool)> {
+    let task = crate::chief::store::find_task(task_id)?;
+    let agent = if task.agent_id.is_empty() {
+        String::new()
+    } else {
+        format!(" \u{00B7} {}", clip(&task.agent_id, 24))
+    };
+    let icon = match task.status {
+        TaskStatus::Proposed | TaskStatus::Starting => "\u{1F7E1}",
+        TaskStatus::Running => "\u{25B6}",
+        TaskStatus::WaitingUser => "\u{23F8}",
+        TaskStatus::Completed => "\u{2705}",
+        TaskStatus::Failed => "\u{274C}",
+        TaskStatus::Cancelled => "\u{1F6D1}",
+        TaskStatus::Interrupted => "\u{23F1}",
+    };
+    let mut out = format!("\u{1F4C4} {icon} {}{agent}\n\n", clip(&task.title, 80));
+    out.push_str(&crate::ts!("\u{76EE}\u{6807}\u{FF1A}", "Goal: "));
+    out.push_str(&clip(task.goal.trim(), 600));
+    out.push_str("\n\n");
+    out.push_str(&crate::ts!("\u{72B6}\u{6001}\u{FF1A}", "Status: "));
+    out.push_str(&format!("{:?}", task.status).to_lowercase());
+    if let Some(reason) = task.waiting_reason.as_deref() {
+        out.push_str(&format!(" ({reason})"));
+    }
+    out.push_str(&format!(
+        "\n{}: {}",
+        crate::ts!("\u{8F6E}\u{6B21}", "Turns"),
+        task.turn_count
+    ));
+    if task.cost_usd > 0.0 {
+        out.push_str(&format!(" \u{00B7} ${:.4}", task.cost_usd));
+    }
+    if !task.project_id.trim().is_empty() {
+        out.push_str(&format!(
+            "\n{}: {}",
+            crate::ts!("\u{9879}\u{76EE}", "Project"),
+            clip(&task.project_id, 60)
+        ));
+    }
+    if let Some(summary) = task.last_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str("\n\n");
+        out.push_str(&clip(summary.trim(), 1200));
+    }
+    for artifact in task.artifacts.iter().take(12) {
+        out.push('\n');
+        out.push_str(&clip(artifact, 160));
+    }
+    if let Some(error) = task.error.as_deref().filter(|e| !e.trim().is_empty()) {
+        out.push_str("\n\n");
+        out.push_str(&clip(error.trim(), 500));
+    }
+    out.push_str(&crate::ts!(
+        "\n\n\u{1F4AC} \u{76F4}\u{63A5}\u{56DE}\u{590D}\u{8FD9}\u{6761} = \u{7EE7}\u{7EED}\u{8DDF}\u{8FD9}\u{4E2A}\u{4EFB}\u{52A1}\u{8BF4}\u{8BDD}",
+        "\n\n\u{1F4AC} Reply to this message = keep working on this task"
+    ));
+
+    let mut actions: Vec<(u64, CallbackAction)> = Vec::new();
+    let mut keyboard: Vec<Vec<TgButton>> = Vec::new();
+    let (back_btn, back_id, back_action) = make_button(
+        slot,
+        CallbackAction::PanelBack,
+        &crate::ts!("\u{2B05} \u{8FD4}\u{56DE}\u{603B}\u{63A7}", "\u{2B05} Back to dashboard"),
     );
-    actions.push((refresh_btn.clone(), refresh_id, refresh_action));
-    keyboard.push(vec![refresh_btn]);
+    actions.push((back_id, back_action));
+    let mut line = vec![back_btn];
+    let stoppable = !task.status.is_terminal() && task.status != TaskStatus::Interrupted;
+    if stoppable {
+        let (stop_btn, stop_id, stop_action) = make_button(
+            slot,
+            CallbackAction::StopTask {
+                task_id: task.task_id.clone(),
+                label: clip(&task.title, 26),
+            },
+            &crate::ts!("\u{23F9} \u{505C}\u{6B62}", "\u{23F9} Stop"),
+        );
+        actions.push((stop_id, stop_action));
+        line.push(stop_btn);
+    }
+    keyboard.push(line);
     if let Ok(mut inner) = slot.inner.lock() {
-        for (button, id, action) in actions {
-            let _ = button;
+        for (id, action) in actions {
             inner.remember_callback(id, action);
         }
     }
-    (text, keyboard, false)
+    Some((out, keyboard, true))
 }
 
 /// 会话详情视图的文本与键盘。正文受 `content_preview` 偏好门控
@@ -2163,6 +2615,33 @@ fn make_button(
     )
 }
 
+/// Like [`make_button`], but the callback id is bound to a stable logical key.
+/// Editing a card or the pinned panel re-registers the same id, so a button on a
+/// message sent ten minutes ago still works after the message is repainted.
+fn make_stable_button(
+    slot: &'static Telegram,
+    key: &str,
+    action: CallbackAction,
+    label: &str,
+) -> TgButton {
+    let existing = slot
+        .inner
+        .lock()
+        .ok()
+        .and_then(|inner| inner.callback_keys.get(key).copied());
+    let id = match existing {
+        Some(id) => id,
+        None => slot.callback_seq.fetch_add(1, Ordering::Relaxed),
+    };
+    if let Ok(mut inner) = slot.inner.lock() {
+        inner.remember_stable_callback(id, key, action);
+    }
+    TgButton {
+        text: clip(label, 48),
+        callback_id: id,
+    }
+}
+
 fn push_simple(live: &LiveConfig, session_id: &str, icon: &str, head: &str, detail: Option<&str>) {
     let label = session_label(session_id);
     let mut text = format!("[{label}] {icon} {head}");
@@ -2250,6 +2729,7 @@ fn sender_loop(slot: &'static Telegram, rx: std::sync::mpsc::Receiver<Outbound>)
         let mut dashboard_rich = false;
         let mut turn: Option<(String, String, String, String)> = None;
         let mut photos: Option<(String, Vec<TurnImage>, String)> = None;
+        let mut task_card: Option<(String, Option<String>, String, Vec<Vec<TgButton>>)> = None;
         match job {
             Outbound::Send {
                 text,
@@ -2312,6 +2792,16 @@ fn sender_loop(slot: &'static Telegram, rx: std::sync::mpsc::Receiver<Outbound>)
                 job_keyboard = Vec::new();
                 reply_to = reply;
             }
+            Outbound::TaskCard {
+                task_id,
+                route_for_session: route,
+                text,
+                keyboard,
+            } => {
+                task_card = Some((task_id, route, text, keyboard));
+                job_text = String::new();
+                job_keyboard = Vec::new();
+            }
             Outbound::Dashboard {
                 text,
                 keyboard,
@@ -2331,6 +2821,11 @@ fn sender_loop(slot: &'static Telegram, rx: std::sync::mpsc::Receiver<Outbound>)
 
         if let Some((session_id, images, caption)) = photos {
             deliver_turn_photos(slot, &live, &session_id, images, &caption);
+            continue;
+        }
+
+        if let Some((task_id, route, text, keyboard)) = task_card {
+            deliver_task_card(slot, &live, &task_id, route.as_deref(), &text, &keyboard);
             continue;
         }
 
@@ -2836,6 +3331,63 @@ fn deliver_dashboard(live: &LiveConfig, text: &str, keyboard: &[Vec<TgButton>], 
 /// `keyboard` 为 inline_keyboard 的行分组（空 = 无按钮）。
 /// `plain_fallback`：MarkdownV2 发送失败（解析拒绝、转义后超长……）时改发
 /// 这段纯文本（None = 用 text 本身）——格式化是增益，投递是底线。
+/// Deliver one task card: edit the task's existing message, or send one and
+/// remember its id. A card deleted on the phone is re-created rather than
+/// silently dropping the update.
+fn deliver_task_card(
+    slot: &'static Telegram,
+    live: &LiveConfig,
+    task_id: &str,
+    route_for_session: Option<&str>,
+    text: &str,
+    keyboard: &[Vec<TgButton>],
+) {
+    let existing = slot
+        .inner
+        .lock()
+        .ok()
+        .and_then(|inner| inner.task_cards.get(task_id).copied());
+    if let Some(message_id) = existing {
+        match edit_message(live, message_id, text, keyboard, false) {
+            Ok(()) => return,
+            Err(ref error) if error.contains("message is not modified") => return,
+            Err(error) => {
+                log("info", "task card edit failed - resending", Some(&error));
+                if let Ok(mut inner) = slot.inner.lock() {
+                    inner.task_cards.remove(task_id);
+                    inner.task_card_order.retain(|id| id != task_id);
+                }
+            }
+        }
+    }
+    match send_message(live, text, keyboard, None, None, None) {
+        Ok(Some(message_id)) => {
+            if let Ok(mut inner) = slot.inner.lock() {
+                inner.task_cards.insert(task_id.to_string(), message_id);
+                inner.task_card_order.push_back(task_id.to_string());
+                while inner.task_cards.len() > MAX_TASK_CARDS {
+                    match inner.task_card_order.pop_front() {
+                        Some(oldest) => {
+                            inner.task_cards.remove(&oldest);
+                        }
+                        None => break,
+                    }
+                }
+                if let Some(session_id) = route_for_session {
+                    inner.remember_route(message_id, session_id);
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            log("warn", "task card send failed", Some(&error));
+            if let Ok(mut inner) = slot.inner.lock() {
+                inner.last_error = Some(error);
+            }
+        }
+    }
+}
+
 fn send_message(
     live: &LiveConfig,
     text: &str,
@@ -3258,9 +3810,12 @@ fn handle_incoming_message(slot: &'static Telegram, live: &LiveConfig, message: 
                     .map(|inner| inner.sessions.len())
                     .unwrap_or(rows.len());
                 // 回复走发送线程：poller 里同步 HTTP 会把长轮询整个卡住。
+                let (tasks, _) = task_snapshot(STATUS_MAX_ROWS, STATUS_MAX_ROWS);
+                let mut status = render_status_tasks(&tasks);
+                status.push_str(&render_status(&rows, total));
                 enqueue_send(
                     live,
-                    render_status(&rows, total),
+                    status,
                     Vec::new(),
                     None,
                     message_id,
@@ -4047,6 +4602,70 @@ fn deliver_menu(
     let _ = send_message(live, text, keyboard, reply_to, None, None);
 }
 
+/// Stop a task from the phone. The actual stop can block for seconds (turn
+/// cancel + idle wait + process teardown), so it runs on its own thread; the
+/// card refreshes itself when the broker finalises the task.
+fn stop_task_from_phone(slot: &'static Telegram, task_id: &str) -> Result<String, String> {
+    let Some(task) = crate::chief::store::find_task(task_id) else {
+        return Err(crate::ts!("\u{4EFB}\u{52A1}\u{4E0D}\u{5B58}\u{5728}", "Task not found"));
+    };
+    if task.status.is_terminal() {
+        return Err(crate::ts!(
+            "\u{4EFB}\u{52A1}\u{5DF2}\u{7ED3}\u{675F}",
+            "Task already finished"
+        ));
+    }
+    let app = slot.app.clone();
+    let task_id = task_id.to_string();
+    let owner = task
+        .staff_id
+        .as_deref()
+        .and_then(crate::chief::staff_commands::profile_for_staff_id)
+        .map(|profile| profile.session_id)
+        .unwrap_or_else(|| task.chief_session_id.clone());
+    let owned_by_staff = task.staff_id.is_some();
+    std::thread::spawn(move || {
+        let outcome = if owned_by_staff {
+            let args = json!({
+                "taskId": task_id,
+                "reason": "\u{7528}\u{6237}\u{4ECE} Telegram \u{505C}\u{6B62}\u{4E86}\u{4EFB}\u{52A1}\u{3002}",
+            });
+            let value = crate::chief::broker::chief_task_cancel(&app, &owner, &args);
+            match value.get("ok").and_then(Value::as_bool) {
+                Some(true) => Ok(()),
+                _ => Err(value
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stop rejected")
+                    .to_string()),
+            }
+        } else {
+            crate::delegation::delegation_cancel_task(app.clone(), task_id)
+                .map(|_| ())
+                .map_err(|error| error)
+        };
+        if let Err(error) = outcome {
+            let Some(slot) = TELEGRAM.get() else { return };
+            let live = slot.live.lock().ok().map(|l| l.clone());
+            let Some(live) = live else { return };
+            enqueue_send(
+                &live,
+                crate::ts!(
+                    "\u{26A0}\u{FE0F} \u{6CA1}\u{80FD}\u{505C}\u{6389}\u{8FD9}\u{4E2A}\u{4EFB}\u{52A1}\u{FF1A}{error}",
+                    "\u{26A0}\u{FE0F} Could not stop this task: {error}"
+                ),
+                Vec::new(),
+                None,
+                None,
+            );
+        }
+    });
+    Ok(crate::ts!(
+        "\u{5DF2}\u{8BF7}\u{6C42}\u{505C}\u{6B62}",
+        "Stop requested"
+    ))
+}
+
 fn handle_callback_query(slot: &'static Telegram, live: &LiveConfig, callback: Value) {
     let Some(callback_id) = callback.get("id").and_then(Value::as_str) else {
         return;
@@ -4149,6 +4768,19 @@ fn handle_callback_query(slot: &'static Telegram, live: &LiveConfig, callback: V
             }
             schedule_dashboard(slot);
             Ok(crate::ts!("📄 [{label}] 详情", "📄 [{label}] details"))
+        }
+        CallbackAction::ViewTask { task_id, label } => {
+            if let Ok(mut inner) = slot.inner.lock() {
+                inner.view = PanelView::Task(task_id.clone());
+            }
+            schedule_dashboard(slot);
+            Ok(crate::ts!(
+                "\u{1F4C4} [{label}] \u{8BE6}\u{60C5}",
+                "\u{1F4C4} [{label}] details"
+            ))
+        }
+        CallbackAction::StopTask { task_id, label } => {
+            stop_task_from_phone(slot, task_id).map(|note| format!("\u{23F9} [{label}] {note}"))
         }
         CallbackAction::PanelBack => {
             if let Ok(mut inner) = slot.inner.lock() {
@@ -6516,6 +7148,151 @@ mod tests {
         assert_eq!(track.state(), DashState::Waiting);
     }
 
+    fn sample_task(status: TaskStatus) -> crate::chief::types::Task {
+        crate::chief::types::Task {
+            task_id: "task_card_1".into(),
+            title: "\u{4FEE}\u{767B}\u{5F55}".into(),
+            agent_id: "codex".into(),
+            status,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn render_task_card_shows_each_lifecycle_state() {
+        for (status, expected) in [
+            (TaskStatus::Running, "\u{8FDB}\u{884C}\u{4E2D}"),
+            (TaskStatus::Completed, "\u{5DF2}\u{5B8C}\u{6210}"),
+            (TaskStatus::Failed, "\u{5931}\u{8D25}"),
+            (TaskStatus::Cancelled, "\u{5DF2}\u{505C}\u{6B62}"),
+        ] {
+            let text = render_task_card(&sample_task(status), None);
+            assert!(text.contains(expected), "{status:?} -> {text}");
+            assert!(text.contains("\u{4FEE}\u{767B}\u{5F55}"), "{text}");
+            assert!(text.contains("codex"), "{text}");
+        }
+    }
+
+    #[test]
+    fn render_task_card_names_the_waiting_reason() {
+        let mut task = sample_task(TaskStatus::WaitingUser);
+        task.waiting_reason = Some("permission".into());
+        let text = render_task_card(&task, None);
+        assert!(text.contains("\u{7B49}\u{4F60}\u{51B3}\u{5B9A}"), "{text}");
+        assert!(text.contains("\u{9700}\u{8981}\u{4F60}\u{6279}\u{51C6}"), "{text}");
+    }
+
+    #[test]
+    fn render_task_card_prefers_the_live_summary_and_lists_artifacts() {
+        let mut task = sample_task(TaskStatus::Completed);
+        task.last_summary = Some("stale summary".into());
+        task.artifacts = vec!["src/a.rs (+3 -1)".into()];
+        let text = render_task_card(&task, Some("fresh summary"));
+        assert!(text.contains("fresh summary"), "{text}");
+        assert!(!text.contains("stale summary"), "{text}");
+        assert!(text.contains("src/a.rs (+3 -1)"), "{text}");
+    }
+
+    #[test]
+    fn stable_callback_keeps_the_same_id_across_repaints() {
+        let mut inner = Inner::new();
+        let action = CallbackAction::RefreshDashboard;
+        inner.remember_stable_callback(11, "panel:refresh", action);
+        let first = inner.callback_keys.get("panel:refresh").copied();
+        assert_eq!(first, Some(11));
+
+        // Repainting the panel re-registers the same logical button. The id must
+        // not change, or every button on the message already on the phone dies.
+        inner.callbacks.remove(&11);
+        inner.remember_stable_callback(11, "panel:refresh", CallbackAction::RefreshDashboard);
+        assert_eq!(inner.callback_keys.get("panel:refresh").copied(), Some(11));
+        assert!(
+            inner.callbacks.contains_key(&11),
+            "repaint must re-register the action under the same id"
+        );
+    }
+
+    #[test]
+    fn stable_callback_evicts_the_key_with_its_id() {
+        let mut inner = Inner::new();
+        // Fill past the registry cap; the oldest key must disappear together
+        // with its id, otherwise a later repaint would hand out a dead button.
+        for index in 0..(MAX_CALLBACKS + 4) {
+            let key = format!("panel-task:{}:view", index);
+            inner.remember_stable_callback(index as u64, &key, CallbackAction::RefreshDashboard);
+        }
+        assert!(inner.callbacks.len() <= MAX_CALLBACKS);
+        assert!(!inner.callback_keys.contains_key("panel-task:0:view"));
+        assert_eq!(inner.callback_key_by_id.len(), inner.callback_keys.len());
+    }
+
+    fn task_row(
+        title: &str,
+        agent: &str,
+        status: TaskStatus,
+        waiting_reason: Option<&str>,
+        age_secs: u64,
+    ) -> TaskRow {
+        TaskRow {
+            task_id: format!("task-{title}"),
+            title: title.to_string(),
+            agent: agent.to_string(),
+            status,
+            waiting_reason: waiting_reason.map(str::to_string),
+            age_secs,
+        }
+    }
+
+    #[test]
+    fn render_dashboard_puts_tasks_above_sessions() {
+        let tasks = vec![
+            task_row("\u{4FEE}\u{767B}\u{5F55}", "Codex", TaskStatus::Running, None, 120),
+            task_row(
+                "\u{5BA1}\u{65B9}\u{6848}",
+                "Grok",
+                TaskStatus::WaitingUser,
+                Some("permission"),
+                60,
+            ),
+            task_row("\u{8DD1}\u{6D4B}\u{8BD5}", "DSH", TaskStatus::Completed, None, 600),
+        ];
+        let rows = vec![dash_row(
+            "\u{4E3B}\u{7EBF}",
+            "Claude Code",
+            DashState::Running,
+            Some(30),
+            0,
+            false,
+        )];
+        let text = render_dashboard(&tasks, &rows, 0, 0);
+        let tasks_at = text.find("\u{2500}\u{2500} \u{4EFB}\u{52A1}").expect("task header");
+        let sessions_at = text.find("\u{2500}\u{2500} \u{4F1A}\u{8BDD}").expect("session header");
+        assert!(tasks_at < sessions_at, "tasks must come first:\n{text}");
+        assert!(text.contains("\u{25B6} [\u{4FEE}\u{767B}\u{5F55}]"), "{text}");
+        assert!(text.contains("\u{23F8} [\u{5BA1}\u{65B9}\u{6848}]"), "{text}");
+        assert!(text.contains("\u{2705} [\u{8DD1}\u{6D4B}\u{8BD5}]"), "{text}");
+    }
+
+    #[test]
+    fn render_dashboard_marks_a_waiting_task_by_reason() {
+        let tasks = vec![task_row(
+            "\u{7B49}\u{4F60}\u{70B9}\u{786E}\u{8BA4}",
+            "Codex",
+            TaskStatus::WaitingUser,
+            Some("question"),
+            0,
+        )];
+        let text = render_dashboard(&tasks, &[], 0, 0);
+        assert!(text.contains("agent \u{6709}\u{95EE}\u{9898}"), "{text}");
+    }
+
+    #[test]
+    fn render_dashboard_empty_state_mentions_no_tasks_and_no_sessions() {
+        let text = render_dashboard(&[], &[], 0, 0);
+        assert!(text.contains("\u{6CA1}\u{6709}\u{6D3B}\u{52A8}\u{4E2D}\u{7684}\u{4EFB}\u{52A1}"), "{text}");
+        assert!(text.contains("\u{6CA1}\u{6709}\u{4F1A}\u{8BDD}\u{5728}\u{8DD1}"), "{text}");
+    }
+
     #[test]
     fn render_dashboard_lists_counts_bound_and_idle_overflow() {
         let rows = vec![
@@ -6530,7 +7307,7 @@ mod tests {
             dash_row("NAS 脚本", "DSH", DashState::Waiting, None, 30, false),
             dash_row("调研", "", DashState::Idle, None, 240, true),
         ];
-        let text = render_dashboard(&rows, 3);
+        let text = render_dashboard(&[], &rows, 3, 0);
         assert!(text.contains("▶1 ⏸1"), "头部计数要出现：{text}");
         assert!(text.contains("▶ [主线] · Claude Code · 2分05秒"), "{text}");
         assert!(text.contains("⏸ [NAS 脚本] · 等你"), "{text}");
@@ -6541,7 +7318,7 @@ mod tests {
 
     #[test]
     fn render_dashboard_empty_shows_idle_line() {
-        let text = render_dashboard(&[], 0);
+        let text = render_dashboard(&[], &[], 0, 0);
         assert!(text.contains("没有会话在跑"), "{text}");
         assert!(text.contains("📌 Marionette 总控"), "{text}");
     }

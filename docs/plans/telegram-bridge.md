@@ -385,6 +385,25 @@ Telegram 都带得出去**（与前端工具卡预览 / `seenImages` 同源）�
   字节落位）。真实 bot 的 sendPhoto 端到端待配对时确认（失败只记 warn 不
   影响正文）。
 
+## 任务卡：一个任务一条消息（2026-12-13，已落地）
+
+用户反馈：多任务并行时 Telegram 不断刷屏。旧形态是每个生命周期事件发一条新消息（接单、开始、完成各一条），一个任务走完就是 3–5 条；多个任务就是一整屏。现在改成以任务为容器。
+
+- **一任务一条消息**：`chief_task_notify` 不再发新消息，改叫 `refresh_task_card`——按 `taskId` 查 `Inner.task_cards` 的 message_id，有就 `editMessageText` 原地重画，没有才 `sendMessage` 并记住。`task.created` / `started` / `progress` / `waiting_user` / 四种终态全走这条路，所以一个任务在对话里只占一格。
+- **淘汰不丢事**：`MAX_TASK_CARDS = 64` 的 FIFO；被淘汰的任务下次再变化会重新发一条（而不是静默丢掉）。用户在手机上删掉了卡也走同一条：edit 报错就清掉记录重发。
+- **卡面只放决策需要的东西**：标题、agent、状态词、等待原因（批准 / 提问 / 计划）、摘要、产物行、错误。每个状态有固定图标（▶ 进行中 / ⏸ 等你 / ✅ 完成 / ❌ 失败 / 🛑 已停 / ⏱ 中断），**不铺轮次时间线**。
+- **只有还能停的任务带停止按钮**：`StopTask` 按 `task.staff_id` 分派——员工任务走 `broker::chief_task_cancel`（走员工会话归属 + 策略闸门），AI 派活走 `delegation::delegation_cancel_task`。两者都会 cancel 回合、关浏览器标签、停进程，可能要几秒，所以放后台线程；失败另发一条「没能停掉」，不假装成功。
+- **置顶总控以任务为主**：面板文本分两段（`── 任务 ──` / `── 会话 ──`）；任务段列活动中的（最多 4）加 6 小时内完成的（最多 2），按时间排序；会话段保留原样（relay 模式仍需要）。头部计数分开写：`▶N ⏸M / ▶n ⏸m`（前者任务、后者会话）。心跳线程把「有活动中的任务」也算 busy，否则等用户的任务不会保鲜时长。
+- **面板第二页可以是任务**：`PanelView::Task(taskId)` 与会话详情同一机制（同一条置顶消息原地切页）。内容：目标、状态、轮次、费用、项目、摘要、产物、错误，底部「⬅ 返回总控」与「⏹ 停止」。
+- **`/status` 也先列任务**：与面板同一个 `TaskRow` 快照，上限 `STATUS_MAX_ROWS`，超出写明「共 N 个只列最近 M 个」。
+
+**按钮 id 稳定化（同批，必备）**：
+面板和卡片现在会被反复 edit；旧的 `make_button` 每次都新分配一个 callback id，两个后果都是真 bug——①消息上已经发出去的按钮指向旧 id（被淘汰后点下去就是「已过期」）；②`MAX_CALLBACKS = 128` 的注册表被刷屏式重写挤爆。现在按逻辑键注册（`task:<id>:stop`、`task:<id>:view`、`panel-task:<id>:view|stop`、`panel-session:<id>:bind|view|stop`、`panel:refresh`）：同一键在重画后复用同一个 id（动作体随之更新，标签变了也没关系）；`callback_keys` 与 `callback_key_by_id` 互为反向表，FIFO 淘汰时两边一起清。回归：`stable_callback_keeps_the_same_id_across_repaints`、`stable_callback_evicts_the_key_with_its_id`。
+
+**保留的旧行为**：relay 模式下普通会话的「跑完推送 + 正文 + 随附图」一字未动（那是对话，不是任务卡）；worker 的逐条回合仍然被 chief 聚合掉（`is_chief_worker`）。这次改的只是「任务看板」这一层。
+
+**回归**：`tools\run-tests-msvc.bat telegram`（53 项，新增卡面三项 / 面板两项 / 稳定 id 两项）；全套 `--bin marionette` 1485 项通过。真机步骤：开两个任务 → 对话里只出现两条卡且随状态变化（不发新消息）→ 面板头部计数与任务段同步 → 点任务名进详情、点⏹停掉一个、回到总控看它变「已停止」且按钮变成只有详情。
+
 ## Chief 模式（2026-11-15，remoteWorkMode）
 
 本文描述的 relay 行为（通知 + 引用回复 + 批准 + 总控面板）是**默认模式**。
