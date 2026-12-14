@@ -948,7 +948,8 @@ fn main() {
             cheap_text::cheap_text_settings_set,
             cheap_text::cheap_text_catalog,
             cheap_text::cheap_text_generate,
-            cheap_text::cheap_text_generate_title
+            cheap_text::cheap_text_generate_title,
+            cheap_text::enhance::cheap_text_enhance
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|error| {

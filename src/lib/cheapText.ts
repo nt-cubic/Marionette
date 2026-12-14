@@ -23,6 +23,23 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type CheapTextKind = "title" | "branch" | "commit";
 
+/** 「增强提示词」 settings (a sub-object of the auxiliary-text config). */
+export type PromptEnhanceDraft = {
+  enabled: boolean;
+  /** Empty follows the auxiliary-text source; a model id alone means nothing. */
+  source: string;
+  model: string;
+};
+
+/** Readiness view for the composer's sparkle button. */
+export type PromptEnhanceView = PromptEnhanceDraft & {
+  /** No override: the auxiliary-text source/model is used. */
+  following: boolean;
+  effectiveSource: string;
+  effectiveModel: string;
+  ready: boolean;
+};
+
 /** Draft shape sent to `cheap_text_settings_set`. */
 export type CheapTextSettingsDraft = {
   enabled: boolean;
@@ -34,14 +51,22 @@ export type CheapTextSettingsDraft = {
   titleStyle: string;
   maxTokens: number;
   timeoutMs: number;
+  promptEnhance: PromptEnhanceDraft;
 };
 
 /** Redacted settings view returned by the backend. */
-export type CheapTextSettings = CheapTextSettingsDraft & {
+export type CheapTextSettings = {
+  enabled: boolean;
+  source: string;
+  model: string;
+  titleStyle: string;
+  maxTokens: number;
+  timeoutMs: number;
   /** Both source and model are present. */
   configured: boolean;
   /** A key/endpoint resolves right now (read-only, no network). */
   credentialReady: boolean;
+  promptEnhance: PromptEnhanceView;
 };
 
 /** One selectable source in the settings dialog. */
@@ -59,6 +84,8 @@ export type CheapTextSaveResult =
   | { ok: false; error: string };
 
 export const CHEAP_TEXT_TITLE_EVENT = "marionette-cheap-title";
+/** Fired after settings save; open composers refresh enhance readiness. */
+export const CHEAP_TEXT_CHANGED_EVENT = "marionette-cheap-text-changed";
 
 export const CHEAP_TEXT_MIN_MAX_TOKENS = 16;
 export const CHEAP_TEXT_MAX_TOKENS = 512;
@@ -67,6 +94,8 @@ export const CHEAP_TEXT_MIN_TIMEOUT_MS = 1_500;
 export const CHEAP_TEXT_MAX_TIMEOUT_MS = 30_000;
 export const CHEAP_TEXT_DEFAULT_TIMEOUT_MS = 8_000;
 export const CHEAP_TEXT_TITLE_STYLE_LIMIT = 400;
+/** Mirrors `cheap_text::enhance::INPUT_CHAR_CAP`. */
+export const PROMPT_ENHANCE_INPUT_CHAR_CAP = 8_000;
 
 export const DEFAULT_CHEAP_TEXT_SETTINGS: CheapTextSettingsDraft = {
   enabled: true,
@@ -75,6 +104,11 @@ export const DEFAULT_CHEAP_TEXT_SETTINGS: CheapTextSettingsDraft = {
   titleStyle: "",
   maxTokens: CHEAP_TEXT_DEFAULT_MAX_TOKENS,
   timeoutMs: CHEAP_TEXT_DEFAULT_TIMEOUT_MS,
+  promptEnhance: {
+    enabled: true,
+    source: "",
+    model: "",
+  },
 };
 
 function isTauriRuntime(): boolean {
@@ -88,6 +122,23 @@ function finiteNumber(value: unknown, fallback: number): number {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Mirror `PromptEnhanceConfig::normalized`: trimmed, and a model id is cleared
+ * when no source override is set (a model alone cannot resolve).
+ */
+export function normalizePromptEnhanceDraft(
+  input: Partial<PromptEnhanceDraft> | null | undefined,
+): PromptEnhanceDraft {
+  const source = typeof input?.source === "string" ? input.source.trim() : "";
+  const model =
+    source && typeof input?.model === "string" ? input.model.trim() : "";
+  return {
+    enabled: input?.enabled !== false,
+    source,
+    model,
+  };
 }
 
 /**
@@ -127,6 +178,7 @@ export function normalizeCheapTextDraft(
     titleStyle,
     maxTokens,
     timeoutMs,
+    promptEnhance: normalizePromptEnhanceDraft(input?.promptEnhance),
   };
 }
 
@@ -142,6 +194,28 @@ export function cheapTextViewToDraft(
   return normalizeCheapTextDraft(view);
 }
 
+function normalizeEnhanceView(
+  draft: PromptEnhanceDraft,
+  raw: Partial<PromptEnhanceView> | null | undefined,
+  base: Pick<CheapTextSettingsDraft, "source" | "model">,
+): PromptEnhanceView {
+  const following = draft.source === "";
+  const effectiveSource = following ? base.source : draft.source;
+  const effectiveModel = following ? base.model : draft.model;
+  return {
+    ...draft,
+    following:
+      typeof raw?.following === "boolean" ? raw.following : following,
+    effectiveSource:
+      typeof raw?.effectiveSource === "string"
+        ? raw.effectiveSource
+        : effectiveSource,
+    effectiveModel:
+      typeof raw?.effectiveModel === "string" ? raw.effectiveModel : effectiveModel,
+    ready: raw?.ready === true,
+  };
+}
+
 function normalizeSettingsView(
   raw: Partial<CheapTextSettings> | null | undefined,
 ): CheapTextSettings {
@@ -153,6 +227,11 @@ function normalizeSettingsView(
         ? raw.configured
         : cheapTextConfigured(draft),
     credentialReady: raw?.credentialReady === true,
+    promptEnhance: normalizeEnhanceView(
+      draft.promptEnhance,
+      raw?.promptEnhance,
+      draft,
+    ),
   };
 }
 
@@ -162,10 +241,12 @@ function errorMessage(error: unknown): string {
 }
 
 function previewSettings(): CheapTextSettings {
+  const draft = normalizeCheapTextDraft(DEFAULT_CHEAP_TEXT_SETTINGS);
   return {
-    ...DEFAULT_CHEAP_TEXT_SETTINGS,
+    ...draft,
     configured: false,
     credentialReady: false,
+    promptEnhance: normalizeEnhanceView(draft.promptEnhance, null, draft),
   };
 }
 
@@ -195,6 +276,11 @@ export async function saveCheapTextSettings(
         ...normalized,
         configured: cheapTextConfigured(normalized),
         credentialReady: false,
+        promptEnhance: normalizeEnhanceView(
+          normalized.promptEnhance,
+          null,
+          normalized,
+        ),
       },
     };
   }
@@ -331,6 +417,111 @@ export async function subscribeCheapTitle(
       },
     );
     return unlisten;
+  } catch {
+    return () => undefined;
+  }
+}
+
+// ─── 「增强提示词」 ───────────────────────────────────────────────────────
+
+export type EnhanceFailureCode =
+  | "disabled"
+  | "empty"
+  | "too_long"
+  | "no_source"
+  | "upstream"
+  | "empty_output"
+  | "language";
+
+/** Structured result of one enhancement (mirrors `cheap_text/enhance.rs`). */
+export type EnhancePromptResult = {
+  ok: boolean;
+  text?: string;
+  code?: EnhanceFailureCode;
+  /** Diagnostic hint (status code, stage); never draft content. */
+  note?: string;
+  mode: string;
+  provider: string;
+  model: string;
+  millis: number;
+  draftChars: number;
+  chars: number;
+  ratio: number;
+  anchorsTotal: number;
+  anchorsKept: number;
+  anchorsReinjected: number;
+  repaired: boolean;
+  converged: boolean;
+};
+
+function emptyEnhanceResult(
+  code: EnhanceFailureCode,
+  note: string,
+  draftChars = 0,
+): EnhancePromptResult {
+  return {
+    ok: false,
+    code,
+    note,
+    mode: "standard",
+    provider: "",
+    model: "",
+    millis: 0,
+    draftChars,
+    chars: 0,
+    ratio: 0,
+    anchorsTotal: 0,
+    anchorsKept: 0,
+    anchorsReinjected: 0,
+    repaired: false,
+    converged: false,
+  };
+}
+
+/**
+ * Rewrite one composer draft. The caller keeps the draft on any failure; this
+ * function never throws and never writes anywhere by itself.
+ */
+export async function enhancePromptDraft(
+  text: string,
+): Promise<EnhancePromptResult> {
+  const draft = text.trim();
+  const draftChars = [...draft].length;
+  if (!draft) return emptyEnhanceResult("empty", "empty draft");
+  if (draftChars > PROMPT_ENHANCE_INPUT_CHAR_CAP) {
+    return emptyEnhanceResult("too_long", "over input cap", draftChars);
+  }
+  if (!isTauriRuntime()) {
+    return emptyEnhanceResult("disabled", "desktop runtime required", draftChars);
+  }
+  try {
+    const raw = await invoke<Partial<EnhancePromptResult>>("cheap_text_enhance", {
+      text: draft,
+    });
+    return {
+      ...emptyEnhanceResult(
+        (raw?.code as EnhanceFailureCode | undefined) ?? "upstream",
+        raw?.note ?? "",
+        draftChars,
+      ),
+      ...raw,
+      ok: raw?.ok === true,
+    };
+  } catch (error) {
+    return emptyEnhanceResult("upstream", errorMessage(error), draftChars);
+  }
+}
+
+/**
+ * Fired after the auxiliary-text settings are saved. Open composers re-read
+ * the prompt-enhance readiness (follow target or credential may have changed).
+ */
+export async function subscribeCheapTextChanged(
+  handler: () => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => undefined;
+  try {
+    return await listen(CHEAP_TEXT_CHANGED_EVENT, () => handler());
   } catch {
     return () => undefined;
   }

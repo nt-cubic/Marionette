@@ -32,4 +32,15 @@ export const zh = {
   "cheapText.saveFailed": "保存失败",
   "cheapText.savedStatus":
     "已保存。新配置会用于之后的标题、分支名和提交摘要。",
+  "cheapText.enhanceSec": "提示词增强",
+  "cheapText.enhanceEnable": "启用提示词增强",
+  "cheapText.enhanceModel": "改写用模型",
+  "cheapText.enhanceFollow": "跟随辅助文本模型",
+  "cheapText.enhanceOff": "已关闭，输入框不显示增强按钮",
+  "cheapText.enhanceUnset": "跟随的模型还没有配置",
+  "cheapText.enhanceReady": "就绪，输入框会显示增强按钮",
+  "cheapText.enhanceNote":
+    "输入框旁的闪光按钮会把草稿原地改写成可执行的提示词：只理顺、不补全，路径与命令逐字保留，拿不准的地方标成「假定」。改完可一键恢复原文。",
+  "cheapText.enhancePrivacy":
+    "点增强时，草稿会发送到上面这个来源。它不经过 agent，也不计入 agent 的额度统计。",
 } as const;

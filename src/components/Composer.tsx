@@ -5,7 +5,7 @@ import { BrandMark } from "./BrandMark";
 import { previewScene } from "../lib/mockScene";
 import { useSoftStyle } from "./soft/softIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, Search, SendHorizontal, Settings2, SlidersHorizontal, Square, Star } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, RotateCcw, Search, SendHorizontal, Settings2, SlidersHorizontal, Sparkles, Square, Star } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -30,6 +30,13 @@ import { formatThrownAcpError } from "../lib/errors";
 import { setSessionApproval } from "../lib/browserTabs";
 import { decodeMemoDrag, MEMO_DRAG_TYPE, memoSavePaths, memoSaveText } from "../lib/memos";
 import { showToast } from "../lib/toast";
+import {
+  enhancePromptDraft,
+  getCheapTextSettings,
+  subscribeCheapTextChanged,
+  type PromptEnhanceView,
+} from "../lib/cheapText";
+import { CheapTextSettingsDialog } from "./CheapTextSettingsDialog";
 import {
   agentPreflight,
   bridgeBind,
@@ -573,6 +580,16 @@ type OptionPins = {
 const OPTION_PIN_MS = 4000;
 
 /**
+ * 「增强提示词」 button state. `done.original` is the pre-rewrite draft and
+ * `done.enhanced` the text that is currently in the composer; undo is only
+ * valid while the draft is still exactly that text (typing invalidates it).
+ */
+type ComposerEnhanceState =
+  | { phase: "idle" }
+  | { phase: "running" }
+  | { phase: "done"; original: string; enhanced: string };
+
+/**
  * One cross-use (跨用) group in the model picker — 1:1 with a source entry.
  * `hasPresetModels` false means the source's model list is not enumerable
  * (custom-id-only, e.g. openrouter): the group renders a hint line instead.
@@ -932,6 +949,14 @@ export function Composer({
   const [bridgeCustomEntryId, setBridgeCustomEntryId] = useState<string | null>(null);
   const [bridgeCustomDraft, setBridgeCustomDraft] = useState("");
   const [flashError, setFlashError] = useState("");
+  /** 「增强提示词」 readiness for the sparkle button; null until loaded. */
+  const [enhanceStatus, setEnhanceStatus] = useState<PromptEnhanceView | null>(null);
+  const [enhanceState, setEnhanceState] = useState<ComposerEnhanceState>({ phase: "idle" });
+  const [showEnhanceSettings, setShowEnhanceSettings] = useState(false);
+  const enhanceRequestRef = useRef(0);
+  /** Live draft for async handlers: a late rewrite must not overwrite new input. */
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [dropActive, setDropActive] = useState(false);
   /** CLI availability per agent — loaded when the agent menu opens. */
   const [agentStatuses, setAgentStatuses] = useState<Record<string, AgentCommandStatus>>({});
@@ -1395,6 +1420,110 @@ export function Composer({
     if (errorTimer.current) clearTimeout(errorTimer.current);
     errorTimer.current = setTimeout(() => setFlashError(""), 3000);
   }, []);
+
+  // ── 「增强提示词」 ─────────────────────────────────────────────────────
+  // Readiness follows the auxiliary-text settings: re-read on mount and after
+  // any save (source, key or follow target may have changed).
+  useEffect(() => {
+    let live = true;
+    const load = () => {
+      void getCheapTextSettings().then((view) => {
+        if (live) setEnhanceStatus(view.promptEnhance);
+      });
+    };
+    load();
+    let unlisten: (() => void) | undefined;
+    void subscribeCheapTextChanged(load).then((fn) => {
+      if (live) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // Undo is scoped to "the draft is still the rewrite we produced" — typing
+  // invalidates it so a stale original can never overwrite new input.
+  useEffect(() => {
+    setEnhanceState((current) => {
+      if (current.phase !== "done") return current;
+      return draft === current.enhanced ? current : { phase: "idle" };
+    });
+  }, [draft]);
+
+  // A different session never inherits the previous conversation's undo, and
+  // any in-flight result must not land in the new draft.
+  useEffect(() => {
+    enhanceRequestRef.current += 1;
+    setEnhanceState({ phase: "idle" });
+  }, [sessionId]);
+
+  /** Localized reason for one failure code (explicit keys, no dynamic cast). */
+  const enhanceReason = useCallback(
+    (code: string): string => {
+      switch (code) {
+        case "disabled":
+          return t("composer.enhanceReason.disabled");
+        case "empty":
+          return t("composer.enhanceReason.empty");
+        case "too_long":
+          return t("composer.enhanceReason.too_long");
+        case "no_source":
+          return t("composer.enhanceReason.no_source");
+        case "empty_output":
+          return t("composer.enhanceReason.empty_output");
+        case "language":
+          return t("composer.enhanceReason.language");
+        default:
+          return t("composer.enhanceReason.upstream");
+      }
+    },
+    [t],
+  );
+
+  const runEnhance = useCallback(async () => {
+    const source = serializeDraftPlain(draft, mentionBindingsRef.current).trim();
+    if (!source) return;
+    const requested = draft;
+    const requestId = enhanceRequestRef.current + 1;
+    enhanceRequestRef.current = requestId;
+    setEnhanceState({ phase: "running" });
+    const result = await enhancePromptDraft(source);
+    if (enhanceRequestRef.current !== requestId) return;
+    // The user typed (or sent) while the model was working: their current text
+    // wins. Dropping the rewrite is the only safe outcome.
+    if (draftRef.current !== requested) {
+      setEnhanceState({ phase: "idle" });
+      return;
+    }
+    if (!result.ok || !result.text) {
+      setEnhanceState({ phase: "idle" });
+      flash(
+        t("composer.enhanceFailed", {
+          reason: enhanceReason(result.code ?? "upstream"),
+        }),
+      );
+      return;
+    }
+    const next = result.text;
+    lastDomTextRef.current = null;
+    pendingCaretRef.current = { start: next.length, end: next.length };
+    setDraft(next);
+    setEnhanceState({ phase: "done", original: requested, enhanced: next });
+    flash(t("composer.enhanceDone"));
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }, [draft, enhanceReason, flash, t]);
+
+  const undoEnhance = useCallback(() => {
+    if (enhanceState.phase !== "done") return;
+    const original = enhanceState.original;
+    lastDomTextRef.current = null;
+    pendingCaretRef.current = { start: original.length, end: original.length };
+    setDraft(original);
+    setEnhanceState({ phase: "idle" });
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }, [enhanceState]);
 
   /** Only pass fields that actually changed — parent merges with disk snapshot. */
   const persistPrefs = useCallback(
@@ -3659,6 +3788,28 @@ export function Composer({
   const tone = modeTone(displayMode);
   const isTall = composerHeight > COMPOSER_HEIGHT_DEFAULT + 40;
 
+  // 「增强提示词」 button: hidden while the feature is off, shown only once
+  // there is something to rewrite. A not-yet-configured button stays clickable
+  // and routes to the settings block instead of a dead end.
+  const enhanceUndoActive =
+    enhanceState.phase === "done" && draft === enhanceState.enhanced;
+  const enhanceRunning = enhanceState.phase === "running";
+  const enhanceBlockedByMentions = mentionBindings.length > 0;
+  const enhanceBlockedBySlash = /^\s*\//.test(draft);
+  const enhanceVisible =
+    enhanceStatus?.enabled === true && draft.trim().length > 0 && !staffMode;
+  const enhanceTitle = enhanceUndoActive
+    ? t("composer.enhanceUndo")
+    : enhanceRunning
+      ? t("composer.enhancing")
+      : enhanceBlockedByMentions
+        ? t("composer.enhanceNeedsNoMentions")
+        : enhanceBlockedBySlash
+          ? t("composer.enhanceNotForCommand")
+          : enhanceStatus?.ready
+            ? t("composer.enhance")
+            : t("composer.enhanceNotConfigured");
+
   /** Shared by the wide chip and compact hub: cold dialogs persist without spawning. */
   const toggleAlwaysApprove = () => {
     const next = !alwaysApprove;
@@ -4202,6 +4353,45 @@ export function Composer({
             >
               <Inbox size={14} />
             </button>
+            {enhanceVisible ? (
+              <button
+                className={
+                  "pill-action pill-action--icon composer-tool composer-tool--enhance" +
+                  (enhanceRunning
+                    ? " is-busy"
+                    : enhanceUndoActive
+                      ? " is-undo"
+                      : enhanceStatus?.ready
+                        ? ""
+                        : " is-off")
+                }
+                type="button"
+                title={enhanceTitle}
+                aria-label={enhanceTitle}
+                disabled={enhanceRunning}
+                onClick={() => {
+                  if (enhanceUndoActive) {
+                    undoEnhance();
+                    return;
+                  }
+                  if (enhanceBlockedByMentions) {
+                    flash(t("composer.enhanceNeedsNoMentions"));
+                    return;
+                  }
+                  if (enhanceBlockedBySlash) {
+                    flash(t("composer.enhanceNotForCommand"));
+                    return;
+                  }
+                  if (!enhanceStatus?.ready) {
+                    setShowEnhanceSettings(true);
+                    return;
+                  }
+                  void runEnhance();
+                }}
+              >
+                {enhanceUndoActive ? <RotateCcw size={14} /> : <Sparkles size={14} />}
+              </button>
+            ) : null}
             {/* Compact toolbar hub. Always in the tree so a container query
                 can reveal it on the first paint of a narrow pane (JS hysteresis
                 lags one frame). Hidden by CSS when the composer is wide. */}
@@ -5459,6 +5649,11 @@ export function Composer({
             void refreshModelSources().catch(() => undefined);
             invalidateBridgeModels();
           }}
+        />
+      )}
+      {showEnhanceSettings && (
+        <CheapTextSettingsDialog
+          onClose={() => setShowEnhanceSettings(false)}
         />
       )}
     </footer>

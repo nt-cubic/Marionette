@@ -100,6 +100,26 @@
   line-height: 1.5;
 }
 
+/* 「增强提示词」 block: same settings surface, its own model and its own
+   privacy line (the draft leaves the app when the button is pressed). */
+.cheap-text__enhance {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.cheap-text__enhance .cheap-text__hint {
+  margin: 0;
+}
+
+.cheap-text__enhance-title {
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
 .cheap-text__saved-notice {
   margin: -8px 0 0;
   color: var(--green);

@@ -51,6 +51,8 @@
 | `verify-markdown-blocks.mts` | `npx tsx scripts/verify-markdown-blocks.mts` | 按顶层块渲染（`lib/markdownBlocks.ts`）：逐块渲染 == 整篇渲染，在流的每一个切点都成立；追加文本不改已定的块；文末空行要等下一行到了才算边界；链接引用定义收集一次、只有定义的块不产出；脚注定义让全文并成一块 |
 | `verify-stream-pacer.mts` | `npx tsx scripts/verify-stream-pacer.mts` | 流式节拍器（`lib/streamPacer.ts`，手动 60Hz 时钟）：四种到达节奏下可见文字成流（每秒更新、步长、停顿、积压上限）、回合末排空、停帧即放、瞬时/替换/首个词、切口规则（词边界、代理对、裸标记、表格逐行、不回退） |
 | `verify-stream-tail.mts` | `npx tsx scripts/verify-stream-tail.mts` | 流式尾部（移植 rune `close_tail`/reveal）：未闭合的强调/删除线/行内代码/链接补闭合、末尾纯标记与任务框等待、`|` 行成表前不显示、**每个字符切点都是完成文本的前缀且不出现标记符**、揭示单位（英文按词/中文按字素、fresh 边界、代码不包、空白不动）、真实 remark→rehype 管线里的源码偏移 |
+| `verify-reveal-catch-up.mts` | `npx tsx scripts/verify-reveal-catch-up.mts` | 恢复补账窗口（`lib/revealCatchUp.ts`）：最小化回来后的旧文本整批落定、硬上限、只缩短不延长的关闭时机（持续输出不会一直压着演出）、空闲结束与重新开启 |
+| `verify-prompt-enhance.mts` | `npx tsx scripts/verify-prompt-enhance.mts` | 「增强提示词」契约：设置归一（无来源时清掉模型）、输入上限与 Rust 常量一致、camelCase 视图、假定/TBD 标记仍在、草稿围栏与注入中和、**WorkBuddy 原文不得进产品**、空/超长草稿与无桌面运行时的返回值语义 |
 | `verify-browser-pick.mts` | `npx tsx scripts/verify-browser-pick.mts` | 浏览器元素批注的数据层：不可信页面声明、URL/query/hash/path 脱敏、多页面分组、元素/框选块、ref 与截图顺序、页面文本单行净化、标签拼装、页面输入屏障/可信事件/24 条上限的静态契约、双语词典对齐 |
 | `verify-browser-overlay.mts` | `npx tsx scripts/verify-browser-overlay.mts` | 原生浏览器遮挡判断：模态弹窗、相交菜单、隐藏浮层及多个浮层关闭 |
 | `verify-browser-link.mts` | `npx tsx scripts/verify-browser-link.mts` | 浏览器链接路由：主窗口进应用内浏览器、无宿主时回退系统浏览器，file/javascript 不被当作浏览器链接 |

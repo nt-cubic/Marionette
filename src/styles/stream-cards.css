@@ -1835,6 +1835,35 @@ body.is-composer-resizing .composer {
   margin-left: -5px;
 }
 
+/* 「增强提示词」: accent while rewriting and while undo is available; muted
+   until the settings resolve a usable source (the click then opens settings). */
+.composer-tool--enhance.is-busy {
+  color: var(--accent);
+  opacity: 0.5;
+  animation: composer-enhance-pulse 1.2s ease-in-out infinite;
+}
+
+.composer-tool--enhance.is-undo {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.composer-tool--enhance.is-off {
+  opacity: 0.42;
+}
+
+@keyframes composer-enhance-pulse {
+  50% {
+    opacity: 0.26;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-tool--enhance.is-busy {
+    animation: none;
+  }
+}
+
 .composer-select {
   max-width: 190px;
 }

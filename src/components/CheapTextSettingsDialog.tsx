@@ -13,6 +13,7 @@ import {
   type CheapTextSettings,
   type CheapTextSettingsDraft,
   type CheapTextSource,
+  type PromptEnhanceDraft,
 } from "../lib/cheapText";
 import { useT } from "../lib/i18n";
 import { DialogShell } from "./DialogShell";
@@ -75,6 +76,12 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
     setDraft((previous) => ({ ...previous, ...next }));
   };
 
+  const patchEnhance = (next: Partial<PromptEnhanceDraft>) => {
+    patch({
+      promptEnhance: { ...draft.promptEnhance, ...next },
+    });
+  };
+
   const selectedSource = sources.find(
     (source) => source.id === draft.source || source.label === draft.source,
   );
@@ -97,6 +104,23 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
         : keyReady
           ? t("cheapText.readinessReady")
           : t("cheapText.readinessMissing");
+
+  // 「增强提示词」: follows the auxiliary model unless a source override is set.
+  const enhanceFollowing = draft.promptEnhance.source === "";
+  const enhanceSource = enhanceFollowing
+    ? selectedSource
+    : sources.find((source) => source.id === draft.promptEnhance.source);
+  const enhanceModels = enhanceSource?.models ?? [];
+  const enhanceModelId = enhanceFollowing ? draft.model : draft.promptEnhance.model;
+  const enhanceReadiness = !draft.promptEnhance.enabled
+    ? t("cheapText.enhanceOff")
+    : !enhanceSource || !enhanceModelId.trim()
+      ? t("cheapText.enhanceUnset")
+      : enhanceSource.protocol === "none"
+        ? t("cheapText.readinessProtocol")
+        : enhanceSource.hasKey
+          ? t("cheapText.enhanceReady")
+          : t("cheapText.readinessMissing");
   const savedText = !saved
     ? ""
     : !saved.configured
@@ -116,6 +140,22 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
     patch({
       source: id,
       model: keepModel ?? source?.models[0] ?? draft.model,
+    });
+  };
+
+  const pickEnhanceSource = (id: string) => {
+    if (!id) {
+      patchEnhance({ source: "", model: "" });
+      return;
+    }
+    const source = sources.find((row) => row.id === id);
+    const keepModel =
+      source && source.models.includes(draft.promptEnhance.model)
+        ? draft.promptEnhance.model
+        : undefined;
+    patchEnhance({
+      source: id,
+      model: keepModel ?? source?.models[0] ?? draft.promptEnhance.model,
     });
   };
 
@@ -225,6 +265,67 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
       />
     </>
   );
+  const enhanceSourceControl = (
+    <select
+      className={fieldClass}
+      value={draft.promptEnhance.source}
+      disabled={saving}
+      onChange={(event) => pickEnhanceSource(event.target.value)}
+    >
+      <option value="">{t("cheapText.enhanceFollow")}</option>
+      {draft.promptEnhance.source &&
+      !sources.some((source) => source.id === draft.promptEnhance.source) ? (
+        <option value={draft.promptEnhance.source}>
+          {draft.promptEnhance.source}
+        </option>
+      ) : null}
+      {sources.map((source) => (
+        <option
+          key={source.id}
+          value={source.id}
+          disabled={source.protocol === "none"}
+        >
+          {sourceLabel(source)}
+        </option>
+      ))}
+    </select>
+  );
+  const enhanceModelControl = enhanceFollowing ? null : (
+    <>
+      {enhanceModels.length > 0 ? (
+        <select
+          className={fieldClass}
+          value={draft.promptEnhance.model}
+          disabled={saving}
+          onChange={(event) => patchEnhance({ model: event.target.value })}
+        >
+          <option value="">{t("cheapText.modelPlaceholder")}</option>
+          {draft.promptEnhance.model &&
+          !enhanceModels.includes(draft.promptEnhance.model) ? (
+            <option value={draft.promptEnhance.model}>
+              {draft.promptEnhance.model}
+            </option>
+          ) : null}
+          {enhanceModels.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          className={fieldClass}
+          type="text"
+          spellCheck={false}
+          autoComplete="off"
+          value={draft.promptEnhance.model}
+          disabled={saving}
+          placeholder={t("cheapText.modelPlaceholder")}
+          onChange={(event) => patchEnhance({ model: event.target.value })}
+        />
+      )}
+    </>
+  );
   const maxTokensControl = (
     <>
       <input
@@ -303,6 +404,26 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
           <Row title={t("cheapText.style")}>{styleControl}</Row>
           {sources.length === 0 ? <p className="prefs-note">{t("cheapText.noSources")}</p> : null}
         </section>
+        <section className="prefs-sec">
+          <div className="prefs-sec__title">{t("cheapText.enhanceSec")}</div>
+          <Row
+            title={t("cheapText.enhanceEnable")}
+            hint={enhanceReadiness}
+          >
+            <Switch
+              on={draft.promptEnhance.enabled}
+              label={t("cheapText.enhanceEnable")}
+              disabled={saving}
+              onChange={(enabled) => patchEnhance({ enabled })}
+            />
+          </Row>
+          <Row title={t("cheapText.enhanceModel")}>{enhanceSourceControl}</Row>
+          {enhanceModelControl ? (
+            <Row title={t("cheapText.model")}>{enhanceModelControl}</Row>
+          ) : null}
+          <p className="prefs-note">{t("cheapText.enhanceNote")}</p>
+          <p className="prefs-note">{t("cheapText.enhancePrivacy")}</p>
+        </section>
         <section className={draft.enabled ? "prefs-sec" : "prefs-sec is-off"}>
           <div className="prefs-sec__title">{t("cheapText.secLimits")}</div>
           <Row title={t("cheapText.maxTokens")}>{maxTokensControl}</Row>
@@ -358,6 +479,36 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
         <span>{t("cheapText.model")}</span>
         {modelControl}
       </label>
+
+      <div className="cheap-text__enhance">
+        <strong className="cheap-text__enhance-title">
+          {t("cheapText.enhanceSec")}
+        </strong>
+        <label className="cheap-text__toggle">
+          <input
+            type="checkbox"
+            checked={draft.promptEnhance.enabled}
+            disabled={saving}
+            onChange={(event) =>
+              patchEnhance({ enabled: event.target.checked })
+            }
+          />
+          <span>{t("cheapText.enhanceEnable")}</span>
+        </label>
+        <label className="project-dialog__field">
+          <span>{t("cheapText.enhanceModel")}</span>
+          {enhanceSourceControl}
+        </label>
+        {enhanceModelControl ? (
+          <label className="project-dialog__field">
+            <span>{t("cheapText.model")}</span>
+            {enhanceModelControl}
+          </label>
+        ) : null}
+        <p className="cheap-text__hint">{enhanceReadiness}</p>
+        <p className="cheap-text__hint">{t("cheapText.enhanceNote")}</p>
+        <p className="cheap-text__hint">{t("cheapText.enhancePrivacy")}</p>
+      </div>
 
       <label className="project-dialog__field">
         <span>{t("cheapText.style")}</span>

@@ -34,4 +34,15 @@ export const en = {
   "cheapText.saveFailed": "Could not save",
   "cheapText.savedStatus":
     "Saved. The new configuration applies to later titles, branch names and commit summaries.",
+  "cheapText.enhanceSec": "Prompt enhancement",
+  "cheapText.enhanceEnable": "Enable prompt enhancement",
+  "cheapText.enhanceModel": "Rewrite model",
+  "cheapText.enhanceFollow": "Follow the auxiliary text model",
+  "cheapText.enhanceOff": "Off - the composer hides the enhance button",
+  "cheapText.enhanceUnset": "The followed model is not configured yet",
+  "cheapText.enhanceReady": "Ready - the composer shows the enhance button",
+  "cheapText.enhanceNote":
+    "The sparkle button beside the composer rewrites your draft in place into an executable prompt: it clarifies, it does not invent; paths and commands survive verbatim; uncertain details are tagged as assumptions. One click restores the original.",
+  "cheapText.enhancePrivacy":
+    "Clicking enhance sends the draft to the source above. It never goes through the agent and is never counted in its quota.",
 } satisfies Record<keyof typeof zh, string>;

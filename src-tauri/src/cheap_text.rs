@@ -30,9 +30,15 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
+pub mod enhance;
+
 /// Emitted only when a semantic title was produced. Payload:
 /// `{ "sessionId": "…", "title": "…" }`.
 pub const CHEAP_TITLE_EVENT: &str = "marionette-cheap-title";
+
+/// Emitted after settings are saved. No payload; open composers re-read the
+/// readiness of the prompt-enhance button.
+pub const CHEAP_TEXT_CHANGED_EVENT: &str = "marionette-cheap-text-changed";
 
 /// Usage rows are labelled with this source and never mixed into the agent ledger.
 pub const USAGE_SOURCE: &str = "cheap-text";
@@ -97,6 +103,57 @@ pub struct CheapTextConfig {
     pub title_style: String,
     pub max_tokens: u32,
     pub timeout_ms: u64,
+    /// 「增强提示词」. Follows this config unless `source` is overridden.
+    pub prompt_enhance: PromptEnhanceConfig,
+}
+
+/// One-click prompt enhancement settings. Deliberately a sub-object of the
+/// auxiliary-text config: same key store, same source catalogue, same
+/// readiness rules, one settings page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PromptEnhanceConfig {
+    /// On by default; inert until the resolved source/model has a usable key.
+    pub enabled: bool,
+    /// Empty follows the auxiliary-text source.
+    pub source: String,
+    /// Empty follows the auxiliary-text model. Cleared when `source` is empty —
+    /// a model id alone means nothing without its source.
+    pub model: String,
+}
+
+impl Default for PromptEnhanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            source: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+impl PromptEnhanceConfig {
+    fn normalized(mut self) -> Self {
+        self.source = self.source.trim().to_string();
+        self.model = self.model.trim().to_string();
+        if self.source.is_empty() {
+            self.model.clear();
+        }
+        self
+    }
+
+    fn following(&self) -> bool {
+        self.source.is_empty()
+    }
+
+    /// Effective `(source, model)`: the override when set, else the base config.
+    fn resolved<'a>(&'a self, base: &'a CheapTextConfig) -> (&'a str, &'a str) {
+        if self.source.is_empty() {
+            (base.source.as_str(), base.model.as_str())
+        } else {
+            (self.source.as_str(), self.model.as_str())
+        }
+    }
 }
 
 impl Default for CheapTextConfig {
@@ -108,6 +165,7 @@ impl Default for CheapTextConfig {
             title_style: String::new(),
             max_tokens: DEFAULT_MAX_TOKENS,
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            prompt_enhance: PromptEnhanceConfig::default(),
         }
     }
 }
@@ -125,6 +183,7 @@ impl CheapTextConfig {
             self.timeout_ms = DEFAULT_TIMEOUT_MS;
         }
         self.timeout_ms = self.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
+        self.prompt_enhance = self.prompt_enhance.normalized();
         self
     }
 
@@ -147,6 +206,25 @@ pub struct CheapTextSettingsView {
     pub configured: bool,
     /// A key/endpoint resolves right now (read-only, no network).
     pub credential_ready: bool,
+    /// 「增强提示词」 settings plus the resolved route.
+    pub prompt_enhance: PromptEnhanceView,
+}
+
+/// Redacted readiness view for the composer's sparkle button.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptEnhanceView {
+    pub enabled: bool,
+    /// Stored override ("" = follow).
+    pub source: String,
+    pub model: String,
+    /// No override: the auxiliary-text source/model is used.
+    pub following: bool,
+    /// The source/model an enhancement would actually call.
+    pub effective_source: String,
+    pub effective_model: String,
+    /// Enabled, route present, and a key resolves right now.
+    pub ready: bool,
 }
 
 /// One selectable source in the settings dialog.
@@ -350,7 +428,13 @@ fn protocol_of(chat: &str, anthropic: &str) -> Option<(Protocol, String)> {
 }
 
 fn resolve_source(root: &Path, config: &CheapTextConfig) -> Option<ResolvedSource> {
-    let wanted = config.source.trim();
+    resolve_source_by(root, config.source.trim())
+}
+
+/// Resolve one source id to protocol/endpoint/key. The same function serves the
+/// auxiliary-text config and the prompt-enhance override so there is exactly one
+/// key-resolution path.
+fn resolve_source_by(root: &Path, wanted: &str) -> Option<ResolvedSource> {
     if wanted.is_empty() {
         return None;
     }
@@ -624,23 +708,36 @@ fn build_body(
     system: &str,
     user: &str,
     max_tokens: u32,
+    temperature: Option<f32>,
 ) -> Value {
     match protocol {
-        Protocol::Chat => json!({
-            "model": model,
-            "messages": [
-                { "role": "system", "content": system },
-                { "role": "user", "content": user }
-            ],
-            "max_tokens": max_tokens,
-            "stream": false
-        }),
-        Protocol::Anthropic => json!({
-            "model": model,
-            "max_tokens": max_tokens,
-            "system": system,
-            "messages": [ { "role": "user", "content": user } ]
-        }),
+        Protocol::Chat => {
+            let mut body = json!({
+                "model": model,
+                "messages": [
+                    { "role": "system", "content": system },
+                    { "role": "user", "content": user }
+                ],
+                "max_tokens": max_tokens,
+                "stream": false
+            });
+            if let Some(value) = temperature {
+                body["temperature"] = json!(value);
+            }
+            body
+        }
+        Protocol::Anthropic => {
+            let mut body = json!({
+                "model": model,
+                "max_tokens": max_tokens,
+                "system": system,
+                "messages": [ { "role": "user", "content": user } ]
+            });
+            if let Some(value) = temperature {
+                body["temperature"] = json!(value);
+            }
+            body
+        }
     }
 }
 
@@ -658,9 +755,10 @@ fn call_model(
     user: &str,
     max_tokens: u32,
     timeout_ms: u64,
+    temperature: Option<f32>,
 ) -> Result<GenOutput, GenFailure> {
     let url = url_for(&source.protocol, &source.endpoint);
-    let body = build_body(&source.protocol, model, system, user, max_tokens);
+    let body = build_body(&source.protocol, model, system, user, max_tokens, temperature);
     let body =
         serde_json::to_string(&body).map_err(|e| GenFailure::new("encode", None, e.to_string()))?;
 
@@ -864,6 +962,7 @@ pub fn generate(kind: CheapTextKind, input: &str, style: Option<&str>) -> Option
         &user,
         config.max_tokens,
         config.timeout_ms,
+        None,
     );
     let millis = started.elapsed().as_millis() as u64;
     match outcome {
@@ -976,6 +1075,11 @@ pub fn spawn_session_title(
 }
 
 fn settings_view(root: &Path, config: &CheapTextConfig) -> CheapTextSettingsView {
+    let (effective_source, effective_model) = config.prompt_enhance.resolved(config);
+    let enhance_ready = config.prompt_enhance.enabled
+        && !effective_source.is_empty()
+        && !effective_model.is_empty()
+        && resolve_source_by(root, effective_source).is_some();
     CheapTextSettingsView {
         enabled: config.enabled,
         source: config.source.clone(),
@@ -985,6 +1089,15 @@ fn settings_view(root: &Path, config: &CheapTextConfig) -> CheapTextSettingsView
         timeout_ms: config.timeout_ms,
         configured: config.configured(),
         credential_ready: config.configured() && resolve_source(root, config).is_some(),
+        prompt_enhance: PromptEnhanceView {
+            enabled: config.prompt_enhance.enabled,
+            source: config.prompt_enhance.source.clone(),
+            model: config.prompt_enhance.model.clone(),
+            following: config.prompt_enhance.following(),
+            effective_source: effective_source.to_string(),
+            effective_model: effective_model.to_string(),
+            ready: enhance_ready,
+        },
     }
 }
 
@@ -1100,13 +1213,16 @@ pub async fn cheap_text_settings_get() -> Result<CheapTextSettingsView, String> 
 
 #[tauri::command]
 pub async fn cheap_text_settings_set(
+    app: AppHandle,
     settings: CheapTextConfig,
 ) -> Result<CheapTextSettingsView, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<CheapTextSettingsView, String> {
         let root = root()?;
         let config = settings.normalized();
         write_config_at(&root, &config)?;
-        Ok(settings_view(&root, &config))
+        let view = settings_view(&root, &config);
+        let _ = app.emit(CHEAP_TEXT_CHANGED_EVENT, json!({}));
+        Ok(view)
     })
     .await
     .map_err(|e| format!("cheap text settings task failed: {e}"))?
@@ -1153,7 +1269,7 @@ pub fn cheap_text_generate_title(
 mod tests {
     use super::*;
 
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn sandbox(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1189,6 +1305,7 @@ mod tests {
             title_style: "  简短 ".into(),
             max_tokens: 0,
             timeout_ms: 1,
+            ..Default::default()
         }
         .normalized();
         assert_eq!(normalized.source, "deepseek");
@@ -1210,6 +1327,7 @@ mod tests {
             title_style: "中文".into(),
             max_tokens: 64,
             timeout_ms: 5_000,
+            ..Default::default()
         };
         write_config_at(&root, &config).unwrap();
         assert_eq!(read_config_at(&root), config);
