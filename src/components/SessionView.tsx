@@ -921,7 +921,19 @@ export function SessionTabs({
         groupProjects: (projects?.length ?? 0) > 0,
       })
     : [];
-  const collapsedSet = new Set(localCollapsed);
+  /**
+   * Fold set that is actually drawn: the active tab's group is always open.
+   *
+   * This is derived at render, never written back. Writing it (the 2026-12-14
+   * attempt) meant every tab switch unfolded one group and the overflow policy
+   * folded another, so the strip re-laid itself out under the pointer on every
+   * click and read as constant flicker. A folded group the pane still records
+   * simply pops shut again once the active tab leaves it.
+   */
+  const effectiveCollapsed = groupingEnabled
+    ? withoutActiveGroup(localCollapsed, groups, activeStripTabId)
+    : localCollapsed;
+  const collapsedSet = new Set(effectiveCollapsed);
   const lastTabByGroupRef = useRef(new Map<string, string>());
   useEffect(() => {
     if (!activeStripTabId) return;
@@ -964,50 +976,39 @@ export function SessionTabs({
   };
 
   /**
-   * The pane's fold list is the truth. Adopt every external change — including
-   * "nothing is folded": the single-leaf tree is rebuilt from the flat tab
-   * list when that list changes, which drops `collapsedGroups`; keeping the
-   * stale local folds afterwards hides the tab that was just opened (a project
-   * group folded earlier stays folded around the new active conversation).
-   * Our own writes echo back equal to `localCollapsed`, so a fold the user
-   * just made sticks. A fold can never hide the tab the pane is showing: the
-   * active group is unfolded on adoption.
+   * The pane's fold list is the truth; the local copy exists only so a click
+   * paints before the parent echoes it. Adoption never writes back — a write
+   * inside adoption is a second writer, and two writers chasing each other is
+   * exactly what made the strip chatter (2026-12-14). Adopting an empty list
+   * is right too: the single-leaf tree is rebuilt from the flat tab list when
+   * that list changes, and the pane is the one that knows.
    */
   useEffect(() => {
-    const incoming = collapsedGroups ?? [];
-    // Equal to the local list = this is our own write echoing back (a fold the
-    // user just made included); leave it alone. A real external change (pane
-    // restored, tree rebuilt from the flat list) may bring folds, and then the
-    // active tab's group must not stay folded around it.
     if (collapsedKey === localCollapsed.join("|")) return;
-    const list = withoutActiveGroup(incoming, groups, activeStripTabId);
-    setLocalCollapsed(list);
-    if (list.length !== incoming.length) onCollapsedGroupsChange?.(list);
+    setLocalCollapsed(collapsedGroups ?? []);
   }, [collapsedKey]);
 
   /**
-   * Switching to a tab inside a folded group unfolds that group: the strip
-   * must show which conversation is current. A fold made while its tab is
-   * already active is left alone (the active id did not change).
+   * Overflow policy: fold the least recently used group that is neither the
+   * active one nor a surface group, one per pass, until the row fits.
+   *
+   * Two rules here exist because of the same flicker:
+   * - a tab switch never folds anything (the strip must not move under the
+   *   pointer just because the user picked a tab);
+   * - while the active group is being force-opened by the derivation above,
+   *   its extra width is not a reason to fold other groups — the strip scrolls
+   *   the active chip into view instead.
    */
-  const lastRevealedTabRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!groupingEnabled || !activeStripTabId) return;
-    if (lastRevealedTabRef.current === activeStripTabId) return;
-    lastRevealedTabRef.current = activeStripTabId;
-    const next = withoutActiveGroup(localCollapsed, groups, activeStripTabId);
-    if (next.length !== localCollapsed.length) updateCollapsed(next);
-  }, [activeStripTabId, groups]);
-
+  const autoFoldActiveRef = useRef<string | null | undefined>(activeStripTabId);
   useEffect(() => {
     if (!groupingEnabled) return;
-    // Wait for any pending external adoption (restore / a rebuilt leaf) or
-    // reveal: folding on the stale list overwrites what that write carries.
+    const activeChanged = autoFoldActiveRef.current !== activeStripTabId;
+    autoFoldActiveRef.current = activeStripTabId;
+    if (activeChanged) return;
+    // Wait for any pending external adoption (restore / a rebuilt leaf):
+    // folding on the stale list overwrites what that write carries.
     if (collapsedKey !== localCollapsed.join("|")) return;
-    const activeGroupNow = activeStripTabId ? groupForTab(groups, activeStripTabId) : undefined;
-    // A fold the user made on the group holding the active tab is deliberate;
-    // do not fold more around it (the reveal above only runs on a change).
-    if (activeGroupNow && collapsedSet.has(activeGroupNow.key)) return;
+    if (effectiveCollapsed.length !== localCollapsed.length) return;
     const listEl = tablistRef.current;
     if (!listEl || listEl.clientWidth <= 0) return;
     // The effect re-runs after each fold, so groups fold one at a time, least
@@ -1025,10 +1026,9 @@ export function SessionTabs({
       ? listEl.scrollWidth > listEl.clientWidth + 1
       : estimate > listEl.clientWidth;
     if (!overflowing) return;
-    const next = [...localCollapsed];
-    const key = nextAutoCollapseKey(groups, activeStripTabId, new Set(next));
-    if (key) next.push(key);
-    if (next.length !== localCollapsed.length) updateCollapsed(next);
+    const key = nextAutoCollapseKey(groups, activeStripTabId, collapsedSet);
+    if (!key) return;
+    updateCollapsed([...localCollapsed, key]);
   }, [groupingEnabled, groups, activeStripTabId, localCollapsed, softTabs, collapsedKey]);
 
   const selectStripTab = (tabId: string) => {
@@ -1109,13 +1109,20 @@ export function SessionTabs({
       groupDragMovedRef.current = false;
       return;
     }
-    if (collapsedSet.has(group.key)) {
+    // Toggle on the stored list (the pane's truth), not on what is drawn: the
+    // active group is always drawn open, so probing the drawn set would make
+    // its header inert.
+    const stored = new Set(localCollapsed);
+    if (stored.has(group.key)) {
       updateCollapsed(localCollapsed.filter((key) => key !== group.key));
       const target = lastTabByGroupRef.current.get(group.key) ?? group.tabIds[0];
       if (target) selectStripTab(target);
-    } else {
-      updateCollapsed([...localCollapsed, group.key]);
+      return;
     }
+    // The tab the pane is showing keeps its group open; folding it here would
+    // only store a fold that cannot be drawn (it pops shut when you leave).
+    if (activeStripTabId && group.tabIds.includes(activeStripTabId)) return;
+    updateCollapsed([...localCollapsed, group.key]);
   };
 
   /** Close strip tabs through the parent (it routes sessions / documents /
@@ -1253,7 +1260,10 @@ export function SessionTabs({
     event.preventDefault();
     event.stopPropagation();
     groupDragMovedRef.current = false;
-    const collapsed = collapsedSet.has(group.key);
+    // The row describes the *stored* fold, not what is drawn: the group holding
+    // the active tab is always drawn open, so folding it would be a dead click.
+    const collapsed = localCollapsed.includes(group.key);
+    const holdsActive = Boolean(activeStripTabId && group.tabIds.includes(activeStripTabId));
     const items: TabMenuItem[] = groupMenuRows().map((row) =>
       row.id === "toggle-group"
         ? {
@@ -1267,6 +1277,7 @@ export function SessionTabs({
               <ChevronUp size={13} aria-hidden />
             ),
             separatorBefore: row.separatorBefore,
+            disabled: holdsActive && !collapsed,
             run: () => toggleGroup(group),
           }
         : {

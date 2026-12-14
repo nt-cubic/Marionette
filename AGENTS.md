@@ -1025,26 +1025,36 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
 
 ## 标签分组的折叠不变量（2026-12-14）
 
-**折叠可以收起别的组，永远不能把当前标签藏起来。** 2026-12-14 实锤：新建一个项目会话后
-顶部标签条看不到、也选不中它——单叶树从平铺列表重建时丢了折叠清单，标签条却把「清单变空」
-当成「没收到」，本地旧折叠（正好包着新会话所在的项目组）一直留着；同时激活新标签没有任何
-展开动作。五条红线：
+**折叠可以收起别的组，永远不能把当前标签藏起来——而且这件事只能是「画出来的」，
+不能靠改状态改出来。** 2026-12-14 一天出过两次事故：
 
-- **面板的折叠清单是唯一真相**：`SessionTabs` 的同步 effect 必须采纳**空清单**（prop 变
-  `undefined` / `[]` 都算外部变化），只在 `collapsedKey === localCollapsed.join("|")`（自己
-  写出去的回声，含用户刚点的折叠）时保持本地不动。别改回 `if (collapsedGroups)`——那就是
-  上面的事故。
-- **当前标签换人时必须展开它所在的组**：`lib/tabGroups.ts::withoutActiveGroup` + 记住
-  上一个 active id（`lastRevealedTabRef`）。手动折叠当前组仍有效（active id 没变，不再展开）；
-  自动折叠在「当前组仍折着」时暂停，避免在展开/采纳的同一次提交上叠写。
+1. 新建一个项目会话后顶部标签条看不到、也选不中它——单叶树从平铺列表重建时丢了折叠
+   清单，标签条却把「清单变空」当成「没收到」，本地旧折叠（正好包着新会话所在的项目组）
+   一直留着。
+2. 照 1 的修法加了「active 换人就展开它的组」的**写回**之后，点标签就开始来回闪：一次
+   点击既展开一个组、溢出策略又立刻折起一个组，标签条在指针底下重排，看着就是抖个不停。
+
+现行五条红线：
+
+- **当前标签所在的组是「渲染期派生」的，绝不写回**：`SessionTabs` 用
+  `withoutActiveGroup(localCollapsed, groups, activeStripTabId)` 算出真正绘制的折叠集
+  （`collapsedSet`），组头、键盘顺序、估计宽度全看这一份。别再加「active 变了就
+  `updateCollapsed`」的 effect——写回就是第二个写者，和溢出策略会互相追。
+- **面板的折叠清单是唯一真相，采纳时不写回**：只在 `collapsedKey !== localCollapsed.join("|")`
+  时 `setLocalCollapsed(collapsedGroups ?? [])`。**空清单也要采纳**（单叶树重建会丢折叠），
+  但采纳里不许调 `onCollapsedGroupsChange`。`localCollapsed` 只是点击的乐观镜像。
+- **切标签不许折任何组**：溢出策略（`nextAutoCollapseKey`，按最久没用、跳过当前组与
+  surface/flat）用 `autoFoldActiveRef` 记住上一个 active，**active 变了的这一提交直接
+  return**；另外当前组被派生展开时（`effectiveCollapsed.length !== localCollapsed.length`）
+  也不折——那份多出来的宽度由标签条自己横向滚动兜住。
+- **折叠清单的写入只有两个来源**：用户点组头、溢出策略自己折。写入走
+  `App.tsx::applyPaneCollapsedGroups`（只动树上的折叠字段），**不要走 `commitSplit`**：
+  标签条可能在「新会话刚进平铺列表、树还没同步」的同一次提交里发这次写入，
+  `commitSplit` 会用旧树覆盖 `openSessionIds`，新会话直接消失。点当前标签所在组的组头
+  是空操作（折了也画不出来，只会留个到你离开才生效的折叠）。
 - **单叶树从平铺列表重建（`migrateFromFlat`）时把 `leaf.collapsedGroups` 带过去**，否则
-  每次开关会话折叠都清零，标签条每换一次 active 就重折一遍。
-- **折叠清单的写入只动树上的折叠字段**（`App.tsx::applyPaneCollapsedGroups`），**不要走
-  `commitSplit`**：标签条可能在「新会话刚进平铺列表、树还没同步」的同一次提交里发这次
-  写入，`commitSplit` 会用旧树覆盖 `openSessionIds`，新会话直接消失。
-- **新会话入口的树判定统一为 `leafCount > 1 || 任意 surface tab`**：`createSessionForProject`
-  2026-12-14 补上后者（`openSession` / 关闭 / 拖拽早已如此）；单叶树里有收纳盒/文档/浏览器页
-  时，新会话必须真正进树并激活，不能只躺在平铺列表里。
+  每次开关会话折叠都清零。**新会话入口的树判定统一为 `leafCount > 1 || 任意 surface tab`**
+  （`createSessionForProject` 2026-12-14 补上后者）。
 
 回归：`npx tsx scripts/verify-tab-groups.mts`（含 `withoutActiveGroup` 的展开断言）。
 

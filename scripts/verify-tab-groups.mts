@@ -4,6 +4,7 @@
  * Run: npx tsx scripts/verify-tab-groups.mts
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   BROWSER_GROUP_KEY,
   CHAT_GROUP_KEY,
@@ -261,6 +262,38 @@ check("the active tab's group is never left folded", () => {
     withoutActiveGroup([BROWSER_GROUP_KEY, CHAT_GROUP_KEY], groups, "browser:page-1"),
     [CHAT_GROUP_KEY],
   );
+});
+
+check("the strip draws the active group open instead of writing the fold list", () => {
+  // Source-shape guard (2026-12-14 flicker): the reveal must be a render-time
+  // derivation. An effect keyed on the active tab that calls `updateCollapsed`
+  // is a second writer next to the overflow policy, and the two chase each
+  // other — the strip re-lays itself out under the pointer on every click.
+  const source = readFileSync(
+    new URL("../src/components/SessionView.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /const effectiveCollapsed = groupingEnabled\s*\n?\s*\?\s*withoutActiveGroup\(/,
+  );
+  assert.match(
+    source,
+    /const collapsedSet = new Set\(effectiveCollapsed\);/,
+  );
+  const effects = source.match(/useEffect\(\(\) => \{[\s\S]*?\n  \}, \[[^\]]*\]\);/g) ?? [];
+  assert.ok(effects.length > 0, "expected to find the strip's effects");
+  const writersOnActive = effects.filter(
+    (body) => body.includes("updateCollapsed") && /\[activeStripTabId,/.test(body),
+  );
+  assert.deepEqual(
+    writersOnActive,
+    [],
+    "an effect keyed on activeStripTabId must not write the fold list",
+  );
+  // The overflow policy skips the commit in which the active tab changed.
+  assert.match(source, /const activeChanged = autoFoldActiveRef\.current !== activeStripTabId;/);
+  assert.match(source, /if \(activeChanged\) return;/);
 });
 
 console.log("collapsed-group persistence");
