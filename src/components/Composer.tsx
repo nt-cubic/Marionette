@@ -3787,16 +3787,16 @@ export function Composer({
   const tone = modeTone(displayMode);
   const isTall = composerHeight > COMPOSER_HEIGHT_DEFAULT + 40;
 
-  // 「增强提示词」 button: hidden while the feature is off, shown only once
-  // there is something to rewrite. A not-yet-configured button stays clickable
-  // and routes to the settings block instead of a dead end.
+  // 「增强提示词」 button: always visible while the feature is on so users
+  // discover it immediately; disabled until the draft has text.
   const enhanceUndoActive =
     enhanceState.phase === "done" && draft === enhanceState.enhanced;
   const enhanceRunning = enhanceState.phase === "running";
+  const enhanceHasDraft = draft.trim().length > 0;
   const enhanceBlockedByMentions = mentionBindings.length > 0;
   const enhanceBlockedBySlash = /^\s*\//.test(draft);
-  const enhanceVisible =
-    enhanceStatus?.enabled === true && draft.trim().length > 0 && !staffMode;
+  const enhanceVisible = enhanceStatus?.enabled === true && !staffMode;
+  const enhanceDisabled = enhanceRunning || (!enhanceUndoActive && !enhanceHasDraft);
   const enhanceTitle = enhanceUndoActive
     ? t("composer.enhanceUndo")
     : enhanceRunning
@@ -4367,7 +4367,7 @@ export function Composer({
                 type="button"
                 title={enhanceTitle}
                 aria-label={enhanceTitle}
-                disabled={enhanceRunning}
+                disabled={enhanceDisabled}
                 onClick={() => {
                   if (enhanceUndoActive) {
                     undoEnhance();

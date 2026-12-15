@@ -1852,6 +1852,11 @@ body.is-composer-resizing .composer {
   opacity: 0.42;
 }
 
+.composer-tool--enhance:disabled:not(.is-busy) {
+  opacity: 0.32;
+  cursor: default;
+}
+
 @keyframes composer-enhance-pulse {
   50% {
     opacity: 0.26;
