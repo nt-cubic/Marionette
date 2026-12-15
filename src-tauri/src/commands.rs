@@ -2958,7 +2958,7 @@ pub fn kill_acp_terminal(terminal_id: String, state: State<'_, AppState>) -> Res
         .map_err(|err| err.message().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_session_capabilities(
     session_id: String,
     state: State<'_, AppState>,

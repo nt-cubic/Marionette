@@ -57,6 +57,10 @@ export function GrowingRow({
     const row = outer.current;
     const content = inner.current;
     if (!row || !content) return;
+    // A row that mounted already settled (historical cards on dialog switch)
+    // needs no height measurement and no ResizeObserver at all — skipping both
+    // avoids a synchronous layout storm across dozens of cards (2026-12-15).
+    if (!active && !initialized.current) return;
     let disposed = false;
     let live = active;
 

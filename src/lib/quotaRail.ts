@@ -80,7 +80,7 @@ export function meterTone(window: UsageWindow): UsageTone {
  * bare `5-hour limit` / `codex Weekly limit`, so those group under the agent.
  */
 export function usageSource(window: UsageWindow, agentLabel: string): { key: string; name: string } {
-  if (window.id.startsWith("engine:")) {
+  if (window.id.startsWith("engine:") || window.id.startsWith("global:")) {
     const name = window.label.split(" · ")[0] || window.label;
     const provider = window.id.split(":")[1] ?? name;
     const account = window.sourceAccount?.trim();
@@ -100,7 +100,7 @@ export function usageSource(window: UsageWindow, agentLabel: string): { key: str
 export function usagePeriod(window: UsageWindow, source: string): string {
   const label = window.label;
   if (label.startsWith(`${source} · `)) return label.slice(source.length + 3);
-  if (window.kind !== "rate_limit" || window.id.startsWith("engine:")) return label;
+  if (window.kind !== "rate_limit" || window.id.startsWith("engine:") || window.id.startsWith("global:")) return label;
   return (
     label
       .replace(/^(?:codex|chatgpt|grok)\s+/i, "")
@@ -144,9 +144,9 @@ export function quotaDisplaySections(windows: UsageWindow[]): QuotaDisplaySectio
     section.rows.push({ window, label: period });
   };
   for (const window of windows) {
-    // 引擎 antigravity 行的标签是 "<来源>  · <族> · <周期>"：按族拆节，
+    // 引擎 / 全局原生 antigravity 行的标签是 "<来源> · <族> · <周期>"：按族拆节，
     // 与原生行同一呈现（来源名进 usageSource 的组名，不进族名）。
-    if (window.id.startsWith("engine:antigravity:")) {
+    if (window.id.startsWith("engine:antigravity:") || window.id.startsWith("global:antigravity:")) {
       const parts = window.label.split(" · ");
       const heading = parts.length >= 3 ? parts[1]!.trim() : "";
       const period = parts.length >= 3 ? parts.slice(2).join(" · ").trim() : "";

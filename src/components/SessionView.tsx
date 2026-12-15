@@ -82,9 +82,11 @@ import {
   captureScrollSnap,
   distanceFromTranscriptBottom,
   isOwnScrollEvent,
+  PAGED_SCROLL_TRIGGER_PX,
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
   resolveScrollAnchorTop,
+  stepPagedHeadroom,
   type TranscriptAnchorRect,
   type TranscriptScrollAnchor,
 } from "../lib/transcriptScroll";
@@ -117,7 +119,6 @@ import { JsonTree, splitJsonTail } from "./JsonTree";
 import { LinkCwdContext, LinkedText } from "./LinkedText";
 import { MarkdownBody, MarkdownImageCwdContext, PreviewImage } from "./MarkdownBody";
 import { PacedMarkdown } from "./PacedMarkdown";
-import { GrowingRow } from "./GrowingRow";
 import { WebReplyBody } from "./WebReplyBody";
 import { MessageOutline } from "./MessageOutline";
 import { MessageTimestamp } from "./MessageTimestamp";
@@ -3729,6 +3730,17 @@ function CleanPlaceholder({
     stickToBottomRef.current = next.stickToBottom;
     releasedStickRef.current = next.released;
     if (next.stickToBottom !== wasStuck) setAtBottom(next.stickToBottom);
+    // Once the reader scrolls well above a finished turn's leftover headroom,
+    // clear the offscreen spacer silently (zero visible shift).
+    if (
+      !viewRunningRef.current &&
+      !next.stickToBottom &&
+      spareHeightRef.current > 0 &&
+      dist > spareHeightRef.current + 20
+    ) {
+      spareFloorRef.current = 0;
+      setSpare(0);
+    }
     // Do not query every row here. Snapshots are captured at wheel-up,
     // explicit navigation, and unmount; a 60-120Hz layout scan during stream
     // pinning was itself a jank source.
@@ -3756,20 +3768,22 @@ function CleanPlaceholder({
   }, [cancelTranscriptNavigation, rememberScrollSnap]);
 
   /**
-   * Spare room below the transcript (Rune's growth `spare`). While a turn runs
-   * and the view follows its end, the list never gets shorter: when a row at
-   * the bottom shrinks (a live activity card folding to its one-line summary
-   * as the reply starts, a tail patch dropping, a remeasure), the browser would
-   * clamp the pinned scroll back and every card on screen would drop, then rise
-   * again as the reply grows — the transcript bobbing up and down at every tool
-   * call (2026-12-10, measured: 45–63 backward scroll moves of up to 110px a
-   * turn). The shrink is taken up by an invisible spacer instead and given back
-   * as the content grows into it; when the turn ends what is left eases out.
+   * Paged headroom spacer below the transcript (2026-12-15).
+   *
+   * Instead of gliding `scrollTop` upward every frame while text arrives, we
+   * open one calm page of headroom (~45% viewport, 160–400px) whenever the
+   * live tail comes within ~2 lines of the bottom edge. As paced words fill
+   * that room (or as a live activity card collapses), this spacer shrinks or
+   * absorbs the difference so `scrollHeight` and `scrollTop` stay completely
+   * motionless — zero vertical jitter, zero "escalator" loss of control.
+   *
+   * When the turn ends, leftover headroom stays steady instead of yanking the
+   * finished answer downward; it clears naturally on tab switch, jump-to-bottom,
+   * or scrolling away.
    */
   const spareRef = useRef<HTMLDivElement>(null);
   const spareHeightRef = useRef(0);
   const spareFloorRef = useRef(0);
-  const spareFrameRef = useRef(0);
   const viewRunningRef = useRef(viewRunning);
   viewRunningRef.current = viewRunning;
   const setSpare = (height: number) => {
@@ -3779,37 +3793,6 @@ function CleanPlaceholder({
     spareHeightRef.current = next;
     node.style.height = `${next}px`;
   };
-  const holdSpare = (el: HTMLDivElement) => {
-    if (!viewRunningRef.current || spareFrameRef.current) return;
-    const natural = el.scrollHeight - spareHeightRef.current;
-    spareFloorRef.current = Math.max(spareFloorRef.current, natural);
-    setSpare(spareFloorRef.current - natural);
-  };
-  useEffect(() => {
-    if (viewRunning) return;
-    spareFloorRef.current = 0;
-    const from = spareHeightRef.current;
-    if (from <= 0) return;
-    // Ease the leftover room out, keeping a following view on the end.
-    const started = performance.now();
-    const step = (now: number) => {
-      const done = Math.min(1, (now - started) / 220);
-      setSpare(from * (1 - done) * (1 - done));
-      const el = listRef.current;
-      if (el && stickToBottomRef.current && bottomJumpFrameRef.current == null) {
-        el.scrollTop = el.scrollHeight;
-        pinnedScrollTopRef.current = el.scrollTop;
-        lastScrollTopRef.current = el.scrollTop;
-      }
-      spareFrameRef.current = done < 1 ? requestAnimationFrame(step) : 0;
-    };
-    spareFrameRef.current = requestAnimationFrame(step);
-    return () => {
-      if (spareFrameRef.current) cancelAnimationFrame(spareFrameRef.current);
-      spareFrameRef.current = 0;
-      setSpare(0);
-    };
-  }, [viewRunning]);
   useEffect(() => {
     // Another dialog: none of this one's room carries over.
     spareFloorRef.current = 0;
@@ -3820,6 +3803,9 @@ function CleanPlaceholder({
     const el = listRef.current;
     if (!el) return;
     cancelBottomJump();
+    // Explicit jump lands on the true end of content, not below leftover headroom.
+    spareFloorRef.current = 0;
+    setSpare(0);
     const token = bottomJumpTokenRef.current;
     bottomJumpUntilRef.current = Date.now() + 700;
     pendingScrollRestoreRef.current = null;
@@ -3898,11 +3884,24 @@ function CleanPlaceholder({
   const pinToBottom = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
-    holdSpare(el);
-    el.scrollTop = el.scrollHeight;
-    // Read back: the browser may clamp the write.
-    pinnedScrollTopRef.current = el.scrollTop;
-    lastScrollTopRef.current = el.scrollTop;
+    const naturalHeight = Math.max(0, el.scrollHeight - spareHeightRef.current);
+    const next = stepPagedHeadroom({
+      naturalHeight,
+      clientHeight: el.clientHeight,
+      floor: spareFloorRef.current,
+      streaming: viewRunningRef.current,
+    });
+    spareFloorRef.current = next.floor;
+    setSpare(next.spare);
+    const tailHidden =
+      next.spare > 0 &&
+      el.scrollTop + el.clientHeight < naturalHeight + PAGED_SCROLL_TRIGGER_PX;
+    if (next.shouldScrollToBottom || tailHidden) {
+      el.scrollTop = el.scrollHeight;
+      // Read back: the browser may clamp the write.
+      pinnedScrollTopRef.current = el.scrollTop;
+      lastScrollTopRef.current = el.scrollTop;
+    }
   }, []);
 
   useLayoutEffect(() => {
@@ -3949,7 +3948,9 @@ function CleanPlaceholder({
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(pinIfNeeded);
     ro.observe(el);
-    for (const child of el.children) ro.observe(child);
+    for (const child of el.children) {
+      if (child !== spareRef.current) ro.observe(child);
+    }
     return () => ro.disconnect();
   }, [session.id, renderUnits.length, pinIfNeeded]);
 
@@ -5380,10 +5381,6 @@ function CleanPlaceholder({
                               // one must not be typed out again).
                               live={event.durationMs == null && viewRunning}
                               messageKey={`${event.type}-${event.createdAt}-${index}`}
-                              // The card's bottom stays a card edge: the body
-                              // springs inside it, so the footer room and the
-                              // border never move independently of the text.
-                              grow
                             />
                           ) : (
                             <MarkdownBody text={displayBody} />
@@ -5655,20 +5652,10 @@ function CleanPlaceholder({
                 renderEvent(unit.event, unit.index)
               );
             if (!node) return node;
-            // Every row sits in the same wrapper; only the row the stream ends
-            // in springs its height, so a wrapped line slides instead of the
-            // transcript hopping a line. A new row is not grown in: it mounts
-            // at its full height and only later growth moves. A reply grows
-            // its own body inside the card (PacedMarkdown `grow`), so the row
-            // must leave it alone: a row clip would cut the card's bottom
-            // border and footer room off from the text.
-            const replyBody = !staffChat && unit.kind === "row" && unit.event.type === "assistant_message";
-            const growing = viewRunning && absoluteIndex === renderUnits.length - 1 && !replyBody;
-            const row = (
-              <GrowingRow key={unit.key} active={growing}>
-                {node}
-              </GrowingRow>
-            );
+            // Paged-headroom streaming keeps the viewport completely still while
+            // words fade in; wrapping every row in GrowingRow caused 60fps upward
+            // creep, layout-observer fights, and switch-time ResizeObserver cost.
+            const row = node;
             if (!useVirtual) {
               return (
                 <div

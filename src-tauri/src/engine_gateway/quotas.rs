@@ -80,33 +80,55 @@ pub fn quota_entries(gateway: &super::Gateway, force: bool) -> Vec<Value> {
             }
         }
     }
-    let rows = collect(gateway);
+    // 先快照再放锁：绝不让 store 锁等 HTTP。
+    let providers: Vec<Provider> = match gateway.store.lock() {
+        Ok(store) => store.providers().to_vec(),
+        Err(_) => return Vec::new(),
+    };
+    let rows = collect_from_providers(&providers, force);
     if let Ok(mut guard) = cache().lock() {
         *guard = Some((Instant::now(), rows.clone()));
     }
     rows
 }
 
-fn collect(gateway: &super::Gateway) -> Vec<Value> {
-    // 先快照再放锁：绝不让 store 锁等 HTTP。
-    let providers: Vec<Provider> = match gateway.store.lock() {
-        Ok(store) => store.providers().to_vec(),
-        Err(_) => return Vec::new(),
-    };
+/// 进程内直拉额度：引擎网关未启动（懒启动休眠）时也能直接刷新 Google /
+/// Codex / Claude / Grok / 各 API 余额，无需唤醒 HTTP 网关。
+pub fn quota_entries_direct(force: bool) -> Vec<Value> {
+    if !force {
+        if let Ok(guard) = cache().lock() {
+            if let Some((at, rows)) = guard.as_ref() {
+                if at.elapsed() < CACHE_TTL {
+                    return rows.clone();
+                }
+            }
+        }
+    }
+    let providers: Vec<Provider> = super::store::Store::load()
+        .map(|store| store.providers().to_vec())
+        .unwrap_or_default();
+    let rows = collect_from_providers(&providers, force);
+    if let Ok(mut guard) = cache().lock() {
+        *guard = Some((Instant::now(), rows.clone()));
+    }
+    rows
+}
+
+fn collect_from_providers(providers: &[Provider], force: bool) -> Vec<Value> {
     // 账号行与钥匙行并发读：壳侧读缓存那条路只等 4s（engine.rs LOOP_HTTP_TIMEOUT），
     // 串行相加会超时，超时丢的是整张面板而不只是慢的那一行。
     std::thread::scope(|scope| {
         // Codex 订阅（ChatGPT 登录）：账号 discovery 的只读窗口行；没账号/令牌
         // 过期/请求失败安静跳过，用户自建同名来源时让位。
         // 多账号：每个账号一行（user=邮箱）。
-        let codex = scope.spawn(|| super::codex_account::quota_rows(&providers));
+        let codex = scope.spawn(|| super::codex_account::quota_rows(providers));
         // Claude / Grok（SuperGrok）/ Antigravity（Google 登录）：同款只读行，
         // 失败安静跳过。
-        let claude = scope.spawn(|| super::claude_account::quota_row(&providers));
-        let grok = scope.spawn(|| super::grok_account::quota_row(&providers));
-        let antigravity = scope.spawn(|| super::antigravity_account::quota_row(&providers));
+        let claude = scope.spawn(|| super::claude_account::quota_row_with_force(providers, force));
+        let grok = scope.spawn(|| super::grok_account::quota_row(providers));
+        let antigravity = scope.spawn(|| super::antigravity_account::quota_row(providers));
 
-        let mut rows = merge_same_key_rows(key_rows(&providers), &providers);
+        let mut rows = merge_same_key_rows(key_rows(providers), providers);
         rows.extend(codex.join().unwrap_or_default());
         rows.extend(claude.join().ok().flatten());
         rows.extend(grok.join().ok().flatten());

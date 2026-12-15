@@ -218,9 +218,13 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const LIMITS_FRESH: Duration = Duration::from_secs(30 * 60);
 /// /usage 兜底的最短间隔（CLI 一次要几秒，别被轮询打爆）。
 const USAGE_BACKOFF: Duration = Duration::from_secs(5 * 60);
+/// 手动/回合后强制刷新时的最短间隔：防连点重复起进程，同时让刷新按钮真正生效。
+const FORCE_USAGE_BACKOFF: Duration = Duration::from_secs(15);
 /// 额度面板最多陪 /usage 等多久：壳侧读缓存只等 4s，等超了整张面板都空。
 /// 没等到的读数由后台线程写进缓存，下一次拉取就有。
 const USAGE_WAIT: Duration = Duration::from_millis(2500);
+/// 强制刷新时多等一会儿（`QUOTA_LIVE_TIMEOUT` 为 20s），让 `claude -p /usage` 能在本次返回。
+const FORCE_USAGE_WAIT: Duration = Duration::from_secs(8);
 /// CLI 在 PATH 上的查找结果缓存（where.exe 也要 fork）。
 const BINARY_TTL: Duration = Duration::from_secs(30);
 /// stderr 只留尾巴用于错误消息（Go endedBefore 的 clipTail 300 字符）。
@@ -3433,11 +3437,15 @@ fn note_limits(windows: &[Value]) {
     *g = Some((Instant::now(), windows.to_vec()));
 }
 
-fn cached_limits() -> Option<Vec<Value>> {
+fn cached_limits_within(max_age: Duration) -> Option<Vec<Value>> {
     let g = LIMITS_CACHE.lock().unwrap_or_else(|p| p.into_inner());
     g.as_ref()
-        .filter(|(at, _)| at.elapsed() < LIMITS_FRESH)
+        .filter(|(at, _)| at.elapsed() < max_age)
         .map(|(_, w)| w.clone())
+}
+
+fn cached_limits() -> Option<Vec<Value>> {
+    cached_limits_within(LIMITS_FRESH)
 }
 
 #[cfg(test)]
@@ -3551,7 +3559,7 @@ fn resolved_program() -> Option<Program> {
 static USAGE_BUSY: AtomicBool = AtomicBool::new(false);
 
 /// 后台跑一次 /usage，最多等 `USAGE_WAIT`。
-fn refresh_usage() {
+fn refresh_usage(wait: Duration) {
     if !USAGE_BUSY.swap(true, Ordering::AcqRel) {
         let spawned = std::thread::Builder::new()
             .name("claude-usage".into())
@@ -3565,7 +3573,7 @@ fn refresh_usage() {
             USAGE_BUSY.store(false, Ordering::Release);
         }
     }
-    let deadline = Instant::now() + USAGE_WAIT;
+    let deadline = Instant::now() + wait;
     while USAGE_BUSY.load(Ordering::Acquire) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -3823,25 +3831,32 @@ fn used_and_reset(rest: &str, span: i64, now: i64) -> Option<(f64, Option<String
 }
 
 /// 订阅额度行（C3）：桥跑过的 rate_limit_event 读数优先，否则跑一次
-/// `/usage` CLI（5 分钟退避）。没凭据 / 没 CLI / 用户自有 `claude` 来源 /
-/// 什么都读不到 → None（展示面安静跳过）。
+/// `/usage` CLI（常规 5 分钟退避；`force=true` 缩短到 15s 退避并最多等 8s）。
+/// 没凭据 / 没 CLI / 用户自有 `claude` 来源 / 什么都读不到 → None（展示面安静跳过）。
 pub fn quota_row(providers: &[Provider]) -> Option<Value> {
+    quota_row_with_force(providers, false)
+}
+
+pub fn quota_row_with_force(providers: &[Provider], force: bool) -> Option<Value> {
     if providers.iter().any(|p| p.id == CLAUDE_ID) {
         return None;
     }
     let account = discover()?;
-    let windows = match cached_limits() {
+    let limits_ttl = if force { FORCE_USAGE_BACKOFF } else { LIMITS_FRESH };
+    let windows = match cached_limits_within(limits_ttl) {
         Some(w) if !w.is_empty() => w,
         _ => {
             // /usage 兜底（带退避，成功失败都算）：**跑 CLI 在锁外、在后台**
             // （一次最多 60s）。等不到新读数时先给上一次的。
+            let backoff = if force { FORCE_USAGE_BACKOFF } else { USAGE_BACKOFF };
+            let wait = if force { FORCE_USAGE_WAIT } else { USAGE_WAIT };
             let due = USAGE_STATE
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
-                .map_or(true, |(at, _)| at.elapsed() >= USAGE_BACKOFF);
+                .map_or(true, |(at, _)| at.elapsed() >= backoff);
             if due {
-                refresh_usage();
+                refresh_usage(wait);
             }
             let text = USAGE_STATE
                 .lock()

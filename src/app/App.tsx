@@ -60,6 +60,14 @@ import {
 } from "../lib/acpRenderBudget";
 import { engineQuota as fetchEngineQuota, type EngineQuotaEntry } from "../lib/api";
 import { cacheEngineQuota, cachedEngineQuota } from "../lib/quotaCache";
+import {
+  isGlobalQuotaFresh,
+  loadGlobalQuota,
+  mergeGlobalFamilyWindows,
+  mergeGlobalProviderProbe,
+  saveGlobalQuota,
+  type GlobalQuotaState,
+} from "../lib/globalQuota";
 import { TELEGRAM_COMMAND_EVENT, telegramRemoteResult, type TelegramCommand } from "../lib/api";
 import { invalidateBridgeModels } from "../lib/bridge";
 import { useLatestCallback } from "../lib/useLatestCallback";
@@ -97,7 +105,7 @@ import {
   collectHotSessionIds,
 } from "../lib/memoryHygiene";
 import { agentAuthSpec } from "../lib/agentAuth";
-import type { AcpEvent, AvailableCommand, CapabilitySnapshot, ChangedFile, HandoffResult, Project, ProjectContext, ProxyConfig, ProxyTestResult, Session, SessionComposerPrefs, SessionEvent, SessionViewMode, TurnStats, UsageSnapshot } from "../lib/types";
+import type { AcpEvent, AvailableCommand, CapabilitySnapshot, ChangedFile, HandoffResult, Project, ProjectContext, ProxyConfig, ProxyTestResult, Session, SessionComposerPrefs, SessionEvent, SessionViewMode, TurnStats, UsageSnapshot, UsageWindow } from "../lib/types";
 import {
   applyGrokLiveContext,
   applyModelContextSize,
@@ -1523,9 +1531,31 @@ function AppMain() {
   /** Upgrade the flat tab list into a tree the moment a surface joins it. */
   const surfaceTreeBase = useLatestCallback((): SplitWorkspaceState => {
     const tree = splitStateRef.current;
-    return leafCount(tree) > 1 || openTabIds(tree).some(isSurfaceTabId)
-      ? tree
-      : migrateFromFlat(openSessionIdsRef.current, currentSessionIdRef.current);
+    if (leafCount(tree) > 1 || openTabIds(tree).some(isSurfaceTabId)) {
+      return tree;
+    }
+    const migrated = migrateFromFlat(openSessionIdsRef.current, currentSessionIdRef.current);
+    if (migrated.root.type === "leaf" && migrated.root.tabIds.length > 0) {
+      const valid = new Set(migrated.root.tabIds);
+      const history: string[] = [];
+      for (const id of [
+        migrated.root.activeTabId,
+        ...recentFocusedSessionIdsRef.current,
+        ...(tree.root.type === "leaf" ? (tree.root.tabHistory ?? []) : []),
+      ]) {
+        if (id && valid.has(id) && !history.includes(id)) history.push(id);
+      }
+      if (history.length > 0) {
+        migrated.root = {
+          ...migrated.root,
+          tabHistory: history,
+          ...(tree.root.type === "leaf" && tree.root.collapsedGroups?.length
+            ? { collapsedGroups: tree.root.collapsedGroups }
+            : {}),
+        };
+      }
+    }
+    return migrated;
   });
 
   /** The whole-page tabs (圆桌 / Token 用量 / 改动) are flags, not tree tabs,
@@ -1627,11 +1657,12 @@ function AppMain() {
   const leaveWorkspaceSurface = useLatestCallback(() => {
     const tree = splitStateRef.current;
     const leaf = findPane(tree, tree.focusedPaneId);
-    const sessionId = leaf?.tabIds.find(
-      (id) =>
-        splitTabKind(id) === "session" &&
-        availableSessions.some((session) => session.id === id),
-    );
+    const isLiveSession = (id: string) =>
+      splitTabKind(id) === "session" &&
+      availableSessions.some((session) => session.id === id);
+    const sessionId =
+      leaf?.tabHistory?.find((id) => leaf.tabIds.includes(id) && isLiveSession(id)) ??
+      leaf?.tabIds.find(isLiveSession);
     if (leaf && sessionId) commitSplit(activateTab(tree, leaf.id, sessionId));
   });
   /** Select the memo tab in the focused pane. */
@@ -2177,6 +2208,9 @@ function AppMain() {
   const [engineQuotaFetchedAt, setEngineQuotaFetchedAt] = useState<number | null>(
     () => cachedEngineQuota()?.savedAt ?? null,
   );
+  const engineQuotaFetchedAtRef = useRef<number | null>(engineQuotaFetchedAt);
+  engineQuotaFetchedAtRef.current = engineQuotaFetchedAt;
+  const lastEngineQuotaTurnRefreshRef = useRef(0);
   const [engineOnline, setEngineOnline] = useState(false);
   const engineOnlineRef = useRef(false);
   // 上一次 engine_quota 应答是「两侧失败退回的旧快照」（2026-11-13 全量
@@ -2187,7 +2221,7 @@ function AppMain() {
     engineOnlineRef.current = online;
     setEngineOnline(online);
   };
-  const refreshEngineQuota = useCallback((force = false) => {
+  const refreshEngineQuota = useCallback((force = false): Promise<void> => {
     const apply = (rows: EngineQuotaEntry[] | null | undefined, replaceEmpty: boolean, stale = false) => {
       if (rows && rows.length > 0) {
         setEngineQuotaRows(rows);
@@ -2197,9 +2231,10 @@ function AppMain() {
           setEngineQuotaStale(true);
           return;
         }
+        const now = Date.now();
         setEngineQuotaStale(false);
-        setEngineQuotaFetchedAt(Date.now());
-        // 非空行只能来自运行中的引擎（engine_quota 非 Running 恒空）。
+        engineQuotaFetchedAtRef.current = now;
+        setEngineQuotaFetchedAt(now);
         setEngineOnlineTracked(true);
         cacheEngineQuota(rows);
       } else if (replaceEmpty && engineOnlineRef.current) {
@@ -2208,18 +2243,44 @@ function AppMain() {
         setEngineQuotaRows([]);
       }
     };
-    // kept=1 几乎立刻从网关缓存刷出 Grok / Codex / Go 等行；点刷新再跟一发现场查询。
-    void fetchEngineQuota(false)
-      .then((res) => apply(res.entries, !force, res.stale))
-      .catch(() => undefined)
-      .then(() => {
-        if (!force) return;
-        return fetchEngineQuota(true).then((res) => apply(res.entries, true, res.stale));
-      })
+    if (force) {
+      return fetchEngineQuota(true)
+        .then((res) => apply(res.entries, true, res.stale))
+        .catch(() => undefined);
+    }
+    return fetchEngineQuota(false)
+      .then((res) => apply(res.entries, true, res.stale))
       .catch(() => undefined);
   }, []);
   useEffect(() => {
-    refreshEngineQuota();
+    void refreshEngineQuota();
+  }, [refreshEngineQuota]);
+
+  // Foreground near-real-time quota polling (2026-12-15):
+  // - Every 90s while the window is visible (past the 60s gateway cache, so
+  //   lightweight HTTPS quotas — Google/Codex/Grok/DeepSeek/Zhipu/Kimi/Go —
+  //   stay fresh without hammering Claude's CLI backoff).
+  // - Immediately on returning to the window if the last fetch is >60s old.
+  useEffect(() => {
+    if (!isTauriRuntime() || IS_DETACHED_WINDOW) return;
+    const POLL_MS = 90_000;
+    const VISIBILITY_STALE_MS = 60_000;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void refreshEngineQuota(false);
+    }, POLL_MS);
+    const onVisibility = () => {
+      if (document.hidden) return;
+      const last = engineQuotaFetchedAtRef.current ?? 0;
+      if (Date.now() - last >= VISIBILITY_STALE_MS) {
+        void refreshEngineQuota(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [refreshEngineQuota]);
 
   /**
@@ -2255,6 +2316,56 @@ function AppMain() {
     };
   }, [refreshEngineQuota]);
 
+  /** Global account/provider quotas shared across every conversation (2026-12-15). */
+  const [globalQuota, setGlobalQuota] = useState<GlobalQuotaState>(() => loadGlobalQuota());
+  const globalQuotaRef = useRef(globalQuota);
+  globalQuotaRef.current = globalQuota;
+
+  const recordGlobalQuotaWindows = useCallback(
+    (
+      sessionId: string,
+      prevWindows: Record<string, UsageWindow> | undefined,
+      nextWindows: Record<string, UsageWindow> | undefined,
+      source?: string | null,
+    ) => {
+      if (!nextWindows) return;
+      let hasChange = false;
+      for (const [id, win] of Object.entries(nextWindows)) {
+        if (win.kind !== "rate_limit" && win.kind != null) continue;
+        const old = prevWindows?.[id];
+        if (
+          !old ||
+          old.percentage !== win.percentage ||
+          old.detail !== win.detail ||
+          old.label !== win.label
+        ) {
+          hasChange = true;
+          break;
+        }
+      }
+      if (!hasChange) return;
+      const sess = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!sess) return;
+      const agent = agentsRef.current.find((a) => a.id === sess.agentId);
+      const snapshot = { ...nextWindows };
+      queueMicrotask(() => {
+        setGlobalQuota((current) => {
+          const next = mergeGlobalFamilyWindows(current, {
+            agentId: sess.agentId,
+            agentLabel: agent?.label,
+            windows: snapshot,
+            source,
+          });
+          if (next === current) return current;
+          globalQuotaRef.current = next;
+          saveGlobalQuota(next);
+          return next;
+        });
+      });
+    },
+    [],
+  );
+
   const usage = useMemo<UsageSnapshot>(() => {
     const activeSession = availableSessions.find((session) => session.id === currentSessionId);
     const agent =
@@ -2275,8 +2386,9 @@ function AppMain() {
       engineQuotaFetchedAt,
       engineOnline,
       engineQuotaStale,
+      globalQuota,
     });
-  }, [availableAgents, availableSessions, currentSessionId, sessionUsageById, engineQuotaRows, engineQuotaFetchedAt, engineOnline, engineQuotaStale]);
+  }, [availableAgents, availableSessions, currentSessionId, sessionUsageById, engineQuotaRows, engineQuotaFetchedAt, engineOnline, engineQuotaStale, globalQuota]);
 
   // Portable app update check — delayed so it never stalls first paint.
   useEffect(() => {
@@ -3280,8 +3392,10 @@ function AppMain() {
           ctxFreshTurnRef.current[payload.sessionId] = true;
         }
         setSessionUsageById((current) => {
-          const merged = mergeUsageFromAcp(current[payload.sessionId], payload.data);
+          const prev = current[payload.sessionId];
+          const merged = mergeUsageFromAcp(prev, payload.data);
           if (!merged) return current;
+          recordGlobalQuotaWindows(payload.sessionId, prev?.windows, merged.windows, merged.source);
           return { ...current, [payload.sessionId]: merged };
         });
 
@@ -3366,8 +3480,10 @@ function AppMain() {
             // Codex `/status` / Claude `/usage` embed rate-limit lines in assistant text.
             if (extracted.role === "assistant" && extracted.text) {
               setSessionUsageById((current) => {
-                const merged = mergeUsageFromText(current[payload.sessionId], extracted.text);
+                const prev = current[payload.sessionId];
+                const merged = mergeUsageFromText(prev, extracted.text);
                 if (!merged) return current;
+                recordGlobalQuotaWindows(payload.sessionId, prev?.windows, merged.windows, merged.source);
                 return { ...current, [payload.sessionId]: merged };
               });
             }
@@ -3428,8 +3544,10 @@ function AppMain() {
           return;
         }
         setSessionUsageById((current) => {
-          const merged = mergeUsageFromPromptResult(current[payload.sessionId], payload.data);
+          const prev = current[payload.sessionId];
+          const merged = mergeUsageFromPromptResult(prev, payload.data);
           if (!merged) return current;
+          recordGlobalQuotaWindows(payload.sessionId, prev?.windows, merged.windows, merged.source);
           return { ...current, [payload.sessionId]: merged };
         });
       }
@@ -3629,6 +3747,9 @@ function AppMain() {
         setSessionUsageById((current) => {
           const base = current[payload.sessionId];
           const merged = mergeUsageFromPromptResult(base, payload.data);
+          if (merged) {
+            recordGlobalQuotaWindows(payload.sessionId, base?.windows, merged.windows, merged.source);
+          }
           let state = merged ?? base;
           if (!state && (turnTokens || turnStats)) {
             state = emptySessionUsage();
@@ -5696,20 +5817,36 @@ function AppMain() {
       if (
         cur.root.type === "leaf" &&
         next.root.type === "leaf" &&
-        cur.root.collapsedGroups?.length &&
         next.root.tabIds.length > 0
       ) {
-        next.root = { ...next.root, collapsedGroups: cur.root.collapsedGroups };
+        const valid = new Set(next.root.tabIds);
+        const history: string[] = [];
+        for (const id of [
+          next.root.activeTabId,
+          ...(cur.root.tabHistory ?? []),
+          ...recentFocusedSessionIdsRef.current,
+        ]) {
+          if (id && valid.has(id) && !history.includes(id)) history.push(id);
+        }
+        next.root = {
+          ...next.root,
+          ...(cur.root.collapsedGroups?.length ? { collapsedGroups: cur.root.collapsedGroups } : {}),
+          ...(history.length > 0 ? { tabHistory: history } : {}),
+        };
       }
       if (cur.root.type === "leaf" && next.root.type === "leaf") {
         const curTabs = cur.root.tabIds;
         const nextTabs = next.root.tabIds;
+        const curHist = cur.root.tabHistory ?? [];
+        const nextHist = next.root.tabHistory ?? [];
         if (
           cur.root.id === next.root.id &&
           cur.root.activeTabId === next.root.activeTabId &&
           cur.focusedPaneId === next.focusedPaneId &&
           curTabs.length === nextTabs.length &&
-          curTabs.every((id, i) => id === nextTabs[i])
+          curTabs.every((id, i) => id === nextTabs[i]) &&
+          curHist.length === nextHist.length &&
+          curHist.every((id, i) => id === nextHist[i])
         ) {
           return cur;
         }
@@ -5828,6 +5965,12 @@ function AppMain() {
           ...current,
           [sessionId]: mergeProviderProbe(current[sessionId], probe),
         }));
+        setGlobalQuota((current) => {
+          const next = mergeGlobalProviderProbe(current, probe);
+          globalQuotaRef.current = next;
+          saveGlobalQuota(next);
+          return next;
+        });
         pushDebug({
           sessionId,
           level: probe.ok ? "info" : "warn",
@@ -5932,8 +6075,10 @@ function AppMain() {
             const billing = await probeAcpBilling(sid);
             if (!billing) return;
             setSessionUsageById((current) => {
-              const merged = mergeGrokBilling(current[sid], billing);
+              const prev = current[sid];
+              const merged = mergeGrokBilling(prev, billing);
               if (!merged) return current;
+              recordGlobalQuotaWindows(sid, prev?.windows, merged.windows, merged.source);
               return { ...current, [sid]: merged };
             });
             pushDebug({
@@ -5966,7 +6111,7 @@ function AppMain() {
     sessionCapabilities?.currentModel,
   ]);
 
-  // Auto-probe when OpenCode model changes or session becomes ready.
+  // Auto-probe when OpenCode model changes (global, never re-probes on dialog switch).
   useEffect(() => {
     if (!currentSessionId) return;
     const active = availableSessions.find((s) => s.id === currentSessionId);
@@ -5977,8 +6122,15 @@ function AppMain() {
     }
     const model = activeModelId ?? sessionCapabilities?.currentModel ?? null;
     if (!model) return;
-    const key = `${currentSessionId}|${model}`;
+    const key = `opencode|${model}`;
     if (lastProviderProbeKey.current === key) return;
+    if (
+      globalQuotaRef.current.providerModel === model &&
+      isGlobalQuotaFresh(globalQuotaRef.current.providerUpdatedAt)
+    ) {
+      lastProviderProbeKey.current = key;
+      return;
+    }
     lastProviderProbeKey.current = key;
     void refreshProviderBalance(currentSessionId, model);
   }, [
@@ -5990,7 +6142,7 @@ function AppMain() {
     sessionCapabilities?.currentModel,
   ]);
 
-  // Auto-probe Grok weekly credits once the ACP session is live.
+  // Auto-probe Grok weekly credits once globally (never re-probes on dialog switch).
   useEffect(() => {
     if (!currentSessionId) return;
     const active = availableSessions.find((s) => s.id === currentSessionId);
@@ -5999,19 +6151,25 @@ function AppMain() {
     if (!active || (active.status !== "running" && active.status !== "waiting" && active.status !== "starting")) {
       return;
     }
-    const key = `${currentSessionId}|grok-billing`;
+    const key = "grok-billing";
     if (lastProviderProbeKey.current === key) return;
+    if (isGlobalQuotaFresh(globalQuotaRef.current.byFamily.grok?.updatedAt)) {
+      lastProviderProbeKey.current = key;
+      return;
+    }
     lastProviderProbeKey.current = key;
     void (async () => {
       const billing = await probeAcpBilling(currentSessionId);
       if (!billing) return;
       setSessionUsageById((current) => {
-        const merged = mergeGrokBilling(current[currentSessionId], billing);
+        const prev = current[currentSessionId];
+        const merged = mergeGrokBilling(prev, billing);
         if (!merged) return current;
+        recordGlobalQuotaWindows(currentSessionId, prev?.windows, merged.windows, merged.source);
         return { ...current, [currentSessionId]: merged };
       });
     })();
-  }, [availableAgents, availableSessions, currentSessionId]);
+  }, [availableAgents, availableSessions, currentSessionId, recordGlobalQuotaWindows]);
 
   // 手动刷新的可见反馈（2026-11-11）：探针在飞时额度按钮转圈。引擎缓存行
   // 毫秒级就到，但 codex /status 是一次真回合（秒级），不转圈像没点上。
@@ -6030,31 +6188,39 @@ function AppMain() {
   const handleUsageRefreshForce = useCallback(() => {
     lastProviderProbeKey.current = "";
     const startedAt = Date.now();
-    // 封顶 4s：探针 settle 前先保底转着（防 invoke 悬死转成永动机），settle 后
+    // 封顶 10s：探针 settle 前先保底转着（防 invoke 悬死转成永动机），settle 后
     // 收到「最短 600ms」那一刻停。
-    spinUsageProbe(4000);
-    refreshEngineQuota(true);
-    void Promise.resolve(handleUsageRefresh())
-      .catch(() => undefined)
-      .finally(() => spinUsageProbe(Math.max(0, 600 - (Date.now() - startedAt))));
+    spinUsageProbe(10_000);
+    void Promise.allSettled([
+      refreshEngineQuota(true),
+      Promise.resolve(handleUsageRefresh()),
+    ]).finally(() => spinUsageProbe(Math.max(0, 600 - (Date.now() - startedAt))));
   }, [handleUsageRefresh, refreshEngineQuota, spinUsageProbe]);
 
   /**
-   * After an AI turn ends (`turn/complete`), refresh the Usage panel once.
-   * Throttled so multi-chunk finalization / rapid turns don't spam probes.
-   * ChatGPT subscription usage is intentionally excluded: it is a private
-   * endpoint and refreshes only on model change or explicit user action.
+   * After an AI turn ends (`turn/complete`), refresh global quotas once so
+   * Google / Codex / Claude / Grok / API balance dials update right away like
+   * official desktop apps. Throttled globally (15s) to avoid spamming vendors.
    */
   const refreshUsageAfterTurn = useCallback(
     (sessionId: string) => {
-      if (!sessionId || sessionId !== currentSessionIdRef.current) return;
+      if (!sessionId) return;
       // The turn that just ended was itself the usage probe — the panel already
       // has the freshest data; probing again doubles the transcript noise.
       if (probeTurnRef.current.has(sessionId)) return;
+      const now = Date.now();
+      // Global direct quota refresh: works even for background sessions and
+      // when the HTTP gateway is asleep (in-process Rust engine_gateway).
+      if (now - lastEngineQuotaTurnRefreshRef.current >= 15_000) {
+        lastEngineQuotaTurnRefreshRef.current = now;
+        window.setTimeout(() => {
+          void refreshEngineQuota(true);
+        }, 1200);
+      }
+      if (sessionId !== currentSessionIdRef.current) return;
       const session = sessionsRef.current.find((candidate) => candidate.id === sessionId);
       const model = activeModelId ?? sessionCapabilities?.currentModel ?? null;
       if (session?.agentId === "opencode" && isChatgptUsageModel(model)) return;
-      const now = Date.now();
       const prev = lastUsageRefreshAt.current[sessionId] ?? 0;
       if (now - prev < 4000) return;
       lastUsageRefreshAt.current[sessionId] = now;
@@ -6065,7 +6231,7 @@ function AppMain() {
         void handleUsageRefresh();
       }, 350);
     },
-    [activeModelId, handleUsageRefresh, sessionCapabilities?.currentModel],
+    [activeModelId, handleUsageRefresh, refreshEngineQuota, sessionCapabilities?.currentModel],
   );
   const refreshUsageAfterTurnRef = useRef(refreshUsageAfterTurn);
   refreshUsageAfterTurnRef.current = refreshUsageAfterTurn;
@@ -7119,7 +7285,6 @@ function AppMain() {
     setViewMode("clean");
     setSessionCapabilities(capsByIdRef.current[nextSession.id] ?? null);
     setActiveModelId(null);
-    lastProviderProbeKey.current = "";
     void loadSessionTranscript(nextSession.id);
   };
 
@@ -8278,7 +8443,10 @@ function AppMain() {
     setOpenSessionIds(nextOpenIds);
     openSessionIdsRef.current = nextOpenIds;
     if (sessionId === currentSessionId) {
-      const nextSession = availableSessions.find((session) => session.id === nextOpenIds[nextOpenIds.length - 1]);
+      const nextId =
+        recentFocusedSessionIdsRef.current.find((id) => nextOpenIds.includes(id)) ??
+        nextOpenIds[nextOpenIds.length - 1];
+      const nextSession = availableSessions.find((session) => session.id === nextId);
       if (nextSession) {
         // Keep refs current so the prune below doesn't treat the new active as cold.
         currentSessionIdRef.current = nextSession.id;

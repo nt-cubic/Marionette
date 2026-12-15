@@ -2556,9 +2556,6 @@ fn fetch_quota_cli() -> Result<String, String> {
 /// （2026-11-13 全量审计批——此前旧缓存原样冒充实时值，前端还把
 /// fetchedAt 刷成 now）。
 pub fn quota(force: bool) -> (Vec<EngineQuotaEntry>, bool) {
-    let EngineStatus::Running { port, .. } = status() else {
-        return (Vec::new(), false);
-    };
     if !force {
         if let Ok(guard) = quota_cache().lock() {
             if let Some((at, cached)) = guard.as_ref() {
@@ -2568,6 +2565,43 @@ pub fn quota(force: bool) -> (Vec<EngineQuotaEntry>, bool) {
             }
         }
     }
+    let EngineStatus::Running { port, .. } = status() else {
+        // 懒启动休眠中（网关没跑）：Rust 内置引擎直接进程内拉取所有已登录
+        // 订阅与供应商额度，无需唤醒 HTTP 网关（2026-12-15）。
+        if preferred_engine() != EngineChoice::Rust {
+            return (Vec::new(), false);
+        }
+        let rows = crate::engine_gateway::quotas::quota_entries_direct(force);
+        let text = serde_json::json!({ "object": "list", "data": rows }).to_string();
+        let entries = parse_quota_json(&text);
+        if entries.is_empty() {
+            if let Ok(guard) = quota_cache().lock() {
+                if let Some((_, cached)) = guard.as_ref() {
+                    if !cached.is_empty() {
+                        return (cached.clone(), true);
+                    }
+                }
+            }
+            return (Vec::new(), false);
+        }
+        crate::debug_log::append(
+            "engine",
+            "info",
+            "",
+            &format!("engine quota direct n={}", entries.len()),
+            Some(
+                &entries
+                    .iter()
+                    .map(|e| e.provider.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+        );
+        if let Ok(mut guard) = quota_cache().lock() {
+            *guard = Some((Instant::now(), entries.clone()));
+        }
+        return (entries, false);
+    };
     let (source, text) = match fetch_quota_http(port, force) {
         Ok(text) => ("http", text),
         Err(http_err) => match fetch_quota_cli() {

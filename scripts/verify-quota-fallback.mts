@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 
 import type { EngineQuotaEntry } from "../src/lib/api";
 import { buildUsageSnapshot, emptySessionUsage } from "../src/lib/usage";
+import { emptyGlobalQuota, mergeGlobalFamilyWindows } from "../src/lib/globalQuota";
 import { buildQuotaView, compactReset, isExhausted, meterTone, pctLevel, periodLabel, quotaDisplaySections, quotaSlotKey, resetHint } from "../src/lib/quotaRail";
 import { applyLocale } from "../src/lib/i18n";
 import { parseAntigravityUsageText } from "../src/lib/usage";
@@ -406,6 +407,84 @@ console.log("quota colour tokens (css guard)");
   ok("dial warn ring uses the tone token", dialWarn.slice(0, 160).includes("var(--tone-warn)"));
   const barWarn = rail.slice(rail.indexOf(".quota-wr.is-primary.is-warn"));
   ok("tight bar warn fill uses the tone token", barWarn.slice(0, 200).includes("var(--tone-warn)"));
+}
+
+// ── 9. 全局额度：切对话不丢数、不同对话看到同一口径数字 ──────────────────
+console.log("global quota consistency across conversations");
+{
+  const t0 = 1_700_000_000_000;
+  const t1 = t0 + 60_000;
+  const t2 = t1 + 60_000;
+
+  let global = emptyGlobalQuota();
+  global = mergeGlobalFamilyWindows(global, {
+    agentId: "codex",
+    agentLabel: "Codex",
+    now: t1,
+    windows: {
+      "five-hour": { id: "five-hour", label: "5-hour limit", percentage: 6, detail: null, kind: "rate_limit" },
+    },
+  });
+
+  // 引擎快照比原生旧 (t0 < t1)：Codex 会话与 Antigravity 会话看到同一个 6%，
+  // 不会切到 Antigravity 会话时跳回引擎里的旧 10%。
+  const inCodex = buildUsageSnapshot({
+    agentId: "codex",
+    agentLabel: "Codex",
+    state: emptySessionUsage(),
+    connected: true,
+    engineQuota: [codexEntry, grokEntry],
+    engineQuotaFetchedAt: t0,
+    engineOnline: true,
+    globalQuota: global,
+  });
+  const inAgy = buildUsageSnapshot({
+    agentId: "antigravity",
+    agentLabel: "Google Antigravity",
+    state: emptySessionUsage(),
+    connected: true,
+    engineQuota: [codexEntry, grokEntry],
+    engineQuotaFetchedAt: t0,
+    engineOnline: true,
+    globalQuota: global,
+  });
+  const codexInCodex = inCodex.windows.find((w) => w.id === "five-hour");
+  const codexInAgy = inAgy.windows.find((w) => w.id === "global:codex:five-hour");
+  ok("codex native 6% shown in codex dialog", codexInCodex?.percentage === 6);
+  ok("same codex native 6% shown in antigravity dialog", codexInAgy?.percentage === 6);
+  ok("stale engine codex 5h row suppressed in other dialogs too", !inAgy.windows.some((w) => w.id === "engine:codex:5 hours"));
+
+  // 当引擎拿到更新的快照 (t2 > t1)：所有对话同步切到更新后的引擎 10%，不留陈旧原生数。
+  const freshInCodex = buildUsageSnapshot({
+    agentId: "codex",
+    agentLabel: "Codex",
+    state: emptySessionUsage(),
+    connected: true,
+    engineQuota: [codexEntry, grokEntry],
+    engineQuotaFetchedAt: t2,
+    engineOnline: true,
+    globalQuota: global,
+  });
+  const freshInAgy = buildUsageSnapshot({
+    agentId: "antigravity",
+    agentLabel: "Google Antigravity",
+    state: emptySessionUsage(),
+    connected: true,
+    engineQuota: [codexEntry, grokEntry],
+    engineQuotaFetchedAt: t2,
+    engineOnline: true,
+    globalQuota: global,
+  });
+  ok(
+    "newer engine row wins in codex dialog",
+    freshInCodex.windows.find((w) => w.id === "engine:codex:5 hours")?.percentage === 10 &&
+      !freshInCodex.windows.some((w) => w.id === "five-hour"),
+  );
+  ok(
+    "newer engine row wins in antigravity dialog too",
+    freshInAgy.windows.find((w) => w.id === "engine:codex:5 hours")?.percentage === 10 &&
+      !freshInAgy.windows.some((w) => w.id === "global:codex:five-hour"),
+  );
 }
 
 console.log(`\nverify-quota-fallback: ${passed} checks passed`);

@@ -2,7 +2,8 @@ import { getSessionUpdate, getSessionUpdateKind } from "./acpTranscript";
 import type { EngineQuotaEntry } from "./api";
 import type { SessionEvent, TurnStats, UsageSnapshot, UsageWindow } from "./types";
 import { getLocale, t } from "./i18n";
-import { ENGINE_OWN_FAMILY, quotaSlotKey } from "./quotaRail";
+import type { GlobalQuotaState } from "./globalQuota";
+import { ENGINE_OWN_FAMILY, quotaSlotKey, usagePeriod } from "./quotaRail";
 
 function formatQuotaReset(iso: string): string {
   const t = new Date(iso);
@@ -22,13 +23,21 @@ function formatQuotaReset(iso: string): string {
  * the semantic slots (`quotaSlotKey`) the native probe has not already
  * reported with a live percentage; where both exist the native row wins.
  */
+type FamilyNativeCoverage = {
+  /** Native windows exist for this family (used for Antigravity all-in-one / balance fallback). */
+  hasRows: boolean;
+  /** Semantic slots covered by native percentage rows. */
+  slots: Set<string>;
+};
+
 function engineQuotaRows(
   entries: EngineQuotaEntry[],
   agentId: string,
   nativeRateWindows: UsageWindow[] = [],
+  globalCoverage?: Map<string, FamilyNativeCoverage>,
 ): UsageWindow[] {
   const ownFamily = ENGINE_OWN_FAMILY[agentId];
-  const nativeSlots = new Set(
+  const ownNativeSlots = new Set(
     nativeRateWindows.filter((w) => w.percentage != null).map((w) => quotaSlotKey(w.id)),
   );
   const accountsByProvider = new Map<string, Set<string>>();
@@ -53,15 +62,21 @@ function engineQuotaRows(
   for (const entry of entries) {
     const own = entry.provider === ownFamily;
     const account = scopedAccount(entry);
+    // Coverage comes either from the global freshness map (every family) or, in
+    // legacy per-session callers, from the active session's own native rows.
+    const familyCov = globalCoverage
+      ? globalCoverage.get(entry.provider)
+      : own
+        ? { hasRows: nativeRateWindows.length > 0, slots: ownNativeSlots }
+        : undefined;
     // A native probe describes the CLI's current login, not every other
     // account in the family. Keep account-scoped engine rows visible so Plus
     // and Team can coexist instead of one native slot hiding both.
-    const nativeCanCover = own && account == null;
+    const nativeCanCover = account == null && Boolean(familyCov?.hasRows);
     if (entry.windows.length === 0) {
-      // Balance-only entry: always shown for other families; for the own
-      // family only when the native probe hasn't reported the subscription
-      // at all (native percentage rows describe the same account).
-      if (entry.balance && (!nativeCanCover || nativeRateWindows.length === 0)) {
+      // Balance-only entry: always shown unless a fresher native percentage row
+      // already describes this single account.
+      if (entry.balance && !nativeCanCover) {
         rows.push({
           id: rowId(entry, "balance"),
           label: entry.name || entry.provider,
@@ -77,7 +92,7 @@ function engineQuotaRows(
     // Antigravity 的原生行来自一份完整 /usage（一次报齐全部族窗口），而它的
     // id 形状（antigravity-<族>-<周期>）与引擎槽位对不上号——按槽补位会留出
     // 重复的周窗口。原生行存在就整行让位；codex/claude 等仍按槽补位。
-    const ownCovered = nativeCanCover && entry.provider === "antigravity" && nativeRateWindows.length > 0;
+    const ownCovered = nativeCanCover && entry.provider === "antigravity";
     const seenSlots = new Set<string>();
     for (const w of entry.windows) {
       if (w.used == null && w.remaining == null && w.resetsAt == null) continue;
@@ -88,7 +103,7 @@ function engineQuotaRows(
       const seenKey = w.name.includes(" · ") ? w.name : slot;
       if (seenSlots.has(seenKey)) continue;
       seenSlots.add(seenKey);
-      if (nativeCanCover && (ownCovered || nativeSlots.has(slot))) continue;
+      if (nativeCanCover && (ownCovered || familyCov!.slots.has(slot))) continue;
       const parts: string[] = [];
       if (w.remaining != null) parts.push(t("usage.remainingPercent", { n: Math.round(w.remaining) }));
       if (w.resetsAt) parts.push(t("usage.resetsAt", { time: formatQuotaReset(w.resetsAt) }));
@@ -1531,10 +1546,18 @@ export function buildUsageSnapshot(args: {
   engineOnline?: boolean;
   /** 上一次 engine_quota 是退回的旧快照（两侧取数都失败）。 */
   engineQuotaStale?: boolean;
+  /** Global account/provider quotas shared across every conversation. */
+  globalQuota?: GlobalQuotaState | null;
 }): UsageSnapshot {
-  const { agentId, agentLabel, state, connected } = args;
+  const { agentId, agentLabel, state, connected, globalQuota } = args;
   const windows: UsageWindow[] = [];
   const isOpenCode = agentId === "opencode";
+  const engineEntries = args.engineQuota ?? [];
+  const engineFresh =
+    (args.engineOnline ?? true) &&
+    !(args.engineQuotaStale ?? false) &&
+    typeof args.engineQuotaFetchedAt === "number" &&
+    args.engineQuotaFetchedAt > 0;
 
   // Context window (session-level, standard ACP)
   const used = state?.contextUsed ?? null;
@@ -1569,11 +1592,28 @@ export function buildUsageSnapshot(args: {
   // Session total / Last turn are not rendered. Token splits remain on
   // in-memory state / the transcript (`turnStats`) for other consumers.
 
-  // Provider balance (OpenCode: based on selected provider/model)
-  const providerRows = Object.values(state?.providerWindows ?? {});
+  // Provider balance (global when globalQuota is wired, else session-local).
+  const rawProviderRows = Object.values(
+    globalQuota ? globalQuota.providerWindows : (state?.providerWindows ?? {}),
+  );
+  // When an engine entry already carries live rows for the same provider and is
+  // newer than the OpenCode provider probe, let the engine row own it so dials
+  // never duplicate or regress.
+  const engineProviderSlugs = new Set(
+    engineEntries
+      .filter((e) => e.windows.length > 0 || Boolean(e.balance))
+      .map((e) => e.provider.toLowerCase()),
+  );
+  const providerRows = globalQuota
+    ? rawProviderRows.filter((row) => {
+        const prefix = row.label.split(" · ")[0]?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") ?? "";
+        if (!prefix || !engineProviderSlugs.has(prefix)) return true;
+        return !engineFresh || (globalQuota.providerUpdatedAt ?? 0) >= args.engineQuotaFetchedAt!;
+      })
+    : rawProviderRows;
   if (providerRows.length > 0) {
     windows.push(...providerRows);
-  } else if (isOpenCode) {
+  } else if (isOpenCode && engineEntries.length === 0) {
     windows.push({
       id: "provider-balance",
       label: "Provider balance",
@@ -1585,11 +1625,66 @@ export function buildUsageSnapshot(args: {
     });
   }
 
-  // Rate limits reported by adapter (Claude/Codex) — skip plan placeholders when
-  // OpenCode already contributed provider rate-limit rows (e.g. Go ceilings).
-  const rateWindows = Object.values(state?.windows ?? {}).filter(
-    (w) => w.kind === "rate_limit" || w.kind == null
-  );
+  // Build per-family native windows from the global store (or session state in
+  // legacy callers). Every conversation compares native vs engine timestamps
+  // with the exact same rule, so every dial shows the exact same number no
+  // matter which conversation is focused.
+  const ownFamily = ENGINE_OWN_FAMILY[agentId] ?? agentId;
+  const engineSlotsByProvider = new Map<string, Set<string>>();
+  for (const entry of engineEntries) {
+    const slots = engineSlotsByProvider.get(entry.provider) ?? new Set<string>();
+    for (const w of entry.windows) {
+      if (w.used == null && w.remaining == null && w.resetsAt == null) continue;
+      slots.add(quotaSlotKey(w.name));
+    }
+    engineSlotsByProvider.set(entry.provider, slots);
+  }
+
+  let rateWindows: UsageWindow[] = [];
+  const globalOtherNativeRows: UsageWindow[] = [];
+  let globalCoverage: Map<string, FamilyNativeCoverage> | undefined;
+
+  if (globalQuota) {
+    globalCoverage = new Map<string, FamilyNativeCoverage>();
+    for (const [family, entry] of Object.entries(globalQuota.byFamily)) {
+      const famWindows = Object.values(entry.windows).filter(
+        (w) => w.kind === "rate_limit" || w.kind == null,
+      );
+      if (famWindows.length === 0) continue;
+      const engineSlots = engineSlotsByProvider.get(family);
+      const engineHasLiveRows = engineFresh && (engineSlots?.size ?? 0) > 0;
+      const nativeWinsEngine = !engineHasLiveRows || entry.updatedAt >= args.engineQuotaFetchedAt!;
+      const winning = nativeWinsEngine
+        ? famWindows
+        : famWindows.filter((w) => {
+            if (family === "antigravity") return false;
+            return !engineSlots?.has(quotaSlotKey(w.id));
+          });
+      if (winning.length === 0) continue;
+      globalCoverage.set(family, {
+        hasRows: true,
+        slots: new Set(winning.filter((w) => w.percentage != null).map((w) => quotaSlotKey(w.id))),
+      });
+      if (family === ownFamily) {
+        rateWindows = winning;
+      } else {
+        for (const w of winning) {
+          const period = usagePeriod(w, entry.label);
+          globalOtherNativeRows.push({
+            ...w,
+            id: `global:${family}:${w.id}`,
+            label: period.startsWith(`${entry.label} · `) ? period : `${entry.label} · ${period}`,
+            kind: "provider",
+          });
+        }
+      }
+    }
+  } else {
+    rateWindows = Object.values(state?.windows ?? {}).filter(
+      (w) => w.kind === "rate_limit" || w.kind == null
+    );
+  }
+
   const isGrok = agentId === "grok-build" || agentId === "grok";
   const isAntigravity = agentId === "antigravity" || agentId === "antigravity-acp";
   const wantsPlanLimits =
@@ -1634,10 +1729,13 @@ export function buildUsageSnapshot(args: {
     windows.push(...extras);
   }
 
+  if (globalOtherNativeRows.length > 0) {
+    windows.push(...globalOtherNativeRows);
+  }
+
   // 订阅配额（引擎 · 网关 `/v1/magpie/quotas`）：跨 agent 可见的订阅窗口
-  // 合并进同一面板；当前 agent 自己的家族由它自己的 rate-limit 行负责，
-  // 原生探针没盖住的槽位由引擎行兜底（见 engineQuotaRows）。
-  const engineWindows = engineQuotaRows(args.engineQuota ?? [], agentId, rateWindows);
+  // 合并进同一面板；原生探针比引擎更新的槽位由原生赢，其余由引擎行提供。
+  const engineWindows = engineQuotaRows(engineEntries, agentId, rateWindows, globalCoverage);
   windows.push(...engineWindows);
 
   // Honest empty-state labels: never imply a live % when we only know plan ceilings.
@@ -1664,6 +1762,9 @@ export function buildUsageSnapshot(args: {
    */
   const hasUsageData =
     engineWindows.length > 0 ||
+    globalOtherNativeRows.length > 0 ||
+    providerRows.length > 0 ||
+    rateWindows.length > 0 ||
     (state != null &&
       (state.contextUsed != null ||
         state.turnTokens != null ||
@@ -1672,11 +1773,13 @@ export function buildUsageSnapshot(args: {
         Object.keys(state.providerWindows).length > 0));
 
   // Footer: one short line. Never dump source chains or multi-sentence help.
+  const providerError = globalQuota ? globalQuota.providerError : state?.providerError;
+  const providerModel = globalQuota ? globalQuota.providerModel : state?.providerModel;
   let note: string | null = null;
-  if (state?.providerError) {
-    note = `Refresh failed: ${state.providerError}`;
-  } else if (state?.providerModel) {
-    note = state.providerModel;
+  if (providerError) {
+    note = `Refresh failed: ${providerError}`;
+  } else if (providerModel) {
+    note = providerModel;
   } else if (!connected) {
     note = "Not connected";
   } else if (!hasUsageData) {
@@ -1688,7 +1791,7 @@ export function buildUsageSnapshot(args: {
     // Keep header short: agent name only (provider was duplicating the footer).
     agentLabel,
     windows,
-    refreshedAt: formatClock(state?.refreshedAt ?? null),
+    refreshedAt: formatClock((globalQuota?.refreshedAt ?? state?.refreshedAt) ?? null),
     note,
     cost:
       state?.costAmount != null

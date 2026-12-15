@@ -6,6 +6,77 @@ export const TRANSCRIPT_NEAR_BOTTOM_PX = 80;
  */
 export const TRANSCRIPT_RESTICK_PX = 8;
 
+/**
+ * Paged-headroom streaming scroll (2026-12-15):
+ * Instead of pushing the viewport up pixel-by-pixel on every wrapped line
+ * (which makes the whole page feel like a moving escalator), open one calm
+ * page of headroom once the live tail approaches the bottom edge, then keep
+ * `scrollHeight` and `scrollTop` motionless while words fade into that space.
+ */
+export const PAGED_SCROLL_TRIGGER_PX = 48;
+export const PAGED_SCROLL_MIN_STEP_PX = 160;
+export const PAGED_SCROLL_MAX_STEP_PX = 400;
+export const PAGED_SCROLL_VIEWPORT_FRACTION = 0.45;
+
+export type PagedHeadroomInput = {
+  /** Content height excluding the bottom spacer (`el.scrollHeight - currentSpare`). */
+  naturalHeight: number;
+  /** Visible viewport height (`el.clientHeight`). */
+  clientHeight: number;
+  /** Current floor (`naturalHeight + spare`) held by the active page; 0 when inactive. */
+  floor: number;
+  /** True while a turn is actively streaming. */
+  streaming: boolean;
+};
+
+export type PagedHeadroomResult = {
+  /** Next floor to remember (0 when no headroom page is held). */
+  floor: number;
+  /** Pixel height to assign to the bottom spacer. */
+  spare: number;
+  /** True when the caller should advance scrollTop to the bottom. */
+  shouldScrollToBottom: boolean;
+};
+
+export function pagedScrollStep(clientHeight: number): number {
+  if (!Number.isFinite(clientHeight) || clientHeight <= 0) return PAGED_SCROLL_MIN_STEP_PX;
+  const raw = Math.round(clientHeight * PAGED_SCROLL_VIEWPORT_FRACTION);
+  return Math.max(PAGED_SCROLL_MIN_STEP_PX, Math.min(PAGED_SCROLL_MAX_STEP_PX, raw));
+}
+
+export function stepPagedHeadroom(input: PagedHeadroomInput): PagedHeadroomResult {
+  const { naturalHeight, clientHeight, floor, streaming } = input;
+  if (!streaming) {
+    // Keep any leftover post-turn headroom steady so footer reveal / late
+    // layout never yanks the finished answer under the reader's eyes.
+    if (floor > 0) {
+      const spare = Math.max(0, Math.round(floor - naturalHeight));
+      if (spare > 0) {
+        return { floor, spare, shouldScrollToBottom: false };
+      }
+      return { floor: 0, spare: 0, shouldScrollToBottom: true };
+    }
+    return { floor: 0, spare: 0, shouldScrollToBottom: true };
+  }
+
+  // Short conversation still fits comfortably above the bottom trigger.
+  if (floor === 0 && naturalHeight <= clientHeight - PAGED_SCROLL_TRIGGER_PX) {
+    return { floor: 0, spare: 0, shouldScrollToBottom: false };
+  }
+
+  const remaining = floor - naturalHeight;
+  if (floor > 0 && remaining >= PAGED_SCROLL_TRIGGER_PX) {
+    // Inside the current page: shrink spacer by the exact growth so the
+    // viewport stands still while paced words fade in.
+    return { floor, spare: Math.round(remaining), shouldScrollToBottom: false };
+  }
+
+  // Reached the bottom trigger: flip one discrete page of headroom at once.
+  const step = pagedScrollStep(clientHeight);
+  const nextFloor = Math.round(naturalHeight + step);
+  return { floor: nextFloor, spare: step, shouldScrollToBottom: true };
+}
+
 /** A visible transcript unit plus the pixel offset into that unit. */
 export type TranscriptScrollAnchor = {
   index: number;

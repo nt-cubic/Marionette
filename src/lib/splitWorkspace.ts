@@ -58,6 +58,12 @@ export type PaneLeaf = {
    * before groups existed read as `undefined` — every group expanded.
    */
   collapsedGroups?: string[];
+  /**
+   * Most-recently-activated tab ids in this pane (newest first). Used when
+   * closing the active tab so Ctrl+W returns to the previous conversation or
+   * surface instead of jumping to an unrelated neighbor (2026-12-15).
+   */
+  tabHistory?: string[];
 };
 
 export type SplitBranch = {
@@ -347,9 +353,49 @@ function clampRatio(ratio: number): number {
   return Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
 }
 
-function nextActiveAfterRemove(tabIds: string[], activeTabId: string, removedId: string): string {
+function pruneTabHistory(
+  history: readonly string[] | undefined,
+  validTabs: readonly string[],
+): string[] | undefined {
+  if (!history || history.length === 0) return undefined;
+  const valid = new Set(validTabs);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of history) {
+    if (!id || !valid.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function pushTabHistory(
+  prev: readonly string[] | undefined,
+  prevActive: string,
+  nextActive: string,
+  validTabs: readonly string[],
+): string[] | undefined {
+  const candidates: string[] = [];
+  if (nextActive) candidates.push(nextActive);
+  if (prevActive && prevActive !== nextActive) candidates.push(prevActive);
+  if (prev) candidates.push(...prev);
+  return pruneTabHistory(candidates, validTabs);
+}
+
+function nextActiveAfterRemove(
+  tabIds: string[],
+  activeTabId: string,
+  removedId: string,
+  tabHistory?: readonly string[],
+): string {
   if (removedId !== activeTabId) {
     return tabIds.includes(activeTabId) && activeTabId !== removedId ? activeTabId : (tabIds.find((id) => id !== removedId) ?? "");
+  }
+  if (tabHistory && tabHistory.length > 0) {
+    const remaining = new Set(tabIds);
+    remaining.delete(removedId);
+    const recent = tabHistory.find((id) => remaining.has(id));
+    if (recent) return recent;
   }
   const idx = tabIds.indexOf(removedId);
   if (idx < 0) return activeTabId;
@@ -379,7 +425,15 @@ function removeSessionFromTree(node: SplitNode, sessionId: string): SplitNode {
   return mapLeaves(node, (leaf) => {
     if (!leaf.tabIds.includes(sessionId)) return leaf;
     const tabIds = leaf.tabIds.filter((id) => id !== sessionId);
-    return { ...leaf, tabIds, activeTabId: nextActiveAfterRemove(leaf.tabIds, leaf.activeTabId, sessionId) };
+    const activeTabId = nextActiveAfterRemove(leaf.tabIds, leaf.activeTabId, sessionId, leaf.tabHistory);
+    const tabHistory = pruneTabHistory(
+      activeTabId && leaf.tabHistory ? [activeTabId, ...leaf.tabHistory] : leaf.tabHistory,
+      tabIds,
+    );
+    const nextLeaf: PaneLeaf = { ...leaf, tabIds, activeTabId };
+    if (tabHistory) nextLeaf.tabHistory = tabHistory;
+    else delete nextLeaf.tabHistory;
+    return nextLeaf;
   });
 }
 
@@ -479,11 +533,23 @@ function normalize(state: SplitWorkspaceState, maxLeaves = MAX_PANES): SplitWork
   root = mapLeaves(root, (leaf) => {
     const tabIds = uniqueTabs(leaf.tabIds);
     const active = tabIds.includes(leaf.activeTabId) ? leaf.activeTabId : (tabIds[0] ?? "");
-    if (tabIds === leaf.tabIds && active === leaf.activeTabId) return leaf;
-    if (tabIds.length === leaf.tabIds.length && active === leaf.activeTabId && tabIds.every((id, i) => id === leaf.tabIds[i])) {
+    const tabHistory = pruneTabHistory(leaf.tabHistory, tabIds);
+    const sameTabs =
+      tabIds === leaf.tabIds ||
+      (tabIds.length === leaf.tabIds.length && tabIds.every((id, i) => id === leaf.tabIds[i]));
+    const sameHistory =
+      tabHistory === leaf.tabHistory ||
+      (tabHistory != null &&
+        leaf.tabHistory != null &&
+        tabHistory.length === leaf.tabHistory.length &&
+        tabHistory.every((id, i) => id === leaf.tabHistory![i]));
+    if (sameTabs && active === leaf.activeTabId && sameHistory) {
       return leaf;
     }
-    return { ...leaf, tabIds, activeTabId: active };
+    const nextLeaf: PaneLeaf = { ...leaf, tabIds, activeTabId: active };
+    if (tabHistory) nextLeaf.tabHistory = tabHistory;
+    else delete nextLeaf.tabHistory;
+    return nextLeaf;
   });
   return repairFocused({ root, focusedPaneId: state.focusedPaneId });
 }
@@ -572,10 +638,15 @@ export function activateTab(
 ): SplitWorkspaceState {
   const leaf = findPane(state, paneId);
   if (!leaf || !leaf.tabIds.includes(sessionId)) return state;
+  const tabHistory = pushTabHistory(leaf.tabHistory, leaf.activeTabId, sessionId, leaf.tabIds);
   const root =
-    leaf.activeTabId === sessionId
+    leaf.activeTabId === sessionId && leaf.tabHistory?.[0] === sessionId
       ? state.root
-      : replaceNode(state.root, paneId, { ...leaf, activeTabId: sessionId });
+      : replaceNode(state.root, paneId, {
+          ...leaf,
+          activeTabId: sessionId,
+          ...(tabHistory ? { tabHistory } : {}),
+        });
   return { root, focusedPaneId: paneId };
 }
 
@@ -632,11 +703,17 @@ export function addTabToPane(
   }
   const at = index == null ? leaf.tabIds.length : Math.max(0, Math.min(index, leaf.tabIds.length));
   const tabIds = [...leaf.tabIds.slice(0, at), sessionId, ...leaf.tabIds.slice(at)];
-  const root = replaceNode(state.root, paneId, {
+  const nextActive = activate ? sessionId : leaf.activeTabId;
+  const tabHistory = activate
+    ? pushTabHistory(leaf.tabHistory, leaf.activeTabId, sessionId, tabIds)
+    : leaf.tabHistory;
+  const nextLeaf: PaneLeaf = {
     ...leaf,
     tabIds,
-    activeTabId: activate ? sessionId : leaf.activeTabId,
-  });
+    activeTabId: nextActive,
+  };
+  if (tabHistory) nextLeaf.tabHistory = tabHistory;
+  const root = replaceNode(state.root, paneId, nextLeaf);
   return normalize({ root, focusedPaneId: activate ? paneId : state.focusedPaneId });
 }
 
@@ -662,7 +739,13 @@ export function moveTab(
     const without = source.tabIds.filter((id) => id !== sessionId);
     const at = Math.max(0, Math.min(target.index, without.length));
     const tabIds = [...without.slice(0, at), sessionId, ...without.slice(at)];
-    const root = replaceNode(state.root, source.id, { ...source, tabIds, activeTabId: sessionId });
+    const tabHistory = pushTabHistory(source.tabHistory, source.activeTabId, sessionId, tabIds);
+    const root = replaceNode(state.root, source.id, {
+      ...source,
+      tabIds,
+      activeTabId: sessionId,
+      ...(tabHistory ? { tabHistory } : {}),
+    });
     return normalize({ root, focusedPaneId: source.id });
   }
   const stripped = removeSessionFromTree(state.root, sessionId);
@@ -673,7 +756,13 @@ export function moveTab(
       ? destAfter.tabIds.length
       : Math.max(0, Math.min(target.index, destAfter.tabIds.length));
   const tabIds = [...destAfter.tabIds.slice(0, at), sessionId, ...destAfter.tabIds.slice(at)];
-  const planted = replaceNode(stripped, dest.id, { ...destAfter, tabIds, activeTabId: sessionId });
+  const tabHistory = pushTabHistory(destAfter.tabHistory, destAfter.activeTabId, sessionId, tabIds);
+  const planted = replaceNode(stripped, dest.id, {
+    ...destAfter,
+    tabIds,
+    activeTabId: sessionId,
+    ...(tabHistory ? { tabHistory } : {}),
+  });
   return normalize({ root: planted, focusedPaneId: dest.id });
 }
 
@@ -813,12 +902,16 @@ function parseNode(raw: unknown): SplitNode | null {
     const collapsedGroups = Array.isArray(n.collapsedGroups)
       ? n.collapsedGroups.filter((key): key is string => typeof key === "string")
       : undefined;
+    const tabHistory = Array.isArray(n.tabHistory)
+      ? n.tabHistory.filter((id): id is string => typeof id === "string")
+      : undefined;
     return {
       type: "leaf",
       id: n.id,
       tabIds,
       activeTabId,
       ...(collapsedGroups && collapsedGroups.length > 0 ? { collapsedGroups } : {}),
+      ...(tabHistory && tabHistory.length > 0 ? { tabHistory } : {}),
     };
   }
   if (n.type === "split" && typeof n.id === "string") {

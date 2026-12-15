@@ -11,7 +11,7 @@
  * stream is the same thing, only dripping faster — the reveal never holds
  * text back behind a queue, so nothing needs to switch modes mid-message.
  */
-import { memo } from "react";
+import { memo, useRef } from "react";
 import { isRevealSettled } from "../lib/revealCatchUp";
 import { useStreamPacer } from "../lib/useStreamPacer";
 import { GrowingRow } from "./GrowingRow";
@@ -22,7 +22,7 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   live,
   messageKey,
   className,
-  grow,
+  grow = false,
 }: {
   text: string;
   /** The turn that produces this text is still running. */
@@ -31,33 +31,39 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   messageKey: string;
   className?: string;
   /**
-   * A reply card's body: its height springs and clips its own bottom, so the
-   * card's bottom edge (border, footer room) stays intact and moves steadily
-   * down. The row must not spring too (SessionView skips it), or its clip
-   * would cut the card's chrome away.
+   * Optional spring height clip around the text body. Disabled for replies
+   * under paged-headroom streaming so the viewport stays still while text flows.
    */
   grow?: boolean;
 }) {
+  // Only replies that actually streamed during this mount need word-span
+  // wrapping and immediate synchronous commits. Settled historical replies
+  // skip word-span explosion and ResizeObserver work so clicking a long
+  // conversation in the sidebar stays instant (2026-12-15).
+  const streamedInMountRef = useRef(live);
+  if (live) streamedInMountRef.current = true;
+  const everStreamed = streamedInMountRef.current;
+
   // The page just came back from being hidden (minimized, parked in the tray,
   // suspended by WebView2): everything that queued up while nobody was
   // looking is shown as already finished — no pacing, no word fade, no growth
   // spring. See lib/revealCatchUp.ts.
   const settle = isRevealSettled();
-  const { shown, freshMount } = useStreamPacer(text, live, messageKey, settle);
+  const { shown, freshMount } = useStreamPacer(text, live, messageKey, settle || !everStreamed);
   // The tail patch and the word fade stay active until the last held-back
   // words have drained, not just until the turn ends. No cursor is drawn.
   const streaming = live || shown.length < text.length;
   const body = (
     <MarkdownBody
       text={shown}
-      immediate
+      immediate={streaming}
       streaming={streaming}
-      wordFade={!settle}
+      wordFade={everStreamed && !settle}
       fadeMount={freshMount}
       className={`md-body--reply${streaming ? " is-streaming" : ""}${className ? ` ${className}` : ""}`}
     />
   );
-  if (!grow) return body;
+  if (!grow || !everStreamed) return body;
   return (
     <GrowingRow active={streaming && !settle} settle={settle} className="growing-row--body">
       {body}

@@ -13,10 +13,13 @@ import {
   distanceFromTranscriptBottom,
   isOwnScrollEvent,
   isNearTranscriptBottom,
+  PAGED_SCROLL_TRIGGER_PX,
+  pagedScrollStep,
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
   resetTranscriptScrollSnaps,
   resolveScrollAnchorTop,
+  stepPagedHeadroom,
   TRANSCRIPT_NEAR_BOTTOM_PX,
   TRANSCRIPT_RESTICK_PX,
 } from "../src/lib/transcriptScroll.ts";
@@ -348,6 +351,51 @@ check("size maps survive a tab-key swap", () => {
   assert.equal(aAgain.get(0), 220);
   assert.equal(aAgain.get(1), 180);
   resetVirtualSizeCache();
+});
+
+check("paged headroom stays motionless while streaming fills a page, then flips once", () => {
+  const viewportH = 700;
+  const step = pagedScrollStep(viewportH);
+  assert.equal(step, 315);
+
+  // Short chat above trigger: no page, no scroll.
+  const short = stepPagedHeadroom({ naturalHeight: 400, clientHeight: viewportH, floor: 0, streaming: true });
+  assert.deepEqual(short, { floor: 0, spare: 0, shouldScrollToBottom: false });
+
+  // First time crossing near viewport bottom: flip one page of headroom.
+  const page1 = stepPagedHeadroom({ naturalHeight: 660, clientHeight: viewportH, floor: 0, streaming: true });
+  assert.equal(page1.floor, 660 + step);
+  assert.equal(page1.spare, step);
+  assert.equal(page1.shouldScrollToBottom, true);
+
+  // Growth inside the page shrinks spare pixel-for-pixel without moving scrollTop.
+  const mid = stepPagedHeadroom({ naturalHeight: 820, clientHeight: viewportH, floor: page1.floor, streaming: true });
+  assert.equal(mid.floor, page1.floor);
+  assert.equal(mid.spare, page1.floor - 820);
+  assert.equal(mid.shouldScrollToBottom, false);
+
+  // Mid-turn shrink (activity card folding) is absorbed by spare without bobbing.
+  const folded = stepPagedHeadroom({ naturalHeight: 720, clientHeight: viewportH, floor: page1.floor, streaming: true });
+  assert.equal(folded.floor, page1.floor);
+  assert.equal(folded.spare, page1.floor - 720);
+  assert.equal(folded.shouldScrollToBottom, false);
+
+  // Crossing within PAGED_SCROLL_TRIGGER_PX triggers the next discrete page flip.
+  const nearEnd = page1.floor - (PAGED_SCROLL_TRIGGER_PX - 1);
+  const page2 = stepPagedHeadroom({ naturalHeight: nearEnd, clientHeight: viewportH, floor: page1.floor, streaming: true });
+  assert.equal(page2.floor, nearEnd + step);
+  assert.equal(page2.spare, step);
+  assert.equal(page2.shouldScrollToBottom, true);
+
+  // Turn ends: leftover headroom stays steady and absorbs the reply footer without yanking.
+  const settled = stepPagedHeadroom({ naturalHeight: nearEnd + 28, clientHeight: viewportH, floor: page2.floor, streaming: false });
+  assert.equal(settled.floor, page2.floor);
+  assert.equal(settled.spare, step - 28);
+  assert.equal(settled.shouldScrollToBottom, false);
+
+  // Idle session with no headroom pins flush to bottom as usual.
+  const idle = stepPagedHeadroom({ naturalHeight: 2000, clientHeight: viewportH, floor: 0, streaming: false });
+  assert.deepEqual(idle, { floor: 0, spare: 0, shouldScrollToBottom: true });
 });
 
 console.log(`\n${passed} checks passed`);

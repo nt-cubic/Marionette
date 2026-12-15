@@ -741,4 +741,29 @@ check("deserialize: surface gate keeps memo/document, never browser by default",
   assert.deepEqual(openTabIds(surfaceOnly), ["memo"]);
 });
 
+check("closing active browser/tab returns to the previously active conversation (MRU)", () => {
+  // Open [A, B, C], visit A, then open browser at the end [A, B, C, browser:p1].
+  // Closing browser:p1 must return to A, not its strip neighbor C.
+  let tree = migrateFromFlat(["A", "B", "C"], "C");
+  tree = activateTab(tree, "pane-1", "A");
+  tree = addTabToPane(tree, "pane-1", "browser:p1", undefined, { activate: false });
+  tree = activateTab(tree, "pane-1", "browser:p1");
+  const afterCloseBrowser = closeTab(tree, "browser:p1");
+  expectTree(afterCloseBrowser.state);
+  assert.equal(findPane(afterCloseBrowser.state, "pane-1")?.activeTabId, "A");
+
+  // Continuing to close A returns to C (the tab visited before A), not B.
+  const afterCloseA = closeTab(afterCloseBrowser.state, "A");
+  expectTree(afterCloseA.state);
+  assert.equal(findPane(afterCloseA.state, "pane-1")?.activeTabId, "C");
+
+  // Batch-closing multiple browser tabs also restores the conversation before them.
+  let multi = activateTab(migrateFromFlat(["A", "B", "C"], "B"), "pane-1", "A");
+  multi = addTabToPane(multi, "pane-1", "browser:p1");
+  multi = addTabToPane(multi, "pane-1", "browser:p2");
+  const closedBoth = closeTabs(multi, ["browser:p1", "browser:p2"]);
+  expectTree(closedBoth.state);
+  assert.equal(findPane(closedBoth.state, "pane-1")?.activeTabId, "A");
+});
+
 console.log(`\n${passed} checks passed`);
