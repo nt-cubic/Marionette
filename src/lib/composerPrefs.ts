@@ -29,3 +29,30 @@ export function subscribeSendOnEnter(listener: (on: boolean) => void): () => voi
   window.addEventListener(SEND_ON_ENTER_EVENT, handle);
   return () => window.removeEventListener(SEND_ON_ENTER_EVENT, handle);
 }
+
+const AUTO_ANNOTATE_STORAGE_KEY = "marionette-auto-annotate";
+const AUTO_ANNOTATE_EVENT = "marionette:auto-annotate";
+
+/** Default on: adding an image has always opened the annotator. */
+export function readAutoAnnotatePref(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_ANNOTATE_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function writeAutoAnnotatePref(on: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_ANNOTATE_STORAGE_KEY, on ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new CustomEvent<boolean>(AUTO_ANNOTATE_EVENT, { detail: on }));
+}
+
+export function subscribeAutoAnnotate(listener: (on: boolean) => void): () => void {
+  const handle = (event: Event) => listener((event as CustomEvent<boolean>).detail === true);
+  window.addEventListener(AUTO_ANNOTATE_EVENT, handle);
+  return () => window.removeEventListener(AUTO_ANNOTATE_EVENT, handle);
+}

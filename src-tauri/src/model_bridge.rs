@@ -1801,6 +1801,49 @@ pub(crate) fn image_flags_from_rows(
         .collect()
 }
 
+/// Fill missing live metadata from a cached catalog entry or models.dev
+/// preset. A zero window plus zero output means the vendor returned no
+/// capability data, so a false `images` value is unknown rather than an
+/// explicit text-only declaration and may inherit the fallback.
+#[cfg(test)]
+pub(crate) fn fill_catalog_row_from_fallback(
+    row: &mut CatalogModelRow,
+    context_window: u64,
+    max_output: u64,
+    images: bool,
+) {
+    let metadata_unknown = row.context_window == 0 && row.max_output == 0;
+    fill_catalog_row_from_fallback_with_flag(
+        row,
+        context_window,
+        max_output,
+        images,
+        metadata_unknown,
+    );
+}
+
+/// Same as [`fill_catalog_row_from_fallback`], but lets a caller preserve
+/// whether the *original* row lacked capability metadata across multiple
+/// fallback sources. Without this, a first source can fill the window and make
+/// a later (better) source unable to supply the image flag.
+pub(crate) fn fill_catalog_row_from_fallback_with_flag(
+    row: &mut CatalogModelRow,
+    context_window: u64,
+    max_output: u64,
+    images: bool,
+    metadata_unknown: bool,
+) {
+    if row.context_window == 0 {
+        row.context_window = context_window;
+    }
+    if row.max_output == 0 {
+        row.max_output = max_output;
+    }
+    if metadata_unknown && images {
+        row.images = true;
+    }
+}
+
 /// 目录 JSON → 模型行（保序去重，带窗口/输出上限）。engine.rs 的引擎目录共用。
 pub(crate) fn parse_models_catalog_rows(text: &str) -> Vec<CatalogModelRow> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
@@ -3560,6 +3603,21 @@ pub(crate) fn codex_bridge_route(selection: &BridgeSelection) -> Option<(String,
 /// 对路由组模型仍沿用内建模型的窗口元数据（DeepSeek 1M 被按 272K × 95% = 258400
 /// 记账，2026-11-15 实锤），因此引擎绑定必须把目录里的真实窗口显式覆盖进去。
 /// 只替换 `model_context_window`，用户其它 CODEX_CONFIG 字段保持原样。
+fn codex_config_object(
+    existing: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match existing.map(str::trim).filter(|text| !text.is_empty()) {
+        None => Ok(serde_json::Map::new()),
+        Some(text) => match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(serde_json::Value::Object(config)) => Ok(config),
+            Ok(_) => Err("CODEX_CONFIG is JSON but not an object; left unchanged".to_string()),
+            Err(error) => Err(format!(
+                "CODEX_CONFIG is invalid JSON; left unchanged: {error}"
+            )),
+        },
+    }
+}
+
 pub(crate) fn merge_codex_context_window(
     existing: Option<&str>,
     context_window: u64,
@@ -3567,20 +3625,7 @@ pub(crate) fn merge_codex_context_window(
     if context_window == 0 {
         return Err("codex context window is unknown (0)".to_string());
     }
-    let mut config = match existing.map(str::trim).filter(|text| !text.is_empty()) {
-        None => serde_json::Map::new(),
-        Some(text) => match serde_json::from_str::<serde_json::Value>(text) {
-            Ok(serde_json::Value::Object(config)) => config,
-            Ok(_) => {
-                return Err("CODEX_CONFIG is JSON but not an object; left unchanged".to_string())
-            }
-            Err(error) => {
-                return Err(format!(
-                    "CODEX_CONFIG is invalid JSON; left unchanged: {error}"
-                ))
-            }
-        },
-    };
+    let mut config = codex_config_object(existing)?;
     config.insert(
         "model_context_window".to_string(),
         serde_json::Value::from(context_window),
@@ -3589,13 +3634,178 @@ pub(crate) fn merge_codex_context_window(
         .map_err(|error| format!("failed to serialize CODEX_CONFIG: {error}"))
 }
 
+pub(crate) fn codex_config_has_model_catalog(existing: Option<&str>) -> bool {
+    let Some(text) = existing.map(str::trim).filter(|text| !text.is_empty()) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(config)) =
+        serde_json::from_str::<serde_json::Value>(text)
+    else {
+        return false;
+    };
+    config
+        .get("model_catalog_json")
+        .is_some_and(|value| !value.is_null())
+}
+
+pub(crate) fn merge_codex_model_catalog_config(
+    existing: Option<&str>,
+    context_window: u64,
+    catalog_path: &Path,
+) -> Result<String, String> {
+    if context_window == 0 {
+        return Err("codex context window is unknown (0)".to_string());
+    }
+    let mut config = codex_config_object(existing)?;
+    config.insert(
+        "model_context_window".to_string(),
+        serde_json::Value::from(context_window),
+    );
+    config.insert(
+        "model_catalog_json".to_string(),
+        serde_json::Value::String(catalog_path.to_string_lossy().into_owned()),
+    );
+    serde_json::to_string(&serde_json::Value::Object(config))
+        .map_err(|error| format!("failed to serialize CODEX_CONFIG: {error}"))
+}
+
+const CODEX_ENGINE_EFFORTS: [&str; 7] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+fn normalized_codex_engine_efforts(reasoning_levels: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in reasoning_levels {
+        let level = raw.trim().to_ascii_lowercase();
+        if CODEX_ENGINE_EFFORTS.contains(&level.as_str()) && !out.contains(&level) {
+            out.push(level);
+        }
+    }
+    out
+}
+
+pub(crate) fn transform_codex_model_catalog(
+    base: &serde_json::Value,
+    capability: &CatalogModelRow,
+    reasoning_levels: &[String],
+) -> Result<serde_json::Value, String> {
+    if capability.context_window == 0 {
+        return Err("codex model catalog needs a positive context window".to_string());
+    }
+    let models = base
+        .get("models")
+        .and_then(serde_json::Value::as_array)
+        .filter(|models| !models.is_empty())
+        .ok_or_else(|| "codex bundled catalog has no models array".to_string())?;
+    if models.iter().any(|model| {
+        !model.is_object()
+            || model
+                .get("slug")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|slug| slug.trim().is_empty())
+    }) {
+        return Err("codex bundled catalog contains a model without a slug".to_string());
+    }
+
+    let mut output = base.clone();
+    let models = output
+        .get_mut("models")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| "codex bundled catalog has no mutable models array".to_string())?;
+    let modalities = if capability.images {
+        serde_json::json!(["text", "image"])
+    } else {
+        serde_json::json!(["text"])
+    };
+    let levels = normalized_codex_engine_efforts(reasoning_levels);
+    let supported_efforts: Vec<serde_json::Value> = levels
+        .iter()
+        .map(|effort| serde_json::json!({ "effort": effort, "description": "" }))
+        .collect();
+    let default_effort = if levels.iter().any(|level| level == "medium") {
+        serde_json::Value::String("medium".to_string())
+    } else {
+        levels
+            .first()
+            .map(|level| serde_json::Value::String(level.clone()))
+            .unwrap_or(serde_json::Value::Null)
+    };
+    let has_reasoning = !levels.is_empty();
+    for model in models {
+        let object = model
+            .as_object_mut()
+            .ok_or_else(|| "codex bundled catalog contains a non-object model".to_string())?;
+        let slug = object
+            .get("slug")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        object.insert(
+            "context_window".to_string(),
+            serde_json::Value::from(capability.context_window),
+        );
+        object.insert(
+            "max_context_window".to_string(),
+            serde_json::Value::from(capability.context_window),
+        );
+        object.insert(
+            "effective_context_window_percent".to_string(),
+            serde_json::Value::from(100),
+        );
+        object.insert("input_modalities".to_string(), modalities.clone());
+        // Engine-routed Codex models are wire aliases for one concrete engine
+        // model. Do not inherit the bundled GPT model's speed tiers or its
+        // Codex-only reasoning levels (ultra/persistent). Those controls either
+        // do not apply upstream or cannot be parsed by the engine group router.
+        object.insert("service_tiers".to_string(), serde_json::json!([]));
+        object.insert("additional_speed_tiers".to_string(), serde_json::json!([]));
+        object.insert(
+            "supported_reasoning_levels".to_string(),
+            serde_json::Value::Array(supported_efforts.clone()),
+        );
+        object.insert(
+            "default_reasoning_level".to_string(),
+            default_effort.clone(),
+        );
+        object.insert(
+            "supports_reasoning_summaries".to_string(),
+            serde_json::Value::Bool(has_reasoning),
+        );
+        object.insert(
+            "supports_reasoning_effort_updates".to_string(),
+            serde_json::Value::Bool(has_reasoning),
+        );
+        // Codex's automatic approval reviewer normally asks for the hidden
+        // codex-auto-review slug. The engine gateway only aliases the session's
+        // selected built-in model to the engine model, so that hidden slug
+        // 404s. Point each real model's reviewer at itself so the review
+        // request reuses the already-aliased built-in model group.
+        if !slug.is_empty() && slug != "codex-auto-review" {
+            object.insert(
+                "auto_review_model_override".to_string(),
+                serde_json::Value::String(slug),
+            );
+        }
+    }
+    Ok(output)
+}
+
 /// Codex 的窗口覆盖只属于「Codex × 引擎伪来源」：原生/其它 agent、非引擎
 /// binding、目录未知（0）都不注入。rows 由 engine live 目录或离线快照提供。
+#[cfg(test)]
 pub(crate) fn codex_engine_context_window(
     agent_id: &str,
     selection: &BridgeSelection,
     rows: &[CatalogModelRow],
 ) -> Option<u64> {
+    codex_engine_model_row(agent_id, selection, rows).map(|row| row.context_window)
+}
+
+pub(crate) fn codex_engine_model_row(
+    agent_id: &str,
+    selection: &BridgeSelection,
+    rows: &[CatalogModelRow],
+) -> Option<CatalogModelRow> {
     if classify_agent(agent_id) != BridgeAgent::Codex
         || selection.entry_id != crate::engine::ENGINE_ENTRY_ID
     {
@@ -3603,7 +3813,7 @@ pub(crate) fn codex_engine_context_window(
     }
     rows.iter()
         .find(|row| row.id == selection.model_id && row.context_window > 0)
-        .map(|row| row.context_window)
+        .cloned()
 }
 
 /// codex × 引擎绑定：把会话当前内建名同步成引擎路由组别名。调用点 = acp.rs
@@ -5127,6 +5337,159 @@ official_marketplace_auto_installed = true\n";
     }
 
     #[test]
+    fn codex_model_catalog_config_preserves_user_fields_and_detects_explicit_path() {
+        let catalog = Path::new(r"C:\Users\demo\.marionette\cache\codex-catalog.json");
+        let merged = merge_codex_model_catalog_config(
+            Some(r#"{"model_auto_compact_token_limit":200000,"projects":{}}"#),
+            1_000_000,
+            catalog,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(parsed["model_context_window"], 1_000_000);
+        assert_eq!(parsed["model_catalog_json"], catalog.to_string_lossy().as_ref());
+        assert_eq!(parsed["model_auto_compact_token_limit"], 200_000);
+        assert_eq!(parsed["projects"], serde_json::json!({}));
+
+        assert!(!codex_config_has_model_catalog(None));
+        assert!(!codex_config_has_model_catalog(Some(r#"{"model_context_window":1000000}"#)));
+        assert!(codex_config_has_model_catalog(Some(
+            r#"{"model_catalog_json":"custom.json"}"#
+        )));
+        assert!(merge_codex_model_catalog_config(None, 0, catalog).is_err());
+        assert!(merge_codex_model_catalog_config(Some("not-json"), 1_000_000, catalog).is_err());
+    }
+
+    #[test]
+    fn codex_model_catalog_raises_every_wire_model_and_syncs_modalities() {
+        let base = serde_json::json!({
+            "models": [
+                {
+                    "slug": "gpt-6.3-astra",
+                    "display_name": "GPT-6.3-Astra",
+                    "context_window": 272000,
+                    "max_context_window": 872000,
+                    "effective_context_window_percent": 95,
+                    "input_modalities": ["text", "image", "audio"],
+                    "auto_review_model_override": "stale-review-model",
+                    "service_tiers": [{ "id": "priority", "name": "Fast" }],
+                    "additional_speed_tiers": ["fast"],
+                    "supported_reasoning_levels": [
+                        { "effort": "low", "description": "low" },
+                        { "effort": "persistent", "description": "keep going" }
+                    ],
+                    "default_reasoning_level": "low",
+                    "supports_reasoning_summaries": true,
+                    "supports_reasoning_effort_updates": true,
+                    "base_instructions": "keep this prompt"
+                },
+                {
+                    "slug": "gpt-6-luna",
+                    "context_window": 400000,
+                    "max_context_window": 500000,
+                    "input_modalities": ["text"]
+                },
+                {
+                    "slug": "codex-auto-review",
+                    "visibility": "hide"
+                }
+            ]
+        });
+        let vision = CatalogModelRow {
+            id: "source-demo/deepseek-v4.1-flash:1214".into(),
+            context_window: 1_000_000,
+            max_output: 384_000,
+            images: true,
+        };
+        let reasoning = vec![
+            "low".to_string(),
+            "High".to_string(),
+            "max".to_string(),
+            "ultra".to_string(),
+            "persistent".to_string(),
+        ];
+        let transformed = transform_codex_model_catalog(&base, &vision, &reasoning).unwrap();
+        for model in transformed["models"].as_array().unwrap() {
+            assert_eq!(model["context_window"], 1_000_000);
+            assert_eq!(model["max_context_window"], 1_000_000);
+            assert_eq!(model["effective_context_window_percent"], 100);
+            assert_eq!(model["input_modalities"], serde_json::json!(["text", "image"]));
+            assert_eq!(model["service_tiers"], serde_json::json!([]));
+            assert_eq!(model["additional_speed_tiers"], serde_json::json!([]));
+            assert_eq!(
+                model["supported_reasoning_levels"],
+                serde_json::json!([
+                    { "effort": "low", "description": "" },
+                    { "effort": "high", "description": "" },
+                    { "effort": "max", "description": "" }
+                ])
+            );
+            assert_eq!(model["default_reasoning_level"], "low");
+            assert_eq!(model["supports_reasoning_summaries"], true);
+            assert_eq!(model["supports_reasoning_effort_updates"], true);
+        }
+        assert_eq!(
+            transformed["models"][0]["auto_review_model_override"],
+            "gpt-6.3-astra"
+        );
+        assert_eq!(
+            transformed["models"][1]["auto_review_model_override"],
+            "gpt-6-luna"
+        );
+        assert!(transformed["models"][2]
+            .get("auto_review_model_override")
+            .is_none());
+        assert_eq!(
+            transformed["models"][0]["base_instructions"],
+            "keep this prompt"
+        );
+        assert_eq!(transformed["models"][0]["display_name"], "GPT-6.3-Astra");
+
+        let text_only = CatalogModelRow {
+            images: false,
+            ..vision.clone()
+        };
+        let transformed = transform_codex_model_catalog(&base, &text_only, &reasoning).unwrap();
+        assert_eq!(
+            transformed["models"][0]["input_modalities"],
+            serde_json::json!(["text"])
+        );
+
+        let without_reasoning = transform_codex_model_catalog(&base, &vision, &[]).unwrap();
+        for model in without_reasoning["models"].as_array().unwrap() {
+            assert_eq!(
+                model["supported_reasoning_levels"],
+                serde_json::json!([])
+            );
+            assert!(model["default_reasoning_level"].is_null());
+            assert_eq!(model["supports_reasoning_summaries"], false);
+            assert_eq!(model["supports_reasoning_effort_updates"], false);
+        }
+
+        assert!(transform_codex_model_catalog(
+            &base,
+            &CatalogModelRow {
+                context_window: 0,
+                ..text_only
+            },
+            &reasoning
+        )
+        .is_err());
+        assert!(transform_codex_model_catalog(
+            &serde_json::json!({"models": []}),
+            &vision,
+            &reasoning
+        )
+        .is_err());
+        assert!(transform_codex_model_catalog(
+            &serde_json::json!({"models": [{"slug": "ok"}, "broken"]}),
+            &vision,
+            &reasoning
+        )
+        .is_err());
+    }
+
+    #[test]
     fn codex_context_window_gates_on_agent_binding_and_catalog_truth() {
         let rows = vec![
             row("grok/grok-4.7", 2_000_000, 64_000),
@@ -5150,6 +5513,9 @@ official_marketplace_auto_installed = true\n";
             codex_engine_context_window("codex-acp", &engine, &rows),
             Some(1_048_576)
         );
+        let capability = codex_engine_model_row("codex", &engine, &rows).unwrap();
+        assert_eq!(capability.max_output, 384_000);
+        assert!(capability.images);
         assert_eq!(
             codex_engine_context_window("claude-code", &engine, &rows),
             None
@@ -6544,6 +6910,46 @@ Connection: close
         assert_eq!(flags.get("p/text"), Some(&false));
         assert_eq!(flags.get("src/odd"), Some(&true));
         assert!(!flags.contains_key("src/local"));
+    }
+
+    #[test]
+    fn catalog_fallback_fills_unknown_metadata_without_overwriting_known_limits() {
+        let mut unknown = CatalogModelRow {
+            id: "source-demo/deepseek-v4.1-flash:1214".into(),
+            context_window: 0,
+            max_output: 0,
+            images: false,
+        };
+        fill_catalog_row_from_fallback(&mut unknown, 1_000_000, 384_000, true);
+        assert_eq!(unknown.context_window, 1_000_000);
+        assert_eq!(unknown.max_output, 384_000);
+        assert!(unknown.images);
+
+        let mut layered = CatalogModelRow {
+            id: "source-demo/deepseek-v4.1-flash:1214".into(),
+            context_window: 0,
+            max_output: 0,
+            images: false,
+        };
+        fill_catalog_row_from_fallback_with_flag(&mut layered, 1_000_000, 384_000, false, true);
+        fill_catalog_row_from_fallback_with_flag(&mut layered, 0, 0, true, true);
+        assert_eq!(layered.context_window, 1_000_000);
+        assert_eq!(layered.max_output, 384_000);
+        assert!(
+            layered.images,
+            "a later fallback must still be able to supply images after the first filled the limits"
+        );
+
+        let mut explicit = CatalogModelRow {
+            id: "source-demo/deepseek-v4.1-flash:1214".into(),
+            context_window: 128_000,
+            max_output: 8_192,
+            images: false,
+        };
+        fill_catalog_row_from_fallback(&mut explicit, 1_000_000, 384_000, true);
+        assert_eq!(explicit.context_window, 128_000);
+        assert_eq!(explicit.max_output, 8_192);
+        assert!(!explicit.images, "explicit text-only vendors must stay text-only");
     }
 
     /// 图片能力来自 `modalities.input`（magpie `/v1/models` 的形状）：DSH 桥

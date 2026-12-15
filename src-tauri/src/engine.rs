@@ -4322,6 +4322,34 @@ struct CatalogEntry {
 
 static CATALOG: OnceLock<Mutex<Option<CatalogEntry>>> = OnceLock::new();
 
+fn enrich_catalog_rows(
+    rows: &mut [crate::model_bridge::CatalogModelRow],
+    cached: &[crate::model_bridge::CatalogModelRow],
+) {
+    for row in rows {
+        let metadata_unknown = row.context_window == 0 && row.max_output == 0;
+        if let Some(fallback) = cached.iter().find(|entry| entry.id == row.id) {
+            crate::model_bridge::fill_catalog_row_from_fallback_with_flag(
+                row,
+                fallback.context_window,
+                fallback.max_output,
+                fallback.images,
+                metadata_unknown,
+            );
+        }
+        #[cfg(all(not(test), engine_rust_active))]
+        if let Some(preset) = crate::engine_gateway::presets::lookup(&row.id) {
+            crate::model_bridge::fill_catalog_row_from_fallback_with_flag(
+                row,
+                preset.context_window,
+                preset.max_output,
+                preset.images,
+                metadata_unknown,
+            );
+        }
+    }
+}
+
 /// 引擎 `/v1/models` 全量（带 TTL 缓存，含每模型窗口/输出上限）。
 /// 引擎不在 Running → 空。
 pub fn catalog_entries() -> Vec<crate::model_bridge::CatalogModelRow> {
@@ -4351,7 +4379,11 @@ pub fn catalog_entries() -> Vec<crate::model_bridge::CatalogModelRow> {
             }
         }
     }
-    let models = fetch_catalog();
+    let mut models = fetch_catalog();
+    if !models.is_empty() {
+        let cached = cached_catalog_entries();
+        enrich_catalog_rows(&mut models, &cached);
+    }
     if let Ok(mut guard) = cache.lock() {
         *guard = Some(CatalogEntry {
             fetched_at: Instant::now(),
@@ -4654,7 +4686,9 @@ pub fn catalog_direct_or_cached_entries() -> (Vec<crate::model_bridge::CatalogMo
             return (rows, false);
         }
     }
-    (cached_catalog_entries(), true)
+    let mut rows = cached_catalog_entries();
+    enrich_catalog_rows(&mut rows, &[]);
+    (rows, true)
 }
 
 /// 菜单装配用：只投影模型 id。返回 (ids, offline)。
@@ -4666,13 +4700,8 @@ pub fn catalog_direct_or_cached() -> (Vec<String>, bool) {
 /// 引擎目录里每个模型「收不收图」（见 `model_bridge::image_flags_from_rows`）。同
 /// `catalog_direct_or_cached`：引擎在跑用 live，停着回放磁盘缓存；绝不为此拉起引擎。
 pub fn catalog_image_flags() -> std::collections::HashMap<String, bool> {
-    if bridge_ready() {
-        let rows = catalog_direct_entries();
-        if !rows.is_empty() {
-            return crate::model_bridge::image_flags_from_rows(&rows);
-        }
-    }
-    crate::model_bridge::image_flags_from_rows(&cached_catalog_entries())
+    let (rows, _) = catalog_direct_or_cached_entries();
+    crate::model_bridge::image_flags_from_rows(&rows)
 }
 
 /// 按量计费来源的模型 id：官方 DeepSeek provider 直供条目（`deepseek/…`），

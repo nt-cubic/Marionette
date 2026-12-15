@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import {
   clamp01,
   clampImageCropRect,
+  enterPressesDone,
   FULL_IMAGE_CROP,
   isFullImageCrop,
   newMarkId,
@@ -85,6 +86,7 @@ export function ImageAnnotator({ attachment, onClose, onSave, saveLabel }: Props
   const imgRef = useRef<HTMLImageElement>(null);
   const commentRef = useRef<HTMLInputElement>(null);
   const cropDragRef = useRef<CropDragState | null>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,6 +116,21 @@ export function ImageAnnotator({ attachment, onClose, onSave, saveLabel }: Props
       requestAnimationFrame(() => commentRef.current?.focus());
     }
   }, [pending]);
+
+  // Enter anywhere in the window presses 完成, the same as the button.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Enter") return;
+      const target = event.target;
+      // The comment input and live controls keep their own Enter.
+      if (!(target instanceof Element) || !enterPressesDone(target)) return;
+      // A real click, so 完成 stays inert while disabled (loading, cropping).
+      event.preventDefault();
+      doneRef.current?.click();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   const clientToNorm = useCallback((clientX: number, clientY: number) => {
     const img = imgRef.current;
@@ -521,6 +538,7 @@ export function ImageAnnotator({ attachment, onClose, onSave, saveLabel }: Props
             {t("common.cancel")}
           </button>
           <button
+            ref={doneRef}
             type="button"
             className="project-dialog__submit"
             disabled={saving || !!error || !dataUrl}

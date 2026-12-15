@@ -359,6 +359,8 @@ export const zh = {
   "prefs.sendKeyHint": "另一种组合用来换行。",
   "prefs.suggestions": "快捷回复",
   "prefs.suggestionsHint": "Agent 问你要不要做某件事时，在输入框上方给出「好 / 不用」这类一键回复。",
+  "prefs.autoAnnotate": "添加图片时自动打开标注",
+  "prefs.autoAnnotateHint": "粘贴、拖入或选择图片后立即打开标注窗口；关掉则直接附到输入框，点图片缩略图仍可标注。",
   "prefs.updateTitle": "版本与更新",
   "prefs.versionLabel": "Marionette {version}",
   "prefs.versionUnknown": "Marionette",

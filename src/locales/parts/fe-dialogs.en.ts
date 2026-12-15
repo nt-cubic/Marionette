@@ -362,6 +362,8 @@ export const en = {
   "prefs.sendKeyHint": "The other combination inserts a new line.",
   "prefs.suggestions": "Quick replies",
   "prefs.suggestionsHint": "When an agent offers to do something, show one-click replies like Yes / No thanks above the input.",
+  "prefs.autoAnnotate": "Open the annotation window when an image is added",
+  "prefs.autoAnnotateHint": "Pasting, dropping, or picking an image opens the annotation window right away. Off attaches it directly; click the image thumbnail to annotate later.",
   "prefs.updateTitle": "Version & updates",
   "prefs.versionLabel": "Marionette {version}",
   "prefs.versionUnknown": "Marionette",

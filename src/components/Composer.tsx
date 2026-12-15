@@ -173,7 +173,12 @@ import {
 } from "../lib/subagentPresets";
 import { ProviderConfigDialog } from "./ProviderConfigDialog";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
-import { SEND_ON_ENTER_STORAGE_KEY, subscribeSendOnEnter } from "../lib/composerPrefs";
+import {
+  readAutoAnnotatePref,
+  SEND_ON_ENTER_STORAGE_KEY,
+  subscribeAutoAnnotate,
+  subscribeSendOnEnter,
+} from "../lib/composerPrefs";
 import { SessionReferenceChips } from "./SessionReferenceChips";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionInfoRing } from "./SessionInfoRing";
@@ -929,6 +934,9 @@ export function Composer({
   const [sendOnEnter, setSendOnEnter] = useState(readSendOnEnter);
   // 设置 → 通用 → 发送键 changes it for every open composer.
   useEffect(() => subscribeSendOnEnter(setSendOnEnter), []);
+  /** Adding an image opens the annotator right away. 设置 → 通用 switch. */
+  const [autoAnnotate, setAutoAnnotate] = useState(readAutoAnnotatePref);
+  useEffect(() => subscribeAutoAnnotate(setAutoAnnotate), []);
   const [showProviderDialog, setShowProviderDialog] = useState(false);
   /** Opened from the model menu — display/order settings for every source. */
   const [showModelLibrary, setShowModelLibrary] = useState(false);
@@ -2403,9 +2411,9 @@ export function Composer({
         const added = images
           .filter((p) => !existing.has(p.toLowerCase()))
           .map(attachmentFromPath);
-        // Auto-open annotator for the first new image.
+        // Auto-open annotator for the first new image, unless 设置 turned it off.
         const firstAdded = added[0];
-        if (firstAdded) {
+        if (firstAdded && autoAnnotate) {
           requestAnimationFrame(() => setAnnotatingId(firstAdded.id));
         }
         return [...current, ...added];
@@ -2446,7 +2454,7 @@ export function Composer({
     requestAnimationFrame(() => {
       el.focus();
     });
-  }, [draft]);
+  }, [autoAnnotate, draft]);
 
   /** Text/link drops (vendor wry patch channel): insert at the caret, no attachments. */
   const insertDroppedText = useCallback((raw: string) => {

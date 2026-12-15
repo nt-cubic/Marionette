@@ -124,6 +124,14 @@ impl Catalog {
         // 列过 input 模态（哪怕只有 text）就以厂商为准，目录不得翻案）。
         // 要在 raw 被移走前读。
         let vendor_said_input = said_input_modalities(&row.raw);
+        let vendor_said_reasoning = [
+            "reasoning_levels",
+            "supported_reasoning_levels",
+            "reasoning_efforts",
+            "efforts",
+        ]
+        .iter()
+        .any(|key| row.raw.get(*key).is_some());
         let mut raw = row.raw;
         if let Some(map) = raw.as_object_mut() {
             // 目录也不知道（0）就不写——写个 0 进 raw 等于把「不知道」
@@ -138,6 +146,12 @@ impl Catalog {
                 map.insert(
                     "max_output_tokens".into(),
                     serde_json::json!(preset.max_output),
+                );
+            }
+            if !vendor_said_reasoning && !preset.reasoning_levels.is_empty() {
+                map.insert(
+                    "reasoning_levels".into(),
+                    serde_json::json!(preset.reasoning_levels.clone()),
                 );
             }
             // 显示名（Go Decorate 的 Name 行）：厂商起了名（display_name /
@@ -594,5 +608,80 @@ mod tests {
         assert_eq!(filled[0].max_output, 98304);
         assert_eq!(filled[1].context_window, 0, "目录也没有 = 不知道，不编数");
         assert_eq!(filled[1].max_output, 0);
+    }
+
+    /// Snapshot suffix :1214 falls back to the base model preset so OpenCode
+    /// advertises image input instead of treating it as text-only.
+    #[test]
+    fn snapshot_suffix_fills_vision_from_base_preset() {
+        let _s = sandbox();
+        const SNAPSHOT_CATALOG: &str = r#"{
+            "ollama-cloud": {
+                "name": "Ollama Cloud",
+                "models": {
+                    "deepseek-v4.1-flash": {
+                        "id": "deepseek-v4.1-flash",
+                        "name": "DeepSeek V4.1 Flash",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            { "type": "toggle" },
+                            { "type": "effort", "values": ["low", "high", "max", "persistent"] }
+                        ],
+                        "limit": { "context": 1000000, "output": 384000 },
+                        "modalities": { "input": ["text", "image"], "output": ["text"] }
+                    },
+                    "deepseek-v4.1-flash:1017": {
+                        "id": "deepseek-v4.1-flash:1017",
+                        "name": "DeepSeek V4.1 Flash 1017",
+                        "limit": { "context": 1048576, "output": 384000 },
+                        "modalities": { "input": ["text", "image"], "output": ["text"] }
+                    }
+                }
+            }
+        }"#;
+        crate::engine_gateway::presets::install_test_catalog(SNAPSHOT_CATALOG)
+            .expect("install snapshot catalog");
+
+        let filled = Catalog::with_preset_fallback(VendorRow {
+            id: "source-73800e7663517058/deepseek-v4.1-flash:1214".into(),
+            context_window: 0,
+            max_output: 0,
+            images: false,
+            raw: serde_json::json!({ "id": "source-73800e7663517058/deepseek-v4.1-flash:1214" }),
+        });
+        assert_eq!(filled.context_window, 1_000_000);
+        assert_eq!(filled.max_output, 384_000);
+        assert!(filled.images);
+        assert_eq!(filled.raw["context_window"].as_u64(), Some(1_000_000));
+        assert_eq!(filled.raw["max_output_tokens"].as_u64(), Some(384_000));
+        assert_eq!(
+            filled.raw["reasoning_levels"],
+            serde_json::json!(["low", "high", "max"])
+        );
+
+        let explicit_reasoning = Catalog::with_preset_fallback(VendorRow {
+            id: "source-73800e7663517058/deepseek-v4.1-flash:1214".into(),
+            context_window: 0,
+            max_output: 0,
+            images: false,
+            raw: serde_json::json!({
+                "id": "source-73800e7663517058/deepseek-v4.1-flash:1214",
+                "reasoning_levels": ["high"]
+            }),
+        });
+        assert_eq!(
+            explicit_reasoning.raw["reasoning_levels"],
+            serde_json::json!(["high"])
+        );
+
+        let exact = Catalog::with_preset_fallback(VendorRow {
+            id: "source-73800e7663517058/deepseek-v4.1-flash:1017".into(),
+            context_window: 0,
+            max_output: 0,
+            images: false,
+            raw: serde_json::json!({ "id": "source-73800e7663517058/deepseek-v4.1-flash:1017" }),
+        });
+        assert_eq!(exact.context_window, 1_048_576);
+        assert!(exact.images);
     }
 }

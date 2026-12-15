@@ -684,6 +684,7 @@ impl AcpService {
             }
         }
         // Registry launch_env (e.g. Pi embedded context) — does not override OpenCode/Grok specials.
+        let mut codex_cli_path: Option<String> = None;
         if let Some(id) = agent_id.as_deref() {
             for (k, v) in crate::agent_registry::launch_env_for(id) {
                 child_command.env(*k, *v);
@@ -812,6 +813,7 @@ impl AcpService {
             if matches!(id, "codex" | "codex-acp") {
                 match codex_cli_for_acp() {
                     Some((path, version)) => {
+                        codex_cli_path = Some(path.clone());
                         child_command.env("CODEX_PATH", &path);
                         crate::debug_log::append(
                             "acp",
@@ -1037,28 +1039,74 @@ impl AcpService {
                 if selection.entry_id == crate::engine::ENGINE_ENTRY_ID {
                     crate::engine::wake_if_installed();
                     let (rows, offline) = crate::engine::catalog_direct_or_cached_entries();
-                    if let Some(context_window) = crate::model_bridge::codex_engine_context_window(
+                    if let Some(capability) = crate::model_bridge::codex_engine_model_row(
                         agent_id.as_deref().unwrap_or(""),
                         &selection,
                         &rows,
                     ) {
                         let existing = std::env::var("CODEX_CONFIG").ok();
-                        match crate::model_bridge::merge_codex_context_window(
+                        let mode = if codex_user_config_has_model_catalog(
                             existing.as_deref(),
-                            context_window,
+                            &cwd,
                         ) {
-                            Ok(config) => {
+                            crate::model_bridge::merge_codex_context_window(
+                                existing.as_deref(),
+                                capability.context_window,
+                            )
+                            .map(|config| (config, "user_catalog", String::new()))
+                        } else {
+                            match prepare_codex_model_catalog_file(
+                                &resolved,
+                                &cwd,
+                                codex_cli_path.as_deref(),
+                                &capability,
+                            ) {
+                                Ok(path) => {
+                                    let detail = format!(
+                                        "model_catalog_json={}",
+                                        path.display()
+                                    );
+                                    crate::model_bridge::merge_codex_model_catalog_config(
+                                        existing.as_deref(),
+                                        capability.context_window,
+                                        &path,
+                                    )
+                                    .map(|config| (config, "generated_catalog", detail))
+                                }
+                                Err(error) => {
+                                    crate::debug_log::append(
+                                        "bridge",
+                                        "warn",
+                                        &session_id,
+                                        "codex model catalog generation failed; falling back to model_context_window",
+                                        Some(&error),
+                                    );
+                                    crate::model_bridge::merge_codex_context_window(
+                                        existing.as_deref(),
+                                        capability.context_window,
+                                    )
+                                    .map(|config| {
+                                        (config, "context_window_fallback", error)
+                                    })
+                                }
+                            }
+                        };
+                        match mode {
+                            Ok((config, mode, detail)) => {
                                 child_command.env("CODEX_CONFIG", &config);
                                 crate::debug_log::append(
                                     "bridge",
                                     "info",
                                     &session_id,
-                                    "codex context window injected via CODEX_CONFIG",
+                                    "codex model metadata injected via CODEX_CONFIG",
                                     Some(&format!(
-                                        "model={} context_window={} catalog={}",
+                                        "model={} context_window={} images={} mode={} catalog={} {}",
                                         selection.model_id,
-                                        context_window,
-                                        if offline { "offline" } else { "live" }
+                                        capability.context_window,
+                                        capability.images,
+                                        mode,
+                                        if offline { "offline" } else { "live" },
+                                        detail
                                     )),
                                 );
                             }
@@ -1075,7 +1123,7 @@ impl AcpService {
                             "bridge",
                             "info",
                             &session_id,
-                            "codex context window injection skipped (bound model has no positive window in live/offline catalog)",
+                            "codex model metadata injection skipped (bound model has no positive window in live/offline catalog)",
                             Some(&format!(
                                 "model={} catalog={}",
                                 selection.model_id,
@@ -7726,6 +7774,146 @@ mod tests {
         assert_eq!(title, "Implement this plan?");
         assert_eq!(detail.as_deref(), Some("# Ship it\n\n- step"));
     }
+
+    fn codex_catalog_test_dir(tag: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "marionette-codex-{tag}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create codex catalog test dir");
+        dir
+    }
+
+    #[test]
+    fn codex_catalog_output_tolerates_bom_and_wrapper_logs() {
+        let plain = r#"{"models":[{"slug":"gpt-6.3-astra"}]}"#;
+        assert_eq!(
+            parse_codex_catalog_output(plain).unwrap()["models"][0]["slug"],
+            "gpt-6.3-astra"
+        );
+
+        let with_bom = format!("\u{feff}{plain}");
+        assert!(parse_codex_catalog_output(&with_bom).is_ok());
+
+        let wrapped = format!("loading catalog...\n{plain}\ncatalog ready\n");
+        assert!(parse_codex_catalog_output(&wrapped).is_ok());
+
+        for invalid in ["", "not json", "{}", "{\"models\":[]}", "{\"models\":[{"] {
+            assert!(
+                parse_codex_catalog_output(invalid).is_err(),
+                "invalid output must be rejected: {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_catalog_file_is_content_addressed_and_leaves_no_temp_files() {
+        let dir = codex_catalog_test_dir("cache");
+        let first = json!({
+            "models": [{ "slug": "gpt-6.3-astra", "context_window": 1000000 }]
+        });
+        let second = json!({
+            "models": [{ "slug": "gpt-6.3-astra", "context_window": 2000000 }]
+        });
+
+        let first_path = write_codex_model_catalog_at(&dir, &first).unwrap();
+        let same_path = write_codex_model_catalog_at(&dir, &first).unwrap();
+        let second_path = write_codex_model_catalog_at(&dir, &second).unwrap();
+
+        assert_eq!(first_path, same_path, "identical catalogs reuse one file");
+        assert_ne!(first_path, second_path, "changed catalogs get a new file");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&first_path).unwrap()).unwrap(),
+            first
+        );
+        assert!(first_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("codex-models-") && name.ends_with(".json")));
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("tmp"))
+            .map(|entry| entry.path())
+            .collect();
+        assert!(leftovers.is_empty(), "temporary catalog files leaked: {leftovers:?}");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn codex_catalog_detection_honors_global_and_trusted_project_layers() {
+        let dir = codex_catalog_test_dir("config-layers");
+        let global_home = dir.join("home-global");
+        fs::create_dir_all(&global_home).unwrap();
+        fs::write(
+            global_home.join("config.toml"),
+            "model_catalog_json = 'C:/catalogs/global.json'\n",
+        )
+        .unwrap();
+        assert!(codex_config_layers_define_model_catalog_at(
+            &global_home,
+            &dir.join("anywhere")
+        ));
+
+        let project = dir.join("trusted-project");
+        let nested = project.join("src").join("nested");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::create_dir_all(project.join(".codex")).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(
+            project.join(".codex").join("config.toml"),
+            "model_catalog_json = 'project.json'\n",
+        )
+        .unwrap();
+
+        let trusted_home = dir.join("home-trusted");
+        fs::create_dir_all(&trusted_home).unwrap();
+        let root_for_toml = project.to_string_lossy().replace('\\', "/");
+        fs::write(
+            trusted_home.join("config.toml"),
+            format!("[projects.'{root_for_toml}']\ntrust_level = \"trusted\"\n"),
+        )
+        .unwrap();
+        assert!(codex_config_layers_define_model_catalog_at(
+            &trusted_home,
+            &nested
+        ));
+
+        let untrusted_home = dir.join("home-untrusted");
+        fs::create_dir_all(&untrusted_home).unwrap();
+        fs::write(untrusted_home.join("config.toml"), "").unwrap();
+        assert!(!codex_config_layers_define_model_catalog_at(
+            &untrusted_home,
+            &nested
+        ));
+
+        let non_git = dir.join("not-a-repo");
+        fs::create_dir_all(non_git.join(".codex")).unwrap();
+        fs::write(
+            non_git.join(".codex").join("config.toml"),
+            "model_catalog_json = 'ignored.json'\n",
+        )
+        .unwrap();
+        let non_git_home = dir.join("home-non-git");
+        fs::create_dir_all(&non_git_home).unwrap();
+        let non_git_for_toml = non_git.to_string_lossy().replace('\\', "/");
+        fs::write(
+            non_git_home.join("config.toml"),
+            format!("[projects.'{non_git_for_toml}']\ntrust_level = \"trusted\"\n"),
+        )
+        .unwrap();
+        assert!(!codex_config_layers_define_model_catalog_at(
+            &non_git_home,
+            &non_git
+        ));
+
+        fs::remove_dir_all(&dir).ok();
+    }
 }
 
 // ── UI event dispatch ──────────────────────────────────────────────────────
@@ -8634,6 +8822,285 @@ fn codex_cli_passes_floor(version: &str) -> bool {
 /// (2026-12-12, found while verifying this very change).
 ///
 /// Returns the path to put in `CODEX_PATH` plus its version, for the log line.
+static CODEX_MODEL_CATALOG_CACHE: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+static CODEX_MODEL_CATALOG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn codex_engine_reasoning_levels(model_id: &str) -> Vec<String> {
+    #[cfg(engine_rust_active)]
+    {
+        crate::engine_gateway::presets::lookup(model_id)
+            .map(|preset| preset.reasoning_levels)
+            .unwrap_or_default()
+    }
+    #[cfg(not(engine_rust_active))]
+    {
+        let _ = model_id;
+        Vec::new()
+    }
+}
+
+fn prepare_codex_model_catalog_file(
+    resolved: &crate::process_util::ResolvedCommand,
+    cwd: &str,
+    selected_cli: Option<&str>,
+    capability: &crate::model_bridge::CatalogModelRow,
+) -> Result<PathBuf, String> {
+    let base = codex_bundled_model_catalog(resolved, cwd, selected_cli)?;
+    let reasoning_levels = codex_engine_reasoning_levels(&capability.id);
+    let catalog = crate::model_bridge::transform_codex_model_catalog(
+        &base,
+        capability,
+        &reasoning_levels,
+    )?;
+    let dir = crate::app_paths::global_dir()?
+        .join("cache")
+        .join("codex-model-catalog");
+    write_codex_model_catalog_at(&dir, &catalog)
+}
+
+fn codex_home_for_config() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("CODEX_HOME") {
+        if !raw.to_string_lossy().trim().is_empty() {
+            return Some(PathBuf::from(raw));
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join(".codex"))
+}
+
+fn codex_toml_has_model_catalog(text: &str) -> bool {
+    let Ok(value) = toml::from_str::<toml::Value>(text) else {
+        return false;
+    };
+    value
+        .get("model_catalog_json")
+        .and_then(toml::Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty())
+}
+
+fn normalized_codex_project_path(value: &str) -> String {
+    value
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn codex_project_is_trusted(global: &toml::Value, root: &Path) -> bool {
+    let Some(projects) = global.get("projects").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    let root = normalized_codex_project_path(&root.to_string_lossy());
+    projects.iter().any(|(path, value)| {
+        normalized_codex_project_path(path) == root
+            && value
+                .get("trust_level")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|level| level.trim().eq_ignore_ascii_case("trusted"))
+    })
+}
+
+/// Whether Codex itself will load an explicit `model_catalog_json` from its
+/// global config or from a trusted Git project. The env-level CODEX_CONFIG is
+/// checked by the caller first. Mirroring the project trust rule matters: an
+/// ignored `.codex/config.toml` must not prevent Marionette from supplying the
+/// bridged model's real context window.
+fn codex_config_layers_define_model_catalog_at(codex_home: &Path, cwd: &Path) -> bool {
+    let global_path = codex_home.join("config.toml");
+    let Ok(global_text) = fs::read_to_string(&global_path) else {
+        return false;
+    };
+    if codex_toml_has_model_catalog(&global_text) {
+        return true;
+    }
+    let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) else {
+        return false;
+    };
+    let Ok(global) = toml::from_str::<toml::Value>(&global_text) else {
+        return false;
+    };
+    if !codex_project_is_trusted(&global, root) {
+        return false;
+    }
+    fs::read_to_string(root.join(".codex").join("config.toml"))
+        .ok()
+        .is_some_and(|text| codex_toml_has_model_catalog(&text))
+}
+
+fn codex_user_config_has_model_catalog(existing: Option<&str>, cwd: &str) -> bool {
+    crate::model_bridge::codex_config_has_model_catalog(existing)
+        || codex_home_for_config().is_some_and(|home| {
+            codex_config_layers_define_model_catalog_at(&home, Path::new(cwd))
+        })
+}
+
+fn codex_bundled_model_catalog(
+    resolved: &crate::process_util::ResolvedCommand,
+    cwd: &str,
+    selected_cli: Option<&str>,
+) -> Result<Value, String> {
+    let inherited_cli = std::env::var("CODEX_PATH")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let effective_cli = selected_cli
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or(inherited_cli);
+    let cache_key = format!(
+        "{}|{}",
+        resolved.resolved_path,
+        effective_cli.as_deref().unwrap_or("<bundled>")
+    );
+    let cache = CODEX_MODEL_CATALOG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(catalog) = guard.get(&cache_key) {
+            return Ok(catalog.clone());
+        }
+    }
+
+    let mut command = Command::new(&resolved.program);
+    resolved.apply_to(&mut command);
+    command
+        .args(["cli", "debug", "models", "--bundled"])
+        .current_dir(cwd);
+    if let Some(cli) = effective_cli.as_deref() {
+        command.env("CODEX_PATH", cli);
+    } else {
+        command.env_remove("CODEX_PATH");
+    }
+    command.env_remove("CODEX_CONFIG");
+    let adapter_error = match run_codex_catalog_probe(command) {
+        Ok(catalog) => {
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(cache_key, catalog.clone());
+            }
+            return Ok(catalog);
+        }
+        Err(error) => error,
+    };
+
+    if let Some(cli) = effective_cli.as_deref() {
+        let resolved_cli = crate::process_util::resolve_spawn_command(cli)
+            .map_err(|error| format!("adapter catalog probe failed ({adapter_error}); {error}"))?;
+        let mut command = Command::new(&resolved_cli.program);
+        resolved_cli.apply_to(&mut command);
+        command
+            .args(["debug", "models", "--bundled"])
+            .current_dir(cwd)
+            .env_remove("CODEX_CONFIG");
+        let catalog = run_codex_catalog_probe(command).map_err(|direct_error| {
+            format!("adapter catalog probe failed ({adapter_error}); direct CLI probe failed ({direct_error})")
+        })?;
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(cache_key, catalog.clone());
+        }
+        return Ok(catalog);
+    }
+    Err(format!("codex adapter catalog probe failed: {adapter_error}"))
+}
+
+fn run_codex_catalog_probe(mut command: Command) -> Result<Value, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = crate::process_util::output_with_kill_timeout(
+        command,
+        Duration::from_secs(15),
+    )
+    .map_err(|error| format!("run codex catalog probe: {error}"))?;
+    if !output.status.success() {
+        let stderr = crate::process_util::decode_process_bytes(&output.stderr);
+        let detail = stderr.trim();
+        return Err(format!(
+            "codex catalog probe exited with {}: {}",
+            output.status,
+            detail.chars().take(500).collect::<String>()
+        ));
+    }
+    if output.stdout.len() > 8 * 1024 * 1024 {
+        return Err("codex catalog probe output exceeds 8 MiB".to_string());
+    }
+    let text = crate::process_util::decode_process_bytes(&output.stdout);
+    parse_codex_catalog_output(&text)
+}
+
+fn parse_codex_catalog_output(text: &str) -> Result<Value, String> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    let value = serde_json::from_str::<Value>(trimmed).or_else(|first_error| {
+        let start = trimmed
+            .find('{')
+            .ok_or_else(|| format!("codex catalog output has no JSON object: {first_error}"))?;
+        let end = trimmed
+            .rfind('}')
+            .filter(|end| *end >= start)
+            .ok_or_else(|| format!("codex catalog output has incomplete JSON: {first_error}"))?;
+        serde_json::from_str::<Value>(&trimmed[start..=end])
+            .map_err(|error| format!("parse codex catalog output: {error}"))
+    })?;
+    let valid = value
+        .get("models")
+        .and_then(Value::as_array)
+        .is_some_and(|models| !models.is_empty());
+    if !valid {
+        return Err("codex catalog output has no models array".to_string());
+    }
+    Ok(value)
+}
+
+fn write_codex_model_catalog_at(dir: &Path, catalog: &Value) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+
+    fs::create_dir_all(dir).map_err(|error| {
+        format!("create codex catalog cache {}: {error}", dir.display())
+    })?;
+    let bytes = serde_json::to_vec(catalog)
+        .map_err(|error| format!("serialize codex model catalog: {error}"))?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let path = dir.join(format!("codex-models-{}.json", &digest[..16]));
+    if fs::read(&path)
+        .ok()
+        .is_some_and(|existing| existing == bytes)
+    {
+        return Ok(path);
+    }
+    if path.exists() {
+        fs::remove_file(&path).map_err(|error| {
+            format!("replace codex catalog cache {}: {error}", path.display())
+        })?;
+    }
+    let sequence = CODEX_MODEL_CATALOG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!(
+        ".codex-models-{}-{}-{}.tmp",
+        &digest[..16],
+        std::process::id(),
+        sequence
+    ));
+    fs::write(&temp, &bytes)
+        .map_err(|error| format!("write codex catalog {}: {error}", temp.display()))?;
+    match fs::rename(&temp, &path) {
+        Ok(()) => Ok(path),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            if fs::read(&path)
+                .ok()
+                .is_some_and(|existing| existing == bytes)
+            {
+                Ok(path)
+            } else {
+                Err(format!("store codex catalog {}: {error}", path.display()))
+            }
+        }
+    }
+}
+
 fn codex_cli_for_acp() -> Option<(String, String)> {
     if std::env::var_os("CODEX_PATH").is_some() {
         return None;

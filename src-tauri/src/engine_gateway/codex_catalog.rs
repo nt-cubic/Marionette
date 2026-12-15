@@ -29,7 +29,7 @@ const CATALOG_MOST: usize = 1 << 20;
 
 /// Codex 的 ReasoningEffort 词表（其余厂商私有档位词 Codex 反序列化会失败，
 /// 整表加载挂掉——不能原样透传）。
-const CODEX_EFFORTS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
+const CODEX_EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Go `codexReadsWholeCatalog`：`?client_version=` 为 0.166 及以后 → 整表读。
 pub fn reads_whole_catalog(client_version: &str) -> bool {
@@ -191,15 +191,19 @@ mod tests {
             "deepseek-v4",
             1_000_000,
             false,
-            json!({ "display_name": "DeepSeek V4", "reasoning_levels": ["low", "high", "max"] }),
+            json!({
+                "display_name": "DeepSeek V4",
+                "reasoning_levels": ["low", "high", "max", "ultra", "persistent"]
+            }),
         );
         let e = entry("ds", &r, 3);
         assert_eq!(e["slug"], "ds/deepseek-v4");
         assert_eq!(e["display_name"], "DeepSeek V4");
         assert_eq!(e["context_window"], 1_000_000);
         assert_eq!(e["priority"], 3);
-        // 私有档位词 max 被丢（Codex 不认），low/high 保留；没有 medium 取首档
-        assert_eq!(e["supported_reasoning_levels"].as_array().unwrap().len(), 2);
+        // max is part of the current Codex engine-routing vocabulary; Codex-only
+        // ultra/persistent do not map to engine member efforts and are dropped.
+        assert_eq!(e["supported_reasoning_levels"].as_array().unwrap().len(), 3);
         assert_eq!(e["default_reasoning_level"], "low");
         assert_eq!(e["supports_reasoning_summaries"], true);
         assert_eq!(e["input_modalities"], json!(["text"]));

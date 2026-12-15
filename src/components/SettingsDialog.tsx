@@ -61,7 +61,12 @@ import { Row, Seg, Switch, useSlidingIndicator } from "./prefsKit";
 import { chiefStopAll, type StaffProfile } from "../lib/api";
 import type { SettingsSection } from "../lib/shellActions";
 import { ArchivedPage, DataPage, McpPage, MemoryPage, PluginsPage, ShortcutsPage, SkillsPage, type ArchivedChat } from "./settingsPages";
-import { readSendOnEnterPref, writeSendOnEnterPref } from "../lib/composerPrefs";
+import {
+  readAutoAnnotatePref,
+  readSendOnEnterPref,
+  writeAutoAnnotatePref,
+  writeSendOnEnterPref,
+} from "../lib/composerPrefs";
 import { setSuggestionsEnabled, suggestionsEnabled } from "../lib/suggestions";
 
 /**
@@ -136,7 +141,7 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
     items: [
       {
         key: "general", label: "prefs.navGeneral", sub: "prefs.subGeneral", icon: Settings2,
-        find: ["appearance.title", "appearance.scheme", "prefs.language", "prefs.closeToTray", "prefs.sendKey", "prefs.suggestions", "prefs.updateTitle"],
+        find: ["appearance.title", "appearance.scheme", "prefs.language", "prefs.closeToTray", "prefs.sendKey", "prefs.suggestions", "prefs.autoAnnotate", "prefs.updateTitle"],
         extra: "theme dark light language update version enter tray",
       },
       {
@@ -429,6 +434,7 @@ function GeneralPage({
   const locale = useLocale();
   const [sendOnEnter, setSendOnEnter] = useState(readSendOnEnterPref);
   const [suggest, setSuggest] = useState(suggestionsEnabled);
+  const [autoAnnotate, setAutoAnnotate] = useState(readAutoAnnotatePref);
   return (
     <>
       <section className="prefs-sec is-first">
@@ -503,6 +509,16 @@ function GeneralPage({
             onChange={(next) => {
               setSuggestionsEnabled(next);
               setSuggest(next);
+            }}
+          />
+        </Row>
+        <Row title={t("prefs.autoAnnotate")} hint={t("prefs.autoAnnotateHint")}>
+          <Switch
+            on={autoAnnotate}
+            label={t("prefs.autoAnnotate")}
+            onChange={(next) => {
+              writeAutoAnnotatePref(next);
+              setAutoAnnotate(next);
             }}
           />
         </Row>

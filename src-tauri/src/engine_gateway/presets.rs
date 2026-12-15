@@ -56,6 +56,11 @@ pub struct Preset {
     pub max_output: u64,
     pub images: bool,
     pub display_name: String,
+    /// Reasoning levels advertised by the catalog (lowercase, catalog order).
+    /// Empty means unsupported or unknown. Only words the engine can route as
+    /// member suffixes (none..max) are kept; Codex-only ultra/persistent never
+    /// enter this list.
+    pub reasoning_levels: Vec<String>,
 }
 
 /// 内存索引：裸 id（小写）→ 预设。从磁盘缓存懒加载一次，`refresh`
@@ -95,7 +100,7 @@ pub fn lookup(model_id: &str) -> Option<Preset> {
         if bare.is_empty() {
             return None;
         }
-        if let Some(preset) = index.entries.get(&bare) {
+        if let Some(preset) = lookup_entry(&index.entries, &bare) {
             return Some(preset.clone());
         }
         for pid in &index.provider_ids {
@@ -107,7 +112,7 @@ pub fn lookup(model_id: &str) -> Option<Preset> {
                 continue;
             };
             if !rest.is_empty() {
-                if let Some(preset) = index.entries.get(rest) {
+                if let Some(preset) = lookup_entry(&index.entries, rest) {
                     return Some(preset.clone());
                 }
             }
@@ -122,6 +127,142 @@ pub fn lookup(model_id: &str) -> Option<Preset> {
 /// 原样保留**（拉取失败退缓存）。缓存永不过期，刷新只靠显式调用。
 pub fn refresh(agent: &ureq::Agent) -> Result<(), String> {
     refresh_from(&source_url(), agent)
+}
+
+fn valid_mmdd(text: &str) -> bool {
+    let month = text[..2].parse::<u32>().ok();
+    let day = text[2..].parse::<u32>().ok();
+    matches!(month, Some(1..=12)) && matches!(day, Some(1..=31))
+}
+
+fn valid_yymm(text: &str) -> bool {
+    let year = text[..2].parse::<u32>().ok();
+    let month = text[2..].parse::<u32>().ok();
+    matches!(year, Some(20..=39)) && matches!(month, Some(1..=12))
+}
+
+fn valid_yyyymm(text: &str) -> bool {
+    let year = text[..4].parse::<u32>().ok();
+    let month = text[4..].parse::<u32>().ok();
+    matches!(year, Some(2000..=2099)) && matches!(month, Some(1..=12))
+}
+
+fn valid_yymmdd(text: &str) -> bool {
+    let year = text[..2].parse::<u32>().ok();
+    let month = text[2..4].parse::<u32>().ok();
+    let day = text[4..].parse::<u32>().ok();
+    matches!(year, Some(20..=39))
+        && matches!(month, Some(1..=12))
+        && matches!(day, Some(1..=31))
+}
+
+fn valid_yyyymmdd(text: &str) -> bool {
+    let year = text[..4].parse::<u32>().ok();
+    let month = text[4..6].parse::<u32>().ok();
+    let day = text[6..].parse::<u32>().ok();
+    matches!(year, Some(2000..=2099))
+        && matches!(month, Some(1..=12))
+        && matches!(day, Some(1..=31))
+}
+
+fn snapshot_suffix(separator: char, suffix: &str) -> bool {
+    let digits = !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit());
+    if !digits {
+        return false;
+    }
+    match suffix.len() {
+        // Gemini revisions such as -001/-002 are snapshots, not model sizes.
+        3 => matches!(separator, '-' | ':'),
+        // Existing Ollama-style tags (:1214) are four-digit snapshots. For
+        // other separators require an MMDD/year shape so parameter sizes such
+        // as -32b cannot accidentally inherit another model's capabilities.
+        4 => {
+            separator == ':'
+                || valid_mmdd(suffix)
+                || matches!(suffix.parse::<u32>(), Ok(2000..=2099))
+                || valid_yymm(suffix)
+        }
+        6 => valid_yymmdd(suffix) || valid_yyyymm(suffix),
+        8 => valid_yyyymmdd(suffix),
+        _ => false,
+    }
+}
+
+fn date_shaped_suffix(suffix: &str) -> bool {
+    if !suffix.is_ascii() {
+        return false;
+    }
+    let parts: Vec<&str> = suffix.split(['-', '.']).collect();
+    let separators: Vec<char> = suffix
+        .chars()
+        .filter(|ch| matches!(ch, '-' | '.'))
+        .collect();
+    match parts.as_slice() {
+        [year, month, day]
+            if year.len() == 4
+                && month.len() == 2
+                && day.len() == 2
+                && separators.len() == 2
+                && separators[0] == separators[1] =>
+        {
+            valid_yyyymmdd(&format!("{year}{month}{day}"))
+        }
+        [first, second]
+            if first.len() == 4
+                && second.len() == 2
+                && first.bytes().all(|byte| byte.is_ascii_digit())
+                && second.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            matches!(first.parse::<u32>(), Ok(2000..=2099))
+                && matches!(second.parse::<u32>(), Ok(1..=12))
+        }
+        [first, second]
+            if first.len() == 2
+                && second.len() == 4
+                && first.bytes().all(|byte| byte.is_ascii_digit())
+                && second.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            matches!(first.parse::<u32>(), Ok(1..=12))
+                && matches!(second.parse::<u32>(), Ok(2000..=2099))
+        }
+        _ => false,
+    }
+}
+
+/// Snapshot/date aliases commonly appended by providers after the family
+/// name (DeepSeek :1214, OpenAI -2024-08-06/-0613, Anthropic -20250514).
+/// Exact catalog keys always win before this fallback runs; capability-relevant
+/// tags such as :free, :31b and :thinking deliberately do not inherit.
+fn snapshot_base(id: &str) -> Option<&str> {
+    for (index, separator) in id.char_indices() {
+        if !matches!(separator, ':' | '@' | '_' | '-' | '.') {
+            continue;
+        }
+        let base = &id[..index];
+        let suffix = &id[index + separator.len_utf8()..];
+        if !base.is_empty()
+            && (suffix.eq_ignore_ascii_case("latest")
+                || snapshot_suffix(separator, suffix)
+                || date_shaped_suffix(suffix))
+        {
+            return Some(base);
+        }
+    }
+    None
+}
+
+fn lookup_entry<'a>(entries: &'a HashMap<String, Preset>, key: &str) -> Option<&'a Preset> {
+    if let Some(exact) = entries.get(key) {
+        return Some(exact);
+    }
+    let mut candidate = key;
+    while let Some(base) = snapshot_base(candidate) {
+        if let Some(preset) = entries.get(base) {
+            return Some(preset);
+        }
+        candidate = base;
+    }
+    None
 }
 
 fn source_url() -> String {
@@ -334,6 +475,7 @@ fn parse_catalog(body: &str) -> Option<Index> {
                     .filter(|n| !n.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| bare_id(model_id).to_string()),
+                reasoning_levels: reasoning_levels_of(model),
             };
             index.entries.entry(key).or_insert(preset);
         }
@@ -421,6 +563,48 @@ fn takes_images(model: &Value) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+/// `reasoning_options` appears in two shapes: one object, or an array
+/// (toggle + effort side by side). Read only `type: "effort"` values and keep
+/// the words the engine member router understands (none..max). Codex-only
+/// ultra/persistent are not engine routing levels. An explicit
+/// `reasoning: false` means unsupported; do not guess.
+fn reasoning_levels_of(model: &Value) -> Vec<String> {
+    if model.get("reasoning").and_then(Value::as_bool) == Some(false) {
+        return Vec::new();
+    }
+    let Some(options) = model.get("reasoning_options") else {
+        return Vec::new();
+    };
+    let options: Vec<&Value> = match options {
+        Value::Array(items) => items.iter().collect(),
+        Value::Object(_) => vec![options],
+        _ => return Vec::new(),
+    };
+    let mut levels = Vec::new();
+    for option in options {
+        if option.get("type").and_then(Value::as_str) != Some("effort") {
+            continue;
+        }
+        let Some(values) = option.get("values").and_then(Value::as_array) else {
+            continue;
+        };
+        for value in values {
+            let Some(word) = value
+                .as_str()
+                .map(str::trim)
+                .filter(|word| !word.is_empty())
+                .map(str::to_ascii_lowercase)
+            else {
+                continue;
+            };
+            if super::effort::LEVELS.contains(&word.as_str()) && !levels.contains(&word) {
+                levels.push(word);
+            }
+        }
+    }
+    levels
 }
 
 /// 测试缝：目录状态全复位（内存索引 + 保鲜节奏）。presets 与 catalog 的
@@ -644,6 +828,222 @@ mod tests {
         // 纯文本模型 images=false；没见过的不命中。
         assert!(!lookup("glm-5.3-air").expect("air hit").images);
         assert!(lookup("gpt-not-a-model").is_none());
+    }
+
+    const SNAPSHOTS: &str = r#"{
+        "ollama-cloud": {
+            "name": "Ollama Cloud",
+            "models": {
+                "deepseek-v4.1-flash": {
+                    "id": "deepseek-v4.1-flash",
+                    "name": "DeepSeek V4.1 Flash",
+                    "reasoning": true,
+                    "reasoning_options": [
+                        { "type": "toggle" },
+                        { "type": "effort", "values": ["low", "high", "max", "ultra", "persistent"] }
+                    ],
+                    "limit": { "context": 1000000, "output": 384000 },
+                    "modalities": { "input": ["text", "image"], "output": ["text"] }
+                },
+                "deepseek-v4.1-flash:1017": {
+                    "id": "deepseek-v4.1-flash:1017",
+                    "name": "DeepSeek V4.1 Flash 1017",
+                    "limit": { "context": 1048576, "output": 384000 },
+                    "modalities": { "input": ["text", "image"], "output": ["text"] }
+                },
+                "gemma4": {
+                    "id": "gemma4",
+                    "name": "Gemma 4",
+                    "reasoning": false,
+                    "reasoning_options": { "type": "effort", "values": ["low", "high"] },
+                    "limit": { "context": 128000, "output": 8192 },
+                    "modalities": { "input": ["text", "image"] }
+                }
+            }
+        },
+        "openai": {
+            "name": "OpenAI",
+            "models": {
+                "gpt-4o": {
+                    "id": "gpt-4o",
+                    "name": "GPT-4o",
+                    "limit": { "context": 128000, "output": 16384 },
+                    "modalities": { "input": ["text", "image"] }
+                }
+            }
+        },
+        "anthropic": {
+            "name": "Anthropic",
+            "models": {
+                "claude-sonnet-4": {
+                    "id": "claude-sonnet-4",
+                    "name": "Claude Sonnet 4",
+                    "limit": { "context": 200000, "output": 64000 },
+                    "modalities": { "input": ["text", "image"] }
+                }
+            }
+        },
+        "google": {
+            "name": "Google",
+            "models": {
+                "gemini-1.5-pro": {
+                    "id": "gemini-1.5-pro",
+                    "name": "Gemini 1.5 Pro",
+                    "limit": { "context": 2000000, "output": 8192 },
+                    "modalities": { "input": ["text", "image"] }
+                }
+            }
+        },
+        "mistral": {
+            "name": "Mistral",
+            "models": {
+                "mistral-large": {
+                    "id": "mistral-large",
+                    "name": "Mistral Large",
+                    "limit": { "context": 128000, "output": 32000 },
+                    "modalities": { "input": ["text", "image"] }
+                }
+            }
+        },
+        "cohere": {
+            "name": "Cohere",
+            "models": {
+                "command-r-plus": {
+                    "id": "command-r-plus",
+                    "name": "Command R Plus",
+                    "limit": { "context": 128000, "output": 4096 },
+                    "modalities": { "input": ["text", "image"] }
+                }
+            }
+        },
+        "alibaba": {
+            "name": "Alibaba",
+            "models": {
+                "qwen-plus": {
+                    "id": "qwen-plus",
+                    "name": "Qwen Plus",
+                    "limit": { "context": 131072, "output": 8192 },
+                    "modalities": { "input": ["text", "image"] }
+                }
+            }
+        },
+        "moonshot": {
+            "name": "Moonshot",
+            "models": {
+                "kimi-k2": {
+                    "id": "kimi-k2",
+                    "name": "Kimi K2",
+                    "reasoning": true,
+                    "reasoning_options": {
+                        "type": "effort",
+                        "values": ["low", "ultra", "high", "persistent"]
+                    },
+                    "limit": { "context": 128000, "output": 16384 },
+                    "modalities": { "input": ["text"] }
+                }
+            }
+        }
+    }"#;
+
+    #[test]
+    fn snapshot_suffix_falls_back_to_base_across_vendor_shapes() {
+        let _sandbox = sandbox();
+        let (ok_url, _fail_url, _hits) = fake_catalog(SNAPSHOTS);
+        set_test_url(&ok_url);
+        refresh(&super::super::outbound_agent()).expect("refresh ok");
+
+        let current = lookup("source-73800e7663517058/deepseek-v4.1-flash:1214")
+            .expect("snapshot suffix falls back to base");
+        assert_eq!(current.context_window, 1_000_000);
+        assert_eq!(current.max_output, 384_000);
+        assert!(current.images);
+        assert_eq!(current.display_name, "DeepSeek V4.1 Flash");
+        assert_eq!(current.reasoning_levels, vec!["low", "high", "max"]);
+
+        let exact = lookup("deepseek-v4.1-flash:1017").expect("exact snapshot entry");
+        assert_eq!(exact.context_window, 1_048_576);
+        assert_eq!(exact.max_output, 384_000);
+        assert!(exact.images);
+
+        let prefixed = lookup("ollama-cloud:deepseek-v4.1-flash:1214")
+            .expect("provider prefix + snapshot suffix");
+        assert_eq!(prefixed.context_window, 1_000_000);
+        assert!(prefixed.images);
+
+        let latest = lookup("deepseek-v4.1-flash:latest").expect(":latest alias");
+        assert_eq!(latest.context_window, 1_000_000);
+        assert!(latest.images);
+
+        let dated_dash = lookup("openai/gpt-4o-2024-08-06").expect("ISO date suffix");
+        assert_eq!(dated_dash.context_window, 128_000);
+        assert!(dated_dash.images);
+
+        let dated_compact = lookup("anthropic/claude-sonnet-4-20250514")
+            .expect("compact YYYYMMDD suffix");
+        assert_eq!(dated_compact.context_window, 200_000);
+        assert!(dated_compact.images);
+
+        let mmdd = lookup("gpt-4o-0806").expect("MMDD snapshot suffix");
+        assert_eq!(mmdd.context_window, 128_000);
+
+        let gemini_revision = lookup("google/gemini-1.5-pro-002")
+            .expect("numeric Gemini revision suffix");
+        assert_eq!(gemini_revision.context_window, 2_000_000);
+        assert!(gemini_revision.images);
+
+        let mistral_yymm = lookup("mistral-large-2411").expect("YYMM snapshot suffix");
+        assert_eq!(mistral_yymm.context_window, 128_000);
+        assert_eq!(mistral_yymm.max_output, 32_000);
+
+        let cohere_date = lookup("cohere/command-r-plus-03-2025")
+            .expect("MM-YYYY snapshot suffix");
+        assert_eq!(cohere_date.context_window, 128_000);
+        assert_eq!(cohere_date.max_output, 4_096);
+
+        let qwen_date = lookup("qwen-plus-2025-04").expect("YYYY-MM snapshot suffix");
+        assert_eq!(qwen_date.context_window, 131_072);
+
+        let kimi_yymmdd = lookup("moonshot/kimi-k2-250711")
+            .expect("YYMMDD snapshot suffix");
+        assert_eq!(kimi_yymmdd.context_window, 128_000);
+        assert!(!kimi_yymmdd.images);
+        assert_eq!(kimi_yymmdd.reasoning_levels, vec!["low", "high"]);
+
+        let text_only_reasoning =
+            lookup("gemma4").expect("explicit reasoning:false model");
+        assert!(text_only_reasoning.reasoning_levels.is_empty());
+
+        let qwen_yyyymm = lookup("qwen-plus-202504").expect("YYYYMM snapshot suffix");
+        assert_eq!(qwen_yyyymm.context_window, 131_072);
+
+        let dash_latest = lookup("gpt-4o-latest").expect("-latest alias");
+        assert_eq!(dash_latest.context_window, 128_000);
+        assert!(dash_latest.images);
+
+        let stacked = lookup("openai/gpt-4o-2024-08-06-latest")
+            .expect("stacked date and latest suffixes");
+        assert_eq!(stacked.context_window, 128_000);
+
+        assert!(
+            lookup("gemma4:31b").is_none(),
+            "parameter suffixes must not inherit"
+        );
+        assert!(
+            lookup("gemma4:free").is_none(),
+            "free suffixes must not inherit"
+        );
+        assert!(
+            lookup("gemma4:thinking").is_none(),
+            "reasoning suffixes must not inherit"
+        );
+        assert!(
+            lookup("gemma4-preview").is_none(),
+            "capability-changing preview tags must not inherit"
+        );
+        assert!(
+            lookup("gemma4:131072").is_none(),
+            "non-date numeric tags must not inherit"
+        );
     }
 
     #[test]

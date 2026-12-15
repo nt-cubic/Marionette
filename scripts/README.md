@@ -45,6 +45,7 @@
 | `fork-smoke.mts` | `npx tsx scripts/fork-smoke.mts` | 分叉的切点与拷贝：按 message id（退化为文本）定位那条回复，子任务/交接卡片不带过去，事件原对象不被改 |
 | `image-path-smoke.mts` | `npx tsx scripts/image-path-smoke.mts` | 对话里图片的路径：相对路径按会话工作目录拼成绝对路径，`file://` 去协议，绝对路径原样（用的是真实转录里的路径） |
 | `verify-image-crop.mts` | `npx tsx scripts/verify-image-crop.mts` | 图片附件默认裁剪框：全图起点、四边/四角拖动、最小尺寸与越界限制、标注随裁剪重映射 |
+| `verify-image-annotate.mts` | `npx tsx scripts/verify-image-annotate.mts` | 添加图片时的标注窗口：设置开关缺省开且写盘后广播给所有 Composer、关闭后不再自动弹出（点缩略图仍可开）；窗口内回车 = 完成，评论输入框与可用按钮保留自己的回车 |
 | `verify-usage-row-layout.mts` | `npx tsx scripts/verify-usage-row-layout.mts` | usage 行布局：不再渲染 Last turn / Session total |
 | `verify-text-pipeline.mjs` | `npm run verify:text` | 文本 / 展示管线的冒烟检查（只依赖 `markdownText.ts`，不需要整棵 import 图） |
 | `verify-rich-markdown.mts` | `npx tsx scripts/verify-rich-markdown.mts` | 富文本管线：纯字符串扫描决定 katex/shiki/mermaid/spec 是否加载（bash `$$` 不当公式、单 `$` 永远字面、首 token 路由、```` 围栏状态机）、LaTeX `\[..\]`→`$$..$$` 改写不动围栏内、```spec 卡片 schema 三道防护（JSON 容错/原型污染/深度+尺寸上限）与各 type 形状校验 |

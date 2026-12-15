@@ -218,9 +218,17 @@ impl Collector {
                 existing.args = spec.args;
                 existing.url = spec.url;
                 existing.transport = spec.transport;
-                existing.env_keys = spec.env_keys;
-                existing.header_keys = spec.header_keys;
-            } else if existing.header_keys.is_empty() && !spec.header_keys.is_empty() {
+                existing.env_keys = spec.env_keys.clone();
+                existing.header_keys = spec.header_keys.clone();
+            }
+            // One agent may spell the env map env, another environment; keep
+            // every key name in the inventory so the UI and injector see all.
+            for key in spec.env_keys {
+                if !existing.env_keys.contains(&key) {
+                    existing.env_keys.push(key);
+                }
+            }
+            if existing.header_keys.is_empty() && !spec.header_keys.is_empty() {
                 // Same url from another source that actually carries auth.
                 // (source_paths already merged above so inject can re-read values.)
                 existing.header_keys = spec.header_keys;
@@ -281,11 +289,16 @@ fn scan_opencode_config(path: &Path, source: &str, agent: Option<&str>, out: &mu
             })
             .unwrap_or_default();
         let url = obj.get("url").and_then(Value::as_str).map(str::to_string);
-        let env_keys = obj
-            .get("env")
-            .and_then(Value::as_object)
-            .map(|env| env.keys().cloned().collect())
-            .unwrap_or_default();
+        let mut env_keys: Vec<String> = Vec::new();
+        for field in ["env", "environment"] {
+            if let Some(env) = obj.get(field).and_then(Value::as_object) {
+                for key in env.keys() {
+                    if !env_keys.contains(key) {
+                        env_keys.push(key.clone());
+                    }
+                }
+            }
+        }
         let header_keys = header_keys_from_json(obj.get("headers"));
 
         out.add_server(McpServerSpec {
@@ -1171,6 +1184,75 @@ fn normalize_trust_path(project_root: &Path) -> String {
 
 // ─── Injection ──────────────────────────────────────────────────────────────
 
+/// A valid environment variable name ([A-Za-z_][A-Za-z0-9_]*). Keeping this
+/// strict means literals like $5 or names with dashes stay untouched.
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first == '_' || first.is_ascii_alphabetic())
+        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+/// Whole-string environment references: {env:NAME}, dollar-brace NAME, $NAME.
+fn env_reference_name(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let name = raw
+        .strip_prefix("{env:")
+        .and_then(|s| s.strip_suffix('}'))
+        .or_else(|| {
+            raw.strip_prefix('$')
+                .and_then(|s| s.strip_prefix('{'))
+                .and_then(|s| s.strip_suffix('}'))
+        })
+        .or_else(|| raw.strip_prefix('$'))?
+        .trim();
+    is_env_name(name).then_some(name)
+}
+
+/// Expand OpenCode-style {env:NAME} references from the current process
+/// environment, plus whole-string dollar-brace NAME and $NAME. Missing or
+/// empty values yield None: callers omit that entry instead of passing a
+/// literal placeholder downstream. Resolved values stay in memory and are
+/// only placed in the ACP session/new payload, never in inventory or logs.
+fn resolve_env_value(raw: &str) -> Option<String> {
+    if let Some(name) = env_reference_name(raw) {
+        return std::env::var(name).ok().filter(|value| !value.is_empty());
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("{env:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "{env:".len()..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return Some(out);
+        };
+        let name = after[..end].trim();
+        if !is_env_name(name) {
+            out.push_str(&rest[start..start + "{env:".len() + end + 1]);
+        } else {
+            let value = std::env::var(name).ok().filter(|v| !v.is_empty())?;
+            out.push_str(&value);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn push_env_value(values: &mut Vec<(String, String)>, key: &str, value: String) {
+    if let Some(existing) = values
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == key)
+    {
+        existing.1 = value;
+    } else {
+        values.push((key.to_string(), value));
+    }
+}
+
 /// Re-read a server's env from its own config. Values never leave this call.
 pub(crate) fn env_values_for(spec: &McpServerSpec) -> Vec<(String, String)> {
     let mut values: Vec<(String, String)> = Vec::new();
@@ -1187,7 +1269,9 @@ pub(crate) fn env_values_for(spec: &McpServerSpec) -> Vec<(String, String)> {
                     {
                         for (key, value) in env {
                             if let Some(text) = value.as_str() {
-                                values.push((key.clone(), text.to_string()));
+                                if let Some(resolved) = resolve_env_value(text) {
+                                    push_env_value(&mut values, key, resolved);
+                                }
                             }
                         }
                     }
@@ -1200,10 +1284,18 @@ pub(crate) fn env_values_for(spec: &McpServerSpec) -> Vec<(String, String)> {
                 .get("mcp")
                 .and_then(|v| v.get(&spec.name))
                 .or_else(|| value.get("mcpServers").and_then(|v| v.get(&spec.name)));
-            if let Some(env) = entry.and_then(|v| v.get("env")).and_then(Value::as_object) {
-                for (key, value) in env {
-                    if let Some(text) = value.as_str() {
-                        values.push((key.clone(), text.to_string()));
+            if let Some(entry) = entry {
+                // OpenCode names this map environment; Claude/other MCP JSON
+                // uses env. Read both, with environment winning if both exist.
+                for field in ["env", "environment"] {
+                    if let Some(env) = entry.get(field).and_then(Value::as_object) {
+                        for (key, value) in env {
+                            if let Some(text) = value.as_str() {
+                                if let Some(resolved) = resolve_env_value(text) {
+                                    push_env_value(&mut values, key, resolved);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1420,6 +1512,34 @@ pub fn skills_prompt_for_agent(project_root: &Path, agent_id: &str) -> Option<St
 mod tests {
     use super::*;
 
+    struct EnvGuard {
+        key: &'static str,
+        prior: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let prior = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, prior }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let prior = std::env::var_os(key);
+            std::env::remove_var(key);
+            Self { key, prior }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.prior {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn strips_comments_but_not_urls_inside_strings() {
         let input = r#"{
@@ -1431,6 +1551,107 @@ mod tests {
         let value: Value = serde_json::from_str(&cleaned).unwrap();
         assert_eq!(value["url"], "https://example.com/mcp");
         assert_eq!(value["path"], r"C:\a\b");
+    }
+
+    #[test]
+    fn env_reference_resolution_handles_supported_forms() {
+        let var = "MARIONETTE_TEST_ENV_FORMS";
+        let secret = "resolved-test-token";
+        let _guard = EnvGuard::set(var, secret);
+        let missing = "MARIONETTE_TEST_MISSING_ENV_VAR";
+        let _missing_guard = EnvGuard::remove(missing);
+
+        let braced = format!("{{{var}}}");
+        let dollar_braced = format!("{}{}", "$", braced);
+        let dollar_plain = format!("{}{}", "$", var);
+
+        assert_eq!(
+            resolve_env_value(&format!("{{env:{var}}}")),
+            Some(secret.to_string())
+        );
+        assert_eq!(resolve_env_value(&dollar_braced), Some(secret.to_string()));
+        assert_eq!(resolve_env_value(&dollar_plain), Some(secret.to_string()));
+        assert_eq!(
+            resolve_env_value(&format!("Bearer {{env:{var}}}")),
+            Some(format!("Bearer {secret}"))
+        );
+        assert_eq!(
+            resolve_env_value("$5 literal"),
+            Some("$5 literal".to_string())
+        );
+        assert_eq!(
+            resolve_env_value(&format!("{{env:{missing}}}")),
+            None
+        );
+    }
+
+    #[test]
+    fn opencode_environment_is_scanned_and_resolved_for_injection() {
+        let root = std::env::temp_dir().join(format!(
+            "Marionette-opencode-env-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".marionette")).unwrap();
+
+        let var = "MARIONETTE_TEST_NOTION_TOKEN";
+        let secret = "ntn_test_secret_value";
+        let _guard = EnvGuard::set(var, secret);
+
+        let oc = root.join("opencode.json");
+        fs::write(
+            &oc,
+            format!(
+                r#"{{
+                  "mcp": {{
+                    "marionette-env-test": {{
+                      "type": "local",
+                      "command": ["npx", "-y", "@notionhq/notion-mcp-server"],
+                      "environment": {{ "NOTION_TOKEN": "{{env:{var}}}" }},
+                      "enabled": true
+                    }}
+                  }}
+                }}"#
+            ),
+        )
+        .unwrap();
+
+        let mut scanned = Collector {
+            servers: vec![],
+            skills: vec![],
+            notes: vec![],
+        };
+        scan_opencode_config(&oc, "opencode", Some("opencode"), &mut scanned);
+        assert_eq!(scanned.servers.len(), 1);
+        assert_eq!(scanned.servers[0].env_keys, vec!["NOTION_TOKEN"]);
+        let inventory_json = serde_json::to_string(&scanned.servers[0]).unwrap();
+        assert!(
+            !inventory_json.contains(secret),
+            "env values must never enter inventory JSON"
+        );
+
+        fs::write(
+            root.join(".marionette/context.json"),
+            r#"{"version":1,"mcpServers":{"marionette-env-test":true},"skills":{}}"#,
+        )
+        .unwrap();
+        let (payload, skipped) =
+            mcp_payload_for_agent(&root, "claude-code", true, true, true);
+        let injected = payload
+            .iter()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some("marionette-env-test"))
+            .unwrap_or_else(|| {
+                panic!("server missing from ACP payload: {payload:?}; skipped={skipped:?}")
+            });
+        let env = injected
+            .get("env")
+            .and_then(Value::as_array)
+            .expect("injected env array");
+        assert_eq!(env.len(), 1, "env={env:?}");
+        assert_eq!(env[0]["name"], "NOTION_TOKEN");
+        assert_eq!(env[0]["value"], secret);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

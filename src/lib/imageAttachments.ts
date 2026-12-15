@@ -315,3 +315,16 @@ export function remapMarksForCrop(marks: readonly ImageMark[], crop: ImageCropRe
   }
   return out;
 }
+
+/**
+ * Does an Enter keydown inside the annotator count as pressing 完成? The
+ * comment input owns Enter (it commits the pending mark) and a form control
+ * keeps its native Enter, so only focus on plain content confirms. A button
+ * that just went disabled (重置裁剪 after resetting) is no exception: the
+ * browser retargets its key events to the page, so that case lands here too.
+ */
+export function enterPressesDone(target: { closest(selector: string): unknown } | null): boolean {
+  if (!target) return false;
+  if (target.closest(".image-annotator__comment-input")) return false;
+  return !target.closest("button, input, textarea, select");
+}
