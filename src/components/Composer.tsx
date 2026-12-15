@@ -36,7 +36,7 @@ import {
   subscribeCheapTextChanged,
   type PromptEnhanceView,
 } from "../lib/cheapText";
-import { CheapTextSettingsDialog } from "./CheapTextSettingsDialog";
+import { requestOpenSettings } from "../lib/shellActions";
 import {
   agentPreflight,
   bridgeBind,
@@ -952,7 +952,6 @@ export function Composer({
   /** 「增强提示词」 readiness for the sparkle button; null until loaded. */
   const [enhanceStatus, setEnhanceStatus] = useState<PromptEnhanceView | null>(null);
   const [enhanceState, setEnhanceState] = useState<ComposerEnhanceState>({ phase: "idle" });
-  const [showEnhanceSettings, setShowEnhanceSettings] = useState(false);
   const enhanceRequestRef = useRef(0);
   /** Live draft for async handlers: a late rewrite must not overwrite new input. */
   const draftRef = useRef(draft);
@@ -4383,7 +4382,7 @@ export function Composer({
                     return;
                   }
                   if (!enhanceStatus?.ready) {
-                    setShowEnhanceSettings(true);
+                    requestOpenSettings("text");
                     return;
                   }
                   void runEnhance();
@@ -5649,11 +5648,6 @@ export function Composer({
             void refreshModelSources().catch(() => undefined);
             invalidateBridgeModels();
           }}
-        />
-      )}
-      {showEnhanceSettings && (
-        <CheapTextSettingsDialog
-          onClose={() => setShowEnhanceSettings(false)}
         />
       )}
     </footer>

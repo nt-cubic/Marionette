@@ -749,16 +749,15 @@ pub fn run_enhance(draft: &str) -> EnhanceResult {
         return EnhanceResult::failure("too_long", draft_chars, started);
     }
 
-    let (effective_source, effective_model) = config.prompt_enhance.resolved(&config);
-    if effective_source.is_empty() || effective_model.is_empty() {
+    let Some((effective_source, effective_model)) = super::resolve_enhance_route(&root, &config) else {
         log_enhance("config", "", "", "no effective route");
         return EnhanceResult::failure("no_source", draft_chars, started);
-    }
-    let Some(source) = resolve_source_by(&root, effective_source) else {
-        log_enhance("config", effective_source, effective_model, "no usable source or key");
+    };
+    let Some(source) = resolve_source_by(&root, &effective_source) else {
+        log_enhance("config", &effective_source, &effective_model, "no usable source or key");
         return EnhanceResult::failure("no_source", draft_chars, started);
     };
-    let model = effective_model.to_string();
+    let model = effective_model;
 
     let anchors = extract_anchors(draft);
     let fenced = fence_draft(draft);

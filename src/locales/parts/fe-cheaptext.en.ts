@@ -9,7 +9,7 @@ export const en = {
   "cheapText.secModel": "Model",
   "cheapText.secLimits": "Limits",
   "cheapText.source": "Source",
-  "cheapText.sourcePlaceholder": "Choose a configured source",
+  "cheapText.sourcePlaceholder": "Automatic (ready out of the box)",
   "cheapText.model": "Model",
   "cheapText.modelPlaceholder": "Enter a model id",
   "cheapText.style": "Title style",

@@ -381,13 +381,35 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
   );
 
   if (layout === "prefs") {
+    const autoRouteLabel =
+      !draft.source && saved?.promptEnhance.effectiveSource && saved?.promptEnhance.effectiveModel
+        ? `${saved.promptEnhance.effectiveSource} / ${saved.promptEnhance.effectiveModel}`
+        : null;
+    const enhanceHint = !draft.promptEnhance.enabled
+      ? t("cheapText.enhanceOff")
+      : autoRouteLabel
+        ? `${t("cheapText.enhanceReady")} · ${autoRouteLabel}`
+        : enhanceReadiness;
+    const auxHint = !draft.enabled
+      ? t("cheapText.readinessOff")
+      : autoRouteLabel
+        ? `${t("cheapText.readinessReady")} · ${autoRouteLabel}`
+        : savedText
+          ? `${readinessText} · ${savedText}`
+          : readinessText;
     return (
       <>
         <section className="prefs-sec is-first">
-          <Row
-            title={t("cheapText.enable")}
-            hint={savedText ? `${readinessText} · ${savedText}` : readinessText}
-          >
+          <Row title={t("cheapText.enhanceEnable")} hint={enhanceHint}>
+            <Switch
+              on={draft.promptEnhance.enabled}
+              label={t("cheapText.enhanceEnable")}
+              disabled={saving}
+              onChange={(enabled) => patchEnhance({ enabled })}
+            />
+          </Row>
+          <p className="prefs-note">{t("cheapText.enhanceNote")}</p>
+          <Row title={t("cheapText.enable")} hint={auxHint}>
             <Switch
               on={draft.enabled}
               label={t("cheapText.enable")}
@@ -397,38 +419,13 @@ function CheapTextSettingsBody({ onSaved, onClose, layout = "dialog" }: BodyProp
           </Row>
           <p className="prefs-note">{t("cheapText.lead")}</p>
         </section>
-        <section className={draft.enabled ? "prefs-sec" : "prefs-sec is-off"}>
+        <section className={draft.enabled || draft.promptEnhance.enabled ? "prefs-sec" : "prefs-sec is-off"}>
           <div className="prefs-sec__title">{t("cheapText.secModel")}</div>
           <Row title={t("cheapText.source")}>{sourceControl}</Row>
-          <Row title={t("cheapText.model")}>{modelControl}</Row>
-          <Row title={t("cheapText.style")}>{styleControl}</Row>
+          {draft.source ? <Row title={t("cheapText.model")}>{modelControl}</Row> : null}
+          {draft.enabled ? <Row title={t("cheapText.style")}>{styleControl}</Row> : null}
           {sources.length === 0 ? <p className="prefs-note">{t("cheapText.noSources")}</p> : null}
-        </section>
-        <section className="prefs-sec">
-          <div className="prefs-sec__title">{t("cheapText.enhanceSec")}</div>
-          <Row
-            title={t("cheapText.enhanceEnable")}
-            hint={enhanceReadiness}
-          >
-            <Switch
-              on={draft.promptEnhance.enabled}
-              label={t("cheapText.enhanceEnable")}
-              disabled={saving}
-              onChange={(enabled) => patchEnhance({ enabled })}
-            />
-          </Row>
-          <Row title={t("cheapText.enhanceModel")}>{enhanceSourceControl}</Row>
-          {enhanceModelControl ? (
-            <Row title={t("cheapText.model")}>{enhanceModelControl}</Row>
-          ) : null}
-          <p className="prefs-note">{t("cheapText.enhanceNote")}</p>
           <p className="prefs-note">{t("cheapText.enhancePrivacy")}</p>
-        </section>
-        <section className={draft.enabled ? "prefs-sec" : "prefs-sec is-off"}>
-          <div className="prefs-sec__title">{t("cheapText.secLimits")}</div>
-          <Row title={t("cheapText.maxTokens")}>{maxTokensControl}</Row>
-          <Row title={t("cheapText.timeout")}>{timeoutControl}</Row>
-          <p className="prefs-note">{t("cheapText.limitsHint")}</p>
         </section>
         <div className="cheap-text__prefs-actions">
           {feedback}

@@ -780,7 +780,14 @@ fn call_model(
                 .set("anthropic-version", "2023-06-01");
         }
     }
-    for (name, value) in &source.headers {
+    let mut headers = source.headers.clone();
+    if crate::engine_gateway::opencode_client::opencode_url(&url) {
+        // OpenCode Zen/Go reject requests without OpenCode client session headers
+        // (400 MissingSessionID); synthesize them the same way the gateway does.
+        let oc = crate::engine_gateway::opencode_client::gateway_ctx(&headers, body.as_bytes());
+        crate::engine_gateway::opencode_client::apply_outbound(&mut headers, &url, &oc);
+    }
+    for (name, value) in &headers {
         if name.trim().is_empty() || value.trim().is_empty() {
             continue;
         }
@@ -935,14 +942,21 @@ pub fn generate(kind: CheapTextKind, input: &str, style: Option<&str>) -> Option
         }
     };
     let config = read_config_at(&root);
-    if !config.enabled || !config.configured() {
+    if !config.enabled {
         // Inert by default; the caller keeps the existing first-message title.
         return None;
     }
     if clip_input(input).is_empty() {
         return None;
     }
-    let Some(source) = resolve_source(&root, &config) else {
+    let (source_id, model_id) = if config.configured() {
+        (config.source.clone(), config.model.clone())
+    } else if let Some(auto) = auto_pick_route(&root) {
+        auto
+    } else {
+        return None;
+    };
+    let Some(source) = resolve_source_by(&root, &source_id) else {
         log_failure(kind, "source", None, None, None, "no usable source or key");
         return None;
     };
@@ -957,7 +971,7 @@ pub fn generate(kind: CheapTextKind, input: &str, style: Option<&str>) -> Option
     let started = Instant::now();
     let outcome = call_model(
         &source,
-        &config.model,
+        &model_id,
         &system,
         &user,
         config.max_tokens,
@@ -973,7 +987,7 @@ pub fn generate(kind: CheapTextKind, input: &str, style: Option<&str>) -> Option
                     "empty",
                     Some(200),
                     Some(source.id.as_str()),
-                    Some(config.model.as_str()),
+                    Some(model_id.as_str()),
                     "empty after cleanup",
                 );
                 return None;
@@ -985,7 +999,7 @@ pub fn generate(kind: CheapTextKind, input: &str, style: Option<&str>) -> Option
                     source: USAGE_SOURCE,
                     kind: kind.key(),
                     provider: source.id.clone(),
-                    model: config.model.clone(),
+                    model: model_id.clone(),
                     tokens_in: output.tokens_in,
                     tokens_out: output.tokens_out,
                     millis,
@@ -1001,7 +1015,7 @@ pub fn generate(kind: CheapTextKind, input: &str, style: Option<&str>) -> Option
                     "kind={} provider={} model={} in={} out={} millis={}",
                     kind.key(),
                     source.id,
-                    config.model,
+                    model_id,
                     output.tokens_in.unwrap_or(0),
                     output.tokens_out.unwrap_or(0),
                     millis
@@ -1015,7 +1029,7 @@ pub fn generate(kind: CheapTextKind, input: &str, style: Option<&str>) -> Option
                 failure.stage,
                 failure.status,
                 Some(source.id.as_str()),
-                Some(config.model.as_str()),
+                Some(model_id.as_str()),
                 &failure.reason,
             );
             None
@@ -1074,12 +1088,96 @@ pub fn spawn_session_title(
         });
 }
 
+fn provider_auto_priority(id: &str) -> u8 {
+    match id.to_ascii_lowercase().as_str() {
+        "opencode-go" => 0,
+        "deepseek" => 1,
+        "zhipu" | "glm" => 2,
+        "moonshot" | "kimi" => 3,
+        "openrouter" => 4,
+        "siliconflow" => 5,
+        _ => 10,
+    }
+}
+
+fn model_auto_priority(model: &str) -> u8 {
+    let lower = model.to_ascii_lowercase();
+    if lower.contains("flash") || lower.contains("mini") || lower.contains("haiku") || lower.contains("nano") || lower.contains("lite") {
+        return 0;
+    }
+    if lower.contains("deepseek-chat") || lower.contains("turbo") || lower.contains("fast") {
+        return 1;
+    }
+    if lower.contains("reasoner") || lower.contains("r1") || lower.contains("opus") {
+        return 5;
+    }
+    2
+}
+
+fn preset_fallback_model(source_id: &str) -> Option<&'static str> {
+    match source_id.to_ascii_lowercase().as_str() {
+        "deepseek" => Some("deepseek-chat"),
+        "opencode-go" => Some("deepseek-v4.1-flash"),
+        "zhipu" | "glm" => Some("glm-4-flash"),
+        "moonshot" | "kimi" => Some("moonshot-v1-8k"),
+        _ => None,
+    }
+}
+
+/// Zero-config fallback: pick the fastest ready source + model already
+/// configured on this machine so prompt enhancement works out of the box.
+pub(super) fn auto_pick_route(root: &Path) -> Option<(String, String)> {
+    let mut sources: Vec<CheapTextSourceView> = catalog(root)
+        .into_iter()
+        .filter(|s| s.has_key && s.protocol != "none")
+        .collect();
+    sources.sort_by_key(|s| (provider_auto_priority(&s.id), s.id.clone()));
+    for source in sources {
+        if !source.models.is_empty() {
+            let mut models = source.models;
+            models.sort_by_key(|m| (model_auto_priority(m), m.clone()));
+            if let Some(model) = models.into_iter().next() {
+                if resolve_source_by(root, &source.id).is_some() {
+                    return Some((source.id, model));
+                }
+            }
+        } else if let Some(model) = preset_fallback_model(&source.id) {
+            if resolve_source_by(root, &source.id).is_some() {
+                return Some((source.id, model.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the active `(source_id, model_id)` for prompt enhancement:
+/// explicit enhance override → explicit auxiliary model → zero-config auto-pick.
+pub(super) fn resolve_enhance_route(
+    root: &Path,
+    config: &CheapTextConfig,
+) -> Option<(String, String)> {
+    let (explicit_source, explicit_model) = config.prompt_enhance.resolved(config);
+    if !explicit_source.is_empty() && !explicit_model.is_empty() {
+        return Some((explicit_source.to_string(), explicit_model.to_string()));
+    }
+    auto_pick_route(root)
+}
+
 fn settings_view(root: &Path, config: &CheapTextConfig) -> CheapTextSettingsView {
-    let (effective_source, effective_model) = config.prompt_enhance.resolved(config);
+    let enhance_route = resolve_enhance_route(root, config);
+    let (effective_source, effective_model) = match enhance_route {
+        Some((s, m)) => (s, m),
+        None => (String::new(), String::new()),
+    };
     let enhance_ready = config.prompt_enhance.enabled
         && !effective_source.is_empty()
         && !effective_model.is_empty()
-        && resolve_source_by(root, effective_source).is_some();
+        && resolve_source_by(root, &effective_source).is_some();
+    let aux_ready = if config.configured() {
+        resolve_source(root, config).is_some()
+    } else {
+        auto_pick_route(root).is_some()
+    };
     CheapTextSettingsView {
         enabled: config.enabled,
         source: config.source.clone(),
@@ -1087,15 +1185,15 @@ fn settings_view(root: &Path, config: &CheapTextConfig) -> CheapTextSettingsView
         title_style: config.title_style.clone(),
         max_tokens: config.max_tokens,
         timeout_ms: config.timeout_ms,
-        configured: config.configured(),
-        credential_ready: config.configured() && resolve_source(root, config).is_some(),
+        configured: config.configured() || aux_ready,
+        credential_ready: aux_ready,
         prompt_enhance: PromptEnhanceView {
             enabled: config.prompt_enhance.enabled,
             source: config.prompt_enhance.source.clone(),
             model: config.prompt_enhance.model.clone(),
             following: config.prompt_enhance.following(),
-            effective_source: effective_source.to_string(),
-            effective_model: effective_model.to_string(),
+            effective_source,
+            effective_model,
             ready: enhance_ready,
         },
     }

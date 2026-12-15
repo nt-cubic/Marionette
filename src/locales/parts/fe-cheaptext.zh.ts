@@ -7,7 +7,7 @@ export const zh = {
   "cheapText.secModel": "模型",
   "cheapText.secLimits": "限制",
   "cheapText.source": "来源",
-  "cheapText.sourcePlaceholder": "选择一个已配置的来源",
+  "cheapText.sourcePlaceholder": "自动选择（开箱即用）",
   "cheapText.model": "模型",
   "cheapText.modelPlaceholder": "填写模型 ID",
   "cheapText.style": "标题风格",
