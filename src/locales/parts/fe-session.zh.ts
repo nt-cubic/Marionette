@@ -2,16 +2,10 @@
  *  (fe-session batch). Plural-capable keys carry _one/_other mirrors so the en
  *  fragment's `satisfies Record<keyof typeof zh, string>` keeps passing. */
 export const zh = {
+  "session.workerDock": "正在运行的子代理",
   "session.subagentStateStarting": "\u542f\u52a8\u4e2d",
   "session.subagentStateRunning": "\u6267\u884c\u4e2d",
-  "session.subagentStateWaitingUser": "\u7b49\u4f60\u5904\u7406",
-  "session.subagentStateCompleted": "\u5df2\u5b8c\u6210",
-  "session.subagentStateFailed": "\u5931\u8d25",
-  "session.subagentStateCancelled": "\u5df2\u53d6\u6d88",
-  "session.subagentSteps": "{count} \u6b65",
   "session.subagentToolCalls": "{count} \u6b21\u5de5\u5177\u8c03\u7528",
-  "session.subagentNoAction": "\u7b49\u5f85\u7b2c\u4e00\u4e2a\u5de5\u5177\u52a8\u4f5c",
-  "session.subagentNoSummary": "\u6ca1\u6709\u52a9\u624b\u6b63\u6587",
   "session.subagentWaitingHint": "\u7b49\u5f85\u4f60\u5904\u7406\u6743\u9650\u6216\u95ee\u9898",
   "session.taskDone": "任务已完成",
   "session.memoBox": "收纳盒",
@@ -51,6 +45,8 @@ export const zh = {
   "session.durationMinutesSeconds": "{n}分{m}秒",
   "session.subtaskTimeout": "超时",
   "session.subtaskCancelled": "已取消",
+  "session.subtaskFailedSteps": "{count} 步失败",
+  "session.subtaskFailedStepsHint": "工具步骤失败不一定影响结果；打开子代理看过程",
   "session.subtaskFailed": "失败",
   "session.collapse": "收起",
   "session.expand": "展开",

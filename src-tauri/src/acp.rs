@@ -2930,6 +2930,25 @@ impl AcpService {
         image_paths: Vec<String>,
         file_paths: Vec<String>,
     ) -> Result<Value, String> {
+        self.send_prompt_from(session_id, text, image_paths, file_paths, false)
+    }
+
+    /// A prompt Marionette itself sends (a finished worker waking its parent,
+    /// staff work). No composer click precedes it, so the page is told with
+    /// `turn/start`; without it the dialog kept looking idle until the agent
+    /// happened to write text.
+    pub fn send_host_prompt(&self, session_id: &str, text: String) -> Result<Value, String> {
+        self.send_prompt_from(session_id, text, Vec::new(), Vec::new(), true)
+    }
+
+    fn send_prompt_from(
+        &self,
+        session_id: &str,
+        text: String,
+        image_paths: Vec<String>,
+        file_paths: Vec<String>,
+        host: bool,
+    ) -> Result<Value, String> {
         let process = self.process(session_id)?;
         // Fail closed before anything else: a codex session bound to an engine
         // model must never reach the agent on its native provider.
@@ -3033,6 +3052,17 @@ impl AcpService {
         if local_file_upload && !file_paths.is_empty() {
             prompt_params["_meta"] = json!({ "marionette.attachments": file_paths });
         }
+        // Queued before the write: the answer's events must come after it.
+        if host {
+            let _ = queue_event(
+                session_id,
+                UiEvent {
+                    kind: "status".to_string(),
+                    method: Some("turn/start".to_string()),
+                    data: json!({ "source": "host" }),
+                },
+            );
+        }
         // No pending waiter: response is still emitted on the event bus in read_stdout.
         if let Err(err) = write_message(
             &process,
@@ -3050,6 +3080,14 @@ impl AcpService {
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             );
+            if host {
+                emit_turn_complete_for_session(
+                    session_id,
+                    "error",
+                    "error",
+                    json!({ "source": "host", "message": err.clone() }),
+                );
+            }
             return Err(err);
         }
         // Cancel raced after CAS but before/during write: UI already has

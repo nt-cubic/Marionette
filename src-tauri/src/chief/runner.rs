@@ -186,7 +186,7 @@ pub fn enforce_read_only(app: &AppHandle, session_id: &str) -> Result<(), String
 
 /// 发一条 prompt（发射后即返回 accepted；等待回合用 [`wait_turn_idle`]）。
 pub fn send_prompt(app: &AppHandle, session_id: &str, text: &str) -> Result<Value, String> {
-    acp_of(app).send_prompt(session_id, text.to_string(), Vec::new(), Vec::new())
+    acp_of(app).send_host_prompt(session_id, text.to_string())
 }
 
 /// 阻塞等待回合空闲；`slice` 轮询一次任务状态（返回 false = 调用方要求停）。

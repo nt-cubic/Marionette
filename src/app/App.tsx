@@ -43,6 +43,7 @@ import {
   REENTRY_IDLE_MS,
   sealAgentSegmentForIdle,
   shouldArmAgentReentry,
+  showsAgentWorking,
 } from "../lib/agentReentry";
 import {
   beginRevealCatchUp,
@@ -1113,6 +1114,8 @@ function AppMain() {
     Record<string, { startedAt: number; lastAt: number; timer: ReturnType<typeof setTimeout> }>
   >({});
   /** Drop a re-entry segment's bookkeeping (timer included) — turn boundary, send, or teardown. */
+  /** Set below, once the session setters exist (see `turn/start`). */
+  const hostTurnStartedRef = useRef<(sessionId: string) => void>(() => undefined);
   const disarmAgentReentry = useCallback((sessionId: string) => {
     const armed = agentReentryRef.current[sessionId];
     if (!armed) return;
@@ -3272,6 +3275,12 @@ function AppMain() {
         }
       }
 
+      // Marionette prompted this agent itself (a finished worker woke it).
+      if (payload.sessionId && payload.method === "turn/start") {
+        hostTurnStartedRef.current(payload.sessionId);
+        return;
+      }
+
       // Did the *turn* end? That — not mere set_config rpc/response — is what
       // proves a cancel landed / a prompt finished (Codeg: TurnComplete only).
       if (
@@ -3444,8 +3453,8 @@ function AppMain() {
           if (!streamSuppressed) {
             // 再次进入对话: the agent is producing again while Marionette
             // considers the session idle (post-turn background continuation).
-            // Arm on assistant/thought text; once armed, any transcript chunk
-            // (tool status included) refreshes the quiet timer.
+            // Arm on text, thoughts or a new tool call; once armed, any
+            // transcript chunk (tool status included) refreshes the quiet timer.
             const reentryArmed = agentReentryRef.current[payload.sessionId];
             const probeTurn = probeTurnRef.current.has(payload.sessionId);
             if (reentryArmed) {
@@ -3465,7 +3474,7 @@ function AppMain() {
               // boundary — the 2026-11-12 "click refresh, the dialog starts
               // working again" report. Probe turns never arm.
               !probeTurn &&
-              (extracted.role === "assistant" || extracted.role === "thought")
+              showsAgentWorking(extracted)
             ) {
               const sess = sessionsRef.current.find((s) => s.id === payload.sessionId);
               if (
@@ -8157,6 +8166,19 @@ function AppMain() {
   const armAgentReentryRef = useRef(armAgentReentry);
   armAgentReentryRef.current = armAgentReentry;
 
+  /** What `performSend` sets up for a turn, for a prompt the backend sent. */
+  hostTurnStartedRef.current = (sessionId: string) => {
+    disarmAgentReentry(sessionId);
+    streamSuppressedRef.current.delete(sessionId);
+    cancelScheduledDesktopNotify(sessionId);
+    delete turnStartedAtRef.current[sessionId];
+    turnSentAtRef.current[sessionId] = Date.now();
+    grokTurnUsageRef.current[sessionId] = emptyGrokTurnUsage();
+    const session = sessionsRef.current.find((row) => row.id === sessionId);
+    if (session) startTurnBaseline(sessionId, session.projectId);
+    setSessionStatusById(sessionId, "running");
+  };
+
   /**
    * Quiet end of a re-entry segment (adapter never sent a boundary): seal the
    * tail card like turn/complete does, free the composer and alert the same
@@ -12196,6 +12218,7 @@ function AppMain() {
           agent={agent}
           events={conversationEvents}
           delegateTasks={delegateTasksById}
+          backgroundTasks={backgroundTasks}
           session={session}
           staffIdentity={staffIdentity}
           staffWork={staffChatWork}

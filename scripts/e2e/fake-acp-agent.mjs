@@ -33,6 +33,13 @@
 //   toolMs        pending → completed delay for each tool (default 30)
 //   thoughts      emit a thought before each tool (default true)
 //   thoughtChars  code points per agent_thought_chunk (default 40)
+//   subagents     [[startMs, endMs], …]: native subagents that run beside the
+//                 reply, each one tool card in progress from start to end
+//
+//   delegate      {title, goal, agentId}: first hand this to another agent
+//                 through Marionette's own `marionette_delegate_task` tool
+//   wake          the script for the next prompt that carries none — that is
+//                 the host event saying the delegated worker is done
 //
 // The reply ends with its own marker, `[<marker>] END`, so a scenario can
 // still assert that the whole body arrived exactly once.
@@ -100,12 +107,36 @@ function cadencePlan(script, fallbackInterval) {
 }
 
 let sessionCounter = 0;
+/** sessionId -> Marionette's own MCP server, as handed over in session/new. */
+const hostTools = new Map();
+/** sessionId -> script for the next prompt without a directive. */
+const wakeScripts = new Map();
+
+async function callHostTool(sessionId, name, args) {
+  const server = hostTools.get(sessionId);
+  if (!server) throw new Error("no marionette-tools server in session/new");
+  const response = await fetch(server.url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...Object.fromEntries((server.headers ?? []).map((row) => [row.name, row.value])),
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return response.text();
+}
 /** sessionId -> { cancel(): void } for the prompt currently in flight. */
 const inFlight = new Map();
 
 async function runPrompt(id, params) {
   const sessionId = params.sessionId;
-  const script = readDirective(params.prompt);
+  let script = readDirective(params.prompt);
+  if (Object.keys(script).length === 0 && wakeScripts.has(sessionId)) {
+    script = wakeScripts.get(sessionId);
+    wakeScripts.delete(sessionId);
+  }
+  if (script.wake) wakeScripts.set(sessionId, script.wake);
   const marker = typeof script.marker === "string" ? script.marker : "E2E";
   const interval = num(script.intervalMs, 200);
   const preChunks = num(script.preChunks, 0);
@@ -187,6 +218,28 @@ async function runPrompt(id, params) {
         await sleepUnlessCancelled(thoughtInterval);
       }
     };
+    const subagents = (Array.isArray(script.subagents) ? script.subagents : []).map(async ([from, to], k) => {
+      const card = {
+        toolCallId: `subagent-${id}-${k}`,
+        title: `Task (explore ${k + 1})`,
+        _meta: { claudeCode: { toolName: "Task" } },
+      };
+      await sleep(num(from, 0));
+      sendUpdate({
+        sessionUpdate: "tool_call",
+        ...card,
+        kind: "other",
+        status: "in_progress",
+        rawInput: { description: `explore ${k + 1}`, prompt: "look around", subagent_type: "Explore" },
+      });
+      await sleep(Math.max(0, num(to, 0) - num(from, 0)));
+      sendUpdate({
+        sessionUpdate: "tool_call_update",
+        ...card,
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "Found three files." } }],
+      });
+    });
     let toolIndex = 0;
     let phase = 0;
     let emitted = 0;
@@ -232,12 +285,17 @@ async function runPrompt(id, params) {
         break;
       }
     }
+    await Promise.all(subagents);
     log(`body session=${sessionId} chunks=${chunks.length} tools=${toolIndex}`);
   };
 
   try {
     if (num(script.startDelayMs, 0) > 0) {
       await sleepUnlessCancelled(num(script.startDelayMs, 0));
+    }
+    if (script.delegate) {
+      const answer = await callHostTool(sessionId, "marionette_delegate_task", script.delegate).catch(String);
+      log(`delegate session=${sessionId} answer=${answer.slice(0, 400)}`);
     }
     if (typeof script.body === "string") {
       await runBodyScript();
@@ -317,7 +375,7 @@ async function handle(message) {
         agentCapabilities: {
           loadSession: false,
           promptCapabilities: { image: false },
-          mcpCapabilities: {},
+          mcpCapabilities: { http: true },
         },
         authMethods: [],
       });
@@ -327,6 +385,9 @@ async function handle(message) {
       return;
     case "session/new":
       sessionCounter += 1;
+      for (const server of Array.isArray(params.mcpServers) ? params.mcpServers : []) {
+        if (server.name === "marionette-tools") hostTools.set(`fake-session-${sessionCounter}`, server);
+      }
       reply(id, {
         sessionId: `fake-session-${sessionCounter}`,
         configOptions: [],

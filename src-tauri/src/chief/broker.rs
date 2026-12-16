@@ -321,13 +321,23 @@ fn known_enabled_agents() -> Vec<String> {
         .collect()
 }
 
+/// A worker's answer, whole unless it is an essay: the parent and the result
+/// card both read it.
+const WORKER_RESULT_MAX_CHARS: usize = 4000;
+/// After a failure only the last words matter: how far it got.
+const WORKER_TAIL_MAX_CHARS: usize = 400;
+
 /// 从 tee 事件流折出 worker 的可读产出。纯函数（broker 测试直接喂事件）。
-/// - summary = 全部 assistant chunk 文本的尾部 400 字符；
+/// - summary = 最后一次工具调用之后的完整回答（上限 WORKER_RESULT_MAX_CHARS）；
 /// - files = tool_call 输入里 path/file/file_path/absolutePath 的去重前 20 个；
 /// - 返回 (summary, tool_calls, files, tool_failures)。
 pub(crate) fn summarize_worker_events(events: &[Value]) -> (Option<String>, u64, Vec<String>, u64) {
     use std::collections::BTreeSet;
+    // The answer is the last thing it said after its last tool call. All of
+    // its text glued together and cut to the last 400 characters began in the
+    // middle of a sentence (2026-12-16).
     let mut text = String::new();
+    let mut tool_since_text = false;
     let mut tool_calls = 0u64;
     let mut tool_failures = 0u64;
     let mut files: Vec<String> = Vec::new();
@@ -346,11 +356,16 @@ pub(crate) fn summarize_worker_events(events: &[Value]) -> (Option<String>, u64,
         {
             "agent_message_chunk" => {
                 if let Some(part) = update.pointer("/content/text").and_then(Value::as_str) {
+                    if tool_since_text && !part.trim().is_empty() {
+                        text.clear();
+                        tool_since_text = false;
+                    }
                     text.push_str(part);
                 }
             }
             "tool_call" => {
                 tool_calls += 1;
+                tool_since_text = true;
                 for key in ["path", "file", "file_path", "absolutePath"] {
                     if let Some(path) = update
                         .pointer("/rawInput")
@@ -376,12 +391,14 @@ pub(crate) fn summarize_worker_events(events: &[Value]) -> (Option<String>, u64,
         .filter(|path| unique.insert(path.clone()))
         .take(20)
         .collect();
+    let text = text.trim();
     let summary = if text.is_empty() {
         None
+    } else if text.chars().count() > WORKER_RESULT_MAX_CHARS {
+        let head: String = text.chars().take(WORKER_RESULT_MAX_CHARS).collect();
+        Some(format!("{}…", head.trim_end()))
     } else {
-        let chars: Vec<char> = text.chars().collect();
-        let start = chars.len().saturating_sub(400);
-        Some(chars[start..].iter().collect::<String>())
+        Some(text.to_string())
     };
     (summary, tool_calls, files, tool_failures)
 }
@@ -566,6 +583,8 @@ pub(crate) fn classify_turn_failure(
 fn with_worker_tail(verdict: String, tail: Option<&str>) -> String {
     match tail {
         Some(tail) if !tail.trim().is_empty() => {
+            let skip = tail.chars().count().saturating_sub(WORKER_TAIL_MAX_CHARS);
+            let tail: String = tail.chars().skip(skip).collect();
             format!("{verdict}\nworker 的最后输出：{tail}")
         }
         _ => verdict,
@@ -2918,7 +2937,7 @@ fn finish_completed(
         "完成。".to_string()
     };
     let combined = match summary.as_deref() {
-        Some(text) if tool_failures > 0 => format!("{status_line} {text}"),
+        Some(text) if tool_failures > 0 => format!("{status_line}\n\n{text}"),
         Some(text) => text.to_string(),
         None => status_line.to_string(),
     };

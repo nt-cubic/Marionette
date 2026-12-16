@@ -26,6 +26,8 @@
  *       without it open: its history must survive the next flush
  *   S7  the page reloads the instant a prompt is sent: the prompt itself must
  *       already be on disk when the page is back
+ *   S8  a delegated worker finishes and Marionette wakes its parent, which
+ *       runs tools without saying a word: the dialog must show it running
  *
  * Every turn is also checked for its prompt row: a reply that comes home with
  * no question above it counts as a loss.
@@ -75,6 +77,8 @@
  *   F5  reading while it streams: first the history above the reply, then the
  *       reply itself a little above the live end
  *   F6  the second turn of a busy dialog (a warm-up turn with 60 tool calls)
+ *   F7  two subagents running beside the reply: their cards must keep one
+ *       height and the workers dock must show them until they are done
  *
  * Scroll bench (`--scroll`): a seeded 60-turn transcript with 20 full-size
  * screenshots, scrolled up and down by script. Reports dropped frames, long
@@ -192,7 +196,7 @@ const sessionRow = (id, label) => ({
 writeJson(indexPath, [
   sessionRow(sessionId, "E2E durability"),
   sessionRow(otherSessionId, "E2E other"),
-  ...(feel ? ["1", "2", "3", "4", "5", "6"].map((n) => sessionRow(`session-e2e-feel-${n}`, `E2E feel ${n}`)) : []),
+  ...(feel ? ["1", "2", "3", "4", "5", "6", "7"].map((n) => sessionRow(`session-e2e-feel-${n}`, `E2E feel ${n}`)) : []),
   ...(scrollBench ? [sessionRow(SCROLL_SESSION, "E2E scroll")] : []),
 ]);
 if (scrollBench) {
@@ -597,6 +601,40 @@ async function scenarioReloadRightAfterSend() {
   return { problems, detail: `status=${status}; prompt rows=${promptRows("S7")}` };
 }
 
+async function scenarioWorkerWakesParent() {
+  note("S8: a delegated worker finishes and wakes its parent, which only runs tools");
+  await command("main", "send", {
+    text: directive({
+      marker: "S8",
+      chunks: 2,
+      intervalMs: 100,
+      delegate: {
+        title: "S8 worker",
+        goal: `Say it. ${directive({ marker: "S8W", delayMs: 4000, toolCall: true, chunks: 3, intervalMs: 100 })}`,
+        target: { agentId },
+      },
+      wake: { marker: "S8B", tools: 16, toolsIntervalMs: 400, chunks: 2, intervalMs: 100 },
+    }),
+  });
+  await waitUntil(() => agentResponded("S8"), 20_000, "the agent to finish S8");
+  await sleep(1000);
+  const problems = [];
+  const atRest = (await command("main", "dom", {})).running;
+  if (atRest) problems.push("the parent looks busy while only its worker runs");
+  await waitUntil(() => agentLog().includes("marker=S8B"), 60_000, "Marionette to wake the parent");
+  await sleep(1500);
+  const awake = await command("main", "dom", {});
+  if (!awake.running) problems.push("the woken parent runs tools but the dialog shows it idle");
+  await waitUntil(() => agentResponded("S8B"), 60_000, "the woken parent to finish");
+  await sleep(1500);
+  if ((await command("main", "dom", {})).running) problems.push("the dialog still shows the parent running after its turn");
+  const result = readRows().find((row) => row.type === "subtask_result");
+  if (!String(result?.summary ?? "").startsWith(expectedText("S8W", 3).trim())) {
+    problems.push(`the worker's answer came back as ${JSON.stringify(result?.summary ?? null)}`);
+  }
+  return { problems, detail: `status=${sessionStatus()}; running while awake=${awake.running}` };
+}
+
 async function scenarioTearOffAndMergeBack() {
   note("S3: the dialog is torn off, used there, then merged back");
   await command("main", "send", { text: directive({ marker: "S3A", chunks: 6, intervalMs: 300 }) });
@@ -877,6 +915,21 @@ async function scenarioFeelLongTalk() {
   };
 }
 
+async function scenarioFeelSubagents() {
+  const id = feelSessionId("7");
+  await openFeelSession(id);
+  const script = feelBody({ chunkChars: 60, cadence: [[1, 100]], subagents: [[400, 5000], [900, 7000]] });
+  const measure = { label: "subagents", ...(await feelTurn(id, "F7", script)) };
+  const workers = measure.stats.workers;
+  const problems = [...feelTurnProblems(id, "F7", measure), ...feelDialogProblems(id, FEEL_TOOLS + 2)];
+  if (workers.dockMaxRows !== 2) problems.push(`the dock showed at most ${workers.dockMaxRows} workers (expected 2)`);
+  if (workers.dockEndRows !== 0) problems.push(`${workers.dockEndRows} workers left in the dock after the turn`);
+  if (workers.cardHeights.length !== 1) {
+    problems.push(`a subagent card changed height while it ran: ${workers.cardHeights.join(", ")}px`);
+  }
+  return { problems, measures: [measure] };
+}
+
 const feelCases = [
   ["F1", feelSingle("1", "batch-100ms", { chunkChars: 60, cadence: [[1, 100]] })],
   ["F2", feelSingle("2", "fine-32ms", { chunkChars: 20, cadence: [[1, 32]] })],
@@ -884,6 +937,7 @@ const feelCases = [
   ["F4", feelSingle("4", "token-bursts", { chunkChars: 20, cadence: [[12, 8], [0, 350]] })],
   ["F5", scenarioFeelReadUp],
   ["F6", scenarioFeelLongTalk],
+  ["F7", scenarioFeelSubagents],
 ].filter(([name]) => !only || only.has(name));
 
 // ── scroll bench (--scroll) ─────────────────────────────────────────────────
@@ -974,6 +1028,7 @@ const scenarios = [
   ["S5", scenarioTurnWhilePageIsAway],
   ["S6", scenarioBackgroundDialogAfterReload],
   ["S7", scenarioReloadRightAfterSend],
+  ["S8", scenarioWorkerWakesParent],
 ].filter(([name]) => !only || only.has(name));
 
 // ── run ──────────────────────────────────────────────────────────────────────

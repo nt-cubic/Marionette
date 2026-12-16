@@ -26,7 +26,6 @@ import {
 } from "../src/lib/sessionGroups.ts";
 import { CHAT_PROJECT_ID } from "../src/lib/api.ts";
 import {
-  delegateModelCaption,
   modelRouteLabel,
   prettyDelegateModelLabel,
 } from "../src/lib/modelLabel.ts";
@@ -50,24 +49,6 @@ check(
   "delegate model slug becomes human text",
   prettyDelegateModelLabel("deepseek-v4.1-flash") === "DeepSeek V4.1 Flash",
 );
-check(
-  "delegate caption keeps provider, model and effort separate",
-  delegateModelCaption(
-    "OpenCode Go",
-    "deepseek-v4.1-flash",
-    "max",
-    t("session.subtaskDefaultEffort"),
-  ) === "OpenCode Go/DeepSeek V4.1 Flash [Max]",
-);
-check(
-  "delegate caption labels an omitted effort as default",
-  delegateModelCaption(undefined, "opaque-model", null, t("session.subtaskDefaultEffort")) === `opaque-model [${t("session.subtaskDefaultEffort")}]`,
-);
-check(
-  "delegate caption does not invent a model just to show effort",
-  delegateModelCaption(undefined, undefined, "max", t("session.subtaskDefaultEffort")) === "",
-);
-
 const routeSources = [
   {
     id: "source-c3f358329cebd120",
@@ -215,7 +196,7 @@ function rowsFor(tasks: AgentDelegateSnapshot[]) {
   const zhKeys = Object.keys(zhDelegate).sort();
   const enKeys = Object.keys(enDelegate).sort();
   check("zh/en 键集一致", JSON.stringify(zhKeys) === JSON.stringify(enKeys));
-  for (const key of ["shelf.agentWorkerOrigin", "session.subtaskAgentChip", "session.subtaskAgentRunning"]) {
+  for (const key of ["shelf.agentWorkerOrigin", "session.subtaskOpen", "session.subtaskRollback"]) {
     check(`关键键存在：${key}`, key in zhDelegate);
   }
   check(

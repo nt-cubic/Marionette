@@ -2179,7 +2179,9 @@ export function applyAcpPartToEvents(
       // mint a second card or complete the Task early. Parallel Grok
       // spawn_subagent calls each have their own toolCallId — the single-open
       // fallback would swallow the 2nd…Nth spawn into the first card.
-      if (isSubagentTool(part.toolName, part.toolTitle, part.toolInput) && part.toolCallId) {
+      // A `tool_call` is a spawn, never a child's status: matching it here lost
+      // the start of every parallel Task but the first (2026-12-16).
+      if (part.sessionUpdate !== "tool_call" && isSubagentTool(part.toolName, part.toolTitle, part.toolInput) && part.toolCallId) {
         const allowFallback = !/spawn_subagent/i.test(`${part.toolName ?? ""} ${part.toolTitle ?? ""}`);
         if (
           findNestedSubagentCard(base, sessionId, part.toolCallId, nestTitleHint, allowFallback) >= 0

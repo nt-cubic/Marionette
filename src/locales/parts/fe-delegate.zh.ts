@@ -3,7 +3,6 @@
  * docs/plans/plan-agent-delegation.md 第一期「拆门」。
  */
 export const zh = {
-  "session.subtaskDefaultEffort": "\u9ed8\u8ba4",
   "session.subtaskUnsupportedOptions": "\u672a\u751f\u6548\u9009\u9879\uff1a{options}",
   "session.subtaskOpen": "\u6253\u5f00\u5b50\u4ee3\u7406",
   "session.delegateGoal": "\u6d3e\u6d3b\u5185\u5bb9",
@@ -11,8 +10,6 @@ export const zh = {
   "agents.fromParent": "\u6765\u81ea {name}",
   "agents.backToParent": "\u8fd4\u56de\u7236\u5bf9\u8bdd",
   "shelf.agentWorkerOrigin": "AI 派活",
-  "session.subtaskAgentChip": "AI 派活",
-  "session.subtaskAgentRunning": "已派出，干完会回来汇报",
   "palette.delegationOn": "关闭 AI 派活工具",
   "palette.delegationOnHint": "当前：所有对话都能把活派给其它 agent；点此关闭",
   "palette.delegationOff": "开启 AI 派活工具",

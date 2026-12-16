@@ -44,6 +44,22 @@ function backgroundStub(event: Extract<SessionEvent, { type: "tool_call" }>): bo
   );
 }
 
+type ToolEvent = Extract<SessionEvent, { type: "tool_call" }>;
+
+// Both answers parse the tool's whole input, and a streaming turn asks again
+// on every chunk. Events are replaced, never edited, so one parse each is enough.
+const liveByEvent = new WeakMap<ToolEvent, boolean>();
+const collabByEvent = new WeakMap<ToolEvent, ReturnType<typeof parseCodexCollabSnapshot>>();
+
+function collabOf(event: ToolEvent): ReturnType<typeof parseCodexCollabSnapshot> {
+  let collab = collabByEvent.get(event);
+  if (collab === undefined) {
+    collab = parseCodexCollabSnapshot(event.input);
+    collabByEvent.set(event, collab);
+  }
+  return collab;
+}
+
 function clip(text: string, max: number): string {
   const raw = text.replace(/\s+/g, " ").trim();
   return raw.length > max ? `${raw.slice(0, max)}…` : raw;
@@ -69,7 +85,7 @@ function codexCollabLiveRows(
   const meta = new Map<string, CodexChildMeta>();
   for (const event of events) {
     if (event.type !== "tool_call" || event.sessionId !== sessionId) continue;
-    const collab = parseCodexCollabSnapshot(event.input);
+    const collab = collabOf(event);
     if (!collab) continue;
     const startedAtMs = Date.parse(event.createdAt);
     for (const threadId of collab.receiverThreadIds) {
@@ -90,7 +106,7 @@ function codexCollabLiveRows(
     if (event.type !== "tool_call" || event.sessionId !== sessionId) continue;
     if (!isToolInProgress(event.status)) continue;
     if (!isSubagentWaitTool(event.toolName, event.title)) continue;
-    const collab = parseCodexCollabSnapshot(event.input);
+    const collab = collabOf(event);
     if (!collab || collab.receiverThreadIds.length === 0) continue;
     const startedAtMs = Date.parse(event.createdAt);
     for (const threadId of collab.receiverThreadIds) {
@@ -119,9 +135,14 @@ export function isLiveSubagentEvent(
 ): boolean {
   if (event.type !== "tool_call") return false;
   if (opts?.processAlive === false) return false;
-  if (!isSubagentTool(event.toolName, event.title, event.input)) return false;
-  if (isToolInProgress(event.status)) return true;
-  return backgroundStub(event);
+  let live = liveByEvent.get(event);
+  if (live === undefined) {
+    live =
+      isSubagentTool(event.toolName, event.title, event.input) &&
+      (isToolInProgress(event.status) || backgroundStub(event));
+    liveByEvent.set(event, live);
+  }
+  return live;
 }
 
 export function listLiveSubagents(

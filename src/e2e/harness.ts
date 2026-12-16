@@ -172,8 +172,19 @@ type FrameRun = {
   edge: EdgeMark | null;
   edgeJumps: number[];
   edgeUnresolved: number;
+  /** Running subagents: lines in the dock, and every height their cards had. */
+  workers: { dockMaxRows: number; cardHeights: Set<number> };
 };
 let frameRun: FrameRun | null = null;
+
+const dockRowCount = () => document.querySelectorAll(".worker-dock__row").length;
+
+function trackWorkers(run: FrameRun): void {
+  run.workers.dockMaxRows = Math.max(run.workers.dockMaxRows, dockRowCount());
+  for (const card of document.querySelectorAll<HTMLElement>(".event-card.is-tool-working-block")) {
+    run.workers.cardHeights.add(card.offsetHeight);
+  }
+}
 
 const transcriptList = () => document.querySelector<HTMLElement>(".event-list");
 
@@ -608,6 +619,7 @@ const OPS: Record<string, Op> = {
       edge: null,
       edgeJumps: [],
       edgeUnresolved: 0,
+      workers: { dockMaxRows: 0, cardHeights: new Set() },
     };
     // Blocks over 50ms: the stalls a frame-by-frame view cannot tell apart.
     try {
@@ -657,6 +669,7 @@ const OPS: Record<string, Op> = {
         ...tailLayout(list),
       });
       if (run.edge) trackEdge(run);
+      trackWorkers(run);
       run.raf = requestAnimationFrame(tick);
     };
     run.raf = requestAnimationFrame(tick);
@@ -722,6 +735,11 @@ const OPS: Record<string, Op> = {
     const relative = (time: number) => Math.round(time - run.startedAt);
     return {
       visibility: [...run.visibility],
+      workers: {
+        dockMaxRows: run.workers.dockMaxRows,
+        dockEndRows: dockRowCount(),
+        cardHeights: [...run.workers.cardHeights],
+      },
       stream:
         textFrom >= 0
           ? { ...frameStats(samples, run.longTasks, textFrom, textTo), ...textStats(samples, run.startedAt, textFrom, textTo) }
@@ -945,6 +963,8 @@ const OPS: Record<string, Op> = {
       href: window.location.href,
       textarea: Boolean(area),
       composerValue,
+      /** What a reader goes by: the stop button. */
+      running: document.querySelector("button.send-button.is-interrupting") != null,
       sendButtons: sendButtons(),
       bodyHead: document.body.innerText.slice(0, 1200),
     };

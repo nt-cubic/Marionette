@@ -7,16 +7,8 @@ import {
 } from "../lib/backgroundTasks";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
+import { shortAge } from "../lib/workerDock";
 import { useSoftStyle } from "./soft/softIcons";
-
-/** `42s`, `3m`, `2h` — the rail's one-glance age. */
-function shortAge(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
-  return `${Math.floor(m / 60)}h`;
-}
 
 type AgentsSectionProps = {
   tasks?: BackgroundTaskRow[];

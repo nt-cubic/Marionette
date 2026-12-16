@@ -10,8 +10,8 @@
  * active again.
  *
  * Detection is wire-generic on purpose (every ACP walks the same path): a
- * transcript chunk (assistant / thought) arriving while Marionette considers
- * the session idle means the agent is producing again. Per-agent channels
+ * transcript chunk (assistant / thought) or a new tool call arriving while
+ * Marionette considers the session idle means the agent is producing again. Per-agent channels
  * (zcode `$/zcode/turnState`, grok `_meta.turnStartMs`) exist but are uneven —
  * zcode does not emit its own turnState around background continuations — so
  * nothing here keys on them.
@@ -49,6 +49,27 @@ export function shouldArmAgentReentry(
   if (status !== "waiting") return false;
   if (turnEndedAtMs == null || !Number.isFinite(turnEndedAtMs)) return false;
   return now - turnEndedAtMs >= REENTRY_GRACE_MS;
+}
+
+/**
+ * Does this update show the agent itself working again? Text and thoughts do,
+ * and so does a tool call that starts now — some agents run a dozen tools
+ * before the first word. Tool updates do not (a background command reporting
+ * in is not the agent), nor does a nested subagent's own stream.
+ */
+export function showsAgentWorking(part: {
+  role: string;
+  sessionUpdate?: string;
+  toolDetailAppend?: boolean;
+  toolDetailReplace?: boolean;
+}): boolean {
+  if (part.role === "assistant" || part.role === "thought") return true;
+  return (
+    part.role === "tool" &&
+    part.sessionUpdate === "tool_call" &&
+    !part.toolDetailAppend &&
+    !part.toolDetailReplace
+  );
 }
 
 /**

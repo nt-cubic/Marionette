@@ -17,6 +17,7 @@ import {
   REENTRY_GRACE_MS,
   sealAgentSegmentForIdle,
   shouldArmAgentReentry,
+  showsAgentWorking,
 } from "../src/lib/agentReentry";
 import {
   collapseIntermediateAssistantAsThought,
@@ -55,6 +56,17 @@ check(
 check(
   "恰好过了优雅期 → 武装",
   shouldArmAgentReentry("waiting", now - REENTRY_GRACE_MS, now),
+);
+
+check(
+  "续跑先跑工具、一个字没说 → 也算在干活",
+  showsAgentWorking({ role: "tool", sessionUpdate: "tool_call" }) &&
+    showsAgentWorking({ role: "thought" }),
+);
+check(
+  "后台命令的状态更新、嵌套子代理的流 → 不算",
+  !showsAgentWorking({ role: "tool", sessionUpdate: "tool_call_update" }) &&
+    !showsAgentWorking({ role: "tool", sessionUpdate: "tool_call", toolDetailAppend: true }),
 );
 
 // ── 2. 安静收尾封口 ────────────────────────────────────────────────────

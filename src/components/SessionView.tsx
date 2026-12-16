@@ -33,7 +33,7 @@ import {
   stallBannerCopy,
 } from "../lib/activityHealth";
 import { isLiveSubagentEvent, sessionProcessAlive } from "../lib/liveSubagents";
-import { codexGoalControl, delegationRollbackTask, getFileDiff, type ChiefTask } from "../lib/api";
+import { codexGoalControl, getFileDiff, type ChiefTask } from "../lib/api";
 import { goalStatusLabel, type CodexGoalSnapshot } from "../lib/acpMeta";
 import { detectForceWebSearchInText, stripForceWebSearchPrefix } from "../lib/forceWebSearch";
 import { collectToolImageSrcs, fileNameFromPath } from "../lib/imageAttachments";
@@ -44,7 +44,7 @@ import { newQuotePinId, type QuotePin } from "../lib/quoteComment";
 import { buildMessagePresentation } from "../lib/messagePresentation";
 import { buildTurnDeliveries, type TurnDeliveryUnit } from "../lib/turnDelivery";
 import { modeTone } from "../lib/modeTone";
-import { delegateModelCaption, modelRouteLabel } from "../lib/modelLabel";
+import { modelRouteLabel } from "../lib/modelLabel";
 import { useModelLibrary, type ModelSource } from "../lib/modelLibrary";
 import {
   isStaffChatSession,
@@ -99,7 +99,8 @@ import { READING_CLASS } from "../lib/useVirtualWindow";
 import { VirtualRows, type VirtualRow, type VirtualRowsHandle } from "./VirtualRows";
 import { useLatestCallback } from "../lib/useLatestCallback";
 import { isSelectionDrag } from "../lib/selectionGesture";
-import { observeSubagent, type SubagentObservationState } from "../lib/subagentObservation";
+import { buildWorkerDock, type WorkerDockRow } from "../lib/workerDock";
+import type { BackgroundTaskRow } from "../lib/backgroundTasks";
 import { isCursorOverWindow, setMergeHighlight } from "../lib/detachedWindow";
 import { useLocale, useT } from "../lib/i18n";
 import { useSoftStyle } from "./soft/softIcons";
@@ -137,34 +138,9 @@ import { ToolImageThumbs } from "./ToolImageThumbs";
 import { TurnDeliveryCard } from "./TurnDeliveryCard";
 import { UnifiedDiffView } from "./UnifiedDiffView";
 import { UserImageCard } from "./UserImageCard";
-import { SubagentObservationCard } from "./SubagentObservationCard";
-
-function subagentCardLabels(t: ReturnType<typeof useT>) {
-  return {
-    states: {
-      starting: t("session.subagentStateStarting"),
-      running: t("session.subagentStateRunning"),
-      waiting_user: t("session.subagentStateWaitingUser"),
-      completed: t("session.subagentStateCompleted"),
-      failed: t("session.subagentStateFailed"),
-      cancelled: t("session.subagentStateCancelled"),
-    } as Record<SubagentObservationState, string>,
-    steps: (count: number) => t("session.subagentSteps", { count }),
-    tools: (count: number) => t("session.subagentToolCalls", { count }),
-    duration: (ms: number) =>
-      ms < 60_000
-        ? t("session.durationSeconds", { n: Math.round(ms / 1000) })
-        : t("session.durationMinutesSeconds", {
-            n: Math.floor(ms / 60_000),
-            m: Math.round((ms % 60_000) / 1000),
-          }),
-    noActionYet: t("session.subagentNoAction"),
-    emptySummary: t("session.subagentNoSummary"),
-    waitingHint: t("session.subagentWaitingHint"),
-    openWorker: t("session.subtaskOpen"),
-  };
-}
-
+import { NineDotSpinner } from "./NineDotSpinner";
+import { SubtaskCard } from "./SubtaskCard";
+import { WorkerDock } from "./WorkerDock";
 
 export type UserMessageAnchor = {
   messageId?: string;
@@ -225,6 +201,8 @@ type SessionViewProps = {
   /** Open a worker only when the user asks to inspect it. */
   onAgentSubtaskOpen?: (childSessionId: string) => void;
   delegateTasks?: ReadonlyMap<string, ChiefTask>;
+  /** App-wide background rows; the workers dock picks this dialog's own. */
+  backgroundTasks?: readonly BackgroundTaskRow[];
   onSubtaskQuote?: (summary: string) => void;
   /** 头部还有未加载的转录历史（尾部优先加载）→ 顶部渲染「加载更早」。 */
   olderCount?: number;
@@ -1909,6 +1887,7 @@ export function SessionView({
   onAgentSubtaskSend,
   onAgentSubtaskOpen,
   delegateTasks,
+  backgroundTasks,
   onSubtaskQuote,
   onSubtaskRetry,
   streamPrompt,
@@ -1920,7 +1899,6 @@ export function SessionView({
 }: SessionViewProps) {
   const t = useT();
   const { sources: modelSources } = useModelLibrary(false);
-  const [expandedChildId, setExpandedChildId] = useState<string | null>(null);
 
   /** childSessionId → result event (latest wins). */
   const subtaskResults = useMemo(() => {
@@ -1932,6 +1910,47 @@ export function SessionView({
     }
     return map;
   }, [events]);
+
+  const dockRows = useMemo(
+    () =>
+      staffIdentity
+        ? []
+        : buildWorkerDock({
+            sessionId: session.id,
+            allEvents,
+            tasks: delegateTasks?.values(),
+            background: backgroundTasks,
+            processAlive: sessionProcessAlive(session.status),
+          }),
+    [allEvents, backgroundTasks, delegateTasks, session.id, session.status, staffIdentity],
+  );
+  const openDockRow = (row: WorkerDockRow) => {
+    if (row.workerSessionId) {
+      onAgentSubtaskOpen?.(row.workerSessionId);
+      return;
+    }
+    // A native subagent lives inside this process: its card is all there is.
+    const id = row.toolKey?.replace(/^codex:/, "");
+    if (!id) return;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]!;
+      if (event.type !== "tool_call") continue;
+      if (event.toolCallId !== id && event.createdAt !== id && !event.input?.includes(id)) continue;
+      window.dispatchEvent(
+        new CustomEvent("marionette-locate-seen", {
+          detail: {
+            sessionId: session.id,
+            ref: { type: "tool_call", toolCallId: event.toolCallId, createdAt: event.createdAt },
+          },
+        }),
+      );
+      return;
+    }
+  };
+  const stopDockRow = (row: WorkerDockRow) => {
+    if (row.taskId) onAgentSubtaskStop?.(row.taskId);
+    else if (row.workerSessionId) onSubtaskStop?.(row.workerSessionId);
+  };
 
   return (
     <section className="session-view" aria-label="Session view">
@@ -1994,8 +2013,6 @@ export function SessionView({
             projectId={projectId}
             onFilesRestored={onFilesRestored}
             allEvents={allEvents}
-            expandedChildId={expandedChildId}
-            setExpandedChildId={setExpandedChildId}
             subtaskResults={subtaskResults}
             onSubtaskStop={onSubtaskStop}
             onAgentSubtaskStop={onAgentSubtaskStop}
@@ -2016,6 +2033,13 @@ export function SessionView({
         </div>
         </MarkdownImageCwdContext.Provider>
       </div>
+      <WorkerDock
+        key={session.id}
+        rows={dockRows}
+        fallbackAgentId={session.agentId}
+        onOpen={openDockRow}
+        onStop={stopDockRow}
+      />
     </section>
   );
 }
@@ -2378,59 +2402,6 @@ function looksLikeNonTextPayload(text: string): boolean {
     if (code === 0xfffd || code < 9 || (code > 13 && code < 32)) weird += 1;
   }
   return weird > sample.length * 0.08;
-}
-
-/**
- * OpenCode-style 3×3 activity grid. Pure CSS — no React state clock, so parent
- * transcript cards do not re-render every frame (selection-safe).
- */
-function NineDotSpinner({
-  label,
-  compact = false,
-}: {
-  label?: string;
-  /** Smaller grid for summary rows. */
-  compact?: boolean;
-}) {
-  return (
-    <div
-      className={`nine-dot-spinner${compact ? " is-compact" : ""}${label ? " has-label" : ""}`}
-      role="status"
-      aria-live="polite"
-      aria-label={label ?? "Working"}
-    >
-      <div className="nine-dot-spinner__grid" aria-hidden>
-        {Array.from({ length: 9 }, (_, i) => (
-          <span
-            key={i}
-            className="nine-dot-spinner__dot"
-            style={{ animationDelay: `${(i % 3) * 0.12 + Math.floor(i / 3) * 0.08}s` }}
-          />
-        ))}
-      </div>
-      {label ? <span className="nine-dot-spinner__label">{label}</span> : null}
-    </div>
-  );
-}
-
-/**
- * Only shell / long process / nested-agent tools get the tall OpenCode-style
- * working block. Ordinary read/edit/grep stay collapsed — expanding them is noise.
- */
-function isLongRunningToolKind(event: ToolCallEvent): boolean {
-  if (isSubagentTool(event.toolName, event.title, event.input)) return true;
-  const name = (event.toolName ?? "").trim().toLowerCase();
-  // ACP tool names seen in the wild for process execution.
-  if (
-    /^(bash|shell|cmd|powershell|pwsh|terminal|exec|execute|run_terminal|run_command|run_shell|command)$/i.test(
-      name,
-    )
-  ) {
-    return true;
-  }
-  // Some adapters put the verb only in the title ("Run bash", "Shell: …").
-  const title = (event.title ?? "").toLowerCase();
-  return /\b(bash|shell|powershell|pwsh)\b/.test(title) && !/\b(read|edit|write|grep|glob|search)\b/.test(title);
 }
 
 /** Stable id for tool expand state (prefer toolCallId; fall back to createdAt+index). */
@@ -2903,41 +2874,6 @@ function StaffTypingIndicator({
   );
 }
 
-function SubtaskReplyBox({
-  onSend,
-}: {
-  onSend: (text: string) => void | Promise<void>;
-}) {
-  const t = useT();
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  return (
-    <form
-      className="subtask-card__reply"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const value = text.trim();
-        if (!value || busy) return;
-        setBusy(true);
-        void Promise.resolve(onSend(value))
-          .then(() => setText(""))
-          .finally(() => setBusy(false));
-      }}
-    >
-      <input
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        placeholder={t("session.subtaskReplyPlaceholder")}
-        aria-label={t("session.subtaskReplyPlaceholder")}
-        disabled={busy}
-      />
-      <button type="submit" disabled={busy || !text.trim()}>
-        {busy ? "…" : t("session.subtaskReplySend")}
-      </button>
-    </form>
-  );
-}
-
 function CleanPlaceholder({
   agent,
   session,
@@ -2960,8 +2896,6 @@ function CleanPlaceholder({
   projectId,
   onFilesRestored,
   allEvents = [],
-  expandedChildId = null,
-  setExpandedChildId,
   subtaskResults,
   onSubtaskStop,
   onAgentSubtaskStop,
@@ -3001,8 +2935,6 @@ function CleanPlaceholder({
   projectId?: string;
   onFilesRestored?: () => void;
   allEvents?: SessionEvent[];
-  expandedChildId?: string | null;
-  setExpandedChildId?: (id: string | null) => void;
   subtaskResults?: Map<string, Extract<SessionEvent, { type: "subtask_result" }>>;
   onSubtaskStop?: (childSessionId: string) => void;
   onAgentSubtaskStop?: (taskId: string) => void;
@@ -3418,9 +3350,6 @@ function CleanPlaceholder({
     setExpandedToolKeys(new Set());
   }, [viewRunning]);
 
-  /** toolKey set that was force-open (working/stall) on the previous events pass. */
-  const prevForcedToolKeysRef = useRef<Set<string>>(new Set());
-
   /**
    * Trailing run keeps the live chart (clock + thought preview) until a
    * Reply or idle follows. Then the chart hides with the fold — click the
@@ -3460,34 +3389,6 @@ function CleanPlaceholder({
     openTool && isSubagentTool(openTool.toolName, openTool.title, openTool.input),
   );
 
-  // When a shell/subagent tool leaves force-open (running → done), drop any
-  // sticky expand key. Browsers fire <details onToggle> on controlled open,
-  // which used to leave the card permanently expanded after completion.
-  useEffect(() => {
-    const forcedNow = new Set<string>();
-    for (let i = 0; i < visibleEvents.length; i += 1) {
-      const e = visibleEvents[i]!;
-      if (e.type !== "tool_call") continue;
-      if (!isToolInProgress(e.status)) continue;
-      if (!isLongRunningToolKind(e)) continue;
-      forcedNow.add(toolExpandKey(e, i));
-    }
-    const prev = prevForcedToolKeysRef.current;
-    const released: string[] = [];
-    for (const k of prev) {
-      if (!forcedNow.has(k)) released.push(k);
-    }
-    prevForcedToolKeysRef.current = forcedNow;
-    if (released.length === 0) return;
-    setExpandedToolKeys((current) => {
-      let changed = false;
-      const next = new Set(current);
-      for (const k of released) {
-        if (next.delete(k)) changed = true;
-      }
-      return changed ? next : current;
-    });
-  }, [visibleEvents]);
   const midTurn = isRunning && !awaitingFirstChunk;
   // Mount banner only while a turn is live; it returns null when healthy mid-turn.
   const showStallBanner = isRunning && !staffChat;
@@ -4438,387 +4339,51 @@ function CleanPlaceholder({
               />
             );
           }
-          // @-delegate cards: skip started if we already have a result for the same child.
+          // A worker's card: one while it runs, replaced by its result in place
+          // of the moment it came back.
           if (event.type === "subtask_started") {
             if (subtaskResults?.has(event.childSessionId)) return null;
-            // agent 自主派活（marionette_delegate_task）：卡片带「AI 派活」
-            // 标识、meta 换成「干完会回来汇报」、不提供前端 stop（取消走
-            // 任务账本 / 让 agent 自己 cancel）。
-            const agentInitiated = event.initiatedBy === "agent";
-            const agentTaskId = agentInitiated ? event.taskId : undefined;
-            const task = event.taskId ? delegateTasks?.get(event.taskId) : undefined;
-            const displayModel = delegateModelCaption(
-              event.providerLabel ?? task?.displayProvider,
-              event.modelLabel ?? task?.displayModelName ?? event.displayModel ?? event.modelId,
-              event.effortLabel ?? task?.displayEffort ?? task?.preferredEffort,
-              t("session.subtaskDefaultEffort"),
-            );
-            const workspaceLabel =
-              task?.workspaceMode === "worktree"
-                ? `worktree: ${task.workspaceBranch || task.workspacePath || "isolated"}`
-                : "";
-            const unsupportedLabel = task?.unsupportedOptions?.length
-              ? t("session.subtaskUnsupportedOptions", {
-                  options: task.unsupportedOptions.join(", "),
-                })
-              : "";
-            const target = agentInitiated
-              ? [
-                  event.agentLabel || event.agentId,
-                  displayModel,
-                  workspaceLabel,
-                  unsupportedLabel,
-                ]
-                  .filter(Boolean).join(" · ")
-              : event.modelId
-                ? `@${event.agentId}/${event.modelId}`
-                : `@${event.agentId}`;
-            const childStream = allEvents.filter((e) => e.sessionId === event.childSessionId);
-            const expanded = expandedChildId === event.childSessionId;
-            const promptLabel = event.taskTitle?.trim() || event.prompt;
-            const observation = observeSubagent({
-              events: childStream,
-              sessionId: event.childSessionId,
-              lifecycle: {
-                status: task?.status ?? "running",
-                startedAtMs: task?.createdAt ?? Date.parse(event.createdAt),
-                waitingReason: task?.waitingReason ?? null,
-              },
-            });
-            const labels = subagentCardLabels(t);
+            const taskId = event.initiatedBy === "agent" ? event.taskId : undefined;
+            const childId = event.childSessionId;
             return (
-              <div
-                className={`event-card event-card--subtask is-running${agentInitiated ? " is-agent-initiated" : ""}${expanded ? " is-open" : ""}`}
-                key={`subtask-${event.childSessionId}-run`}
-                style={agentInkStyle(event.agentId)}
-              >
-                <div className="subtask-card__row">
-                  <NineDotSpinner compact />
-                  <span className="subtask-card__title" title={event.prompt}>
-                    {promptLabel.slice(0, 72)}
-                    {event.prompt.length > 72 ? "…" : ""}
-                  </span>
-                  <span className="subtask-card__meta"
-                    title={task?.routingReason ? t(`delegationRouting.reason.${task.routingReason}`) : undefined}>
-                    {target} ·{" "}
-                    {agentInitiated
-                      ? t("session.subtaskAgentRunning")
-                      : t("session.subtaskRunning")}
-                  </span>
-                  <span className="subtask-card__actions">
-                  {onAgentSubtaskOpen && (
-                    <button
-                      type="button"
-                      className="pill-action subtask-card__btn"
-                      onClick={() => onAgentSubtaskOpen(event.childSessionId)}
-                    >
-                      {t("session.subtaskOpen")}
-                    </button>
-                  )}
-                  {agentInitiated && agentTaskId && onAgentSubtaskInterrupt && (
-                    <button
-                      type="button"
-                      className="pill-action subtask-card__btn"
-                      onClick={() => void onAgentSubtaskInterrupt(agentTaskId)}
-                    >
-                      {t("session.subtaskInterrupt")}
-                    </button>
-                  )}
-                  {agentInitiated
-                    ? agentTaskId &&
-                      onAgentSubtaskStop && (
-                        <button
-                          type="button"
-                          className="pill-action subtask-card__btn"
-                          onClick={() => onAgentSubtaskStop(agentTaskId)}
-                        >
-                          {t("session.subtaskStop")}
-                        </button>
-                      )
-                    : onSubtaskStop && (
-                        <button
-                          type="button"
-                          className="pill-action subtask-card__btn"
-                          onClick={() => onSubtaskStop(event.childSessionId)}
-                        >
-                          {t("session.subtaskStop")}
-                        </button>
-                      )}
-                  </span>
-                  <button
-                    type="button"
-                    className="subtask-card__toggle"
-                    aria-label={expanded ? t("session.collapse") : t("session.expand")}
-                    aria-expanded={expanded}
-                    onClick={() =>
-                      setExpandedChildId?.(expanded ? null : event.childSessionId)
-                    }
-                  >
-                    <ChevronDown
-                      size={13}
-                      strokeWidth={1.5}
-                      className={expanded ? "is-open" : ""}
-                      aria-hidden
-                    />
-                  </button>
-                </div>
-                <SubagentObservationCard
-                  snapshot={observation.card}
-                  labels={labels}
-                />
-                {expanded && (childStream.length === 0 ? (
-                  <div className="tool-running-panel tool-running-panel--subtask">
-                    <NineDotSpinner label="Subagent working…" />
-                    <p className="tool-running-panel__hint">
-                      Nested session is running. Stream appears here when the child reports.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="subtask-card__stream subtask-card__stream--live custom-scrollbar scrollbar-autohide">
-                    <div className="tool-running-panel__inline">
-                      <NineDotSpinner compact label="Subagent working…" />
-                    </div>
-                    {childStream.map((ce, ci) =>
-                      ce.type === "assistant_message" ||
-                      ce.type === "user_message" ||
-                      ce.type === "thought" ||
-                      ce.type === "tool_call" ? (
-                        <div key={`${ce.type}-${ci}`} className="subtask-card__stream-line">
-                          <strong>
-                            {ce.type === "assistant_message"
-                              ? "Reply"
-                              : ce.type === "thought"
-                                ? "Thinking"
-                                : ce.type === "tool_call"
-                                  ? "Tool"
-                                  : "You"}
-                          </strong>
-                          <span>{(ce.text || "").slice(0, 400)}</span>
-                        </div>
-                      ) : null,
-                    )}
-                  </div>
-                ))}
-                {expanded && agentInitiated && agentTaskId && onAgentSubtaskSend && (
-                  <SubtaskReplyBox
-                    onSend={(text) => onAgentSubtaskSend(agentTaskId, text)}
-                  />
-                )}
-              </div>
+              <SubtaskCard
+                key={`subtask-${childId}-run`}
+                childSessionId={childId}
+                started={event}
+                task={event.taskId ? delegateTasks?.get(event.taskId) : undefined}
+                allEvents={allEvents}
+                onOpen={onAgentSubtaskOpen}
+                onStop={
+                  taskId
+                    ? onAgentSubtaskStop && (() => onAgentSubtaskStop(taskId))
+                    : event.initiatedBy !== "agent" && onSubtaskStop
+                      ? () => onSubtaskStop(childId)
+                      : undefined
+                }
+                onInterrupt={taskId && onAgentSubtaskInterrupt ? () => void onAgentSubtaskInterrupt(taskId) : undefined}
+                onSend={taskId && onAgentSubtaskSend ? (text) => onAgentSubtaskSend(taskId, text) : undefined}
+              />
             );
           }
 
           if (event.type === "subtask_result") {
-            const startEv = events.find(
-              (e) =>
-                e.type === "subtask_started" && e.childSessionId === event.childSessionId,
+            const childId = event.childSessionId;
+            const started = events.find(
+              (e): e is Extract<SessionEvent, { type: "subtask_started" }> =>
+                e.type === "subtask_started" && e.childSessionId === childId,
             );
-            const prompt =
-              startEv && startEv.type === "subtask_started" ? startEv.prompt : "";
-            const taskTitle =
-              startEv && startEv.type === "subtask_started" ? startEv.taskTitle : undefined;
-            const promptLabel = taskTitle?.trim() || prompt;
-            const modelId =
-              startEv && startEv.type === "subtask_started" ? startEv.modelId : undefined;
-            const task = event.taskId ? delegateTasks?.get(event.taskId) : undefined;
-            const displayModel = delegateModelCaption(
-              event.providerLabel ?? task?.displayProvider,
-              event.modelLabel ??
-                task?.displayModelName ??
-                (startEv?.type === "subtask_started" ? startEv.modelLabel : undefined) ??
-                (startEv?.type === "subtask_started" ? startEv.displayModel : undefined) ??
-                event.displayModel ??
-                modelId,
-              event.effortLabel ??
-                task?.displayEffort ??
-                task?.preferredEffort ??
-                (startEv?.type === "subtask_started" ? startEv.effortLabel : undefined),
-              t("session.subtaskDefaultEffort"),
-            );
-            const agentLabel =
-              startEv && startEv.type === "subtask_started"
-                ? startEv.agentLabel || startEv.agentId
-                : event.agentId;
-            const agentInitiated = event.initiatedBy === "agent";
-            const workspaceLabel =
-              task?.workspaceMode === "worktree"
-                ? `worktree: ${task.workspaceBranch || task.workspacePath || "isolated"}`
-                : "";
-            const unsupportedLabel = task?.unsupportedOptions?.length
-              ? t("session.subtaskUnsupportedOptions", {
-                  options: task.unsupportedOptions.join(", "),
-                })
-              : "";
-            const target = agentInitiated
-              ? [
-                  agentLabel,
-                  displayModel,
-                  workspaceLabel,
-                  unsupportedLabel,
-                ]
-                  .filter(Boolean).join(" · ")
-              : modelId
-                ? `@${event.agentId}/${modelId}`
-                : `@${event.agentId}`;
-            const ok = event.status === "done";
-            const glyph = ok ? "✓" : "✕";
-            const duration =
-              event.durationMs != null
-                ? event.durationMs < 60_000
-                  ? t("session.durationSeconds", { n: Math.round(event.durationMs / 1000) })
-                  : t("session.durationMinutesSeconds", { n: Math.floor(event.durationMs / 60_000), m: Math.round((event.durationMs % 60_000) / 1000) })
-                : "";
-            const outcomeLabel = ok
-              ? duration
-              : event.error ||
-                (event.status === "timeout"
-                  ? t("session.subtaskTimeout")
-                  : event.status === "cancelled"
-                    ? t("session.subtaskCancelled")
-                    : t("session.subtaskFailed"));
-            const expanded = expandedChildId === event.childSessionId;
-            const childStream = allEvents.filter((e) => e.sessionId === event.childSessionId);
-            const lifecycleStatus: SubagentObservationState =
-              event.status === "done"
-                ? "completed"
-                : event.status === "cancelled"
-                  ? "cancelled"
-                  : "failed";
-            const observation = observeSubagent({
-              events: childStream,
-              sessionId: event.childSessionId,
-              lifecycle: {
-                status: lifecycleStatus,
-                startedAtMs: startEv ? Date.parse(startEv.createdAt) : null,
-                endedAtMs: Date.parse(event.createdAt),
-              },
-            });
-            const resultSnapshot = {
-              ...observation.card,
-              state: lifecycleStatus,
-              active: false,
-              durationMs: event.durationMs ?? observation.card.durationMs,
-              summaryText: observation.card.summaryText ?? (event.summary || null),
-            };
-            const labels = subagentCardLabels(t);
             return (
-              <div
-                className={`event-card event-card--subtask is-${event.status}${expanded ? " is-open" : ""}`}
-                key={`subtask-${event.childSessionId}-done`}
-                style={agentInkStyle(event.agentId)}
-              >
-                <SubagentObservationCard
-                  snapshot={resultSnapshot}
-                  labels={labels}
-                />
-                <div className="subtask-card__row">
-                  <span className="subtask-card__glyph" aria-hidden>
-                    {glyph}
-                  </span>
-                  <span className="subtask-card__title" title={prompt}>
-                    {agentInitiated
-                      ? (promptLabel || agentLabel).slice(0, 72)
-                      : `${target} \u00b7 ${(promptLabel || agentLabel).slice(0, 48)}`}
-                    {(promptLabel || agentLabel).length > (agentInitiated ? 72 : 48) ? "\u2026" : ""}
-                  </span>
-                  <span className="subtask-card__meta"
-                    title={task?.routingReason ? t(`delegationRouting.reason.${task.routingReason}`) : undefined}>
-                    {agentInitiated ? [target, outcomeLabel].filter(Boolean).join(" \u00b7 ") : outcomeLabel}
-                  </span>
-                  <span className="subtask-card__actions">
-                  {onAgentSubtaskOpen && (
-                    <button
-                      type="button"
-                      className="pill-action subtask-card__btn"
-                      onClick={() => onAgentSubtaskOpen(event.childSessionId)}
-                    >
-                      {t("session.subtaskOpen")}
-                    </button>
-                  )}
-                  {ok && onSubtaskQuote && event.summary && (
-                    <button
-                      type="button"
-                      className="pill-action subtask-card__btn"
-                      onClick={() => onSubtaskQuote(event.summary)}
-                    >
-                      {t("session.quote")}
-                    </button>
-                  )}
-                  {!ok && !agentInitiated && onSubtaskRetry && (
-                    <button
-                      type="button"
-                      className="pill-action subtask-card__btn"
-                      onClick={() => onSubtaskRetry(event.childSessionId)}
-                    >
-                      {t("common.retry")}
-                    </button>
-                  )}
-                  {agentInitiated && event.taskId && event.checkpointBase && (
-                    <button
-                      type="button"
-                      className="pill-action subtask-card__btn"
-                      title={t("session.subtaskRollbackHint")}
-                      onClick={() => {
-                        if (!window.confirm(t("session.subtaskRollbackConfirm"))) return;
-                        void delegationRollbackTask(event.taskId!)
-                          .then((result) => {
-                            window.alert(t("session.subtaskRollbackDone", { count: result.restored.length }));
-                          })
-                          .catch((error: unknown) => {
-                            window.alert(
-                              error instanceof Error ? error.message : String(error),
-                            );
-                          });
-                      }}
-                    >
-                      {t("session.subtaskRollback")}
-                    </button>
-                  )}
-                  </span>
-                  <button
-                    type="button"
-                    className="subtask-card__toggle"
-                    aria-label={expanded ? t("session.collapse") : t("session.expand")}
-                    aria-expanded={expanded}
-                    onClick={() =>
-                      setExpandedChildId?.(expanded ? null : event.childSessionId)
-                    }
-                  >
-                    <ChevronDown
-                      size={13}
-                      strokeWidth={1.5}
-                      className={expanded ? "is-open" : ""}
-                      aria-hidden
-                    />
-                  </button>
-                </div>
-                {expanded && (
-                  <div className="subtask-card__stream custom-scrollbar scrollbar-autohide">
-                    {event.summary && (
-                      <div className="subtask-card__stream-line">
-                        <strong>Summary</strong>
-                        <MarkdownBody text={event.summary} className="event-card__body" />
-                      </div>
-                    )}
-                    {childStream.map((ce, ci) =>
-                      ce.type === "assistant_message" ||
-                      ce.type === "thought" ||
-                      ce.type === "tool_call" ? (
-                        <div key={`${ce.type}-${ci}`} className="subtask-card__stream-line">
-                          <strong>
-                            {ce.type === "assistant_message"
-                              ? "Reply"
-                              : ce.type === "thought"
-                                ? "Thinking"
-                                : "Tool"}
-                          </strong>
-                          <span>{(ce.text || "").slice(0, 600)}</span>
-                        </div>
-                      ) : null,
-                    )}
-                  </div>
-                )}
-              </div>
+              <SubtaskCard
+                key={`subtask-${childId}-done`}
+                childSessionId={childId}
+                started={started}
+                result={event}
+                task={event.taskId ? delegateTasks?.get(event.taskId) : undefined}
+                allEvents={allEvents}
+                onOpen={onAgentSubtaskOpen}
+                onQuote={onSubtaskQuote}
+                onRetry={event.initiatedBy !== "agent" && onSubtaskRetry ? () => onSubtaskRetry(childId) : undefined}
+              />
             );
           }
 
@@ -5074,9 +4639,8 @@ function CleanPlaceholder({
             event.type === "thought";
 
           // Thought: open while streaming; collapsed when done (user can expand).
-          // Tool: collapsed by default. Only shell / subagent tools auto-expand
-          // into a tall "working" block while in_progress; ordinary read/edit stay
-          // one-line. Stall still forces open so the user can see what hung.
+          // Tool: always one line until the reader opens it. A running subagent
+          // keeps its spinner here; what it is doing shows in the workers dock.
           // Clustered view keeps every finished row to one line, but the
           // live thought still streams — otherwise the text appears all at once
           // when the step completes, which reads as a layout snap.
@@ -5084,12 +4648,9 @@ function CleanPlaceholder({
           // (critical for tool-heavy Grok sessions with 500+ tools).
           // User / assistant: always fully visible.
           if (isCollapsible) {
-            const foldAll = true;
             const isToolEvent = event.type === "tool_call" ? event : null;
-            const longRunningTool =
-              isToolEvent != null && isLongRunningToolKind(isToolEvent);
-            // Only the latest in-flight shell/subagent tool gets the tall block —
-            // older pending rows (stale status) stay one-line summaries.
+            // Only the latest in-flight tool is marked stalled: older pending
+            // rows are stale status.
             const isLatestOpenTool =
               toolRunning &&
               openTool != null &&
@@ -5103,26 +4664,17 @@ function CleanPlaceholder({
             const liveSubagent =
               isToolEvent != null &&
               isLiveSubagentEvent(isToolEvent, { processAlive });
-            // Every live nested agent keeps its working card — parallel
-            // spawns must all stay visible, including in the collapsed view.
-            const showWorkingBlock = Boolean(
-              longRunningTool &&
-                (liveSubagent || (!foldAll && isLatestOpenTool)),
-            );
-            const forceOpen =
-              (!compact && thoughtLive) ||
-              showWorkingBlock ||
-              (!foldAll && isLatestOpenTool && (toolStuck || toolStalled));
+            const forceOpen = !compact && thoughtLive;
             const toolKey =
               event.type === "tool_call" ? toolExpandKey(event, index) : null;
             const thoughtKey =
               event.type === "thought"
                 ? `thought-${event.createdAt}-${index}`
                 : null;
-            // forceOpen wins while running; expanded*Keys is user-only after.
             const toolOpen =
               event.type === "tool_call" &&
-              (forceOpen || (toolKey != null && expandedToolKeys.has(toolKey)));
+              toolKey != null &&
+              expandedToolKeys.has(toolKey);
             const thoughtOpen =
               event.type === "thought" &&
               (forceOpen ||
@@ -5131,7 +4683,7 @@ function CleanPlaceholder({
               event.type === "tool_call" ? toolOpen : thoughtOpen;
             return (
               <details
-                className={`event-card event-card--collapsible event-card--${event.type}${toolRunning ? " is-tool-running" : ""}${showWorkingBlock ? " is-tool-working-block" : ""}${toolStalled && isLatestOpenTool ? " is-tool-stalled" : ""}${toolStuck && isLatestOpenTool ? " is-tool-stuck" : ""}${thoughtLive ? " is-thought-live" : ""}${
+                className={`event-card event-card--collapsible event-card--${event.type}${toolRunning ? " is-tool-running" : ""}${liveSubagent ? " is-tool-working-block" : ""}${toolStalled && isLatestOpenTool ? " is-tool-stalled" : ""}${toolStuck && isLatestOpenTool ? " is-tool-stuck" : ""}${thoughtLive ? " is-thought-live" : ""}${
                   detailOpen &&
                   justOpenedRef.current != null &&
                   justOpenedRef.current.key === (toolKey ?? thoughtKey) &&
@@ -5140,18 +4692,14 @@ function CleanPlaceholder({
                     : ""
                 }`}
                 style={agentInkStyle(session.agentId)}
-                // Remount when thought/tool leaves "live force-open" so the
+                // Remount when a thought leaves "live force-open" so the
                 // browser details widget cannot keep a stale open=true.
                 key={`${event.type}-${event.createdAt}-${index}${
                   event.type === "thought"
                     ? thoughtLive
                       ? "-live"
                       : "-done"
-                    : event.type === "tool_call"
-                      ? forceOpen
-                        ? "-forced"
-                        : "-settled"
-                      : ""
+                    : ""
                 }`}
                 open={detailOpen}
                 onToggle={(e) => {
@@ -5196,10 +4744,10 @@ function CleanPlaceholder({
                   <span className="event-card__type">
                     {labelNode}
                     {thoughtLive && <span className="event-card__live-dot" aria-hidden />}
-                    {showWorkingBlock && !toolStalled && (
+                    {liveSubagent && !toolStalled && (
                       <NineDotSpinner compact />
                     )}
-                    {toolRunning && !showWorkingBlock && !toolStalled && (
+                    {toolRunning && !liveSubagent && !toolStalled && (
                       <span className="event-card__live-dot" aria-hidden />
                     )}
                     {toolStalled && isLatestOpenTool && (
@@ -5249,7 +4797,7 @@ function CleanPlaceholder({
                         projectId={projectId}
                         cwd={session.cwd}
                         open={toolOpen}
-                        running={showWorkingBlock}
+                        running={liveSubagent}
                       />
                     ) : (
                       <ClippedBody

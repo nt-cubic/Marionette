@@ -567,8 +567,28 @@ fn summarize_worker_events_folds_the_stream() {
     assert_eq!(tool_failures, 1);
     assert_eq!(files, vec!["D:/repo/src/main.rs"], "同一路径去重");
     let summary = summary.expect("assistant text exists");
-    assert!(summary.ends_with("修好了，测试全绿。"), "取尾部正文");
-    assert!(summary.contains("先看构建日志。"));
+    assert_eq!(summary, "修好了，测试全绿。", "取最后一段回答，不拼中途的话");
+}
+
+#[test]
+fn worker_answer_is_kept_from_its_start() {
+    use serde_json::json;
+    let chunk = |text: &str| {
+        json!({ "method": "session/update", "data": { "params": { "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": text } } } } })
+    };
+    let tool = json!({ "method": "session/update", "data": { "params": { "update": {
+        "sessionUpdate": "tool_call", "toolCallId": "t1" } } } });
+    let answer = format!("### 结论\n{}", "长".repeat(900));
+    let (summary, ..) = summarize_worker_events(&[chunk("先看看。"), tool.clone(), chunk(&answer)]);
+    assert_eq!(summary.as_deref(), Some(answer.as_str()));
+    // 说完话再跑一个收尾工具：回答仍在。
+    let (summary, ..) = summarize_worker_events(&[chunk("做完了。"), tool.clone()]);
+    assert_eq!(summary.as_deref(), Some("做完了。"));
+    // 失败判词只带最后一截。
+    let verdict = with_worker_tail("失败".into(), Some(&answer));
+    assert!(verdict.chars().count() < 430 && !verdict.contains("结论"));
 }
 
 #[test]

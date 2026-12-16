@@ -2,16 +2,10 @@ import type { zh } from "./fe-session.zh";
 
 /** English mirror of the fe-session fragment. */
 export const en = {
+  "session.workerDock": "Running subagents",
   "session.subagentStateStarting": "Starting",
   "session.subagentStateRunning": "Running",
-  "session.subagentStateWaitingUser": "Waiting for you",
-  "session.subagentStateCompleted": "Completed",
-  "session.subagentStateFailed": "Failed",
-  "session.subagentStateCancelled": "Cancelled",
-  "session.subagentSteps": "{count} steps",
   "session.subagentToolCalls": "{count} tool calls",
-  "session.subagentNoAction": "Waiting for the first tool action",
-  "session.subagentNoSummary": "No assistant text",
   "session.subagentWaitingHint": "Waiting for you to resolve a permission or question",
   "session.taskDone": "Task done",
   "session.memoBox": "Memo Box",
@@ -51,6 +45,8 @@ export const en = {
   "session.durationMinutesSeconds": "{n}m {m}s",
   "session.subtaskTimeout": "Timed out",
   "session.subtaskCancelled": "Cancelled",
+  "session.subtaskFailedSteps": "{count} steps failed",
+  "session.subtaskFailedStepsHint": "A failed tool step may not affect the result; open the subagent to check",
   "session.subtaskFailed": "Failed",
   "session.collapse": "Collapse",
   "session.expand": "Expand",

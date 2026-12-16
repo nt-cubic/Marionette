@@ -285,6 +285,7 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
         modelLabel: typeof e.modelLabel === "string" ? e.modelLabel : undefined,
         effortLabel: typeof e.effortLabel === "string" ? e.effortLabel : undefined,
         prompt: typeof e.prompt === "string" ? e.prompt : "",
+        ...(typeof e.taskTitle === "string" && e.taskTitle ? { taskTitle: e.taskTitle } : {}),
         createdAt,
         ...(e.initiatedBy === "agent" ? { initiatedBy: "agent" as const } : {}),
         ...(typeof e.taskId === "string" && e.taskId ? { taskId: e.taskId } : {}),

@@ -1,0 +1,184 @@
+/* A worker's card has the Reply card's shape and type scale; only the 3px bar
+   carries the worker's colour. */
+.event-card.event-card--subtask {
+  position: relative;
+  display: block;
+  padding: 10px 12px 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--panel-raised);
+}
+
+.event-card--subtask::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--agent-ink, var(--text-faint));
+  pointer-events: none;
+}
+
+.event-card--subtask .event-card__type-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 0;
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.subtask-card__who,
+.subtask-card__role {
+  flex: none;
+}
+
+.subtask-card__who {
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.subtask-card__role {
+  color: var(--text-faint);
+}
+
+.subtask-card__right {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.subtask-card__state {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.event-card--subtask.is-waiting .subtask-card__state {
+  color: var(--tone-warn, var(--yellow));
+}
+
+.event-card--subtask:is(.is-failed, .is-timeout) .subtask-card__state,
+.subtask-card__failed {
+  color: var(--red);
+}
+
+.event-card--subtask .event-card__timestamp {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+/* What it was asked: the one line to find a worker by. */
+.subtask-card__title {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.event-card--subtask .md-body {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+/* An answer's own headings must not outrank the task's title. */
+.event-card--subtask .md-body :is(h1, h2, h3, h4) {
+  font-size: 13.5px;
+}
+
+.subtask-card__footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 22px;
+  margin-top: 4px;
+}
+
+.subtask-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.subtask-card__route {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subtask-card__route + .subtask-card__stats {
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+
+.subtask-card__actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.subtask-card__action.subtask-card__action {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+}
+
+/* A line of the card, not a box inside it. */
+.subtask-card__reply {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.subtask-card__reply input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+
+:root[data-style="soft"] .event-list .event-card--subtask {
+  padding: 11px 14px 9px 16px;
+  border-color: var(--line);
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--raised-flat);
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .event-list .event-card--subtask .md-body {
+  color: var(--text-strong);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+:root[data-style="soft"] .event-list .subtask-card__title {
+  font-size: 13px;
+}

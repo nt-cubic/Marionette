@@ -3,7 +3,6 @@
  * docs/plans/plan-agent-delegation.md phase 1.
  */
 export const en = {
-  "session.subtaskDefaultEffort": "Default",
   "session.subtaskUnsupportedOptions": "unsupported: {options}",
   "session.subtaskOpen": "Open subagent",
   "session.delegateGoal": "Delegation prompt",
@@ -11,8 +10,6 @@ export const en = {
   "agents.fromParent": "From {name}",
   "agents.backToParent": "Back to parent",
   "shelf.agentWorkerOrigin": "AI-delegated",
-  "session.subtaskAgentChip": "AI-delegated",
-  "session.subtaskAgentRunning": "Delegated — it will report back when done",
   "palette.delegationOn": "Disable AI delegation tools",
   "palette.delegationOnHint": "Now: any conversation can delegate to other agents; click to disable",
   "palette.delegationOff": "Enable AI delegation tools",

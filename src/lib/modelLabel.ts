@@ -287,21 +287,6 @@ export function prettyDelegateModelLabel(
   );
 }
 
-/** `OpenCode Go/DeepSeek V4.1 Flash [Max]` from explicit task metadata. */
-export function delegateModelCaption(
-  provider: string | null | undefined,
-  model: string | null | undefined,
-  effort: string | null | undefined,
-  fallbackEffort: string,
-): string {
-  const providerText = (provider || "").trim();
-  const modelText = prettyDelegateModelLabel(model);
-  const route = [providerText, modelText].filter(Boolean).join("/");
-  if (!route) return "";
-  const effortText = prettyEffortLabel(effort, effort) || fallbackEffort.trim();
-  return [route, effortText ? `[${effortText}]` : ""].filter(Boolean).join(" ");
-}
-
 export type ModelRouteSource = {
   id: string;
   label: string;

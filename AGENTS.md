@@ -134,6 +134,24 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
 - 样式在 `src/styles/rich-markdown.css`（经 app.css @import，位于 transcript.css 之后）；shiki 双主题 span 颜色 = `var(--shiki-dark)`，`[data-theme="white"]` 下切 `--shiki-light`。
 - 回归：`npx tsx scripts/verify-rich-markdown.mts`（scan/归一化/spec schema，24 项）。
 
+## 子代理卡、常驻条、被叫醒的主代理（2026-12-16）
+
+- **卡是记录，条是实况。** 对话流里的子代理卡（`SubtaskCard.tsx`）照 Reply 卡的骨架：谁 + 「子代理」+ 状态、
+  任务标题、完整回答、底部一行（模型 · 档位 │ 耗时 · 次数 · N 步失败）。**运行中卡高固定**，别把过程流塞回卡里；
+  「此刻在做什么」只在输入框上方的 `WorkerDock`（26px 一行，最多露 4 行半）。两处样式写在各自组件的 css，
+  不进 `transcript.css`；组件 css 先于 app.css 加载，卡的根选择器要写 `.event-card.event-card--subtask`。
+- **条的数据只有 `workerDock.ts::buildWorkerDock`**：任务账本 + 后台行 + 直接从事件折出的原生子代理。
+- **次数与失败数由 `workerResult.ts` 从后端文字里拆**（「完成，但有 N 个工具步骤失败——请核对。」「工具调用 N 次（失败 M）」）。
+  改 `broker.rs::finish_completed` 的这两句 = 两边一起改。不知道次数就不写，别写 0。
+- **子代理的结果 = 它最后一次工具调用之后的完整回答**（`summarize_worker_events`，上限 4000 字，从头保留）；
+  失败判词才用末尾 400 字（`with_worker_tail`）。别改回「全部文字取尾巴」，那会从半句话开始。
+- **后端自己发的 prompt 一律走 `send_host_prompt`**：写入前先排一条 `turn/start`，前端据此进入运行中
+  （`hostTurnStartedRef`，做的事与 `performSend` 一致），由正常的 `turn/complete` 收尾。直接调 `send_prompt`
+  = 主代理在跑、界面却显示空闲。
+- **`tool_call` 永远是一次新的派发，不是子会话的状态**：`applyAcpPartToEvents` 的「并进唯一运行中的子代理卡」
+  只对非 `tool_call` 生效。去掉这条，并行子代理从第二个起都要等干完才出现。
+- 回归：`verify-worker-dock.mts` + `verify-durability-e2e.mjs --only S8`（叫醒）+ `--feel --only F7`（并行子代理）。
+
 ## 再次进入对话（agent re-entry，2026-10-25）
 
 Agent 在 `turn/complete` 之后自己续跑（后台指令回来触发新模型调用，无 client prompt）：
@@ -143,7 +161,7 @@ tool 完成 + 新的 agent message，**没有 turnState、没有 turn/complete**
 
 - 判定在 `src/lib/agentReentry.ts` + `App.tsx` 转录事件分支：会话 `waiting` 且距离上次回合边界
   ≥ `REENTRY_GRACE_MS`（2.5s，滤掉与 prompt 应答赛跑的迟到回声）时，assistant/thought 分块
-  武装 re-entry（状态置回 `running`，Working 条/侧栏脉冲/实时轨迹图全回来）；武装后任何转录分块
+  或**新开始的工具调用**（`showsAgentWorking`：只认 `tool_call`，状态更新和嵌套子代理的流不算）武装 re-entry（状态置回 `running`，Working 条/侧栏脉冲/实时轨迹图全回来）；武装后任何转录分块
   （含 tool）刷新安静计时。
 - 收尾两条路：适配器真发了 `turn/complete`（有些会发）→ 正常回合收尾路径接管（边界块先解除武装）；
   没发的（zcode 这类）→ 静默 `REENTRY_IDLE_MS`（6 分钟，高于 activityHealth 的 5 分钟「quiet」线）
