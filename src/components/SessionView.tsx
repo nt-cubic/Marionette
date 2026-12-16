@@ -90,6 +90,7 @@ import {
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
   resolveScrollAnchorTop,
+  followAtRest,
   stepFollow,
   type FollowState,
   type TranscriptAnchorRect,
@@ -3833,7 +3834,7 @@ function CleanPlaceholder({
   };
   /** Give the list enough room for the view to be at `at`. In coarse steps: it is below the edge, nobody sees it. */
   const makeRoom = (el: HTMLElement, natural: number, at: number) => {
-    const needed = Math.ceil(Math.max(0, at + el.clientHeight - natural) / 64) * 64;
+    const needed = Math.ceil(Math.max(0, at + el.clientHeight - natural - 1) / 64) * 64;
     const reserve = viewRunningRef.current && natural > el.clientHeight / 2 ? followReserve(el.clientHeight) : 0;
     setSpare(Math.max(needed, reserve));
   };
@@ -3845,6 +3846,9 @@ function CleanPlaceholder({
       rate: state?.rate ?? 0,
       smoothRate: state?.smoothRate ?? 0,
       natural,
+      last: natural,
+      mode: "hold",
+      quiet: state?.quiet ?? 0,
     };
     makeRoom(el, natural, Math.max(0, at));
     writeOwnScroll(el, Math.max(0, at));
@@ -3862,6 +3866,7 @@ function CleanPlaceholder({
         if (readerMovedUpUnreported(el, lastScrollTopRef.current)) return false;
         state.at = el.scrollTop;
         state.natural += moved;
+        state.last += moved;
       }
     }
     makeRoom(el, natural, state.at);
@@ -3886,7 +3891,7 @@ function CleanPlaceholder({
       makeRoom(el, natural, next.at);
       writeOwnScroll(el, next.at);
     }
-    if (streaming || next.velocity > 1) followFrameRef.current = window.requestAnimationFrame(followFrame);
+    if (streaming || !followAtRest(next, natural, el.clientHeight)) followFrameRef.current = window.requestAnimationFrame(followFrame);
   });
   /**
    * Keep the end of the list in view. The first time, after a trip too long to
@@ -3913,14 +3918,14 @@ function CleanPlaceholder({
       if (
         -gap > followRoomLimit(el.clientHeight) ||
         gap > el.clientHeight * 1.5 ||
-        (gap > 0 && (still || document.hidden || isRevealSettled()))
+        ((gap > 0 || (gap < 0 && !viewRunningRef.current)) && (still || document.hidden || isRevealSettled()))
       ) {
         placeAt(el, natural, natural + reserve - el.clientHeight);
       }
     }
     if (followFrameRef.current == null && !still) {
       const ahead = followRef.current!;
-      if (viewRunningRef.current || natural - el.clientHeight - ahead.at > 0.5) {
+      if (viewRunningRef.current || !followAtRest(ahead, natural, el.clientHeight)) {
         followLastRef.current = performance.now();
         followFrameRef.current = window.requestAnimationFrame(followFrame);
       }

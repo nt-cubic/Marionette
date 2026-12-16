@@ -77,6 +77,8 @@
  *   F5  reading while it streams: first the history above the reply, then the
  *       reply itself a little above the live end
  *   F6  the second turn of a busy dialog (a warm-up turn with 60 tool calls)
+ *   F8  a slow agent (a few words every two seconds): with --trace, shows
+ *       whether the page stands still between moves
  *   F7  two subagents running beside the reply: their cards must keep one
  *       height and the workers dock must show them until they are done
  *
@@ -196,7 +198,7 @@ const sessionRow = (id, label) => ({
 writeJson(indexPath, [
   sessionRow(sessionId, "E2E durability"),
   sessionRow(otherSessionId, "E2E other"),
-  ...(feel ? ["1", "2", "3", "4", "5", "6", "7"].map((n) => sessionRow(`session-e2e-feel-${n}`, `E2E feel ${n}`)) : []),
+  ...(feel ? ["1", "2", "3", "4", "5", "6", "7", "8"].map((n) => sessionRow(`session-e2e-feel-${n}`, `E2E feel ${n}`)) : []),
   ...(scrollBench ? [sessionRow(SCROLL_SESSION, "E2E scroll")] : []),
 ]);
 if (scrollBench) {
@@ -802,7 +804,7 @@ const feelTurn = async (id, marker, script, during) => {
     const send = await command("main", "sendTimed", { text: directive({ ...script, marker }) });
     if (during) await during();
     await waitUntil(() => agentResponded(marker), 180_000, `the agent to finish ${marker}`);
-    await sleep(1200);
+    await sleep(2200);
     const stats = await command("main", "framesStop", { trace: has("--trace") });
     if (has("--trace")) await command("main", "scrollTap", { off: true }, 5000).catch(() => undefined);
     if (stats.trace) {
@@ -915,6 +917,14 @@ async function scenarioFeelLongTalk() {
   };
 }
 
+/** A slow agent: a few words and a tool row every couple of seconds. The page has to stand still between moves. */
+async function scenarioFeelSlowAgent() {
+  const id = feelSessionId("8");
+  await openFeelSession(id);
+  const measure = { label: "slow-agent", ...(await feelTurn(id, "F8", feelBody({ chunkChars: 65, cadence: [[1, 2000]] }))) };
+  return { problems: [...feelTurnProblems(id, "F8", measure), ...feelDialogProblems(id, FEEL_TOOLS)], measures: [measure] };
+}
+
 async function scenarioFeelSubagents() {
   const id = feelSessionId("7");
   await openFeelSession(id);
@@ -938,6 +948,7 @@ const feelCases = [
   ["F5", scenarioFeelReadUp],
   ["F6", scenarioFeelLongTalk],
   ["F7", scenarioFeelSubagents],
+  ["F8", scenarioFeelSlowAgent],
 ].filter(([name]) => !only || only.has(name));
 
 // ── scroll bench (--scroll) ─────────────────────────────────────────────────

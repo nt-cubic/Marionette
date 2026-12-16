@@ -7,14 +7,20 @@ export const TRANSCRIPT_NEAR_BOTTOM_PX = 80;
 export const TRANSCRIPT_RESTICK_PX = 8;
 
 /**
- * Following a running turn (2026-12-16): one continuous, even movement.
+ * Following a running turn (2026-12-16): the view is locked in place unless it
+ * has a reason to move, and there are two.
  *
- * Text arrives in lines and cards; moving the view by each of them is a
- * staircase, and opening a page of room at a time is a lurch and a wait. So
- * the view travels at the speed the content is being produced at, averaged
- * over a couple of seconds, and a band of empty room under the tail takes up
- * the difference: the tail wanders inside the band, the speed hardly changes.
- * The view never goes back; content that shrinks widens the room instead.
+ * - `trip`: what arrived has eaten most of the room under the tail. One eased
+ *   move gives the room back, then the view is locked again. Closing the last
+ *   pixels at an ever lower speed made the page creep all the time.
+ * - `flow`: text is streaming. Moving by each line is a staircase, so the view
+ *   travels at the speed the content is produced at, averaged over a couple of
+ *   seconds, and the room takes up the difference. When the text pauses the
+ *   view stops where it is.
+ *
+ * While the turn runs the view never goes back; content that shrinks widens
+ * the room instead. Once it is over the room has no purpose: one move
+ * (`settle`) brings the last card down to sit right on the composer.
  */
 export type FollowState = {
   /** The list's scrollTop, unrounded. */
@@ -24,8 +30,13 @@ export type FollowState = {
   /** Content growth in px/s, averaged once and twice. */
   rate: number;
   smoothRate: number;
-  /** Content height at the last step. */
+  /** Tallest the content has been: a card that folds and opens again is not new text. */
   natural: number;
+  /** Content height at the last step. */
+  last: number;
+  mode: "hold" | "trip" | "flow" | "settle";
+  /** Seconds since the content last grew. */
+  quiet: number;
 };
 
 /** Room kept under the tail while a turn runs. */
@@ -39,7 +50,18 @@ export function followRoomLimit(clientHeight: number): number {
 }
 
 const FOLLOW_RATE_SECONDS = 2;
-const FOLLOW_EASE = 3;
+/** Content growth (px/s) that counts as streaming text. Slower than this, travelling along looks like creeping. */
+const FLOW_ENTER = 40;
+const FLOW_LEAVE = 20;
+/** Share of the room that may fill up before a locked view moves. */
+const TRIP_AT = 0.6;
+/** Seconds a finished turn gets to add its footer and file card before the view settles. */
+const SETTLE_AFTER = 0.35;
+
+/** Whether the view still has somewhere to go once the turn is over. */
+export function followAtRest(state: FollowState, natural: number, clientHeight: number): boolean {
+  return Math.abs(Math.max(0, natural - clientHeight) - state.at) <= 0.5;
+}
 
 export function stepFollow(
   state: FollowState,
@@ -48,30 +70,61 @@ export function stepFollow(
   const { natural, clientHeight, dt, streaming } = input;
   if (dt <= 0) return state;
   const mix = 1 - Math.exp(-dt / FOLLOW_RATE_SECONDS);
-  const rate = state.rate + ((natural - state.natural) / dt - state.rate) * mix;
-  const smoothRate = state.smoothRate + (rate - state.smoothRate) * mix;
+  const grown = Math.max(0, natural - state.natural);
+  let rate = state.rate + (grown / dt - state.rate) * mix;
+  let smoothRate = state.smoothRate + (rate - state.smoothRate) * mix;
+  const quiet = natural - state.last > 0.5 ? 0 : state.quiet + dt;
   const reserve = streaming ? followReserve(clientHeight) : 0;
   const gap = natural + reserve - clientHeight - state.at;
-  let want: number;
-  if (!streaming) {
-    // The turn is over: bring what still hangs below the edge into view.
-    want = gap > 0 ? Math.max(12, 4 * gap) : 0;
-  } else if (state.at <= 0 && gap <= 0) {
-    // The conversation still fits.
-    want = 0;
-  } else {
+
+  let mode = state.mode;
+  if (mode === "flow") {
+    // A pause is longer than the wait for the next line or two.
+    const pause = Math.max(0.6, Math.min(1.6, 55 / Math.max(1, smoothRate)));
+    if (!streaming || quiet > pause || smoothRate < FLOW_LEAVE) {
+      mode = "hold";
+      if (quiet > pause) rate = smoothRate = 0;
+    }
+  } else if (streaming && smoothRate > FLOW_ENTER && gap > 0) {
+    mode = "flow";
+  }
+  if (mode === "hold" && gap > (streaming ? TRIP_AT * reserve : 0)) mode = "trip";
+  if (mode === "trip" && gap <= 0.5) mode = "hold";
+
+  if (streaming || gap >= 0 || state.at <= 0) {
+    if (mode === "settle") mode = "hold";
+  } else if (mode === "hold" && quiet >= SETTLE_AFTER) {
+    mode = "settle";
+  }
+
+  let want = 0;
+  let ease = 8;
+  if (mode === "settle") {
+    want = Math.min(-30, 5 * gap);
+  } else if (mode === "trip") {
+    want = Math.max(30, 4 * gap);
+  } else if (mode === "flow") {
+    ease = 3;
     const deep = Math.max(0, gap / reserve);
     // Ahead of the content: let go gradually instead of running on.
     const ahead = Math.max(0, Math.min(1, 1 + gap / (0.5 * reserve)));
-    want = 0.8 * Math.max(0, smoothRate) * ahead + 0.4 * Math.max(0, gap - 12) * (1 + 4 * deep * deep);
+    want = 0.8 * smoothRate * ahead + 0.4 * Math.max(0, gap - 12) * (1 + 4 * deep * deep);
   }
-  let velocity = state.velocity + (want - state.velocity) * (1 - Math.exp(-(streaming ? FOLLOW_EASE : 8) * dt));
+  let velocity = state.velocity + (want - state.velocity) * (1 - Math.exp(-ease * dt));
+  // Locked means locked, not slower and slower.
+  if (mode === "hold" && Math.abs(velocity) < 6) velocity = 0;
   let at = state.at + velocity * dt;
-  if (!streaming && gap > 0 && at > state.at + gap) {
+  if (mode === "trip" && at > state.at + gap) {
     at = state.at + gap;
     velocity = 0;
+    mode = "hold";
   }
-  return { at, velocity, rate, smoothRate, natural };
+  if (mode === "settle" && at <= Math.max(0, state.at + gap)) {
+    at = Math.max(0, state.at + gap);
+    velocity = 0;
+    mode = "hold";
+  }
+  return { at, velocity, rate, smoothRate, natural: state.natural + grown, last: natural, mode, quiet };
 }
 
 /** A visible transcript unit plus the pixel offset into that unit. */
