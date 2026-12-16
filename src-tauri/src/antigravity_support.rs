@@ -517,7 +517,7 @@ pub fn install(
 
 /// Install from the pinned template (offline from the registry, or the
 /// registry lookup failed but the user asked anyway).
-#[allow(dead_code)] // reserved for the diagnostics/repair path
+#[cfg(test)]
 pub fn install_pin(progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
     install(
         PIN_VERSION,

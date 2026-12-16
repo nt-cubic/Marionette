@@ -49,11 +49,6 @@ function rememberShown(messageKey: string, length: number): void {
   }
 }
 
-/** Test helper — not used by the app. */
-export function forgetShownStreams(): void {
-  shownLengths.clear();
-}
-
 type Held = {
   pacer: StreamPacer;
   /** What the card shows, for `text`. */

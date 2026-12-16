@@ -50,8 +50,6 @@ const toKey = (time: number): string => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
-export const heatDayCount = DAY;
-
 /** 稀疏日账 → 稠密模型。days 乱序也行;越界 value 按 0 处理。 */
 export function buildHeatModel(
   days: HeatDay[],

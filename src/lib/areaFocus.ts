@@ -465,34 +465,3 @@ export function captureFocusRestore(
   };
 }
 
-/**
- * Capture focus on the render where `active` becomes true (before React's
- * autoFocus runs) and restore it when `active` becomes false or the overlay
- * unmounts. Use one instance per overlay: a command palette, a dialog shell,
- * or a composer menu whose `open` state is passed in.
- */
-export function useOverlayFocusRestore(
-  active: boolean,
-  fallback: HTMLElement | null = null,
-): void {
-  const pointRef = useRef<FocusRestorePoint | null>(null);
-  if (active && pointRef.current === null) {
-    pointRef.current = captureFocusRestore(fallback);
-  }
-
-  useEffect(() => {
-    if (!active) {
-      const point = pointRef.current;
-      pointRef.current = null;
-      point?.restore();
-    }
-  }, [active]);
-
-  useEffect(() => {
-    return () => {
-      const point = pointRef.current;
-      pointRef.current = null;
-      point?.restore();
-    };
-  }, []);
-}

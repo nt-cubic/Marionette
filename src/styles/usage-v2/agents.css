@@ -155,15 +155,15 @@
     grid-template-columns: 200px minmax(0, 1fr) 72px 80px 64px;
   }
 
-  .uv2-agents__th > :nth-child(3),
-  .uv2-agents__th > :nth-child(7),
-  .uv2-agents__th > :nth-child(8),
-  .uv2-agents__row > :nth-child(3),
-  .uv2-agents__row > :nth-child(7),
-  .uv2-agents__row > :nth-child(8),
-  .uv2-agents__sub > :nth-child(3),
-  .uv2-agents__sub > :nth-child(7),
-  .uv2-agents__sub > :nth-child(8) {
+  .uv2-agents__th > span:nth-child(3),
+  .uv2-agents__th > span:nth-child(7),
+  .uv2-agents__th > span:nth-child(8),
+  .uv2-agents__row > span:nth-child(3),
+  .uv2-agents__row > span:nth-child(7),
+  .uv2-agents__row > span:nth-child(8),
+  .uv2-agents__sub > span:nth-child(3),
+  .uv2-agents__sub > span:nth-child(7),
+  .uv2-agents__sub > span:nth-child(8) {
     display: none;
   }
 }
@@ -177,9 +177,9 @@
     gap: 8px;
   }
 
-  .uv2-agents__th > :nth-child(n + 3),
-  .uv2-agents__row > :nth-child(n + 3),
-  .uv2-agents__sub > :nth-child(n + 3) {
+  .uv2-agents__th > span:nth-child(n + 3),
+  .uv2-agents__row > span:nth-child(n + 3),
+  .uv2-agents__sub > span:nth-child(n + 3) {
     display: none;
   }
 }

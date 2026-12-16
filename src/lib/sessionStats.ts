@@ -525,11 +525,6 @@ export function formatTokenCount(value: number): string {
   return `${scaled(value / 1_000_000)}M`;
 }
 
-/** `15,832` — exact count with digit grouping, for the dialog rows. */
-export function formatExactTokenCount(value: number): string {
-  return Math.round(value).toLocaleString("en-US");
-}
-
 /** Whole tokens from ten up, one decimal below. */
 export function formatTokensPerSecond(tps: number): string {
   const clamped = Math.max(0, tps);

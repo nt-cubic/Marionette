@@ -132,15 +132,6 @@ export function sessionReferenceLink(target: SessionReferenceTarget): string {
   return `marionette://session/${encodeURIComponent(target.sessionId)}${suffix ? `?${suffix}` : ""}`;
 }
 
-/** Future sidebar row: stamp both the custom type and a plain-link fallback. */
-export function writeSessionReferenceDrag(
-  dataTransfer: DataTransfer,
-  target: SessionReferenceTarget,
-): void {
-  dataTransfer.setData(SESSION_REFERENCE_DRAG_TYPE, JSON.stringify(target));
-  dataTransfer.setData("text/plain", sessionReferenceLink(target));
-}
-
 export function hasSessionReferenceDrag(dataTransfer: DataTransfer): boolean {
   return Array.from(dataTransfer.types ?? []).includes(SESSION_REFERENCE_DRAG_TYPE);
 }
@@ -157,14 +148,6 @@ export function readSessionReferenceDrag(dataTransfer: DataTransfer): SessionRef
     }
   }
   return parseSessionReferenceText(dataTransfer.getData("text/plain"));
-}
-
-/** DOM event path for a future sidebar button / context-menu action. */
-export function publishSessionReferenceToComposer(target: SessionReferenceTarget): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent<SessionReferenceTarget>(SESSION_REFERENCE_EVENT, { detail: target }),
-  );
 }
 
 // --- Per-dialog chip cache (mirrors the draft cache lifecycle) -------------

@@ -1,10 +1,15 @@
-import { readImageDataUrl } from "./api";
+import { useEffect, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { imagePreview, isTauriRuntime } from "./api";
 
-export type LoadedLocalImage = {
+/** A local image as a card shows it. */
+export type LocalImage = {
+  /** The file actually found: a near-miss name resolves to the real one. */
   path: string;
-  mimeType?: string;
-  dataUrl: string;
-  byteLength?: number;
+  /** Card-sized raster. */
+  src: string;
+  /** The original, for the full-screen viewer. */
+  fullSrc: string;
   width?: number;
   height?: number;
 };
@@ -15,12 +20,12 @@ export type ImageDimensions = {
 };
 
 type CacheEntry = {
-  promise: Promise<LoadedLocalImage>;
-  value?: LoadedLocalImage;
+  promise: Promise<LocalImage>;
+  value?: LocalImage;
 };
 
-const MAX_ENTRIES = 24;
-const MAX_RESOLVED_BYTES = 24 * 1024 * 1024;
+/** Entries are a few URLs each; the browser owns (and discards) the pixels. */
+const MAX_ENTRIES = 300;
 const DIMENSIONS_KEY = "marionette-image-dims:v1";
 const loaded = new Map<string, CacheEntry>();
 const dimensions = new Map<string, ImageDimensions>();
@@ -40,23 +45,6 @@ export function localImageCacheKey(path: string): string {
 function touch(key: string, entry: CacheEntry): void {
   loaded.delete(key);
   loaded.set(key, entry);
-}
-
-function trim(): void {
-  let bytes = 0;
-  for (const entry of loaded.values()) bytes += entry.value?.byteLength ?? 0;
-  while (loaded.size > MAX_ENTRIES || bytes > MAX_RESOLVED_BYTES) {
-    let victim: string | undefined;
-    for (const [key, entry] of loaded) {
-      if (entry.value) {
-        victim = key;
-        break;
-      }
-    }
-    if (victim == null) break;
-    bytes -= loaded.get(victim)?.value?.byteLength ?? 0;
-    loaded.delete(victim);
-  }
 }
 
 function readPersistedDimensions(): Map<string, ImageDimensions> | null {
@@ -103,8 +91,8 @@ function persistDimensionsSoon(): void {
   dimensionTimer = setTimeout(flushDimensions, 600);
 }
 
-/** Resolved bytes for an already visited path, usable synchronously on remount. */
-export function peekLocalImage(path: string): LoadedLocalImage | undefined {
+/** An already visited path, usable synchronously on remount. */
+export function peekLocalImage(path: string): LocalImage | undefined {
   const key = localImageCacheKey(path);
   const entry = loaded.get(key);
   if (!entry?.value) return undefined;
@@ -138,11 +126,11 @@ export function imagePreviewStyle(
 }
 
 /**
- * Shared bounded cache for transcript image bytes. Repeated tab switches must
- * paint from this map immediately instead of invoking Rust and growing the row
- * from a placeholder again.
+ * Shared bounded cache of resolved transcript images. A row scrolled back into
+ * view paints from this map immediately instead of asking Rust again and
+ * growing from a placeholder.
  */
-export function loadLocalImage(path: string): Promise<LoadedLocalImage> {
+export function loadLocalImage(path: string): Promise<LocalImage> {
   const key = localImageCacheKey(path);
   const hit = loaded.get(key);
   if (hit) {
@@ -151,18 +139,19 @@ export function loadLocalImage(path: string): Promise<LoadedLocalImage> {
   }
 
   const entry: CacheEntry = {
-    promise: readImageDataUrl(path).then((result) => {
-      const value: LoadedLocalImage = {
-        ...result,
-        ...(result.width && result.height
-          ? { width: result.width, height: result.height }
-          : {}),
+    promise: imagePreview(path).then((result) => {
+      const url = (file: string) => `${convertFileSrc(file)}?v=${result.version}`;
+      const value: LocalImage = {
+        path: result.path,
+        src: url(result.preview),
+        fullSrc: url(result.path),
+        ...(result.width && result.height ? { width: result.width, height: result.height } : {}),
       };
       entry.value = value;
       if (value.width && value.height) {
-        rememberImageDimensions(value.path || path, value.width, value.height);
+        rememberImageDimensions(path, value.width, value.height);
+        rememberImageDimensions(value.path, value.width, value.height);
       }
-      trim();
       return value;
     }).catch((error) => {
       if (loaded.get(key) === entry) loaded.delete(key);
@@ -170,8 +159,57 @@ export function loadLocalImage(path: string): Promise<LoadedLocalImage> {
     }),
   };
   loaded.set(key, entry);
-  trim();
+  while (loaded.size > MAX_ENTRIES) {
+    const oldest = loaded.keys().next().value;
+    if (oldest == null) break;
+    loaded.delete(oldest);
+  }
   return entry.promise;
+}
+
+/**
+ * One local image for a card. `path` null = nothing to load (a remote or
+ * inline picture). `failed` also covers a plain browser, which has no files.
+ */
+export function useLocalImage(path: string | null): {
+  image: LocalImage | null;
+  dimensions: ImageDimensions | undefined;
+  failed: boolean;
+} {
+  const [state, setState] = useState<{ path: string | null; image: LocalImage | null; failed: boolean }>(() => ({
+    path,
+    image: path ? peekLocalImage(path) ?? null : null,
+    failed: false,
+  }));
+  useEffect(() => {
+    if (!path) return;
+    if (!isTauriRuntime()) {
+      setState({ path, image: null, failed: true });
+      return;
+    }
+    const cached = peekLocalImage(path);
+    if (cached) {
+      setState((current) => (current.image === cached ? current : { path, image: cached, failed: false }));
+      return;
+    }
+    let live = true;
+    loadLocalImage(path).then(
+      (image) => live && setState({ path, image, failed: false }),
+      () => live && setState({ path, image: null, failed: true }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [path]);
+  const image = state.path === path ? state.image : null;
+  const failed = state.path === path && state.failed;
+  const dimensions =
+    image?.width && image.height
+      ? { width: image.width, height: image.height }
+      : path
+        ? peekImageDimensions(path)
+        : undefined;
+  return { image, dimensions, failed };
 }
 
 /** Natural dimensions from <img onLoad>, shared by every image renderer. */

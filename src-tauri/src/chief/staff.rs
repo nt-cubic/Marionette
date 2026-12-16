@@ -355,9 +355,8 @@ impl Default for StaffRegistry {
     }
 }
 
-// 注册表 CRUD 尚未全部接线；接上消费点后删除本属性（惯例同 credentials.rs）。
-#[allow(dead_code)]
 impl StaffRegistry {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -448,23 +447,6 @@ impl StaffRegistry {
         Ok(())
     }
 
-    pub fn upsert(&mut self, profile: StaffProfile) -> Result<(), String> {
-        let profile = profile.normalized();
-        let mut next = self.clone();
-        if let Some(index) = next
-            .staff
-            .iter()
-            .position(|current| current.staff_id == profile.staff_id)
-        {
-            next.staff[index] = profile;
-        } else {
-            next.staff.push(profile);
-        }
-        next.validate()?;
-        *self = next.normalized();
-        Ok(())
-    }
-
     pub fn update(&mut self, profile: StaffProfile) -> Result<(), String> {
         let profile = profile.normalized();
         let Some(index) = self
@@ -487,10 +469,6 @@ impl StaffRegistry {
             .iter()
             .position(|profile| profile.staff_id == staff_id)?;
         Some(self.staff.remove(index))
-    }
-
-    pub fn staff_ids(&self) -> impl Iterator<Item = &str> {
-        self.staff.iter().map(|profile| profile.staff_id.as_str())
     }
 
     pub fn is_corrupt(&self) -> bool {
@@ -553,14 +531,6 @@ impl StaffRegistry {
         }
         registry.legacy_migration_completed_at = now_ms();
         registry
-    }
-
-    pub fn load() -> Self {
-        load()
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        save(self)
     }
 }
 
@@ -741,16 +711,6 @@ pub fn with_registry<T>(
     let result = operation(&mut registry)?;
     save_unlocked(&registry)?;
     Ok(result)
-}
-
-#[allow(dead_code)]
-pub fn load_registry() -> StaffRegistry {
-    load()
-}
-
-#[allow(dead_code)]
-pub fn save_registry(registry: &StaffRegistry) -> Result<(), String> {
-    save(registry)
 }
 
 #[cfg(test)]

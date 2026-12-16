@@ -17,12 +17,6 @@ export type TodoItem = {
   doneAt?: string;
 };
 
-export type TodoFile = {
-  version: 1;
-  items: TodoItem[];
-  updatedAt: string;
-};
-
 /** 去首尾空白、去 markdown 标记、去尾部标点、转小写、取前 40 字 */
 export function todoKey(text: string): string {
   let s = text.trim();
@@ -233,14 +227,3 @@ export function planToProposed(
   }));
 }
 
-export function createTodo(text: string): TodoItem {
-  const now = nowIso();
-  return {
-    id: newTodoId(),
-    text: text.trim(),
-    status: "todo",
-    source: "user",
-    createdAt: now,
-    updatedAt: now,
-  };
-}

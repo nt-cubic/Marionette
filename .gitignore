@@ -47,3 +47,4 @@ fortest/
 /zdiag*.ps1
 /zdiag*.txt
 /preview-transcript*.jsonl
+__pycache__/

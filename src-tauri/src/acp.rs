@@ -5493,43 +5493,6 @@ fn pick_reject_option(options: &Value) -> Option<String> {
     reject_once.or(reject_named)
 }
 
-#[allow(dead_code)]
-fn pick_allow_option(params: &Value) -> Option<String> {
-    let options = params.get("options")?.as_array()?;
-    // Prefer allow_always, then allow_once, then any option whose id/name suggests allow
-    let mut allow_once = None;
-    let mut allow_always = None;
-    let mut allow_named = None;
-    for opt in options {
-        let kind = opt.get("kind").and_then(Value::as_str).unwrap_or("");
-        let option_id = opt
-            .get("optionId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let name = opt.get("name").and_then(Value::as_str).unwrap_or("");
-        match kind {
-            "allow_always" => allow_always = Some(option_id),
-            "allow_once" => allow_once = Some(option_id),
-            _ => {
-                if allow_named.is_none()
-                    && (option_id.to_lowercase().contains("allow")
-                        || name.to_lowercase().contains("allow"))
-                {
-                    allow_named = Some(option_id);
-                }
-            }
-        }
-    }
-    allow_always.or(allow_once).or(allow_named).or_else(|| {
-        options
-            .first()
-            .and_then(|o| o.get("optionId"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    })
-}
-
 fn read_text_file_for_agent(params: &Value) -> Result<String, String> {
     let path = params
         .get("path")
@@ -7876,7 +7839,7 @@ mod tests {
         let root_for_toml = project.to_string_lossy().replace('\\', "/");
         fs::write(
             trusted_home.join("config.toml"),
-            format!("[projects.'{root_for_toml}']\ntrust_level = \"trusted\"\n"),
+            format!("[projects.\"{root_for_toml}\"]\ntrust_level = \"trusted\"\n"),
         )
         .unwrap();
         assert!(codex_config_layers_define_model_catalog_at(

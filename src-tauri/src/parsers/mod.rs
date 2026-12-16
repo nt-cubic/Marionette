@@ -11,7 +11,6 @@ mod codex;
 mod cursor;
 pub(crate) mod dedup;
 mod deepseek;
-pub(crate) mod discovery;
 mod gemini;
 mod grok;
 pub(crate) mod jsonl_agents;

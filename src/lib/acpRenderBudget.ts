@@ -58,19 +58,6 @@ export function flushShadowsIntoPaintSet<T>(
   return flushed;
 }
 
-export function unfinishedDelegateChildrenFromSessions(
-  sessions: Iterable<{ id: string; parentSessionId?: string | null; status?: string }>,
-): Array<{ childId: string; parentId: string }> {
-  const out: Array<{ childId: string; parentId: string }> = [];
-  for (const s of sessions) {
-    const parentId = s.parentSessionId;
-    if (!parentId) continue;
-    if (s.status === "exited" || s.status === "error") continue;
-    out.push({ childId: s.id, parentId });
-  }
-  return out;
-}
-
 export function unfinishedDelegateChildrenFromMeta(
   delegateMeta: Iterable<[string, { parentId?: string; finished?: boolean }]>,
 ): Array<{ childId: string; parentId: string }> {

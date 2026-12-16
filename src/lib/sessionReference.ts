@@ -56,11 +56,6 @@ const LIMIT_CEILINGS: SessionReferenceLimits = {
   maxToolOutcomeBytes: 2 * 1024,
 };
 
-export const SESSION_REFERENCE_LIMITS = {
-  defaults: LIMIT_DEFAULTS,
-  ceilings: LIMIT_CEILINGS,
-} as const;
-
 /**
  * æè°ç¨æ¹çé¨åéç½®å¤¹è¿ [ä¸é, ç¡¬ä¸é]ãéæ³å¼ï¼NaN / éæ°å­ï¼åè½é»è®¤å¼ã
  * 字节类下限是 32–1024，保证渲染仍能装ä¸åæ°æ®å¤´ï¼è®¡æ°ç±»å¯ä»¥æ¯ 0ï¼æ¾å¼å³é­ï¼ã

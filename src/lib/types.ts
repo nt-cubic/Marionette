@@ -90,13 +90,6 @@ export type AgentInstallResult = {
   status: AgentCommandStatus;
 };
 
-export type TerminalOutput = {
-  sessionId: string;
-  data: string;
-  exited: boolean;
-  error: string | null;
-};
-
 export type AcpEvent = {
   sessionId: string;
   kind: "notification" | "request" | "response" | "stderr" | "system" | "error";

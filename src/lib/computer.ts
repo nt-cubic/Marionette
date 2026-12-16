@@ -63,10 +63,6 @@ export async function computerInstallDriver(): Promise<{ installed: boolean } | 
   return invoke<{ installed: boolean }>("computer_install_driver");
 }
 
-export async function computerUninstallDriver(): Promise<void> {
-  await invoke("computer_uninstall_driver");
-}
-
 export function onDriverProgress(handler: (progress: DriverProgress) => void): Promise<UnlistenFn> {
   return listen<DriverProgress>("marionette-computer-driver", (event) => handler(event.payload));
 }

@@ -28,7 +28,6 @@ use tauri::{AppHandle, Emitter};
 const GRANT_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
-#[allow(dead_code)] // App scope is the protocol's full shape; sharing UI grows into it.
 pub enum TargetKey {
     Window {
         pid: u32,
@@ -667,21 +666,8 @@ fn find_window_row(listing: &Value, params: &Value) -> Option<Value> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command(async)]
-pub fn computer_driver_status() -> Result<Value, String> {
-    Ok(driver::driver_status())
-}
-
-#[tauri::command(async)]
 pub fn computer_install_driver(app: AppHandle) -> Result<Value, String> {
     driver::install(&app)
-}
-
-#[tauri::command(async)]
-pub fn computer_uninstall_driver(app: AppHandle) -> Result<Value, String> {
-    revoke_all();
-    let _ = app.emit("marionette-computer-state", json!({"shares": []}));
-    driver::uninstall()?;
-    Ok(json!({"ok": true}))
 }
 
 /// P1-10: the USER's capture-into-draft path. Deliberately no `ensure_read`

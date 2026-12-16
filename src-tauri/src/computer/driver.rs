@@ -163,11 +163,9 @@ pub fn install(app: &AppHandle) -> Result<Value, String> {
         // Extract with the system tar (bsdtar handles zip on Windows 10+);
         // the archive was hash-verified a moment ago.
         std::fs::create_dir_all(&version_dir).map_err(|e| format!("version dir: {e}"))?;
-        let status = std::process::Command::new("tar.exe")
-            .arg("-xf")
-            .arg(&zip_path)
-            .arg("-C")
-            .arg(&version_dir)
+        let mut tar = std::process::Command::new("tar.exe");
+        tar.arg("-xf").arg(&zip_path).arg("-C").arg(&version_dir);
+        let status = crate::process_util::hide_console(&mut tar)
             .output()
             .map_err(|e| format!("tar spawn: {e}"))?;
         if !status.status.success() {
@@ -216,16 +214,3 @@ pub fn install(app: &AppHandle) -> Result<Value, String> {
     })
 }
 
-/// Remove the driver and every version dir (uninstall stops sharing first —
-/// the command layer's job).
-pub fn uninstall() -> Result<(), String> {
-    let dir = cua_dir()?;
-    // NTFS-locked children still let the DIRECTORY rename succeed; park the
-    // tree in .trash and let a later sweep finish (Defender-lock lesson).
-    let trash = dir.with_extension("trash");
-    let _ = std::fs::remove_dir_all(&trash);
-    std::fs::rename(&dir, &trash)
-        .or_else(|_| std::fs::remove_dir_all(&dir))
-        .map_err(|e| format!("uninstall: {e}"))?;
-    Ok(())
-}

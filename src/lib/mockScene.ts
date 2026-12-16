@@ -374,8 +374,6 @@ export const sceneChatSessions: Session[] = [
   }),
 ];
 
-export const sceneAllSessions: Session[] = [...sceneSessions, ...sceneChatSessions];
-
 export const sceneOpenSessionIds = [
   SCENE_SESSION_GREET_ID,
   SCENE_SESSION_README_ID,

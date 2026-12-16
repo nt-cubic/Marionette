@@ -66,12 +66,6 @@ pub(crate) fn max_concurrent_delegations() -> usize {
         .unwrap_or(0)
 }
 
-pub(crate) fn set_max_concurrent_delegations(value: usize) -> Result<(), String> {
-    let mut settings = load_settings()?;
-    settings.max_concurrent_delegations = value.min(10_000);
-    save_delegation_routing_settings(settings)
-}
-
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 const MAX_QUOTA_AGE_SECONDS: u64 = 120;
 

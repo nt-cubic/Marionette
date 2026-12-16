@@ -35,40 +35,6 @@
   aspect-ratio: 4 / 3;
 }
 
-/* closed: one band of four 56x42 thumbs + the "+N" tile */
-.seen-rail__row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 12px 2px;
-}
-
-.seen-rail__more {
-  display: grid;
-  place-items: center;
-  box-sizing: border-box;
-  width: 56px;
-  height: 42px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel-soft);
-  color: var(--text-faint);
-  font: inherit;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-
-.seen-rail__more:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.seen-rail__more:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
-
 /* open: text-only filter tabs, active = 2px accent underline */
 .seen-rail__seg {
   display: flex;

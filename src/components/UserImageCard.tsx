@@ -1,21 +1,10 @@
-import { useEffect, useState } from "react";
-import { isTauriRuntime } from "../lib/api";
-import { useT } from "../lib/i18n";
+import { useState } from "react";
 import type { ImageAttachment, ImageMark } from "../lib/imageAttachments";
-import {
-  imagePreviewStyle,
-  loadLocalImage,
-  peekImageDimensions,
-  peekLocalImage,
-  rememberImageDimensions,
-  type ImageDimensions,
-} from "../lib/localImageCache";
+import { imagePreviewStyle, useLocalImage } from "../lib/localImageCache";
 import { ImageLightbox } from "./ImageLightbox";
 
 type UserImageCardProps = {
   attachments: ImageAttachment[];
-  /** Kept for API compatibility; unload-when-far was disabled (layout flicker). */
-  scrollRootRef?: React.RefObject<Element | null> | null;
 };
 
 /** Renders sent image attachments with mark overlays on a You card. */
@@ -66,75 +55,40 @@ function AttachmentMarks({ marks }: { marks?: ImageMark[] }) {
 }
 
 function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
-  const [dataUrl, setDataUrl] = useState<string | null>(
-    () => peekLocalImage(attachment.path)?.dataUrl ?? null,
-  );
-  const [dimensions, setDimensions] = useState<ImageDimensions | null>(
-    () => peekImageDimensions(attachment.path) ?? null,
-  );
-  const [error, setError] = useState<string | null>(null);
+  const { image, dimensions, failed: unreadable } = useLocalImage(attachment.path);
+  const [broken, setBroken] = useState(false);
   const [open, setOpen] = useState(false);
-  const t = useT();
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!isTauriRuntime()) {
-      setError(t("v2transcript.previewUnavailable"));
-      return;
-    }
-    void loadLocalImage(attachment.path)
-      .then((res) => {
-        if (cancelled) return;
-        setDataUrl(res.dataUrl);
-        if (res.width && res.height) {
-          setDimensions({ width: res.width, height: res.height });
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [attachment.path]);
+  const failed = broken || unreadable;
 
   return (
     <div className="user-image-card">
       <button
         type="button"
         className="user-image-card__frame"
-        style={imagePreviewStyle(dimensions ?? undefined, 260, 180, 13 / 9)}
+        style={imagePreviewStyle(dimensions, 260, 180, 13 / 9)}
         onClick={() => {
-          if (dataUrl) setOpen(true);
+          if (image && !failed) setOpen(true);
         }}
         title={attachment.path}
       >
-        {error && <span className="user-image-card__error">{attachment.name}</span>}
-        {!error && !dataUrl && <span className="user-image-card__muted">…</span>}
-        {dataUrl && (
+        {failed && <span className="user-image-card__error">{attachment.name}</span>}
+        {!failed && !image && <span className="user-image-card__muted">…</span>}
+        {image && !failed && (
           <>
             <img
-              src={dataUrl}
+              src={image.src}
               alt={attachment.name}
               className="user-image-card__img"
-              onLoad={(event) => {
-                const width = event.currentTarget.naturalWidth;
-                const height = event.currentTarget.naturalHeight;
-                setDimensions({ width, height });
-                rememberImageDimensions(attachment.path, width, height);
-              }}
-              onError={() => {
-                setDataUrl(null);
-                setError(attachment.name);
-              }}
+              decoding="async"
+              onError={() => setBroken(true)}
             />
             <AttachmentMarks marks={attachment.marks} />
           </>
         )}
       </button>
-      {open && dataUrl ? (
+      {open && image ? (
         <ImageLightbox
-          src={dataUrl}
+          src={image.fullSrc}
           alt={attachment.name}
           caption={attachment.path}
           onClose={() => setOpen(false)}

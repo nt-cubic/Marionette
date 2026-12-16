@@ -7,7 +7,6 @@ export const en = {
     "Use one small, inexpensive model for session titles, branch names and commit summaries. It runs outside the conversation and is never counted in agent quota totals; with no usable source, titles keep the first message.",
   "cheapText.enable": "Enable auxiliary text generation",
   "cheapText.secModel": "Model",
-  "cheapText.secLimits": "Limits",
   "cheapText.source": "Source",
   "cheapText.sourcePlaceholder": "Automatic (ready out of the box)",
   "cheapText.model": "Model",

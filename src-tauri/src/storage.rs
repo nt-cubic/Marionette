@@ -1724,7 +1724,6 @@ impl StorageService {
         crate::app_paths::ensure_project_layout(project_path).map(|_| ())
     }
 
-    #[allow(dead_code)]
     pub fn global_dir(&self) -> &Path {
         &self.global_dir
     }

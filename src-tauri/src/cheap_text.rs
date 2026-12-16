@@ -780,6 +780,7 @@ fn call_model(
                 .set("anthropic-version", "2023-06-01");
         }
     }
+    #[cfg_attr(not(engine_rust_active), allow(unused_mut))]
     let mut headers = source.headers.clone();
     // 进程内引擎才有 opencode_client（magpie 回退 SKU 无 engine_gateway 模块）。
     #[cfg(engine_rust_active)]

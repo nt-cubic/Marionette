@@ -54,18 +54,7 @@ pub struct StaffTaskCounts {
     pub total: u32,
 }
 
-#[allow(dead_code)]
 impl StaffTaskCounts {
-    pub fn active(self) -> u32 {
-        self.proposed
-            .saturating_add(self.starting)
-            .saturating_add(self.running)
-            .saturating_add(self.waiting_user)
-    }
-
-    pub fn needs_user(self) -> u32 {
-        self.waiting_user
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -84,28 +73,18 @@ pub struct StaffStatus {
     pub stale: bool,
 }
 
-#[allow(dead_code)]
 impl StaffStatus {
+    #[cfg(test)]
     pub fn is_stale_at(&self, now: u64, after_ms: u64) -> bool {
         self.display_state.is_active()
             && self.last_event_at > 0
             && now.saturating_sub(self.last_event_at) >= after_ms
-    }
-
-    pub fn waiting_reason_text(&self) -> Option<&str> {
-        self.waiting_reason.as_deref()
     }
 }
 
 /// 将一组 task 投影为员工行。调用方应只传入该员工的 task；不做 DB 查询。
 pub fn project_status(staff_id: &str, tasks: &[Task], now: u64) -> StaffStatus {
     project_status_with_report(staff_id, tasks, now, None)
-}
-
-/// 兼容更明确的调用命名。
-#[allow(dead_code)]
-pub fn project_staff_status(staff_id: &str, tasks: &[Task], now: u64) -> StaffStatus {
-    project_status(staff_id, tasks, now)
 }
 
 pub fn project_status_with_report(

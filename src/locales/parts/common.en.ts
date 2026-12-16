@@ -2,7 +2,6 @@ import type { zh } from "./common.zh";
 
 /** English mirror of the shared fragment — must cover every zh key (tsc). */
 export const en = {
-  "common.languageToggle": "Language: {current} (click to switch to {next})",
   "common.chat": "Chat",
   "common.cancel": "Cancel",
   "common.close": "Close",

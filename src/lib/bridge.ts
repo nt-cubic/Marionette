@@ -116,21 +116,6 @@ export function bridgePresetLabel(preset: string): string {
   return BRIDGE_PRESETS.find((p) => p.id === preset)?.label ?? preset;
 }
 
-/** Shared-model group header in the model picker: 「共享 · OPENCODE GO」. */
-export function bridgeGroupTitle(preset: string): string {
-  return t("bridge.groupTitle", { label: bridgePresetLabel(preset).toUpperCase() });
-}
-
-/** Same header for a source descriptor (label comes from the entry itself). */
-export function bridgeSourceGroupTitle(label: string): string {
-  return t("bridge.groupTitle", { label: label.toUpperCase() });
-}
-
-/** Drop the group-title prefix so section headers show only the source name. */
-export function stripBridgeGroupPrefix(title: string): string {
-  return title.replace(/^(?:共享|跨用|Shared) · /, "");
-}
-
 /**
  * Short provider labels for engine (`provider/model`) ids — used to split the
  * engine source into per-provider menu groups.
@@ -155,18 +140,6 @@ const engineProviderLabels = (): Record<string, string> => ({
 /** Friendly label for an engine provider prefix (falls back to the raw id). */
 export function engineProviderLabel(provider: string): string {
   return engineProviderLabels()[provider] ?? provider;
-}
-
-/**
- * Normalized model name for cross-source dedup: engine ids are
- * `provider/model` — compare by the model part so `opencode-go/glm-5.3`
- * (engine) and `glm-5.3` (direct key) collapse to one menu entry.
- */
-export function crossUseModelKey(entryId: string, modelId: string): string {
-  if (entryId === "engine" && modelId.includes("/")) {
-    return modelId.slice(modelId.indexOf("/") + 1);
-  }
-  return modelId;
 }
 
 /**

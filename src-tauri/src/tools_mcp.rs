@@ -2014,7 +2014,6 @@ fn dispatch(_app: &AppHandle, session_id: &str, name: &str, args: &Value) -> Res
 
 /// Keep the type checker honest about unused imports on non-Windows builds.
 #[cfg(not(target_os = "windows"))]
-#[allow(dead_code)]
 fn _touch() {
     let _ = Duration::from_secs(0);
 }

@@ -1,22 +1,24 @@
 /**
- * seenImages — every image this conversation has actually put in front of the agent.
+ * seenImages — every image in this conversation.
  *
- * Two sources, both already in the transcript events (no new storage, no reload):
+ * Three sources, all already in the transcript events (no new storage, no reload):
  *   - `user_message.attachments`  — images the user attached ("you")
  *   - `tool_call` images          — files a tool read, browser / Computer Use screenshots
+ *   - `assistant_message` text    — pictures the reply shows ("reply")
  *
- * Honesty: this is what we *sent / received*, not proof the model looked at it. Whether
+ * Honesty: the first two are what we *sent / received*, not proof the model looked at it. Whether
  * the current model can take images at all is `imageSupport.ts` (three-state, reported by
  * the agent or the model catalog — never guessed from a model name).
  */
 
 import type { SessionEvent } from "./types";
-import { collectToolImageSrcs } from "./imageAttachments";
-import { resolveToolImagePath } from "./toolBody";
+import { collectToolImageSrcs, stripFileUri } from "./imageAttachments";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { isImagePath, resolveToolImagePath } from "./toolBody";
 import { IMAGE_TOKENS_EST } from "./usageDigest";
 
 /** How an image got into the conversation. */
-export type SeenVia = "you" | "browser" | "computer" | "read";
+export type SeenVia = "you" | "browser" | "computer" | "read" | "reply";
 
 /** Enough to find the card again (SessionView resolves it against the live events). */
 export type SeenImageRef =
@@ -37,13 +39,15 @@ export type SeenImage = {
   toolName?: string;
   /** Latest sighting, epoch ms. */
   at: number;
-  /** How many times it was shown to the agent. */
+  /** How many times it came up. */
   uses: number;
+  /** Only ever shown in replies: it was never put in front of the agent. */
+  replyOnly?: boolean;
   /** The card of the latest sighting. */
   ref: SeenImageRef;
 };
 
-export type SeenFilter = "all" | "you" | "tool";
+export type SeenFilter = "all" | "you" | "tool" | "reply";
 
 const REMOTE = /^(?:https?|data|blob):/i;
 
@@ -70,6 +74,65 @@ function ms(at: string | undefined): number {
   return Number.isFinite(v) ? v : 0;
 }
 
+type MdNode = { type: string; url?: string; value?: string; children?: MdNode[] };
+
+const REPLY_IMAGE_HINT = /!\[|\.(?:png|jpe?g|gif|webp|bmp|avif|svg)/i;
+const REMOTE_IMAGE = /https?:\/\/[^\s<>"')\]]+\.(?:png|jpe?g|gif|webp|bmp|avif|svg)\b(?![\w?#/-])/gi;
+const targetsByEvent = new WeakMap<SessionEvent, string[]>();
+
+/**
+ * The pictures a reply shows, by MarkdownBody's own rules: `![](…)`, a link to
+ * an image file, and an image path standing alone as a paragraph. A path inside
+ * code is an example, not a picture.
+ */
+export function replyImageTargets(text: string): string[] {
+  if (!REPLY_IMAGE_HINT.test(text)) return [];
+  const out: string[] = [];
+  const add = (url: string) => {
+    let target = url;
+    if (!REMOTE.test(url)) {
+      try {
+        target = decodeURI(url);
+      } catch {
+        /* a literal % in a file name */
+      }
+      target = stripFileUri(target);
+    }
+    if (target && !/^(?:data|blob):/i.test(target)) out.push(target);
+  };
+  const walk = (node: MdNode) => {
+    if (node.type === "image" && node.url) add(node.url);
+    else if (node.type === "link" && node.url && isImagePath(stripFileUri(node.url))) {
+      add(node.url);
+      return;
+    } else if (node.type === "paragraph" && node.children?.length === 1) {
+      const only = node.children[0]!;
+      const value = only.type === "text" ? (only.value ?? "").trim() : "";
+      if (value && !REMOTE.test(value) && isImagePath(value)) {
+        out.push(stripFileUri(value));
+        return;
+      }
+    }
+    if (node.type === "text") out.push(...(node.value?.match(REMOTE_IMAGE) ?? []));
+    node.children?.forEach(walk);
+  };
+  walk(fromMarkdown(text) as MdNode);
+  return [...new Set(out)];
+}
+
+function replyTargetsOf(event: Extract<SessionEvent, { type: "assistant_message" }>): string[] {
+  // A streaming chunk makes a new event object, so only the live reply re-parses.
+  let targets = targetsByEvent.get(event);
+  if (!targets) {
+    targets = replyImageTargets(event.text ?? "");
+    for (const match of event.webReply?.html.matchAll(/<img\b[^>]*?\ssrc="(file:[^"]+)"/gi) ?? []) {
+      targets.push(stripFileUri(match[1]!));
+    }
+    targetsByEvent.set(event, targets);
+  }
+  return targets;
+}
+
 /** Newest first. One entry per distinct picture; later sightings overwrite time / card / via. */
 export function collectSeenImages(events: readonly SessionEvent[], cwd?: string | null): SeenImage[] {
   const byKey = new Map<string, SeenImage>();
@@ -77,10 +140,11 @@ export function collectSeenImages(events: readonly SessionEvent[], cwd?: string 
     const key = normKey(src);
     const prev = byKey.get(key);
     if (!prev) {
-      byKey.set(key, { key, src, name, via, ...(toolName ? { toolName } : {}), at, uses: 1, ref });
+      byKey.set(key, { key, src, name, via, ...(toolName ? { toolName } : {}), at, uses: 1, ref, ...(via === "reply" ? { replyOnly: true } : {}) });
       return;
     }
     prev.uses += 1;
+    if (via !== "reply") delete prev.replyOnly;
     if (at >= prev.at) {
       prev.at = at;
       prev.via = via;
@@ -110,20 +174,33 @@ export function collectSeenImages(events: readonly SessionEvent[], cwd?: string 
           createdAt: event.createdAt,
         });
       }
+    } else if (event.type === "assistant_message") {
+      for (const raw of replyTargetsOf(event)) {
+        const src = REMOTE.test(raw) ? raw : resolveToolImagePath(raw, cwd);
+        if (!src) continue;
+        upsert(src, baseName(src), "reply", undefined, ms(event.createdAt), {
+          type: "assistant_message",
+          ...(event.messageId ? { messageId: event.messageId } : {}),
+          createdAt: event.createdAt,
+        });
+      }
     }
   }
   return [...byKey.values()].sort((a, b) => b.at - a.at);
 }
 
-export function filterSeen(images: readonly SeenImage[], filter: SeenFilter): SeenImage[] {
-  if (filter === "all") return [...images];
-  return images.filter((image) => (filter === "you" ? image.via === "you" : image.via !== "you"));
+function sourceOf(image: SeenImage): Exclude<SeenFilter, "all"> {
+  return image.via === "you" || image.via === "reply" ? image.via : "tool";
 }
 
-export function countSeenBySource(images: readonly SeenImage[]): { all: number; you: number; tool: number } {
-  let you = 0;
-  for (const image of images) if (image.via === "you") you += 1;
-  return { all: images.length, you, tool: images.length - you };
+export function filterSeen(images: readonly SeenImage[], filter: SeenFilter): SeenImage[] {
+  return filter === "all" ? [...images] : images.filter((image) => sourceOf(image) === filter);
+}
+
+export function countSeenBySource(images: readonly SeenImage[]): Record<SeenFilter, number> {
+  const counts = { all: images.length, you: 0, tool: 0, reply: 0 };
+  for (const image of images) counts[sourceOf(image)] += 1;
+  return counts;
 }
 
 /** ≈ tokens of the whole set (same flat rate the Token page uses; an estimate, not a measurement). */
@@ -192,14 +269,10 @@ export function findSeenEventIndex(events: readonly SessionEvent[], ref: SeenIma
     if (ref.type === "user_message") {
       if (event.type !== "user_message") continue;
       if (ref.messageId ? event.messageId === ref.messageId : event.createdAt === ref.createdAt) return i;
-    } else if (event.type === "tool_call") {
-      const refToolCallId = "toolCallId" in ref ? ref.toolCallId : undefined;
-      if (refToolCallId ? event.toolCallId === refToolCallId : event.createdAt === ref.createdAt) return i;
-    } else if (
-      ref.type === "assistant_message" ||
-      ref.type === "thought" ||
-      ref.type === "notice"
-    ) {
+    } else if (ref.type === "tool_call") {
+      if (event.type !== "tool_call") continue;
+      if (ref.toolCallId ? event.toolCallId === ref.toolCallId : event.createdAt === ref.createdAt) return i;
+    } else {
       // S10: body-search hits locate by kind + timestamp (messageId when the
       // row carried one). Backward scan keeps the latest occurrence.
       if (event.type !== ref.type) continue;

@@ -2150,7 +2150,6 @@ mod tests {
     struct Sandbox {
         dir: std::path::PathBuf,
         prior_xdg: Option<String>,
-        #[allow(dead_code)]
         lock: MutexGuard<'static, ()>,
     }
 

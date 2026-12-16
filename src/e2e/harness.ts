@@ -810,6 +810,88 @@ const OPS: Record<string, Op> = {
     };
     return true;
   },
+  /**
+   * Scroll bench (`--scroll`): move the transcript a fixed step every frame and
+   * report what the reader would see. `slip` is how far a row that stayed on
+   * screen moved beyond what the scroll itself explains: any of it reads as
+   * content jumping.
+   */
+  scrollBench: async ({ step, ms }) => {
+    const list = transcriptList();
+    if (!list) throw new Error("scrollBench: no transcript on screen");
+    const perFrame = Number(step ?? -40);
+    const until = performance.now() + Number(ms ?? 4000);
+    const deltas: number[] = [];
+    const slips: number[] = [];
+    const longTasks: LongTask[] = [];
+    const observer = new PerformanceObserver((entries) => {
+      for (const entry of entries.getEntries()) longTasks.push({ at: entry.startTime, ms: entry.duration });
+    });
+    observer.observe({ type: "longtask" });
+    let mutations = 0;
+    const mutationObserver = new MutationObserver((records) => {
+      mutations += records.length;
+    });
+    mutationObserver.observe(list, { childList: true, subtree: true });
+    const visibleRow = (): { row: HTMLElement; top: number } | null => {
+      const box = list.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      for (const row of list.querySelectorAll<HTMLElement>("[data-unit-key]")) {
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom > middle) return { row, top: rect.top };
+      }
+      return null;
+    };
+    const startTop = list.scrollTop;
+    let blankFrames = 0;
+    let last = 0;
+    let marked: { row: HTMLElement; top: number } | null = null;
+    await new Promise<void>((resolve) => {
+      const tick = (at: number) => {
+        if (last > 0) deltas.push(at - last);
+        last = at;
+        // Where the row marked last frame is now, against where it was.
+        const seen: { row: HTMLElement; top: number } | null = marked;
+        if (seen?.row.isConnected) {
+          const moved = seen.row.getBoundingClientRect().top - seen.top;
+          // Clamped at an end: no scroll happened, nothing to compare.
+          const atEnd = list.scrollTop <= 0 || list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+          if (!atEnd && Math.abs(moved + perFrame) > 1) slips.push(Math.abs(moved + perFrame));
+        } else if (seen) slips.push(list.clientHeight);
+        marked = visibleRow();
+        if (!marked) blankFrames += 1;
+        if (at >= until) {
+          resolve();
+          return;
+        }
+        list.scrollTop += perFrame;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    observer.disconnect();
+    mutationObserver.disconnect();
+    const sorted = [...deltas].sort((a, b) => a - b);
+    const vsync = quantile(sorted, 0.5) ?? 0;
+    return {
+      visibility: document.visibilityState,
+      frames: deltas.length,
+      vsync,
+      p95: quantile(sorted, 0.95),
+      p99: quantile(sorted, 0.99),
+      max: round1(sorted[sorted.length - 1] ?? 0),
+      missed: deltas.filter((delta) => delta > vsync * 1.5 + 2).length,
+      longTasks: longTasks.length,
+      longTaskMs: round1(longTasks.reduce((sum, task) => sum + task.ms, 0)),
+      slips: slips.length,
+      slipMax: round1(Math.max(0, ...slips)),
+      slipTotal: round1(slips.reduce((sum, value) => sum + value, 0)),
+      blankFrames,
+      mutations,
+      travelled: Math.round(list.scrollTop - startTop),
+      at: [Math.round(list.scrollTop), list.scrollHeight],
+    };
+  },
   /** Reply text on screen right now, in characters. */
   replyLength: () => replyLength(transcriptList()),
   /**

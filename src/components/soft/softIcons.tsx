@@ -59,8 +59,6 @@ function icon(paths: ReactNode, name: string) {
 
 export const SoftSearch = icon(<><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5L14 14" /></>, "Search");
 export const SoftPerson = icon(<><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5c.8-2.4 2.7-3.5 5-3.5s4.2 1.1 5 3.5" /></>, "Person");
-export const SoftPlus = icon(<path d="M8 3v10M3 8h10" />, "Plus");
-export const SoftChevron = icon(<path d="M6 4l4 4-4 4" />, "Chevron");
 export const SoftClose = icon(<path d="M4 4l8 8M12 4l-8 8" />, "Close");
 export const SoftLibrary = icon(<path d="M2.5 2.5h3v11h-3zM6.5 2.5h3v11h-3zM10.4 3.4l2.8-.8 2.3 10.2-2.8.8z" />, "Library");
 export const SoftMemo = icon(<><rect x="2.5" y="3" width="11" height="3" rx="1" /><path d="M3.5 6v7h9V6M6.5 9h3" /></>, "Memo");

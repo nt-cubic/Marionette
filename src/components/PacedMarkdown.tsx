@@ -14,7 +14,6 @@
 import { memo, useRef } from "react";
 import { isRevealSettled } from "../lib/revealCatchUp";
 import { useStreamPacer } from "../lib/useStreamPacer";
-import { GrowingRow } from "./GrowingRow";
 import { MarkdownBody } from "./MarkdownBody";
 
 export const PacedMarkdown = memo(function PacedMarkdown({
@@ -22,7 +21,6 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   live,
   messageKey,
   className,
-  grow = false,
 }: {
   text: string;
   /** The turn that produces this text is still running. */
@@ -30,11 +28,6 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   /** Stable across remounts of the card: what was shown is remembered under it. */
   messageKey: string;
   className?: string;
-  /**
-   * Optional spring height clip around the text body. Disabled for replies
-   * under paged-headroom streaming so the viewport stays still while text flows.
-   */
-  grow?: boolean;
 }) {
   // Only replies that actually streamed during this mount need word-span
   // wrapping and immediate synchronous commits. Settled historical replies
@@ -46,14 +39,14 @@ export const PacedMarkdown = memo(function PacedMarkdown({
 
   // The page just came back from being hidden (minimized, parked in the tray,
   // suspended by WebView2): everything that queued up while nobody was
-  // looking is shown as already finished — no pacing, no word fade, no growth
-  // spring. See lib/revealCatchUp.ts.
+  // looking is shown as already finished — no pacing, no word fade.
+  // See lib/revealCatchUp.ts.
   const settle = isRevealSettled();
   const { shown, freshMount } = useStreamPacer(text, live, messageKey, settle || !everStreamed);
   // The tail patch and the word fade stay active until the last held-back
   // words have drained, not just until the turn ends. No cursor is drawn.
   const streaming = live || shown.length < text.length;
-  const body = (
+  return (
     <MarkdownBody
       text={shown}
       immediate={streaming}
@@ -62,11 +55,5 @@ export const PacedMarkdown = memo(function PacedMarkdown({
       fadeMount={freshMount}
       className={`md-body--reply${streaming ? " is-streaming" : ""}${className ? ` ${className}` : ""}`}
     />
-  );
-  if (!grow || !everStreamed) return body;
-  return (
-    <GrowingRow active={streaming && !settle} settle={settle} className="growing-row--body">
-      {body}
-    </GrowingRow>
   );
 });

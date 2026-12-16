@@ -7,74 +7,71 @@ export const TRANSCRIPT_NEAR_BOTTOM_PX = 80;
 export const TRANSCRIPT_RESTICK_PX = 8;
 
 /**
- * Paged-headroom streaming scroll (2026-12-15):
- * Instead of pushing the viewport up pixel-by-pixel on every wrapped line
- * (which makes the whole page feel like a moving escalator), open one calm
- * page of headroom once the live tail approaches the bottom edge, then keep
- * `scrollHeight` and `scrollTop` motionless while words fade into that space.
+ * Following a running turn (2026-12-16): one continuous, even movement.
+ *
+ * Text arrives in lines and cards; moving the view by each of them is a
+ * staircase, and opening a page of room at a time is a lurch and a wait. So
+ * the view travels at the speed the content is being produced at, averaged
+ * over a couple of seconds, and a band of empty room under the tail takes up
+ * the difference: the tail wanders inside the band, the speed hardly changes.
+ * The view never goes back; content that shrinks widens the room instead.
  */
-export const PAGED_SCROLL_TRIGGER_PX = 48;
-export const PAGED_SCROLL_MIN_STEP_PX = 160;
-export const PAGED_SCROLL_MAX_STEP_PX = 400;
-export const PAGED_SCROLL_VIEWPORT_FRACTION = 0.45;
-
-export type PagedHeadroomInput = {
-  /** Content height excluding the bottom spacer (`el.scrollHeight - currentSpare`). */
-  naturalHeight: number;
-  /** Visible viewport height (`el.clientHeight`). */
-  clientHeight: number;
-  /** Current floor (`naturalHeight + spare`) held by the active page; 0 when inactive. */
-  floor: number;
-  /** True while a turn is actively streaming. */
-  streaming: boolean;
+export type FollowState = {
+  /** The list's scrollTop, unrounded. */
+  at: number;
+  /** px/s */
+  velocity: number;
+  /** Content growth in px/s, averaged once and twice. */
+  rate: number;
+  smoothRate: number;
+  /** Content height at the last step. */
+  natural: number;
 };
 
-export type PagedHeadroomResult = {
-  /** Next floor to remember (0 when no headroom page is held). */
-  floor: number;
-  /** Pixel height to assign to the bottom spacer. */
-  spare: number;
-  /** True when the caller should advance scrollTop to the bottom. */
-  shouldScrollToBottom: boolean;
-};
-
-export function pagedScrollStep(clientHeight: number): number {
-  if (!Number.isFinite(clientHeight) || clientHeight <= 0) return PAGED_SCROLL_MIN_STEP_PX;
-  const raw = Math.round(clientHeight * PAGED_SCROLL_VIEWPORT_FRACTION);
-  return Math.max(PAGED_SCROLL_MIN_STEP_PX, Math.min(PAGED_SCROLL_MAX_STEP_PX, raw));
+/** Room kept under the tail while a turn runs. */
+export function followReserve(clientHeight: number): number {
+  return Math.max(60, Math.min(220, Math.round(clientHeight * 0.3)));
 }
 
-export function stepPagedHeadroom(input: PagedHeadroomInput): PagedHeadroomResult {
-  const { naturalHeight, clientHeight, floor, streaming } = input;
+/** Most room the list may show under its content before the view goes back to it. */
+export function followRoomLimit(clientHeight: number): number {
+  return Math.round(clientHeight * 0.75);
+}
+
+const FOLLOW_RATE_SECONDS = 2;
+const FOLLOW_EASE = 3;
+
+export function stepFollow(
+  state: FollowState,
+  input: { natural: number; clientHeight: number; dt: number; streaming: boolean },
+): FollowState {
+  const { natural, clientHeight, dt, streaming } = input;
+  if (dt <= 0) return state;
+  const mix = 1 - Math.exp(-dt / FOLLOW_RATE_SECONDS);
+  const rate = state.rate + ((natural - state.natural) / dt - state.rate) * mix;
+  const smoothRate = state.smoothRate + (rate - state.smoothRate) * mix;
+  const reserve = streaming ? followReserve(clientHeight) : 0;
+  const gap = natural + reserve - clientHeight - state.at;
+  let want: number;
   if (!streaming) {
-    // Keep any leftover post-turn headroom steady so footer reveal / late
-    // layout never yanks the finished answer under the reader's eyes.
-    if (floor > 0) {
-      const spare = Math.max(0, Math.round(floor - naturalHeight));
-      if (spare > 0) {
-        return { floor, spare, shouldScrollToBottom: false };
-      }
-      return { floor: 0, spare: 0, shouldScrollToBottom: true };
-    }
-    return { floor: 0, spare: 0, shouldScrollToBottom: true };
+    // The turn is over: bring what still hangs below the edge into view.
+    want = gap > 0 ? Math.max(12, 4 * gap) : 0;
+  } else if (state.at <= 0 && gap <= 0) {
+    // The conversation still fits.
+    want = 0;
+  } else {
+    const deep = Math.max(0, gap / reserve);
+    // Ahead of the content: let go gradually instead of running on.
+    const ahead = Math.max(0, Math.min(1, 1 + gap / (0.5 * reserve)));
+    want = 0.8 * Math.max(0, smoothRate) * ahead + 0.4 * Math.max(0, gap - 12) * (1 + 4 * deep * deep);
   }
-
-  // Short conversation still fits comfortably above the bottom trigger.
-  if (floor === 0 && naturalHeight <= clientHeight - PAGED_SCROLL_TRIGGER_PX) {
-    return { floor: 0, spare: 0, shouldScrollToBottom: false };
+  let velocity = state.velocity + (want - state.velocity) * (1 - Math.exp(-(streaming ? FOLLOW_EASE : 8) * dt));
+  let at = state.at + velocity * dt;
+  if (!streaming && gap > 0 && at > state.at + gap) {
+    at = state.at + gap;
+    velocity = 0;
   }
-
-  const remaining = floor - naturalHeight;
-  if (floor > 0 && remaining >= PAGED_SCROLL_TRIGGER_PX) {
-    // Inside the current page: shrink spacer by the exact growth so the
-    // viewport stands still while paced words fade in.
-    return { floor, spare: Math.round(remaining), shouldScrollToBottom: false };
-  }
-
-  // Reached the bottom trigger: flip one discrete page of headroom at once.
-  const step = pagedScrollStep(clientHeight);
-  const nextFloor = Math.round(naturalHeight + step);
-  return { floor: nextFloor, spare: step, shouldScrollToBottom: true };
+  return { at, velocity, rate, smoothRate, natural };
 }
 
 /** A visible transcript unit plus the pixel offset into that unit. */
@@ -126,6 +123,25 @@ export function isNearTranscriptBottom(
  */
 export function isOwnScrollEvent(scrollTop: number, pinnedScrollTop: number): boolean {
   return pinnedScrollTop >= 0 && Math.abs(scrollTop - pinnedScrollTop) <= 0.5;
+}
+
+/**
+ * Whether the reader moved up and the scroll event saying so has not arrived
+ * yet. A scrollbar drag changes the offset at once, its event comes with the
+ * next frame; a chunk landing in between used to pin the list straight back to
+ * the end, and the late event then passed for the app's own. Content that got
+ * shorter also lowers the offset, but leaves it exactly at the end; a list
+ * shown again after being hidden starts from 0. Neither is the reader.
+ */
+export function readerMovedUpUnreported(
+  el: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  lastScrollTop: number,
+): boolean {
+  return (
+    el.scrollTop > 0 &&
+    el.scrollTop < lastScrollTop - TRANSCRIPT_RESTICK_PX &&
+    !isNearTranscriptBottom(el)
+  );
 }
 
 /**

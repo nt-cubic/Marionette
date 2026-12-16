@@ -231,24 +231,6 @@ function sameToolContent(snapshot: ToolPartSnapshot, part: AcpTextPart): boolean
 }
 
 /**
- * Deterministic tool content signature (exported for verify scripts that want
- * to assert "updates are not lost"). Covers only fields that affect the card,
- * never seq / ts.
- */
-export function workerToolPartSignature(part: AcpTextPart): string {
-  const snapshot = snapshotToolPart(part);
-  // Array rather than object: field order is fixed and stable across runs.
-  return JSON.stringify([
-    snapshot.status,
-    snapshot.title,
-    snapshot.path,
-    snapshot.detail,
-    snapshot.input,
-    snapshot.images,
-  ]);
-}
-
-/**
  * Create a reusable worker projector. One projector belongs to one replay span
  * / one session; it owns the seq watermark and tool guards. Do not feed the
  * same instance from two independent streams at once.

@@ -220,38 +220,3 @@ export function parseLaunchHandoffPayload(raw: unknown): LaunchHandoff {
   return pathHandoff(text);
 }
 
-/**
- * Mirror of the Rust-side writer. Only whitelisted payloads are emitted:
- * prompt links are re-sanitized so a permission/auto-send parameter cannot
- * survive a round trip.
- */
-export function serializeLaunchRequest(request: LaunchRequestV1): string {
-  if (request.kind === "open-path") {
-    const handoff = pathHandoff(request.path);
-    if (handoff.kind !== "open-path") {
-      throw new Error(`serializeLaunchRequest: ${handoff.kind === "invalid" ? handoff.reason : "invalid path"}`);
-    }
-    return JSON.stringify({
-      v: LAUNCH_REQUEST_VERSION,
-      kind: "open-path",
-      path: handoff.path,
-    });
-  }
-  if (request.kind === "prompt-link") {
-    const handoff = promptLinkFromUrl(request.url);
-    if (handoff.kind !== "prompt-link") {
-      throw new Error(
-        `serializeLaunchRequest: ${
-          handoff.kind === "invalid" ? handoff.reason : handoff.kind
-        }`,
-      );
-    }
-    const canonical = serializePromptLink(handoff.link);
-    return JSON.stringify({
-      v: LAUNCH_REQUEST_VERSION,
-      kind: "prompt-link",
-      url: canonical.url,
-    });
-  }
-  return JSON.stringify({ v: LAUNCH_REQUEST_VERSION, kind: "focus" });
-}

@@ -120,10 +120,11 @@ impl GrantLevel {
 /// `origin`/`granted_at_ms` are audit bookkeeping for the activity view the
 /// frontend will grow — kept so grants round-trip whole.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct AgentGrant {
     pub level: GrantLevel,
+    #[allow(dead_code)]
     pub origin: String,
+    #[allow(dead_code)]
     pub granted_at_ms: u64,
 }
 

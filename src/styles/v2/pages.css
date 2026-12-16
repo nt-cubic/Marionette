@@ -88,33 +88,6 @@
   line-height: 1.6;
 }
 
-/* Compare splitter: a 1px border line with a 4px hover hit area. */
-.doc-compare-row .doc-compare__seam {
-  position: relative;
-  flex: 0 0 5px;
-  background: transparent;
-  transition: none;
-}
-
-.doc-compare-row .doc-compare__seam::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 1px;
-  background: var(--border);
-}
-
-.doc-compare-row .doc-compare__seam:hover::after,
-.doc-compare-row .doc-compare__seam:active::after {
-  background: var(--accent);
-}
-
-.doc-compare-row .doc-compare__doc {
-  border-left: 0;
-}
-
 /* ── 2 · Browser page ───────────────────────────────────────────────────── */
 
 .browser-page .browser-page__bar {

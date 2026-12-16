@@ -522,19 +522,6 @@ pub fn import_sources() -> Vec<ImportSource> {
     }
 }
 
-/// 导入存在的源：每源一条稳定 id 的条目（固定源 `import-<source>`、claude
-/// 自动记忆 `import-claude-auto-<slug>`）；文本没变就跳过，变了整体替换。
-/// 返回给 UI 的摘要（含未命中源，供面板展示探测结果）。
-pub fn import_run() -> Result<serde_json::Value, String> {
-    let (imported, updated, unchanged, sources) = sync_imports()?;
-    Ok(json!({
-        "imported": imported,
-        "updated": updated,
-        "unchanged": unchanged,
-        "sources": sources,
-    }))
-}
-
 /// 静默同步各家全局记忆。启动面板 / 注入记忆卡前调用。
 fn sync_imports() -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<ImportSource>), String> {
     let mut store = load();

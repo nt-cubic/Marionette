@@ -9,6 +9,7 @@ import {
   findSeenEventIndex,
   formatClock,
   groupSeenByAge,
+  replyImageTargets,
   toolVia,
   type SeenImage,
 } from "../src/lib/seenImages";
@@ -67,6 +68,46 @@ const counts = countSeenBySource(seen);
 check("counts split you / tool", counts.all === 4 && counts.you === 1 && counts.tool === 3, counts);
 check("filter you / tool / all", filterSeen(seen, "you").length === 1 && filterSeen(seen, "tool").length === 3 && filterSeen(seen, "all").length === 4);
 check("token estimate is flat per image", estimateSeenTokens(53) === 53_000);
+
+// pictures in replies
+check(
+  "reply pictures follow what the card renders",
+  JSON.stringify(
+    replyImageTargets(
+      [
+        "before ![a](shots/a.png) after",
+        "",
+        "[link](D:/shots/b%20c.png) and [page](https://example.com/x)",
+        "",
+        "D:\\\\shots\\\\d.png",
+        "",
+        "see https://example.com/e.webp now",
+        "",
+        "inline `code/f.png`, prose shots/g.png here",
+        "",
+        "```",
+        "![h](h.png)",
+        "```",
+        "",
+        "![i](data:image/png;base64,AAAA)",
+      ].join("\n"),
+    ),
+  ) === JSON.stringify(["shots/a.png", "D:/shots/b c.png", "D:\\shots\\d.png", "https://example.com/e.webp"]),
+  replyImageTargets("D:\\\\shots\\\\d.png"),
+);
+const withReply = collectSeenImages(
+  [
+    ...events,
+    { type: "assistant_message", sessionId: sid, messageId: "r1", text: "![p](D:/shots/page.png)\n\n![n](out/new.png)", createdAt: at("2026-11-08T10:09:00") },
+  ],
+  "D:/proj",
+);
+const shown = withReply.find((s) => s.name === "new.png");
+check("reply picture is listed with its reply card", shown?.via === "reply" && shown.src === "D:/proj/out/new.png" && shown.replyOnly === true && shown.ref.type === "assistant_message", shown);
+const both = withReply.find((s) => s.key.endsWith("shots/page.png"));
+check("a picture the agent read, then showed, stays one entry", both?.via === "reply" && both.uses === 3 && !both.replyOnly, both);
+check("reply filter / count", filterSeen(withReply, "reply").length === 2 && countSeenBySource(withReply).reply === 2);
+check("a reply ref never lands on a tool card", findSeenEventIndex(events, { type: "assistant_message", createdAt: events[2]!.createdAt }) === -1);
 
 // grouping (viewer's local clock)
 const now = new Date(2026, 10, 9, 12, 0, 0);

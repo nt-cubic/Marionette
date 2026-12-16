@@ -1,11 +1,6 @@
 import { useState } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { isTauriRuntime } from "../lib/api";
+import { useLocalImage } from "../lib/localImageCache";
 import { resolveToolImagePath } from "../lib/toolBody";
-import {
-  loadLocalImage,
-  peekLocalImage,
-} from "../lib/localImageCache";
 import { ImageLightbox } from "./ImageLightbox";
 
 const REMOTE_SRC = /^(?:https?|data|blob):/i;
@@ -18,11 +13,7 @@ type ToolImageThumbsProps = {
   className?: string;
 };
 
-/**
- * Film-cell thumbs on tool / activity rows. Local files go through the asset
- * protocol; the Rust reader is only the fallback for a near-miss filename or
- * refused format.
- */
+/** Film-cell thumbs on tool / activity rows. */
 export function ToolImageThumbs({
   srcs,
   cwd,
@@ -58,15 +49,12 @@ export function ToolImageThumbs({
 function ToolThumb({ src, cwd }: { src: string; cwd?: string | null }) {
   const remote = REMOTE_SRC.test(src);
   const resolved = remote ? src : resolveToolImagePath(src, cwd);
-  const assetSrc =
-    remote || !isTauriRuntime() ? (remote ? resolved : null) : convertFileSrc(resolved);
-  const [fallback, setFallback] = useState<string | null>(() =>
-    remote ? null : peekLocalImage(resolved)?.dataUrl ?? null,
-  );
-  const [hidden, setHidden] = useState(false);
+  const { image, failed } = useLocalImage(remote ? null : resolved);
+  const [broken, setBroken] = useState(false);
   const [open, setOpen] = useState(false);
-  const display = fallback ?? assetSrc;
-  if (!display || hidden) return null;
+  if (failed || broken) return null;
+  // The cell keeps its place while the preview is on its way.
+  const display = remote ? resolved : image?.src;
   return (
     <>
       <button
@@ -80,29 +68,19 @@ function ToolThumb({ src, cwd }: { src: string; cwd?: string | null }) {
         }}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <img
-          src={display}
-          alt=""
-          loading="lazy"
-          draggable={false}
-          onError={() => {
-            if (remote || fallback) {
-              setHidden(true);
-              return;
-            }
-            setHidden(true);
-            void loadLocalImage(resolved)
-              .then((result) => {
-                setFallback(result.dataUrl);
-                setHidden(false);
-              })
-              .catch(() => setHidden(true));
-          }}
-        />
+        {display ? (
+          <img
+            src={display}
+            alt=""
+            decoding="async"
+            draggable={false}
+            onError={() => setBroken(true)}
+          />
+        ) : null}
       </button>
-      {open ? (
+      {open && display ? (
         <ImageLightbox
-          src={display}
+          src={(remote ? resolved : image?.fullSrc) ?? ""}
           alt=""
           caption={resolved}
           onClose={() => setOpen(false)}

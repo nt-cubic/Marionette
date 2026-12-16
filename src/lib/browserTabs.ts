@@ -363,8 +363,3 @@ export async function setSessionApproval(sessionId: string, alwaysApprove: boole
   }
 }
 
-export async function pushAllSessionApprovals(): Promise<void> {
-  for (const [sessionId, alwaysApprove] of approvalBySession) {
-    await setSessionApproval(sessionId, alwaysApprove);
-  }
-}

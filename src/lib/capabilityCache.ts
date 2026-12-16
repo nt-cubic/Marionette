@@ -135,11 +135,6 @@ export function cacheAgentCapabilities(
   }
 }
 
-/** CLI version that last wrote this agent's catalog (if known). */
-export function cachedAgentVersion(agentId: string): string | null {
-  return readEntry(agentId)?.agentVersion ?? null;
-}
-
 /**
  * Drop the offline catalog when the installed CLI version changed so Composer
  * cannot paint stale model/mode/effort chips after an agent update.

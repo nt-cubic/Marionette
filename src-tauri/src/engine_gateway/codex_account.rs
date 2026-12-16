@@ -496,6 +496,13 @@ fn run_cli_version(exe: &std::path::Path, via_cmd: bool) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // 壳是无控制台的 GUI 程序：不带这个标志，每次探测都会弹一个命令行窗口。
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = cmd.spawn().ok()?;
     let started = Instant::now();
     loop {
@@ -526,19 +533,19 @@ fn run_cli_version(exe: &std::path::Path, via_cmd: bool) -> Option<String> {
 /// 10 分钟缓存（成败都缓存）、失败安静跳过。测试环境默认无 codex 可执行
 /// 时就是一个 None，不影响其余来源。
 fn cli_version_probe() -> Option<String> {
-    {
-        let guard = lock_cli_probe();
-        if let Some(p) = guard.as_ref() {
-            if p.at.elapsed() < CLI_PROBE_EVERY {
-                return p.v.clone();
-            }
+    // 锁握到探完：启动时额度、目录、来源刷新几条线程同时来问，各探各的就是
+    // 好几份 codex 进程。后来的等这一次的结果。
+    let mut guard = lock_cli_probe();
+    if let Some(p) = guard.as_ref() {
+        if p.at.elapsed() < CLI_PROBE_EVERY {
+            return p.v.clone();
         }
     }
     let found = codex_cli_candidates()
         .iter()
         .find_map(|p| run_cli_version(p, p.extension().is_some_and(|e| e == "cmd" || e == "bat")))
         .and_then(|out| semver_of(&out));
-    *lock_cli_probe() = Some(CliProbe {
+    *guard = Some(CliProbe {
         at: Instant::now(),
         v: found.clone(),
     });

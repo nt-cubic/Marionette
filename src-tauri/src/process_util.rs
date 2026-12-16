@@ -29,6 +29,20 @@ impl ResolvedCommand {
     }
 }
 
+/// Keep a background child from opening a console window.
+///
+/// Marionette is a windowed program with no console to inherit, so Windows gives
+/// every console child (git, node, `cmd /C …`) a visible one unless told not to.
+pub fn hide_console(command: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Resolve `command` to something `std::process::Command` can spawn on this OS.
 pub fn resolve_spawn_command(command: &str) -> Result<ResolvedCommand, String> {
     let command = command.trim();
@@ -876,6 +890,10 @@ pub fn output_with_kill_timeout(
     wait: std::time::Duration,
 ) -> Result<std::process::Output, String> {
     use std::io::Read;
+
+    // Its output is captured, so it never has anything to show: without this a
+    // console program started by the windowed app opens its own window.
+    hide_console(&mut cmd);
 
     let mut child = cmd
         .stdout(std::process::Stdio::piped())

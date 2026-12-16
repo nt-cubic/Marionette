@@ -6,7 +6,6 @@
 :root[data-style="soft"] .project-tree .project-tree__body.project-tree__body,
 :root[data-style="soft"] .project-tree .project-list,
 :root[data-style="soft"] .project-tree .chat-list,
-:root[data-style="soft"] .project-tree .memo-list,
 :root[data-style="soft"] .project-tree .shelf-status.shelf-status,
 :root[data-style="soft"] .project-tree .chat-section.chat-section,
 :root[data-style="soft"] .project-tree .shelf-group.shelf-group {
@@ -995,7 +994,7 @@
   display: none;
 }
 
-:root[data-style="soft"] :not(.is-active, :has(.is-active)):has(+ .shelf-clip:not(.shelf-clip--expanded) > .shelf-clip__fade) {
+:root[data-style="soft"] :is(.session-row, .rail-list, .context-lend__list):not(.is-active, :has(.is-active)):has(+ .shelf-clip:not(.shelf-clip--expanded) > .shelf-clip__fade) {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0, 0, 0, 0.3));
   mask-image: linear-gradient(to bottom, #000 calc(100% - 30px), rgba(0, 0, 0, 0.3));
 }

@@ -231,38 +231,6 @@ fn list_from(
     out
 }
 
-pub(crate) fn discover_hits() -> Vec<super::discovery::DiscoveryHit> {
-    let Some(root) = sessions_root().filter(|p| p.is_dir()) else {
-        return Vec::new();
-    };
-    let cache_root = projcache_root();
-    let mut out = Vec::new();
-    for bucket_dir in read_subdirs(&root) {
-        for session_dir in read_subdirs(&bucket_dir) {
-            let Some(session_id) = session_dir.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Some(log) = session_log_path(&session_dir) else {
-                continue;
-            };
-            let cache = read_cache(cache_root.as_deref(), session_id);
-            let Some(cwd) = cache.cwd.filter(|cwd| !cwd.trim().is_empty()) else {
-                continue;
-            };
-            out.push(super::discovery::DiscoveryHit {
-                cwd,
-                agent_id: "deepseek",
-                count: 1,
-                last_active_at: file_time_ms(&log),
-            });
-            if out.len() >= super::discovery::MAX_HITS_PER_SOURCE {
-                return out;
-            }
-        }
-    }
-    out
-}
-
 fn parse_events(text: &str, session_id: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for line in BufReader::new(text.as_bytes()).lines() {

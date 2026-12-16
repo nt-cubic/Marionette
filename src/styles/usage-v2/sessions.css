@@ -348,11 +348,6 @@
   border-top: 1px dashed var(--border);
 }
 
-.uv2-hero__det-seg {
-  margin-left: 6px;
-  color: var(--text-faint);
-}
-
 /* ── history backfill band ── */
 .uv2-backfill__rows {
   display: flex;

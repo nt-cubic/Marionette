@@ -5,7 +5,6 @@
  * instead of re-adding the same wording under their own namespace.
  */
 export const zh = {
-  "common.languageToggle": "语言：{current}（点击切换到 {next}）",
   "common.chat": "聊天",
   "common.cancel": "取消",
   "common.close": "关闭",

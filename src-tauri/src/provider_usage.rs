@@ -1718,22 +1718,6 @@ pub fn upsert_provider_meta(
     Ok(())
 }
 
-/// Remove user catalog meta only (auth.json key is left alone).
-pub fn delete_provider_meta(id: String) -> Result<(), String> {
-    let id = id.trim().to_ascii_lowercase();
-    let path = providers_json_path()
-        .ok_or_else(|| crate::ts!("无法定位用户目录", "Could not locate the user directory"))?;
-    if !path.is_file() {
-        return Ok(());
-    }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("Read providers.json: {e}"))?;
-    let mut file: UserProvidersFile = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    file.providers.remove(&id);
-    let body = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-    fs::write(&path, format!("{body}\n")).map_err(|e| format!("Write providers.json: {e}"))?;
-    Ok(())
-}
-
 /// Delete a provider API key from auth.json.
 /// If `path` is `None`, uses the default OpenCode auth.json location.
 ///

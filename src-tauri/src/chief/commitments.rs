@@ -180,10 +180,8 @@ impl Default for CommitmentLedger {
     }
 }
 
-// 生命周期 facade 全套（due/open/complete/cancel/expire…）尚未接线；
-// 接上消费点后删除本属性（惯例同 credentials.rs）。
-#[allow(dead_code)]
 impl CommitmentLedger {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -238,56 +236,6 @@ impl CommitmentLedger {
         Ok(())
     }
 
-    pub fn upsert(&mut self, commitment: Commitment) -> Result<(), String> {
-        let commitment = commitment.normalized();
-        commitment.validate()?;
-        let mut next = self.clone();
-        if let Some(index) = next
-            .commitments
-            .iter()
-            .position(|current| current.commitment_id == commitment.commitment_id)
-        {
-            next.commitments[index] = commitment;
-        } else {
-            next.commitments.push(commitment);
-        }
-        next.validate()?;
-        *self = next.normalized();
-        Ok(())
-    }
-
-    pub fn update(&mut self, commitment: Commitment) -> Result<(), String> {
-        let commitment = commitment.normalized();
-        let Some(index) = self
-            .commitments
-            .iter()
-            .position(|current| current.commitment_id == commitment.commitment_id)
-        else {
-            return Err(format!("承诺不存在: {}", commitment.commitment_id));
-        };
-        let mut next = self.clone();
-        next.commitments[index] = commitment;
-        next.validate()?;
-        *self = next.normalized();
-        Ok(())
-    }
-
-    pub fn remove(&mut self, commitment_id: &str) -> Option<Commitment> {
-        let index = self
-            .commitments
-            .iter()
-            .position(|commitment| commitment.commitment_id == commitment_id)?;
-        Some(self.commitments.remove(index))
-    }
-
-    pub fn load() -> Self {
-        load()
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        save(self)
-    }
-
     /// 非终态包括 open 和 due；due 仍需要用户/员工明确完成或取消。
     pub fn open(&self) -> Vec<Commitment> {
         let mut out: Vec<_> = self
@@ -319,13 +267,6 @@ impl CommitmentLedger {
         out
     }
 
-    pub fn due_for_staff(&self, staff_id: &str, now: u64) -> Vec<Commitment> {
-        self.due(now)
-            .into_iter()
-            .filter(|commitment| commitment.staff_id == staff_id)
-            .collect()
-    }
-
     /// 将到点的 open 承诺原子地标为 due，返回本次新标记的条目。
     pub fn mark_due(&mut self, now: u64) -> Vec<Commitment> {
         let mut changed = Vec::new();
@@ -348,10 +289,6 @@ impl CommitmentLedger {
 
     pub fn cancel(&mut self, commitment_id: &str, now: u64) -> Result<Commitment, String> {
         self.finish(commitment_id, CommitmentStatus::Cancelled, now)
-    }
-
-    pub fn expire(&mut self, commitment_id: &str, now: u64) -> Result<Commitment, String> {
-        self.finish(commitment_id, CommitmentStatus::Expired, now)
     }
 
     /// Dismissing a staff member must not leave open promises that can wake a
@@ -494,7 +431,7 @@ fn save_unlocked(ledger: &CommitmentLedger) -> Result<(), String> {
     crate::storage::write_atomic(&path, &body)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn save(ledger: &CommitmentLedger) -> Result<(), String> {
     let _guard = LEDGER_LOCK
         .lock()
@@ -518,37 +455,12 @@ pub fn due(now: u64) -> Vec<Commitment> {
     load().due(now)
 }
 
-#[allow(dead_code)]
-pub fn due_for_staff(staff_id: &str, now: u64) -> Vec<Commitment> {
-    load().due_for_staff(staff_id, now)
-}
-
-#[allow(dead_code)]
-pub fn open() -> Vec<Commitment> {
-    load().open()
-}
-
 pub fn open_for_staff(staff_id: &str) -> Vec<Commitment> {
     load().open_for_staff(staff_id)
 }
 
 pub fn mark_due(now: u64) -> Result<Vec<Commitment>, String> {
     with_ledger(|ledger| Ok(ledger.mark_due(now)))
-}
-
-#[allow(dead_code)]
-pub fn complete(commitment_id: &str, now: u64) -> Result<Commitment, String> {
-    with_ledger(|ledger| ledger.complete(commitment_id, now))
-}
-
-#[allow(dead_code)]
-pub fn cancel(commitment_id: &str, now: u64) -> Result<Commitment, String> {
-    with_ledger(|ledger| ledger.cancel(commitment_id, now))
-}
-
-#[allow(dead_code)]
-pub fn expire(commitment_id: &str, now: u64) -> Result<Commitment, String> {
-    with_ledger(|ledger| ledger.expire(commitment_id, now))
 }
 
 pub fn cancel_open_for_staff(staff_id: &str, now: u64) -> Result<Vec<Commitment>, String> {

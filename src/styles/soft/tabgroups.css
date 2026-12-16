@@ -87,17 +87,15 @@
 
 :root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab {
   position: relative;
-  flex: none;
   width: auto;
   min-width: 0;
   max-width: 220px;
   gap: 8px;
-  padding: 0 10px;
+  padding: 0 6px 0 10px;
   font-size: 12.5px;
 }
 
 :root[data-style="soft"] .editor-tab-group > .editor-tab.is-active {
-  padding-right: 6px;
   font-weight: 500;
 }
 
@@ -146,11 +144,6 @@
   align-self: center;
 }
 
-/* Groups keep their width; the row folds groups instead of squeezing them. */
-:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group {
-  flex: none;
-}
-
 /* Canvas .rz: 7px dot flush to an 8px gap, the 10px close glyph 10px after the
    title and 6px before the edge. */
 :root[data-style="soft"] .editor-tab .editor-tab__pulse.editor-tab__pulse {
@@ -164,20 +157,27 @@
 }
 
 /* Overflow: when the row runs out of room every tab gives a little, down to a
- * readable minimum, instead of the one loose tab (Token 用量, 圆桌…) being
- * crushed to an empty pill. Titles end in an ellipsis. */
-:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group {
-  /* The strip owns overflow; a group must never shrink past its children. */
-  flex: none;
-  min-width: min-content;
+ * readable minimum (the tracks in SessionView's --tab-cols; 80px, the active
+ * tab 120px). Only a row that is still too wide folds groups or scrolls. */
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group {
+  display: inline-grid;
+  grid-template-columns: var(--tab-cols);
+  flex: 0 1000000 auto;
+  /* auto = the sum of the tracks' floors: never narrower than its tabs. */
+  min-width: auto;
 }
 
-:root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab {
-  flex: none;
-  min-width: 72px;
+/* Folded groups shorten their name only once the open tabs are at their floor. */
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.is-collapsed {
+  flex-shrink: 1;
 }
 
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab.editor-tab {
+  flex: 0 1000000 auto;
+  min-width: 80px;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist > .editor-tab.editor-tab.is-active {
   min-width: 120px;
 }
 
@@ -185,14 +185,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.is-collapsed {
-  flex: none;
-}
-
-:root[data-style="soft"] .editor-tabs__tablist > .editor-tab.editor-tab {
-  flex: none;
 }
 
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab .editor-tab__select {
@@ -208,10 +200,6 @@
 /* Inactive tabs keep the same × slot as the active one (hidden until hover),
    so the × sits 6px from the edge after the title instead of floating over the
    title's last characters at the very edge. Width never changes on hover. */
-:root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab:not(.is-active) {
-  padding-right: 6px;
-}
-
 :root[data-style="soft"] .editor-tab-group > .editor-tab:not(.is-active) .editor-tab__close.editor-tab__close {
   position: static;
   margin: 0 -1px 0 1px;
@@ -224,20 +212,6 @@
   opacity: 1;
 }
 
-/* The group holding the active tab never shrinks under its tabs' minimums, and
-   the active tab keeps a readable title; the other groups give way first. */
-:root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group.editor-tab-group:has(> .editor-tab.is-active) {
-  flex: none;
-  /* The active tab already has a 120px floor; keep the group at the combined
-     minimum so its contents cannot paint over the following surface tab. */
-  min-width: min-content;
-}
-
-:root[data-style="soft"] .editor-tab-group > .editor-tab.editor-tab.is-active {
-  flex: none;
-  min-width: 120px;
-}
-
 /* Last resort in a very narrow pane: scroll the strip sideways (wheel / drag)
    instead of clipping the + and the groups after the active one. */
 :root[data-style="soft"] .editor-tabs__tablist.editor-tabs__tablist {
@@ -248,6 +222,20 @@
 
 :root[data-style="soft"] .editor-tabs__tablist.editor-tabs__tablist::-webkit-scrollbar {
   display: none;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist:is([data-cut-left], [data-cut-right]) {
+  --cut-l: 0px;
+  --cut-r: 0px;
+  mask-image: linear-gradient(to right, transparent, #000 var(--cut-l), #000 calc(100% - var(--cut-r)), transparent);
+}
+
+:root[data-style="soft"] .editor-tabs__tablist[data-cut-left] {
+  --cut-l: 20px;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist[data-cut-right] {
+  --cut-r: 20px;
 }
 
 /* ── Split panes (2026-12-05) ────────────────────────────────────────────────

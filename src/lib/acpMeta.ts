@@ -11,8 +11,6 @@ import { t } from "./i18n";
 
 /** OpenCode v2 child events when the client advertised child-session-updates. */
 export const OPENCODE_CHILD_UPDATE_METHOD = "opencode/session/child_update";
-/** Client capability OpenCode v2 checks before using the custom child method. */
-export const OPENCODE_CHILD_SESSION_UPDATES = "opencode/child-session-updates";
 /** Grok Build custom session channel (subagent_spawned / subagent_finished / turn_completed). */
 export const GROK_SESSION_UPDATE_METHOD = "_x.ai/session/update";
 

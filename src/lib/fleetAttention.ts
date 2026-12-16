@@ -97,14 +97,3 @@ export function projectAttention(fact: AttentionFact): Attention {
   }
 }
 
-/** 类别的人话标签键（i18n；消费方用它渲染，不再各自拼状态词）。 */
-export const ATTENTION_LABEL_KEY: Record<AttentionCategory, string> = {
-  approval: "attention.approval",
-  input: "attention.input",
-  failure: "attention.failure",
-  interruption: "attention.interruption",
-  stalled: "attention.stalled",
-  waiting_retry: "attention.waitingRetry",
-  running: "attention.running",
-  settled: "attention.settled",
-};

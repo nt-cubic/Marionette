@@ -2307,17 +2307,6 @@ export function coalesceAdjacentAssistantFragments(
 }
 
 /**
- * A finished Reply must never be demoted to Thinking.
- *
- * `durationMs` is stamped when the turn completes. We also seal on agent switch
- * so the previous harness's last answer survives the next agent's tool/CoT
- * stream (same dialog, shared transcript).
- */
-export function isSealedAssistantReply(event: SessionEvent): boolean {
-  return event.type === "assistant_message" && event.durationMs != null;
-}
-
-/**
  * Mark open assistant bubbles as finished so later streams cannot fold them
  * into Thinking. Used when the dialog changes agent (or otherwise ends a turn
  * without a turn/complete).

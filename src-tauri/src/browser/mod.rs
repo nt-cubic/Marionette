@@ -1108,12 +1108,6 @@ mod imp {
     }
 
     #[tauri::command(async)]
-    pub fn set_browser_tools_enabled(enabled: bool) -> Result<(), String> {
-        TOOLS_ENABLED.store(enabled, Ordering::Relaxed);
-        Ok(())
-    }
-
-    #[tauri::command(async)]
     pub fn set_session_approval(session_id: String, always_approve: bool) -> Result<(), String> {
         if let Ok(mut guard) = SESSION_ALWAYS_APPROVE.lock() {
             guard
@@ -1507,7 +1501,6 @@ mod imp {
         Ok(())
     }
 
-    #[allow(dead_code)]
     fn _keep_json() -> Value {
         json!({})
     }

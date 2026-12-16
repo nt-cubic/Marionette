@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Columns2,
   ExternalLink,
@@ -55,10 +55,6 @@ function parentDirOf(path: string): string {
   return cut > 0 ? path.slice(0, cut) : path;
 }
 
-const DOC_COMPARE_WIDTH_KEY = "marionette-doc-compare-width";
-const DOC_COMPARE_MIN_DOC = 280;
-const DOC_COMPARE_MIN_CHAT = 320;
-
 type CachedDocDraft = {
   draft: string;
   mtimeMs: number;
@@ -79,63 +75,6 @@ function putDocDraftCache(path: string, entry: CachedDocDraft): void {
 
 export function discardDocDraft(path: string): void {
   docDraftCache.delete(path);
-}
-
-/**
- * Side-by-side compare layout: conversation on the left, the active document
- * on the right, one draggable seam. Deliberately not the split-tree — doc
- * pages are pseudo-tabs, and this one-purpose row keeps the tree untouched.
- * The seam width persists; a press that never moved doesn't overwrite the
- * stored value (same lesson as the composer-height grip).
- */
-export function DocCompareLayout({ children, doc }: { children: ReactNode; doc: ReactNode }) {
-  const rowRef = useRef<HTMLDivElement>(null);
-  const [docWidth, setDocWidth] = useState<number>(() => {
-    const stored = Number(localStorage.getItem(DOC_COMPARE_WIDTH_KEY));
-    return Number.isFinite(stored) && stored >= DOC_COMPARE_MIN_DOC ? stored : 0;
-  });
-  const draggingRef = useRef(false);
-  const movedRef = useRef(false);
-
-  const onSeamDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    draggingRef.current = true;
-    movedRef.current = false;
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-  const onSeamMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    const rect = rowRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    movedRef.current = true;
-    const width = Math.min(Math.max(rect.right - event.clientX, DOC_COMPARE_MIN_DOC), rect.width - DOC_COMPARE_MIN_CHAT);
-    setDocWidth(width);
-  };
-  const onSeamUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    if (movedRef.current && docWidth > 0) {
-      localStorage.setItem(DOC_COMPARE_WIDTH_KEY, String(Math.round(docWidth)));
-    }
-  };
-
-  return (
-    <div ref={rowRef} className="doc-compare-row">
-      <div className="doc-compare__chat">{children}</div>
-      <div
-        className="doc-compare__seam"
-        role="separator"
-        aria-orientation="vertical"
-        onPointerDown={onSeamDown}
-        onPointerMove={onSeamMove}
-        onPointerUp={onSeamUp}
-        onPointerCancel={onSeamUp}
-      />
-      <div className="doc-compare__doc" style={docWidth ? { width: `${docWidth}px` } : undefined}>
-        {doc}
-      </div>
-    </div>
-  );
 }
 
 export function DocPage({

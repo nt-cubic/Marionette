@@ -10,8 +10,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "./api";
-import { dayKeyOf } from "./usageLedger";
-
 export type BackfillUsageHour = {
   /** Hours since the Unix epoch, UTC: floor(t_ms / 3_600_000). */
   hour: number;
@@ -222,7 +220,3 @@ export function isPeakHour(epochHour: number): boolean {
   return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
 }
 
-/** Local day key of a UTC epoch hour (for row tooltips). */
-export function hourDayKey(epochHour: number): string {
-  return dayKeyOf(new Date(epochHour * 3_600_000));
-}

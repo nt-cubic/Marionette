@@ -1308,7 +1308,6 @@ fn credentials_store_path() -> Option<PathBuf> {
     Some(home_dir()?.join(".marionette").join("credentials.json"))
 }
 
-#[allow(dead_code)]
 pub fn load_store() -> Result<CredentialStore, String> {
     let path = credentials_store_path()
         .ok_or_else(|| crate::ts!("无法定位用户目录", "Could not locate the user directory"))?;
@@ -1327,17 +1326,9 @@ pub fn delete_entry(id: &str) -> Result<(), String> {
 /// 注入层（acp.rs spawn env）现在统一走 `model_bridge::peek_spawn_key`（key-plan
 /// 与 reference 双来源），它直接调 [`peek_secret_at`]；这个默认路径包装暂无
 /// 调用者，保留给未来的单条 reveal 类命令。
-#[allow(dead_code)]
 pub fn peek_secret(id: &str) -> Option<String> {
     let path = credentials_store_path()?;
     peek_secret_at(&path, id).ok().flatten()
-}
-
-#[allow(dead_code)]
-pub fn touch_last_used(id: &str) -> Result<(), String> {
-    let path = credentials_store_path()
-        .ok_or_else(|| crate::ts!("无法定位用户目录", "Could not locate the user directory"))?;
-    touch_last_used_at(&path, id)
 }
 
 /// 真实路径的 opencode 扫描（含 %APPDATA% fallback；模型桥的 list_models /

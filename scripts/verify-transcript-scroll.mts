@@ -12,14 +12,15 @@ import {
   captureScrollSnap,
   distanceFromTranscriptBottom,
   isOwnScrollEvent,
+  readerMovedUpUnreported,
   isNearTranscriptBottom,
-  PAGED_SCROLL_TRIGGER_PX,
-  pagedScrollStep,
+  followReserve,
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
   resetTranscriptScrollSnaps,
   resolveScrollAnchorTop,
-  stepPagedHeadroom,
+  stepFollow,
+  type FollowState,
   TRANSCRIPT_NEAR_BOTTOM_PX,
   TRANSCRIPT_RESTICK_PX,
 } from "../src/lib/transcriptScroll.ts";
@@ -353,49 +354,77 @@ check("size maps survive a tab-key swap", () => {
   resetVirtualSizeCache();
 });
 
-check("paged headroom stays motionless while streaming fills a page, then flips once", () => {
-  const viewportH = 700;
-  const step = pagedScrollStep(viewportH);
-  assert.equal(step, 315);
+/** Lines of 22px on an uneven beat, with an activity card opening and folding. */
+function followRun(beatMs: number, seconds: number) {
+  const clientHeight = 650;
+  let state: FollowState = { at: 1000, velocity: 0, rate: 0, smoothRate: 0, natural: 1650 };
+  let text = 1650;
+  let next = 300;
+  let turn = 0;
+  let backwards = 0;
+  let hidden = 0;
+  let room = 0;
+  const speeds: number[] = [];
+  for (let ms = 0; ms < seconds * 1000; ms += 1000 / 60) {
+    if (ms > next) {
+      text += 22;
+      turn += 1;
+      next = ms + beatMs * [0.7, 1.4, 1, 0.8, 1.3][turn % 5]!;
+    }
+    const natural = text + (ms % 6000 > 4500 ? 73 : 0);
+    const before = state.at;
+    state = stepFollow(state, { natural, clientHeight, dt: 1 / 60, streaming: true });
+    if (state.at < before) backwards += 1;
+    hidden = Math.max(hidden, natural - clientHeight - state.at);
+    room = Math.max(room, state.at + clientHeight - natural);
+    if (ms > 4000) speeds.push(state.velocity);
+  }
+  return { state, backwards, hidden, room, speeds, text };
+}
 
-  // Short chat above trigger: no page, no scroll.
-  const short = stepPagedHeadroom({ naturalHeight: 400, clientHeight: viewportH, floor: 0, streaming: true });
-  assert.deepEqual(short, { floor: 0, spare: 0, shouldScrollToBottom: false });
+check("following moves at one even speed: never back, never in steps, tail always in view", () => {
+  for (const beat of [120, 250, 600]) {
+    const run = followRun(beat, 30);
+    assert.equal(run.backwards, 0);
+    assert.ok(run.hidden <= 0, `beat ${beat}: ${run.hidden}px of the tail below the edge`);
+    assert.ok(run.room < 650 * 0.65, `beat ${beat}: ${run.room}px empty`);
+    const mean = run.speeds.reduce((sum, v) => sum + v, 0) / run.speeds.length;
+    let jolt = 0;
+    for (let i = 6; i < run.speeds.length; i += 1) jolt = Math.max(jolt, Math.abs(run.speeds[i]! - run.speeds[i - 6]!));
+    assert.ok(Math.min(...run.speeds) > mean * 0.15, `beat ${beat}: stalled`);
+    assert.ok(jolt < Math.max(30, mean * 0.5), `beat ${beat}: ${jolt}px/s change within 0.1s at ${mean}px/s`);
+  }
+});
 
-  // First time crossing near viewport bottom: flip one page of headroom.
-  const page1 = stepPagedHeadroom({ naturalHeight: 660, clientHeight: viewportH, floor: 0, streaming: true });
-  assert.equal(page1.floor, 660 + step);
-  assert.equal(page1.spare, step);
-  assert.equal(page1.shouldScrollToBottom, true);
+check("a conversation that still fits does not move, and a finished turn comes to rest", () => {
+  const clientHeight = 650;
+  let state: FollowState = { at: 0, velocity: 0, rate: 0, smoothRate: 0, natural: 100 };
+  for (let i = 0; i < 120; i += 1) {
+    state = stepFollow(state, { natural: 100 + i * 2, clientHeight, dt: 1 / 60, streaming: true });
+  }
+  assert.ok(state.natural < clientHeight - followReserve(clientHeight));
+  assert.equal(state.at, 0);
 
-  // Growth inside the page shrinks spare pixel-for-pixel without moving scrollTop.
-  const mid = stepPagedHeadroom({ naturalHeight: 820, clientHeight: viewportH, floor: page1.floor, streaming: true });
-  assert.equal(mid.floor, page1.floor);
-  assert.equal(mid.spare, page1.floor - 820);
-  assert.equal(mid.shouldScrollToBottom, false);
+  const run = followRun(250, 20);
+  let rest = run.state;
+  for (let i = 0; i < 90; i += 1) {
+    rest = stepFollow(rest, { natural: run.text, clientHeight, dt: 1 / 60, streaming: false });
+  }
+  assert.ok(rest.velocity < 1);
+  assert.ok(rest.at >= run.state.at && rest.at - run.state.at < 60, "coasts out, no lurch");
+  // A card that lands under the edge afterwards is brought into view.
+  for (let i = 0; i < 180; i += 1) {
+    rest = stepFollow(rest, { natural: run.text + 500, clientHeight, dt: 1 / 60, streaming: false });
+  }
+  assert.ok(Math.abs(rest.at + clientHeight - (run.text + 500)) < 1);
+});
 
-  // Mid-turn shrink (activity card folding) is absorbed by spare without bobbing.
-  const folded = stepPagedHeadroom({ naturalHeight: 720, clientHeight: viewportH, floor: page1.floor, streaming: true });
-  assert.equal(folded.floor, page1.floor);
-  assert.equal(folded.spare, page1.floor - 720);
-  assert.equal(folded.shouldScrollToBottom, false);
-
-  // Crossing within PAGED_SCROLL_TRIGGER_PX triggers the next discrete page flip.
-  const nearEnd = page1.floor - (PAGED_SCROLL_TRIGGER_PX - 1);
-  const page2 = stepPagedHeadroom({ naturalHeight: nearEnd, clientHeight: viewportH, floor: page1.floor, streaming: true });
-  assert.equal(page2.floor, nearEnd + step);
-  assert.equal(page2.spare, step);
-  assert.equal(page2.shouldScrollToBottom, true);
-
-  // Turn ends: leftover headroom stays steady and absorbs the reply footer without yanking.
-  const settled = stepPagedHeadroom({ naturalHeight: nearEnd + 28, clientHeight: viewportH, floor: page2.floor, streaming: false });
-  assert.equal(settled.floor, page2.floor);
-  assert.equal(settled.spare, step - 28);
-  assert.equal(settled.shouldScrollToBottom, false);
-
-  // Idle session with no headroom pins flush to bottom as usual.
-  const idle = stepPagedHeadroom({ naturalHeight: 2000, clientHeight: viewportH, floor: 0, streaming: false });
-  assert.deepEqual(idle, { floor: 0, spare: 0, shouldScrollToBottom: true });
+check("a chunk landing before the reader's scroll event does not pin them back", () => {
+  const list = { scrollTop: 8580, scrollHeight: 9600, clientHeight: 600 };
+  assert.equal(readerMovedUpUnreported(list, 9000), true, "dragged up 420px, event still to come");
+  assert.equal(readerMovedUpUnreported({ ...list, scrollTop: 9000 }, 9000), false, "content grew below the pin");
+  assert.equal(readerMovedUpUnreported({ ...list, scrollTop: 8700, scrollHeight: 9300 }, 9000), false, "content shrank");
+  assert.equal(readerMovedUpUnreported({ ...list, scrollTop: 0 }, 9000), false, "shown again after being hidden");
 });
 
 console.log(`\n${passed} checks passed`);

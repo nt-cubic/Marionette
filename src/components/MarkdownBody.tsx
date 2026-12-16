@@ -3,8 +3,6 @@ import { createContext, Fragment, isValidElement, memo, useContext, useDeferredV
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { isTauriRuntime } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { t, useT } from "../lib/i18n";
 import { isImagePath } from "../lib/toolBody";
@@ -20,13 +18,11 @@ import { closeStreamingTail } from "../lib/streamTail";
 import { resolveToolImagePath } from "../lib/toolBody";
 import { makeWordSpansPlugin, type RevealChain, type WordRevealState } from "../lib/wordSpans";
 import {
-  loadLocalImage,
   imagePreviewStyle,
   peekImageDimensions,
-  peekLocalImage,
   rememberImageDimensions,
+  useLocalImage,
   type ImageDimensions,
-  type LoadedLocalImage,
 } from "../lib/localImageCache";
 import { linkifyChildren, useLinkMenu } from "./LinkedText";
 import { MdMermaid } from "./MdMermaid";
@@ -272,18 +268,6 @@ export const MarkdownImageCwdContext = createContext<string | null>(null);
  */
 export const DocNavContext = createContext<((rawTarget: string) => void) | null>(null);
 
-/** Resolved path → its bytes, so scrolling and re-renders never re-read. */
-type LoadedImage = LoadedLocalImage;
-
-function loadImage(path: string): Promise<LoadedImage> {
-  return loadLocalImage(path);
-}
-
-/** Paths the asset protocol can serve when the byte reader refuses a format. */
-function isAbsolutePath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\") || value.startsWith("/");
-}
-
 /**
  * Inline image — click opens the shared full-screen image viewer.
  * Right-click opens the menu (Open with system viewer / Show in Explorer /
@@ -291,7 +275,7 @@ function isAbsolutePath(value: string): boolean {
  * (`[![alt](img)](url)`) doesn't fire twice.
  *
  * Display src: http(s) loads natively; a local file cannot be loaded by the
- * webview by URL, so its bytes come through the same reader the tool cards
+ * webview by URL, so it comes through the same preview loader the tool cards
  * use. The click/right-click target is the resolved absolute path — Open /
  * Copy / Show in Explorer must see the real filesystem path.
  */
@@ -305,13 +289,13 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
   );
   const localPath = src && !remote ? resolveToolImagePath(stripFileUri(src), cwd) : src;
   const [viewerImage, setViewerImage] = useState<SeenImage | null>(null);
-  const [loaded, setLoaded] = useState<LoadedImage | null>(() =>
-    localPath && !remote ? peekLocalImage(localPath) ?? null : null,
+  const local = useLocalImage(localPath && !remote ? localPath : null);
+  const [natural, setNatural] = useState<ImageDimensions | null>(() =>
+    localPath && remote ? peekImageDimensions(localPath) ?? null : null,
   );
-  const [dimensions, setDimensions] = useState<ImageDimensions | null>(() =>
-    localPath ? peekImageDimensions(localPath) ?? null : null,
-  );
-  const [failed, setFailed] = useState(false);
+  const dimensions = local.dimensions ?? natural ?? undefined;
+  const [broken, setBroken] = useState(false);
+  const failed = broken || local.failed;
   const target: LinkTarget | null = src && !/^data:image\//i.test(src)
     ? {
         kind: remote ? "url" : "path",
@@ -325,55 +309,12 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
 
   useEffect(() => {
     setViewerImage(null);
-    setDimensions(localPath ? peekImageDimensions(localPath) ?? null : null);
-    if (!src || remote) {
-      setLoaded(null);
-      setFailed(false);
-      return;
-    }
-    if (!isTauriRuntime()) {
-      // Plain-browser preview has no filesystem: keep the path visible instead
-      // of an empty <img>.
-      setFailed(true);
-      return;
-    }
-    let cancelled = false;
-    setFailed(false);
-    const cached = peekLocalImage(localPath ?? "");
-    if (cached) {
-      setLoaded(cached);
-      if (cached.width && cached.height) {
-        setDimensions({ width: cached.width, height: cached.height });
-      }
-      return;
-    }
-    setLoaded(null);
-    void loadImage(localPath ?? "")
-      .then((image) => {
-        if (cancelled) return;
-        setLoaded(image);
-        if (image.width && image.height) {
-          setDimensions({ width: image.width, height: image.height });
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        // The reader refuses some formats / very large files; the asset
-        // protocol can still serve an absolute one.
-        if (localPath && isAbsolutePath(localPath)) {
-          setLoaded({ dataUrl: convertFileSrc(localPath), path: localPath });
-          return;
-        }
-        setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [localPath, remote, src]);
+    setBroken(false);
+  }, [src]);
 
-  const displaySrc = remote ? localPath : loaded?.dataUrl;
+  const displaySrc = remote ? localPath : local.image?.src;
   // A near-miss match means the file read is not the path in the reply.
-  const shownPath = loaded?.path ?? localPath;
+  const shownPath = local.image?.path ?? localPath;
   const t = useT();
   const viewerSrc = remote ? src : shownPath;
 
@@ -397,13 +338,13 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
       <figure className="md-image-card" ref={figureRef}>
         <div
           className="md-image-card__frame"
-          style={imagePreviewStyle(dimensions ?? undefined, 420, 200, 2.1)}
+          style={imagePreviewStyle(dimensions, 420, 200, 2.1)}
         >
           {displaySrc && !failed ? (
             <img
               src={displaySrc}
               alt={caption}
-              loading="lazy"
+              decoding="async"
               className="md-body__img"
               title={shownPath}
               role="button"
@@ -425,11 +366,14 @@ export function PreviewImage({ src, alt }: { src?: string; alt?: string }) {
                 event.stopPropagation();
                 void openMenu(event, target);
               }}
-              onError={() => setFailed(true)}
+              onError={() => setBroken(true)}
               onLoad={(event) => {
+                // A local card knows its size from the file header already;
+                // what loads here is the preview, not the original.
+                if (dimensions) return;
                 const width = event.currentTarget.naturalWidth;
                 const height = event.currentTarget.naturalHeight;
-                setDimensions({ width, height });
+                setNatural({ width, height });
                 rememberImageDimensions(shownPath ?? "", width, height);
               }}
             />
@@ -565,6 +509,14 @@ const MARKDOWN_COMPONENTS: Components = {
 
 /** The plugin lists `ReactMarkdown` takes, without importing `unified` for its name. */
 type MarkdownPlugins = NonNullable<ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>;
+
+/**
+ * HTML only. KaTeX's default also writes hidden MathML, and the first MathML
+ * element in a page makes the browser load its MathML stylesheet, whose
+ * `~ :nth-child(2n)` rule makes every inserted transcript row restyle the
+ * whole list for the rest of the session.
+ */
+const KATEX_OPTIONS = { output: "html" } as const;
 
 /**
  * One top-level block of a message, parsed on its own (see markdownBlocks.ts).
@@ -709,7 +661,7 @@ export const MarkdownBody = memo(function MarkdownBody({
     ] as [typeof math.remarkMath, { singleDollarTextMath: boolean }];
     return [remarkGfm, remarkBreaks, mathPlugin];
   }, [math]);
-  const rehypePlugins = useMemo<MarkdownPlugins>(() => (math ? [math.rehypeKatex] : []), [math]);
+  const rehypePlugins = useMemo<MarkdownPlugins>(() => (math ? [[math.rehypeKatex, KATEX_OPTIONS]] : []), [math]);
   const source = useMemo(
     () =>
       features.math

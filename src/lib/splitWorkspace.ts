@@ -143,10 +143,6 @@ export function isLeaf(node: SplitNode): node is PaneLeaf {
   return node.type === "leaf";
 }
 
-export function isSplit(node: SplitNode): node is SplitBranch {
-  return node.type === "split";
-}
-
 export function emptyWorkspace(paneId = "pane-1"): SplitWorkspaceState {
   return {
     root: { type: "leaf", id: paneId, tabIds: [], activeTabId: "" },
@@ -278,15 +274,6 @@ export function paneOfSession(state: SplitWorkspaceState, sessionId: string): Pa
     if (leaf.tabIds.includes(sessionId)) return leaf;
   }
   return null;
-}
-
-export function findSplit(state: SplitWorkspaceState, splitId: string): SplitBranch | null {
-  const walk = (node: SplitNode): SplitBranch | null => {
-    if (node.type === "leaf") return null;
-    if (node.id === splitId) return node;
-    return walk(node.a) ?? walk(node.b);
-  };
-  return walk(state.root);
 }
 
 /** Pre-order concatenation of every leaf's tab list. */
@@ -606,10 +593,6 @@ export function assertInvariants(state: SplitWorkspaceState, maxLeaves = MAX_PAN
   if (!findPane(state, state.focusedPaneId)) {
     throw new Error(`invariant: focusedPaneId ${state.focusedPaneId} missing`);
   }
-}
-
-export function collapseEmpty(state: SplitWorkspaceState): SplitWorkspaceState {
-  return normalize(state);
 }
 
 export function focusPane(state: SplitWorkspaceState, paneId: string): SplitWorkspaceState {

@@ -1,7 +1,7 @@
 use crate::models::HandoffResult;
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Build per-dialog handoff + composer prefill from recent transcript.
@@ -481,14 +481,10 @@ fn iso_now() -> String {
     format!("{millis}")
 }
 
-#[allow(dead_code)]
-pub fn handoff_path_for(project_root: &Path) -> PathBuf {
-    crate::app_paths::project_dir(project_root).join("handoff.md")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);

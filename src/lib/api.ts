@@ -5,7 +5,7 @@ import { normalizeCredentialScan } from "./credentialScan";
 import { agents as mockAgents, projects as mockProjects, sessions as mockSessions, memoryStore as mockMemoryStore } from "./mockData";
 import { previewScene, sceneAgents, sceneChatSessions, sceneChangedFiles, sceneChiefTasks, sceneGreetingCapabilities, sceneProjects, sceneQuotaEntries, sceneSessions, sceneStaffSnapshot, sceneTerminals, sceneTranscriptPage, SCENE_SESSION_GREET_ID, SCENE_SESSION_STAFF_ID, sceneBridgeModels } from "./mockScene";
 import { previewModelSettingsFamilyModels, previewModelSettingsQuotas } from "./scene/modelSettingsScene";
-import type { AgentConfig, AgentCommandStatus, CapabilitySnapshot, PluginProbe, Project, ProjectDiscoveryReport, ProviderInfo, ProxyConfig, ProxyTestResult, Session, SessionLabelSource, UniversalPlugin, UniversalSkill, UniversalPluginSpec } from "./types";
+import type { AgentConfig, AgentCommandStatus, CapabilitySnapshot, PluginProbe, Project, ProviderInfo, ProxyConfig, ProxyTestResult, Session, SessionLabelSource, UniversalPlugin, UniversalSkill, UniversalPluginSpec } from "./types";
 
 export function isTauriRuntime() {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -203,13 +203,6 @@ export async function listAgents(): Promise<AgentConfig[]> {
   }
 }
 
-export async function testAgentCommand(agentId: string): Promise<AgentCommandStatus> {
-  if (!isTauriRuntime()) {
-    return { id: agentId, status: "failed", path: null, message: "Command check is available in the desktop app" };
-  }
-  return invoke<AgentCommandStatus>("test_agent_command", { agentId });
-}
-
 /** Status of every agent CLI in one round-trip (bridge + the CLIs it drives). */
 export async function listAgentCommands(): Promise<AgentCommandStatus[]> {
   if (!isTauriRuntime()) return [];
@@ -359,27 +352,6 @@ export async function refreshExternalSessions(projectId: string): Promise<Extern
   return invoke<ExternalRefreshResult>("refresh_external_sessions", { projectId });
 }
 
-const EMPTY_DISCOVERY: ProjectDiscoveryReport = {
-  projects: [],
-  scannedSources: [],
-  failedSources: [],
-  truncated: false,
-};
-
-/**
- * Recent-project discovery (T3 P1-6). Read-only: scans existing local agent
- * session stores for candidate folders. A failure (or no store at all) comes
- * back as an empty report so it can never block the normal Add Project path.
- */
-export async function discoverRecentProjects(): Promise<ProjectDiscoveryReport> {
-  if (!isTauriRuntime()) return EMPTY_DISCOVERY;
-  try {
-    return await invoke<ProjectDiscoveryReport>("discover_recent_projects");
-  } catch {
-    return EMPTY_DISCOVERY;
-  }
-}
-
 export async function listSessions(projectId: string): Promise<Session[]> {
   if (!isTauriRuntime()) {
     const source = previewScene() === "ref" ? sceneSessions : mockSessions;
@@ -485,15 +457,6 @@ export async function createChildSession(
     parentSessionId,
     origin: "delegate",
   };
-}
-
-export async function listChildSessions(parentSessionId: string): Promise<Session[]> {
-  if (!isTauriRuntime()) return [];
-  try {
-    return await invoke<Session[]>("list_child_sessions", { parentSessionId });
-  } catch {
-    return [];
-  }
 }
 
 export async function deleteSession(projectId: string, sessionId: string): Promise<void> {
@@ -827,6 +790,13 @@ export async function readImageDataUrl(
   height?: number;
 }> {
   return invoke("read_image_data_url", { path });
+}
+
+/** A card-sized raster of a local image, with the resolved file and its natural size. */
+export async function imagePreview(
+  path: string,
+): Promise<{ path: string; preview: string; version: number; width?: number; height?: number }> {
+  return invoke("image_preview", { path });
 }
 
 /** Cached low-resolution raster for the right-rail image index and filmstrip. */
@@ -1539,10 +1509,6 @@ export async function upsertProviderMeta(
   });
 }
 
-export async function deleteProviderMeta(id: string): Promise<void> {
-  await invoke("delete_provider_meta", { id });
-}
-
 // ─── Cross-Agent Model Bridge (凭据/跨用) ────────────────────────────────────
 
 /** One scanned agent in a `bridge_scan` report. */
@@ -2133,10 +2099,6 @@ export async function memoryGet(): Promise<MemoryStore> {
   return await invoke<MemoryStore>("memory_get");
 }
 
-export async function memorySetEnabled(enabled: boolean): Promise<void> {
-  await invoke("memory_set_enabled", { enabled });
-}
-
 export async function memoryAdd(
   title: string,
   text: string,
@@ -2168,10 +2130,6 @@ export async function memoryImportPreview(): Promise<{
   sources: MemoryImportSource[];
 }> {
   return await invoke("memory_import_preview");
-}
-
-export async function memoryImportRun(): Promise<MemoryImportResult> {
-  return await invoke("memory_import_run");
 }
 
 export async function memoryDistill(sessionId: string): Promise<{ draft: string }> {
@@ -2430,16 +2388,6 @@ export interface StaffRegistrySnapshot {
   staff: StaffProfile[];
 }
 
-export async function chiefConfigLoad(): Promise<ChiefConfig | null> {
-  if (!isTauriRuntime()) return null;
-  return await invoke<ChiefConfig>("chief_config_load");
-}
-
-export async function chiefConfigSave(config: ChiefConfig): Promise<ChiefConfig | null> {
-  if (!isTauriRuntime()) return null;
-  return await invoke<ChiefConfig>("chief_config_save", { config });
-}
-
 /** AI 派活工具面开关（默认开；Ctrl K 面板切换，进程级不落盘）。 */
 export async function delegationEnabled(): Promise<boolean> {
   return invoke("delegation_enabled");
@@ -2476,15 +2424,6 @@ export type DelegateTranscript = {
   note?: string;
 };
 
-/** Live tail of a delegated worker (same data the main model can read). */
-export async function delegationTaskTranscript(
-  taskId: string,
-  limit = 10,
-  afterCursor?: number,
-): Promise<DelegateTranscript> {
-  return invoke("delegation_task_transcript", { taskId, limit, afterCursor });
-}
-
 /** Interrupt the worker's current turn but keep the task alive. */
 export async function delegationInterruptTask(taskId: string): Promise<{ task: ChiefTask }> {
   return invoke("delegation_interrupt_task", { taskId });
@@ -2497,15 +2436,6 @@ export async function delegationSendTask(
   interrupt = true,
 ): Promise<{ task: ChiefTask }> {
   return invoke("delegation_send_task", { taskId, message, interrupt });
-}
-
-/** 0 = unlimited. */
-export async function delegationMaxConcurrent(): Promise<number> {
-  return invoke("delegation_max_concurrent");
-}
-
-export async function setDelegationMaxConcurrent(value: number): Promise<void> {
-  await invoke("set_delegation_max_concurrent", { value });
 }
 
 /** 回滚一个 AI 派活的任务（tracked 文件恢复到任务开始时的存档点）。 */

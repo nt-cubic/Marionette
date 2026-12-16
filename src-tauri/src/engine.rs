@@ -2709,6 +2709,7 @@ pub fn set_preferred_engine(choice: EngineChoice) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| format!("rename preference: {e}"))
 }
 
+#[cfg_attr(not(engine_rust_active), allow(dead_code))]
 fn pref_magpie() -> bool {
     preferred_engine() == EngineChoice::Magpie
 }
@@ -2725,6 +2726,7 @@ fn serve_magpie_runtime() -> bool {
 
 /// magpie SKU 构建不咨询此函数（自己的 cfg 分支恒走子进程形态）。
 #[cfg(not(engine_rust_active))]
+#[allow(dead_code)]
 fn serve_magpie_runtime() -> bool {
     false
 }
@@ -4411,7 +4413,6 @@ pub fn catalog() -> Vec<String> {
 /// 引擎目录的模型 id 清单（不含 `group/` `auto/`）。跨用注入现在一律走
 /// `catalog_direct_entries`（窗口/输出上限要一起宣告），这个 id 投影留着
 /// 给只认名字的调用点，暂无人用。
-#[allow(dead_code)]
 pub fn catalog_direct() -> Vec<String> {
     pay_per_use_last(
         catalog()

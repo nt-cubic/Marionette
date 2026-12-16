@@ -324,7 +324,6 @@ pub(crate) struct Account {
     /// accessToken 的 expiresAt（unix 秒；ms→s）。不做硬拦截——CLI 会
     /// 自己刷新，文件里过期不等于账号不可用（Go 也只看非空，
     /// provider/account.go:488-504）。
-    #[allow(dead_code)]
     exp: Option<i64>,
 }
 

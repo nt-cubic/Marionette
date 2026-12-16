@@ -85,12 +85,13 @@ export function SeenImagesSection(props: {
     { key: "all", total: counts.all },
     { key: "you", total: counts.you },
     { key: "tool", total: counts.tool },
+    { key: "reply", total: counts.reply },
   ];
 
   return (
     <section className="rail-sec seen-rail seen-rail--tab" aria-label={t("seenImages.title")} style={agentInkStyle(agentId)}>
       <div className="seen-rail__tabmeta">
-        {t("seenImages.meta", { total: images.length, tokens: fmtTokens(estimateSeenTokens(images.length)) })}
+        {t("seenImages.meta", { total: images.length, tokens: fmtTokens(estimateSeenTokens(images.filter((image) => !image.replyOnly).length)) })}
       </div>
       <div className="seen-rail__seg" role="tablist" aria-label={t("seenImages.title")}>
         {filters.map(({ key, total }) => (

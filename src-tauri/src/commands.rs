@@ -255,15 +255,6 @@ pub fn fetch_acp_registry() -> Result<Vec<crate::acp_catalog::CatalogAgent>, Str
     crate::acp_catalog::fetch()
 }
 
-#[tauri::command(async)]
-pub fn test_agent_command(agent_id: String) -> Result<AgentCommandStatus, String> {
-    let agent = crate::custom_agents::all_agents_merged()
-        .into_iter()
-        .find(|agent| agent.id == agent_id)
-        .ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
-    Ok(agent_command_status(&agent))
-}
-
 /// Status for every agent in one round-trip (the agent menu asks on open).
 #[tauri::command(async)]
 pub fn list_agent_commands() -> Vec<AgentCommandStatus> {
@@ -1017,32 +1008,6 @@ pub async fn refresh_external_sessions(
     })
 }
 
-/// Recent-project discovery (T3 P1-6): read-only scan of the local agent
-/// session stores. It never writes a project, session or preference, never
-/// clones a Git URL, and a failure here must not block the normal Add Project
-/// path (the frontend treats an error as "no candidates").
-#[tauri::command(async)]
-pub fn discover_recent_projects() -> crate::parsers::discovery::DiscoveryReport {
-    let _trace = crate::debug_log::CmdTrace::new("discover_recent_projects");
-    let started = std::time::Instant::now();
-    let report = crate::parsers::discovery::scan();
-    crate::debug_log::append(
-        "discovery",
-        "info",
-        "",
-        &format!(
-            "candidates={} sources={} failed={} truncated={} in {}ms",
-            report.projects.len(),
-            report.scanned_sources.len(),
-            report.failed_sources.len(),
-            report.truncated,
-            started.elapsed().as_millis()
-        ),
-        None,
-    );
-    report
-}
-
 #[tauri::command(async)]
 pub fn list_sessions(
     project_id: String,
@@ -1089,19 +1054,6 @@ pub fn create_child_session(
     let session = storage.create_child_session(&project_id, &parent_session_id, agent_id, label)?;
     crate::acp::register_parent_session(&session.id, &parent_session_id);
     Ok(session)
-}
-
-#[tauri::command(async)]
-pub fn list_child_sessions(
-    parent_session_id: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<Session>, String> {
-    let _trace = crate::debug_log::CmdTrace::new("list_child_sessions");
-    let storage = state
-        .storage
-        .lock()
-        .map_err(|_| "Storage lock poisoned".to_string())?;
-    storage.list_child_sessions(&parent_session_id)
 }
 
 #[tauri::command(async)]
@@ -2690,12 +2642,69 @@ pub fn seen_image_thumbnail(
     width: u32,
     height: u32,
 ) -> Result<Option<String>, String> {
+    let resolved = resolve_image_path(&path)?;
+    Ok(image_thumbnail(&resolved, width, height)?.map(|file| file.to_string_lossy().to_string()))
+}
+
+/// What a transcript card shows for a local image: the file it resolved to
+/// (near misses included), a raster no larger than the cards need, and the
+/// natural size so the row has its final height before anything decodes.
+///
+/// Cards used to carry the whole original as base64 in the page; scrolling a
+/// screenshot into view then decoded megapixels to paint a 420px box.
+#[tauri::command(async)]
+pub fn image_preview(path: String) -> Result<serde_json::Value, String> {
+    // Twice the largest card (520x360), for 200% displays.
+    const PREVIEW_W: u32 = 1024;
+    const PREVIEW_H: u32 = 720;
+
+    let resolved = resolve_image_path(&path)?;
+    const IMAGE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+    let ext = resolved
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err(format!("not an image file: .{ext}"));
+    }
+    let preview = image_thumbnail(&resolved, PREVIEW_W, PREVIEW_H)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| resolved.clone());
+    // A screenshot rewritten under the same name must not come from the cache.
+    let version = fs::metadata(&resolved)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+        .map(|value| value.as_millis() as u64)
+        .unwrap_or(0);
+    let mut payload = serde_json::json!({
+        "path": resolved.to_string_lossy(),
+        "preview": preview.to_string_lossy(),
+        "version": version,
+    });
+    // SVG has no raster size: its card takes the natural size once it loads.
+    if ext != "svg" {
+        if let Ok((width, height)) = image::image_dimensions(&resolved) {
+            payload["width"] = serde_json::json!(width);
+            payload["height"] = serde_json::json!(height);
+        }
+    }
+    Ok(payload)
+}
+
+/// The cached PNG thumbnail of a local raster, the file itself when it is
+/// already small enough, or None for formats we cannot decode here.
+fn image_thumbnail(
+    p: &Path,
+    width: u32,
+    height: u32,
+) -> Result<Option<std::path::PathBuf>, String> {
     use image::ImageFormat;
     use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
-    let resolved = resolve_image_path(&path)?;
-    let p = resolved.as_path();
     let ext = p
         .extension()
         .and_then(|value| value.to_str())
@@ -2718,7 +2727,7 @@ pub fn seen_image_thumbnail(
         .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
         .map(|value| value.as_nanos())
         .unwrap_or(0);
-    let path_key = resolved
+    let path_key = p
         .to_string_lossy()
         .replace('\\', "/")
         .to_ascii_lowercase();
@@ -2739,7 +2748,11 @@ pub fn seen_image_thumbnail(
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create thumbnail cache failed: {e}"))?;
     let target = cache_dir.join(format!("{digest}.png"));
     if target.is_file() {
-        return Ok(Some(target.to_string_lossy().to_string()));
+        return Ok(Some(target));
+    }
+    // Header first: a picture that already fits is never read or decoded.
+    if image::image_dimensions(p).is_ok_and(|(w, h)| w <= max_w && h <= max_h) {
+        return Ok(Some(p.to_path_buf()));
     }
 
     let bytes = fs::read(p).map_err(|e| format!("read failed: {e}"))?;
@@ -2748,7 +2761,7 @@ pub fn seen_image_thumbnail(
         Err(_) => return Ok(None),
     };
     if image.width() <= max_w && image.height() <= max_h {
-        return Ok(Some(resolved.to_string_lossy().to_string()));
+        return Ok(Some(p.to_path_buf()));
     }
     let thumb = image.thumbnail(max_w, max_h);
     let mut encoded = Vec::new();
@@ -2775,7 +2788,7 @@ pub fn seen_image_thumbnail(
             return Err(format!("publish thumbnail failed: {error}"));
         }
     }
-    Ok(Some(target.to_string_lossy().to_string()))
+    Ok(Some(target))
 }
 
 /// The file to read for a reported image path: the path itself, or a unique
@@ -3732,11 +3745,6 @@ pub fn upsert_provider_meta(
     crate::provider_usage::upsert_provider_meta(id, label, key_aliases, probe_strategy)
 }
 
-#[tauri::command]
-pub fn delete_provider_meta(id: String) -> Result<(), String> {
-    crate::provider_usage::delete_provider_meta(id)
-}
-
 /// Delete a provider API key from OpenCode's auth.json.
 #[tauri::command(async)]
 pub fn delete_provider_key(provider: String, force: Option<bool>) -> Result<(), String> {
@@ -4142,13 +4150,6 @@ pub fn memory_get() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command(async)]
-pub fn memory_set_enabled(enabled: bool) -> Result<(), String> {
-    let mut store = crate::memory::load();
-    store.enabled = enabled;
-    crate::memory::save(&store)
-}
-
-#[tauri::command(async)]
 pub fn memory_add(
     title: String,
     text: String,
@@ -4208,11 +4209,6 @@ pub fn memory_set_entry_enabled(id: String, enabled: bool) -> Result<(), String>
 #[tauri::command(async)]
 pub fn memory_import_preview() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "sources": crate::memory::import_sources() }))
-}
-
-#[tauri::command(async)]
-pub fn memory_import_run() -> Result<serde_json::Value, String> {
-    crate::memory::import_run()
 }
 
 /// 把会话尾部发给 DeepSeek 提炼记忆草稿；用户确认后走 `memory_add` 落库。

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useLatestCallback } from "./useLatestCallback";
 import { flushVirtualSizes, persistSizeMap, sizeMapForKey } from "./virtualSizeCache";
 
 const DEFAULT_ESTIMATE = 128;
@@ -39,8 +40,9 @@ export function virtualItemSpan(height: number, gap: number, hasNext: boolean): 
 export function computeVirtualWindow(input: VirtualWindowInput): { start: number; end: number } {
   const { itemCount, scrollTop, viewportH, overscan, offsets, totalSize } = input;
   if (itemCount === 0) return { start: 0, end: 0 };
-  const viewStart = scrollTop;
-  const viewEnd = scrollTop + viewportH;
+  // Past the end (a list about to be pinned to its tail) means the tail.
+  const viewStart = Math.max(0, Math.min(scrollTop, totalSize - viewportH));
+  const viewEnd = viewStart + viewportH;
 
   // Binary search first index whose bottom > viewStart
   let lo = 0;
@@ -126,8 +128,26 @@ export function compensateScrollForSizeChange(
 }
 
 /**
+ * The list carries this class while its reader is not following the tail.
+ * The stylesheet then turns the browser's own scroll anchoring on: rows that
+ * mount or grow above the fold are corrected inside layout, in the same frame,
+ * without cutting a wheel animation short. A late `scrollTop` write can do
+ * neither, and that is what made cards jump under a scrolling hand.
+ */
+export const READING_CLASS = "is-reading";
+
+const NATIVE_ANCHORING =
+  typeof CSS !== "undefined" &&
+  typeof CSS.supports === "function" &&
+  CSS.supports("overflow-anchor", "auto");
+
+/**
  * Variable-height virtual window over a vertical scroll container.
  * Data stays full-length; only the mount range changes.
+ *
+ * The scroll position is kept in a ref: a scroll event re-renders the caller
+ * only when the range of mounted rows changes. VirtualRows is the only caller,
+ * so that render is the rows' wrapper, never the whole transcript view.
  */
 export function useVirtualWindow(
   scrollRef: RefObject<HTMLElement | null>,
@@ -140,12 +160,20 @@ export function useVirtualWindow(
     /** Force remeasure when content identity changes */
     resetKey?: string;
     /**
+     * False while the list is short: every row stays mounted. Its rows are
+     * measured all the same, so the list that grows past the limit starts
+     * windowing with real heights and without remounting a single row.
+     */
+    windowed?: boolean;
+    /**
      * A row's growth moved the scroll to hold the reader's place (a row above
      * the viewport measured larger). The list's scroll event for it is the
      * app's own, not the reader's: callers that judge stick by scroll events
      * mark it so.
      */
     onCompensate?: () => void;
+    /** Where a newly shown list is about to be scrolled, read when `resetKey` changes. */
+    initialTop?: () => number;
   }
 ) {
   const estimate = opts?.estimate ?? DEFAULT_ESTIMATE;
@@ -153,7 +181,13 @@ export function useVirtualWindow(
   const gap = opts?.gap ?? DEFAULT_GAP;
   const resetKey = opts?.resetKey ?? "";
   const onCompensate = opts?.onCompensate;
+  const windowed = opts?.windowed ?? true;
+  const windowedRef = useRef(windowed);
+  windowedRef.current = windowed;
 
+  const scrollTopRef = useRef<number | null>(null);
+  if (scrollTopRef.current == null) scrollTopRef.current = opts?.initialTop?.() ?? 0;
+  const viewportRef = useRef(scrollRef.current?.clientHeight || 600);
   const sizeMapRef = useRef<Map<number, number>>(sizeMapForKey(resetKey));
   const appliedKeyRef = useRef(resetKey);
   /**
@@ -167,40 +201,23 @@ export function useVirtualWindow(
     appliedKeyRef.current = resetKey;
     sizeMapRef.current = sizeMapForKey(resetKey);
     switchedRef.current = true;
+    scrollTopRef.current = opts?.initialTop?.() ?? scrollTopRef.current;
   }
+  /**
+   * The view landed on rows that were not mounted (a jump, a dragged
+   * scrollbar): nothing on screen can anchor the commit that mounts them, so
+   * the rows above are corrected by hand as they measure.
+   */
+  const landedRef = useRef(false);
   useLayoutEffect(() => {
     // After the rows' own layout effects, which do the measuring.
     switchedRef.current = false;
+    landedRef.current = false;
   });
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportH, setViewportH] = useState(600);
   // 前缀和重算起点：measure 写入的最小下标，重算消费后才回到干净态（见
   // createRebuildTracker）。全量重算只在初始/reset/forceRemeasure 时发生。
   const rebuildRef = useRef(createRebuildTracker());
   const [rebuildTick, setRebuildTick] = useState(0);
-
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-
-    const onScroll = () => setScrollTop(el.scrollTop);
-    const onResize = () => setViewportH(el.clientHeight || 600);
-
-    onScroll();
-    onResize();
-    el.addEventListener("scroll", onScroll, { passive: true });
-    const ro =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(onResize)
-        : null;
-    ro?.observe(el);
-    window.addEventListener("resize", onResize);
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      ro?.disconnect();
-      window.removeEventListener("resize", onResize);
-    };
-  }, [scrollRef]);
 
   const getSize = useCallback(
     (index: number) => sizeMapRef.current.get(index) ?? estimate,
@@ -227,35 +244,80 @@ export function useVirtualWindow(
     return { offsets, totalSize: acc };
   }, [gap, getSize, itemCount, rebuildTick, resetKey]);
 
-  const { start, end } = useMemo(
-    () =>
-      computeVirtualWindow({
-        itemCount,
-        scrollTop,
-        viewportH,
-        overscan,
-        offsets,
-        totalSize,
-      }),
-    [itemCount, offsets, overscan, scrollTop, viewportH, totalSize],
-  );
+  const windowAt = (pad: number) =>
+    windowed
+      ? computeVirtualWindow({
+          itemCount,
+          scrollTop: scrollTopRef.current ?? 0,
+          viewportH: viewportRef.current,
+          overscan: pad,
+          offsets,
+          totalSize,
+        })
+      : { start: 0, end: itemCount };
+  const { start, end } = windowAt(overscan);
+  const [, setRangeTick] = useState(0);
+  /** Re-render only if the rows that should be mounted are no longer these. */
+  const syncRange = useLatestCallback(() => {
+    const next = windowAt(overscan);
+    if (next.start === start && next.end === end) return;
+    const visible = windowAt(0);
+    if (visible.end <= start || visible.start >= end) landedRef.current = true;
+    setRangeTick((tick) => tick + 1);
+  });
+  const syncFromDom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    scrollTopRef.current = el.scrollTop;
+    viewportRef.current = el.clientHeight || 600;
+    syncRange();
+  }, [scrollRef, syncRange]);
+
+  // Not a layout effect: the list is an ancestor, and when both mount in one
+  // commit its ref is attached only after this component's layout effects ran.
+  // The listener was then never added and the window never moved again.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    syncFromDom();
+    const onScroll = () => {
+      scrollTopRef.current = el.scrollTop;
+      syncRange();
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncFromDom) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+    };
+  }, [scrollRef, syncFromDom, syncRange]);
 
   // Batch height writes into one rebuild per frame — unbatched measure
   // during streaming used to thrash layout / flicker the WebView.
   const measureRafRef = useRef(0);
   const measureDirtyRef = useRef(false);
+  // What each mounted row last measured. A unit inserted further up hands every
+  // row below it another index, and the size stored there belongs to another
+  // row: told from that, a card appearing looked like one shrinking above the
+  // reader, and the view was moved for nothing.
+  const rowHeightRef = useRef(new WeakMap<HTMLElement, number>());
   const measureRef = useCallback(
     (index: number, node: HTMLElement | null) => {
       if (!node) return;
       const h = node.getBoundingClientRect().height;
       if (!Number.isFinite(h) || h <= 0) return;
       const prev = sizeMapRef.current.get(index);
+      const own = rowHeightRef.current.get(node);
+      if (own == null || Math.abs(own - h) >= 2) rowHeightRef.current.set(node, h);
       // Ignore sub-pixel noise
       if (prev != null && Math.abs(prev - h) < 2) return;
-      const oldSize = prev ?? estimate;
+      const oldSize = own ?? prev ?? estimate;
       sizeMapRef.current.set(index, h);
       const el = scrollRef.current;
-      if (el && h !== oldSize && !switchedRef.current) {
+      const anchored = NATIVE_ANCHORING && !landedRef.current && el?.classList.contains(READING_CLASS);
+      // A list that is whole on screen has no estimates to correct.
+      if (el && windowedRef.current && h !== oldSize && !switchedRef.current && !anchored) {
         // The list is the rows' offsetParent: offsetTop is the row's place in
         // the scroll's own coordinates, wherever the prefix sums are.
         const rowTop =
@@ -305,14 +367,16 @@ export function useVirtualWindow(
     [itemCount, offsets]
   );
 
-  const syncFromDom = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setScrollTop(el.scrollTop);
-    setViewportH(el.clientHeight || 600);
-  }, [scrollRef]);
-
   const forceRemeasure = useCallback(() => {
+    rebuildRef.current.note(0);
+    setRebuildTick((tick) => tick + 1);
+  }, []);
+
+  /** Rows were put in front of the list: every known height moves with its row. */
+  const shiftSizes = useCallback((added: number) => {
+    const moved = [...sizeMapRef.current].map(([index, height]) => [index + added, height] as const);
+    sizeMapRef.current.clear();
+    for (const [index, height] of moved) if (index >= 0) sizeMapRef.current.set(index, height);
     rebuildRef.current.note(0);
     setRebuildTick((tick) => tick + 1);
   }, []);
@@ -329,5 +393,6 @@ export function useVirtualWindow(
     syncFromDom,
     /** Call after stick-to-bottom when sizes may have changed (full recompute). */
     forceRemeasure,
+    shiftSizes,
   };
 }

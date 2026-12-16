@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   activitySpanLayout,
   activityTimeline,
@@ -18,7 +18,6 @@ import {
 import { ClippedBody } from "./ClippedBody";
 import { PacedMarkdown } from "./PacedMarkdown";
 import { RollingText } from "./RollingText";
-import { TallyTravel } from "./TallyTravel";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
@@ -64,15 +63,16 @@ function FoldSummary({
   // tally was one more thing moving while the turn ran, and it said little.
   return (
     <summary className="activity-panel__summary" title={summary.title}>
-      {/* A tally travels: a segment inserted first pushes the rest right, and
-          its count rolls in place. A verb title just rolls its words. */}
+      {/* Counts roll in place; a kind that joins the tally just appears. */}
       {summary.segments && summary.segments.length > 0 ? (
-        <TallyTravel
-          className="activity-panel__title"
-          segments={summary.segments}
-          dwellMs={dwellMs}
-          title={summary.title}
-        />
+        <span className="activity-panel__title" title={summary.title}>
+          {summary.segments.map((segment, index) => (
+            <Fragment key={segment.key}>
+              {index > 0 ? ", " : null}
+              <RollingText text={segment.text} dwellMs={dwellMs} />
+            </Fragment>
+          ))}
+        </span>
       ) : (
         <RollingText
           className="activity-panel__title"
@@ -277,6 +277,23 @@ export function ActivityPanel({
  * to now, then to the Reply). Instant tools would otherwise stay as ticks
  * while only thought appeared to grow.
  */
+
+/** How long a run has to be going before its chart and thoughts unfold. */
+const LIVE_TRACE_AFTER_MS = 900;
+
+/**
+ * The live part of a running group. A run that is over in a moment stays one
+ * row: unfolding the chart for a tenth of a second and taking it away again
+ * made the whole transcript twitch at every tool call.
+ */
+export function LiveTrace({ children }: { children: ReactNode }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShown(true), LIVE_TRACE_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return shown ? <div className="activity-live">{children}</div> : null;
+}
 
 /** Own the clock here: growing a live bar must not re-render the transcript. */
 export function LiveActivityTimeline({

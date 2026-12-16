@@ -246,11 +246,6 @@
   /* Transcript: a new unit appears whole (2026-12-10 — no rise from below,
      no staggered inner fade; only growth after it is on screen moves). An
      opened process card still unfolds. */
-  :root[data-style="soft"] .event-list .activity-group > .activity-trace,
-  :root[data-style="soft"] .event-list .activity-group > .activity-thought {
-    transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
-  }
-
   :root[data-style="soft"] .activity-timeline .activity-timeline__span {
     transform-origin: left center;
     transition: transform var(--dur-slow) var(--ease-out);

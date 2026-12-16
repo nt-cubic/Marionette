@@ -301,21 +301,6 @@ export function applySubagentMention(
   };
 }
 
-/** Keep only bindings whose `@alias` still appears in the draft. */
-export function pruneMentionBindings(
-  draft: string,
-  bindings: SubagentMentionBinding[],
-): SubagentMentionBinding[] {
-  if (bindings.length === 0) return bindings;
-  return bindings.filter((b) => draft.includes(`@${b.alias}`));
-}
-
-/** Remove `@alias` (and an optional trailing space) from the draft. */
-export function removeMentionFromDraft(draft: string, alias: string): string {
-  const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return draft.replace(new RegExp(`@${escaped} ?`, "g"), "");
-}
-
 /**
  * Append a compact, unambiguous structured routing hint for the parent agent
  * when the user attached one or more subagent target pills.
@@ -341,12 +326,3 @@ export function appendSubagentTargetHints(
   return `${text.trimEnd()}\n\n[Marionette subagent targets selected by the user — pass these exact parameters to marionette_delegate_task when delegating:\n${lines.join("\n")}]`;
 }
 
-export function formatSubtaskDuration(ms: number): string {
-  if (ms < 1000) return "0:00";
-  const s = Math.floor(ms / 1000);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  if (m < 60) return `${m}:${r.toString().padStart(2, "0")}`;
-  const h = Math.floor(m / 60);
-  return `${h}h${m % 60}m`;
-}

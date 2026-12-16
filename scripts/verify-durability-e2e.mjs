@@ -76,6 +76,11 @@
  *       reply itself a little above the live end
  *   F6  the second turn of a busy dialog (a warm-up turn with 60 tool calls)
  *
+ * Scroll bench (`--scroll`): a seeded 60-turn transcript with 20 full-size
+ * screenshots, scrolled up and down by script. Reports dropped frames, long
+ * tasks, and `slip`: content moving under the reader beyond what the scroll
+ * explains. Same `--save` / `--only` (C1…C3) flags.
+ *
  * The numbers depend on the machine, so they are never asserted against a
  * threshold: `--save <name>` keeps a run under %TEMP%\marionette-e2e-feel and
  * `--baseline <name>` prints a later run next to it. What is asserted is that
@@ -90,6 +95,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { RICH_REPLY } from "./e2e/stream-bench-fixture.mjs";
+import { buildScrollTranscript } from "./e2e/scroll-bench-fixture.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -105,6 +111,7 @@ const has = (name) => argv.includes(name);
 const keep = has("--keep");
 const only = flag("--only") ? new Set(flag("--only").split(",").map((s) => s.trim())) : null;
 const feel = has("--feel");
+const scrollBench = has("--scroll");
 const explicitExe = flag("--exe");
 
 function defaultExe() {
@@ -137,6 +144,7 @@ const sessionId = "session-e2e-durability";
 /** A second dialog, for scenarios about a dialog the page does not have open. */
 const otherSessionId = "session-e2e-other";
 const agentId = "custom-fake";
+const SCROLL_SESSION = "session-e2e-scroll";
 const transcriptPathOf = (id) => path.join(projectStore, "transcripts", `${id}.jsonl`);
 const transcriptPath = transcriptPathOf(sessionId);
 const indexPath = path.join(projectStore, "sessions", "index.json");
@@ -185,7 +193,12 @@ writeJson(indexPath, [
   sessionRow(sessionId, "E2E durability"),
   sessionRow(otherSessionId, "E2E other"),
   ...(feel ? ["1", "2", "3", "4", "5", "6"].map((n) => sessionRow(`session-e2e-feel-${n}`, `E2E feel ${n}`)) : []),
+  ...(scrollBench ? [sessionRow(SCROLL_SESSION, "E2E scroll")] : []),
 ]);
+if (scrollBench) {
+  const rows = buildScrollTranscript({ sessionId: SCROLL_SESSION, appDir });
+  fs.writeFileSync(transcriptPathOf(SCROLL_SESSION), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+}
 
 // ShowWindow without stealing focus: 7 = SW_SHOWMINNOACTIVE, 4 = SW_SHOWNOACTIVATE.
 const winopsPath = path.join(root, "winops.ps1");
@@ -873,6 +886,28 @@ const feelCases = [
   ["F6", scenarioFeelLongTalk],
 ].filter(([name]) => !only || only.has(name));
 
+// ── scroll bench (--scroll) ─────────────────────────────────────────────────
+const scrollRuns = [];
+const openScrollSession = async () => {
+  const before = clientOf("main").bootId;
+  await command("main", "open", { sessionId: SCROLL_SESSION, projectId: "demo-app" });
+  await waitBootChange("main", before);
+  await sleep(4000);
+};
+const scrollCase = (label, args) => async () => {
+  const result = await command("main", "scrollBench", args);
+  scrollRuns.push({ label, ...result });
+  const problems = [];
+  if (result.visibility !== "visible") problems.push("the window was not on screen");
+  if (Math.abs(result.travelled) < 500) problems.push(`the transcript barely moved (${result.travelled}px)`);
+  return { problems, detail: "" };
+};
+const scrollCases = [
+  ["C1", scrollCase("cold, up", { step: -40, ms: 6000 })],
+  ["C2", scrollCase("warm, down", { step: 40, ms: 5000 })],
+  ["C3", scrollCase("fast, up", { step: -160, ms: 2500 })],
+].filter(([name]) => !only || only.has(name));
+
 const fmt = (value) => (value === null || value === undefined ? "-" : String(value));
 const pad = (text, width) => String(text).padEnd(width);
 
@@ -1100,7 +1135,7 @@ try {
   appEnv.MARIONETTE_SKIP_AGENT_AUTO_UPDATE = "1";
   appEnv.FAKE_ACP_LOG = agentLogPath;
   if (has("--no-journal")) appEnv.MARIONETTE_DISABLE_ACP_JOURNAL = "1";
-  if (feel) {
+  if (feel || scrollBench) {
     // The browser pauses the frames of a window another window covers
     // completely. The bench needs frames whether or not it is on top.
     appEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = [
@@ -1148,7 +1183,8 @@ try {
     console.log(JSON.stringify({ sessions: await command("main", "sessions"), dom: await command("main", "dom") }, null, 2));
   }
 
-  selected = has("--probe") ? [] : feel ? feelCases : scenarios;
+  selected = has("--probe") ? [] : feel ? feelCases : scrollBench ? scrollCases : scenarios;
+  if (scrollBench) await openScrollSession();
   for (const [name, run] of selected) {
     try {
       const outcome = await run();
@@ -1165,6 +1201,11 @@ try {
     }
   }
 
+  if (scrollRuns.length > 0) {
+    console.table(Object.fromEntries(scrollRuns.map(({ label, visibility, at, ...row }) => [label, row])));
+    fs.mkdirSync(feelDir, { recursive: true });
+    if (flag("--save")) fs.writeFileSync(path.join(feelDir, `scroll-${flag("--save")}.json`), JSON.stringify(scrollRuns, null, 2));
+  }
   if (feel && feelRuns.length > 0) {
     const report = { stamp: new Date().toISOString(), exe, cases: Object.fromEntries(feelRuns.map(([name, outcome]) => [name, { measures: outcome.measures }])) };
     fs.mkdirSync(feelDir, { recursive: true });
@@ -1213,7 +1254,7 @@ exitCode =
         : 1;
 if (!probeOnly) {
   console.log(
-    `\n[verify-durability-e2e] ${results.length - failed.length}/${selected.length} ${feel ? "bench cases passed their checks" : "scenarios passed"}${failed.length ? `; failed: ${failed.map(([name]) => name).join(", ")}` : ""}`,
+    `\n[verify-durability-e2e] ${results.length - failed.length}/${selected.length} ${feel || scrollBench ? "bench cases passed their checks" : "scenarios passed"}${failed.length ? `; failed: ${failed.map(([name]) => name).join(", ")}` : ""}`,
   );
 }
 process.exit(exitCode);

@@ -38,7 +38,6 @@ export const zh = {
   "stats.minutesSecondsCompact": "{m}分{s}秒",
   "modelMenu.localGroup": "本机",
   "subagents.fallbackTitle": "子代理",
-  "bridge.groupTitle": "共享 · {label}",
   "bridge.grokSubscription": "Grok 订阅",
   "bridge.claudeSubscription": "Claude 订阅",
   "bridge.geminiSubscription": "Gemini 订阅",

@@ -42,7 +42,6 @@ export const en = {
   "stats.minutesSecondsCompact": "{m}m {s}s",
   "modelMenu.localGroup": "Local",
   "subagents.fallbackTitle": "Subagent",
-  "bridge.groupTitle": "Shared · {label}",
   "bridge.grokSubscription": "Grok subscription",
   "bridge.claudeSubscription": "Claude subscription",
   "bridge.geminiSubscription": "Gemini subscription",

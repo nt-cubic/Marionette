@@ -149,10 +149,6 @@ export function taskStatusLabel(status: TaskStatus | undefined): string {
   return t("council.task.skipped");
 }
 
-export function isTaskTerminal(status: TaskStatus | undefined): boolean {
-  return status === "merged" || status === "completed" || (typeof status === "object" && status !== null && ("failed" in status || "skipped" in status));
-}
-
 export type RunPhase =
   | "created"
   | "analyzing"
@@ -352,12 +348,6 @@ export async function councilAutoFormation(task: string, models: string[]): Prom
 
 /** 后端全局事件名(payload:{runId,kind,data})。 */
 export const COUNCIL_EVENT = "council-event";
-
-export interface CouncilEvent {
-  runId: string;
-  kind: "message" | "phase" | "member" | "plan-ready" | "finished" | "warn" | "error" | "created" | "task";
-  data: Record<string, unknown>;
-}
 
 // ---------------------------------------------------------------------------
 // 展示逻辑(纯函数,离线可测)

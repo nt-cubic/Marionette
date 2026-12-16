@@ -35,11 +35,11 @@ use serde_json::{json, Map, Value};
 /// 出站请求的协议形态（Go `provider.Protocol` 的三个线协议）。
 /// `--no-default-features` SKU 不编译 engine_gateway，Responses 变体只在
 /// engine-rust 形态被构造；保留变体让两 SKU 共用同一份整形实现。
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum XaiProto {
     Chat,
     Anthropic,
+    #[allow(dead_code)]
     Responses,
 }
 

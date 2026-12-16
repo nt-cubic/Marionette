@@ -556,13 +556,3 @@ export function parsePromptLink(raw: string): PromptLinkParseResult {
   return { ok: true, link, report: finishReport(report) };
 }
 
-/**
- * Draft-replacement guard for the caller's UI. A link may prefill an empty
- * draft silently; a non-empty draft needs an explicit confirmation first.
- * Attachments are a separate draft surface and should be checked by the caller.
- */
-export function promptLinkNeedsDraftReplaceConfirmation(
-  currentDraft: string,
-): boolean {
-  return currentDraft.trim().length > 0;
-}

@@ -71,18 +71,6 @@ export function collectHotSessionIds(args: {
   return hot;
 }
 
-/** Session ids that currently have events in memory but are not hot. */
-export function coldSessionIdsWithEvents(
-  events: SessionEvent[],
-  hot: Set<string>
-): string[] {
-  const present = new Set<string>();
-  for (const e of events) {
-    if (e.sessionId) present.add(e.sessionId);
-  }
-  return [...present].filter((id) => !hot.has(id));
-}
-
 /** Same as `coldSessionIdsWithEvents` for the per-session rail map. */
 export function coldSessionIdsFromMap(
   rails: Map<string, SessionEvent[]>,
@@ -95,10 +83,3 @@ export function coldSessionIdsFromMap(
   return present;
 }
 
-export function dropEventsForSessions(
-  events: SessionEvent[],
-  dropIds: Set<string>
-): SessionEvent[] {
-  if (dropIds.size === 0) return events;
-  return events.filter((e) => !dropIds.has(e.sessionId));
-}

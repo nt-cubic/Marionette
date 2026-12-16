@@ -85,12 +85,6 @@ pub(crate) fn resolve_delegate_model(
     (Some(raw.to_string()), None)
 }
 
-/// 兼容旧调用点：只取原生模型 id。
-#[allow(dead_code)]
-pub fn delegation_native_model_id(agent_id: &str, engine_model_id: &str) -> Option<String> {
-    crate::model_bridge::worker_native_model_id(agent_id, engine_model_id)
-}
-
 /// 无显式时限时的兜底（分钟）。
 /// 任务账本回看窗口（store::prune_ledger 的调用方 bootstrap_chief 用同一
 /// 口径；这里留常量给单测断言「窗口不小一个月」）。
@@ -117,17 +111,6 @@ pub fn delegation_enabled() -> Result<bool, String> {
 pub fn set_delegation_enabled(enabled: bool) -> Result<(), String> {
     set_enabled(enabled);
     Ok(())
-}
-
-/// 普通会话 AI 派活的并发上限（0 = 不限制）。
-#[tauri::command(async)]
-pub fn delegation_max_concurrent() -> Result<usize, String> {
-    Ok(session_delegation_cap())
-}
-
-#[tauri::command(async)]
-pub fn set_delegation_max_concurrent(value: usize) -> Result<(), String> {
-    crate::delegation_routing::set_max_concurrent_delegations(value)
 }
 
 /// 工具名是否属于派活面（tools_mcp 的 dispatch 用它路由）。
@@ -1860,16 +1843,6 @@ pub fn delegate_send(app: &AppHandle, session_id: &str, args: &Value) -> Value {
         Ok(value) => compact_envelope_task(value),
         Err(error) => envelope_reject("send_failed", &error),
     }
-}
-
-/// 界面用：读转录（不校验父会话，本地 UI 已持有任务卡）。
-#[tauri::command(async)]
-pub fn delegation_task_transcript(
-    task_id: String,
-    limit: Option<usize>,
-    after_cursor: Option<usize>,
-) -> Result<Value, String> {
-    task_transcript(&task_id, limit.unwrap_or(10), after_cursor)
 }
 
 /// 界面用：打断当前回合，任务保留。

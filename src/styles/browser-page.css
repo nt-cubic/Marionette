@@ -317,12 +317,6 @@
   padding: 2px 8px;
 }
 
-.browser-page__picker-empty {
-  padding: 10px 2px;
-  color: var(--text-faint);
-  font-size: 12px;
-}
-
 .browser-pick-row {
   display: flex;
   align-items: stretch;

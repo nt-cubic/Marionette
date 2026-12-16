@@ -11,32 +11,6 @@ use super::store;
 use super::tee;
 use crate::AppState;
 
-/// 读 Chief 配置（无凭据）。
-#[tauri::command(async)]
-pub fn chief_config_load() -> Value {
-    let config = store::load_config();
-    serde_json::to_value(&config).unwrap_or_else(|_| json!({ "mode": "off" }))
-}
-
-/// 保存 Chief 配置。mode / 项目白名单在这里定型；chief_session_id 由
-/// broker 引导时维护，UI 传 None 表示保持现状。
-#[tauri::command]
-pub fn chief_config_save(config: Value) -> Result<Value, String> {
-    let mut parsed: super::types::ChiefConfig =
-        serde_json::from_value(config).map_err(|e| format!("配置格式错误：{e}"))?;
-    // 版本与并发上限的硬顶在 types::ChiefConfig（clamp 用时再收）；
-    // 这里只做结构性校验，策略细节交给 policy 层。
-    if parsed.max_concurrent_workers == 0 {
-        parsed.max_concurrent_workers = 1;
-    }
-    // 保持既有 chief 会话引用（UI 不改它）。
-    if parsed.chief_session_id.is_none() {
-        parsed.chief_session_id = store::load_config().chief_session_id;
-    }
-    store::save_config(&parsed)?;
-    Ok(serde_json::to_value(&parsed).unwrap_or(json!({})))
-}
-
 /// 全量任务清单（本地 UI 用：跨 chief、不过 MCP 门禁）。
 #[tauri::command(async)]
 pub fn chief_tasks_list_all() -> Value {

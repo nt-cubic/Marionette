@@ -141,16 +141,3 @@ export function WindowControls({ className = "", onClose }: WindowControlsProps)
   );
 }
 
-/** Double-click maximize helper for drag regions. */
-export function useTitlebarDoubleClick() {
-  return useCallback((event: MouseEvent) => {
-    if (!isTauriRuntime()) return;
-    if (event.detail === 2) {
-      try {
-        void getCurrentWindow().toggleMaximize();
-      } catch {
-        // ignore
-      }
-    }
-  }, []);
-}

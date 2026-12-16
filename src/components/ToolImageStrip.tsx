@@ -1,14 +1,6 @@
-import { useEffect, useState } from "react";
-import { isTauriRuntime } from "../lib/api";
+import { useState } from "react";
 import { resolveToolImagePath, type ToolImageRef } from "../lib/toolBody";
-import {
-  imagePreviewStyle,
-  loadLocalImage,
-  peekImageDimensions,
-  peekLocalImage,
-  rememberImageDimensions,
-  type ImageDimensions,
-} from "../lib/localImageCache";
+import { imagePreviewStyle, useLocalImage } from "../lib/localImageCache";
 import { ImageLightbox } from "./ImageLightbox";
 
 type ToolImageStripProps = {
@@ -38,52 +30,12 @@ export function ToolImageStrip({ images, cwd }: ToolImageStripProps) {
 
 function ToolImageThumb({ image, cwd }: { image: ToolImageRef; cwd?: string | null }) {
   const resolvedPath = image.kind === "data" ? null : resolveToolImagePath(image.path, cwd);
-  const [dataUrl, setDataUrl] = useState<string | null>(() => {
-    if (image.kind === "data") return image.dataUrl;
-    return resolvedPath ? peekLocalImage(resolvedPath)?.dataUrl ?? null : null;
-  });
-  const [dimensions, setDimensions] = useState<ImageDimensions | null>(() =>
-    resolvedPath ? peekImageDimensions(resolvedPath) ?? null : null,
-  );
-  const [error, setError] = useState<string | null>(null);
+  const local = useLocalImage(resolvedPath);
+  const [broken, setBroken] = useState(false);
   const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    if (image.kind === "data") {
-      setDataUrl(image.dataUrl);
-      setError(null);
-      return;
-    }
-    let cancelled = false;
-    setError(null);
-    if (!isTauriRuntime()) {
-      setError("preview unavailable");
-      return;
-    }
-    const cached = peekLocalImage(resolvedPath ?? "");
-    if (cached) {
-      setDataUrl(cached.dataUrl);
-      if (cached.width && cached.height) {
-        setDimensions({ width: cached.width, height: cached.height });
-      }
-      return;
-    }
-    setDataUrl(null);
-    void loadLocalImage(resolvedPath ?? "")
-      .then((res) => {
-        if (cancelled) return;
-        setDataUrl(res.dataUrl);
-        if (res.width && res.height) {
-          setDimensions({ width: res.width, height: res.height });
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [image, resolvedPath]);
+  const src = image.kind === "data" ? image.dataUrl : local.image?.src;
+  const fullSrc = image.kind === "data" ? image.dataUrl : local.image?.fullSrc;
+  const failed = broken || local.failed;
 
   const title = image.kind === "data" ? image.label : image.path;
 
@@ -92,39 +44,30 @@ function ToolImageThumb({ image, cwd }: { image: ToolImageRef; cwd?: string | nu
       <button
         type="button"
         className="tool-image-card__frame"
-        style={imagePreviewStyle(dimensions ?? undefined, 260, 180, 13 / 9)}
+        style={imagePreviewStyle(local.dimensions, 260, 180, 13 / 9)}
         onClick={() => {
-          if (dataUrl) setOpen(true);
+          if (src && !failed) setOpen(true);
         }}
         title={title}
       >
-        {dataUrl && (
+        {src && !failed && (
           <img
-            src={dataUrl}
+            src={src}
             alt={image.label}
             className="tool-image-card__img"
-            onLoad={(event) => {
-              if (!resolvedPath) return;
-              const width = event.currentTarget.naturalWidth;
-              const height = event.currentTarget.naturalHeight;
-              setDimensions({ width, height });
-              rememberImageDimensions(resolvedPath, width, height);
-            }}
-            onError={() => {
-              setDataUrl(null);
-              setError(image.label);
-            }}
+            decoding="async"
+            onError={() => setBroken(true)}
           />
         )}
-        {!dataUrl && !error && <span className="tool-image-card__muted">…</span>}
-        {error && <span className="tool-image-card__error">{image.label}</span>}
+        {!src && !failed && <span className="tool-image-card__muted">…</span>}
+        {failed && <span className="tool-image-card__error">{image.label}</span>}
       </button>
       <span className="tool-image-card__caption" title={title}>
         {image.label}
       </span>
-      {open && dataUrl ? (
+      {open && fullSrc ? (
         <ImageLightbox
-          src={dataUrl}
+          src={fullSrc}
           alt={image.label}
           caption={title}
           onClose={() => setOpen(false)}

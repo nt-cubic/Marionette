@@ -66,6 +66,13 @@ const EXACT_ALIASES: Record<string, string> = {
   goal: "create_goal",
 };
 
+/** The same table without underscores; the first spelling listed wins. */
+const COMPACT_ALIASES = new Map(
+  Object.entries(EXACT_ALIASES)
+    .reverse()
+    .map(([alias, canon]) => [alias.replace(/_/g, ""), canon]),
+);
+
 function stripNoise(name: string): string {
   return name
     .trim()
@@ -83,10 +90,7 @@ export function normalizeToolName(raw: string | null | undefined): string {
   if (EXACT_ALIASES[stripped.toLowerCase()]) return EXACT_ALIASES[stripped.toLowerCase()]!;
   // Compact form without underscores for table lookup
   const compact = key.replace(/_/g, "");
-  for (const [alias, canon] of Object.entries(EXACT_ALIASES)) {
-    if (alias.replace(/_/g, "") === compact) return canon;
-  }
-  return key || stripped.toLowerCase();
+  return COMPACT_ALIASES.get(compact) ?? (key || stripped.toLowerCase());
 }
 
 /**
@@ -133,12 +137,3 @@ export function inferToolNameFromMeta(
   return normalizeToolName(title);
 }
 
-export function isPlanModeToolName(name: string): boolean {
-  const n = normalizeToolName(name);
-  return (
-    n === "enter_plan_mode" ||
-    n === "exit_plan_mode" ||
-    n === "enterplanmode" ||
-    n === "exitplanmode"
-  );
-}

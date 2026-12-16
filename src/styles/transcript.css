@@ -194,18 +194,6 @@
   white-space: nowrap;
 }
 
-.editor-toggle {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  margin-left: auto;
-  place-items: center;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  background: transparent;
-}
-
 .clean-surface {
   min-height: 0;
   height: 100%;
@@ -295,7 +283,7 @@
   pointer-events: auto;
 }
 
-.clean-surface:has(.clean-surface__tools) .message-outline {
+.clean-surface__tools ~ .clean-surface__body .message-outline {
   top: 32px;
   max-height: calc(100% - 44px);
 }
@@ -604,6 +592,18 @@
   user-select: text;
 }
 
+/* Reading away from the tail: the browser holds the visible cards itself when
+   something above them mounts, loads or grows (SessionView, READING_CLASS).
+   While following the tail the pin owns the offset, so anchoring stays off. */
+.event-list.is-reading {
+  overflow-anchor: auto;
+}
+
+.event-list__virt-spacer,
+.event-list__spare {
+  overflow-anchor: none;
+}
+
 /* Stronger selection paint in the transcript (WebView2 default can look faint). */
 .event-list ::selection {
   background: color-mix(in srgb, var(--accent) 45%, transparent);
@@ -646,48 +646,6 @@
   pointer-events: none;
 }
 
-/* ── Row growth ────────────────────────────────────────────────────────────
-   The row the stream ends in rides a height spring (components/GrowingRow,
-   lib/growthSpring): a wrapped line slides down instead of the transcript
-   hopping, and a new card grows in. While the presented height trails the
-   content the row clips at the spring and its bottom edge is feathered, so the
-   newest line emerges through a soft edge (Rune's StreamEdge::FEATHER). */
-.growing-row {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.growing-row__inner {
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* A reply body inside its card (PacedMarkdown `grow`): the body's own top
-   margin moves onto the wrapper, so the spring measures the text's height
-   alone and the clip edge lands on the last line. The card's border, footer
-   room and padding stay outside the wrapper and never move on their own. */
-.growing-row--body {
-  margin-top: 4px;
-}
-
-.growing-row--body > .growing-row__inner > .md-body {
-  margin-top: 0;
-}
-
-.growing-row.is-clipped {
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    #000 calc(100% - var(--growth-feather, 0px)),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    #000 calc(100% - var(--growth-feather, 0px)),
-    transparent
-  );
-}
-
 /* 「加载更早」哨兵：尾部优先加载的截断头部按需翻页入口。 */
 .event-list__older {
   flex: 0 0 auto;
@@ -723,23 +681,6 @@
  * scroll pinning / height estimates and caused continuous list flicker.
  * (.is-long may still be set for other long-chat styling later.)
  */
-
-.user-image-card__muted--shell {
-  display: grid;
-  place-items: center;
-  min-height: 72px;
-  padding: 8px;
-  font-size: 11px;
-  text-align: center;
-  word-break: break-all;
-}
-
-.viewport-mount__shell {
-  min-height: 48px;
-  opacity: 0.35;
-  font-size: 12px;
-  color: var(--text-faint);
-}
 
 .quote-pop {
   position: absolute;
@@ -1315,36 +1256,6 @@
   vertical-align: middle;
 }
 
-.git-branch-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 8px;
-  padding: 4px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--panel-soft);
-  min-width: 0;
-}
-
-.git-branch-row__label {
-  flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-
-.git-branch-row__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  color: var(--text);
-}
-
 .event-card__web-badge {
   display: inline-flex;
   flex: 0 0 auto;
@@ -1635,6 +1546,16 @@
   border: 0;
   border-radius: 0;
   background: transparent;
+}
+
+.activity-live {
+  animation: m-activity-live-in 160ms ease-out both;
+}
+
+@keyframes m-activity-live-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .activity-trace {
@@ -2090,8 +2011,7 @@
 }
 
 .event-card p,
-.handoff-block p,
-.context-card--muted p {
+.handoff-block p {
   margin: 4px 0 0;
   color: var(--text);
 }
@@ -2399,6 +2319,31 @@
   grid-template-rows: 1fr;
 }
 
+/* A reply between two tool runs: fork and copy float over its bottom edge on
+   hover and take no room. */
+.event-card--assistant_message {
+  position: relative;
+}
+
+.event-card__footer-slot.is-overlay {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-raised);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.event-card--assistant_message:hover .event-card__footer-slot.is-overlay,
+.event-card--assistant_message:focus-within .event-card__footer-slot.is-overlay {
+  opacity: 1;
+}
+
+.event-card__footer-slot.is-overlay .event-card__footer.event-card__footer {
+  margin: 0;
+}
+
 .event-card__footer-slot.is-arriving {
   animation: m-footer-open 320ms
     linear(
@@ -2493,6 +2438,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .activity-live,
   .event-card__footer-slot.is-arriving,
   .event-card__footer-slot.is-arriving .event-card__footer,
   .event-card--user_message.is-arrived::after,
@@ -2587,9 +2533,6 @@
 .meta-tag__symbol[data-mode-tone="loose"]   { --mode-chip: var(--mode-tone-loose); }
 
 /* Duration — monospace numbers */
-.meta-tag--duration {
-  font-variant-numeric: tabular-nums;
-}
 
 .event-card__plain {
   max-width: 100%;
@@ -3285,184 +3228,6 @@
   gap: 4px;
 }
 
-.usage-agent {
-  margin-bottom: 10px;
-  color: var(--text);
-  font-size: 12px;
-}
-
-.usage-list {
-  display: grid;
-  gap: 10px;
-}
-
-/*
- * One block per quota source: name + its peak %, then one line per window
- * (shortest first). Reset time shows only where it matters (75%+); the rest
- * keep it in the tooltip.
- */
-.usage-group {
-  display: grid;
-  gap: 4px;
-}
-
-.usage-group__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.usage-group__head strong {
-  color: var(--text);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-line {
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr) 34px;
-  gap: 2px 8px;
-  align-items: center;
-  color: var(--text-faint);
-  font-size: 11px;
-}
-
-.usage-line--text {
-  grid-template-columns: 76px minmax(0, 1fr);
-}
-
-.usage-line__period {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-line__value {
-  color: var(--text-muted);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.usage-line .usage-row__detail {
-  grid-column: 2 / -1;
-}
-
-.usage-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px 6px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.usage-row strong {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.usage-row__detail {
-  grid-column: 1 / -1;
-  color: var(--text-faint);
-  font-size: 10px;
-  line-height: 1.35;
-}
-
-.usage-row .usage-meter__track {
-  grid-column: 1 / -1;
-}
-
-.usage-row--warn .usage-meter__track span {
-  background: #d4a017;
-}
-
-.usage-row--hot .usage-meter__track span {
-  background: #e25555;
-}
-
-.usage-row--hot strong {
-  color: #e25555;
-}
-
-.usage-row--warn strong {
-  color: #d4a017;
-}
-
-.usage-meter {
-  display: grid;
-  gap: 7px;
-  color: var(--text);
-  font-size: 12px;
-}
-
-.usage-meter__track {
-  height: 4px;
-  overflow: hidden;
-  background: var(--panel-soft);
-}
-
-.usage-meter__track span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-}
-
-.usage-meta {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 12px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.usage-meta strong {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.usage-row__muted {
-  color: var(--text-faint);
-  font-weight: 500;
-}
-
-.usage-updated {
-  display: block;
-  margin-top: 8px;
-  color: var(--text-faint);
-  font-size: 10px;
-  line-height: 1.45;
-}
-
-.context-panel__top {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 0;
-  padding: 0 0 0 10px;
-  border-bottom: 1px solid var(--border);
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--editor-toolbar-bg);
-}
-
-.context-panel__title {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Frameless window chrome — never place under data-tauri-drag-region */
 .window-controls {
   display: inline-flex;
@@ -3513,18 +3278,6 @@
    UniversalPluginsSection / UniversalSkillsSection.
    Text buttons use .pill-action (24px pill); --sm stays icon-only. */
 
-.panel-toggle {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 8px;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.45;
-  cursor: pointer;
-  user-select: none;
-}
-
 .panel-entry-list {
   display: grid;
   gap: 8px;
@@ -3566,32 +3319,11 @@
   line-height: 1.4;
 }
 
-.panel-entry__chip {
-  flex: 0 0 auto;
-  padding: 1px 7px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--text-faint);
-  font-size: 10px;
-  line-height: 1.5;
-  white-space: nowrap;
-}
-
 .panel-entry__version {
   flex: 0 0 auto;
   color: var(--text-faint);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
-}
-
-.panel-entry__badge {
-  flex: 0 0 auto;
-  padding: 1.5px 7px;
-  border-radius: 999px;
-  color: #fff;
-  font-size: 10px;
-  line-height: 1.45;
-  white-space: nowrap;
 }
 
 .panel-entry__text {
@@ -3634,13 +3366,6 @@
 .memory-entry:focus-within .memory-entry__actions {
   opacity: 1;
   pointer-events: auto;
-}
-
-.panel-entry__date {
-  margin-left: auto;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 
 .panel-actions {
@@ -3696,41 +3421,6 @@
 .panel-install .panel-form__input {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.panel-sub {
-  display: grid;
-  gap: 6px;
-  margin-top: 10px;
-  padding: 8px 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--panel-soft);
-}
-
-.panel-sub__title {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.panel-sub__row {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-  color: var(--text);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.panel-sub__hint {
-  color: var(--text-faint);
-  font-size: 10px;
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .panel-note {
@@ -3910,40 +3600,6 @@
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
 }
 
-.tasks-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.tasks-action {
-  min-height: 22px;
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--text-muted);
-  background: transparent;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.tasks-action:hover:not(:disabled) {
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
-  background: color-mix(in srgb, var(--accent-soft) 40%, transparent);
-}
-
-.tasks-action:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.tasks-action--primary {
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
-  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
-}
-
 .todo-merge-preview {
   display: grid;
   gap: 6px;
@@ -3961,229 +3617,7 @@
   line-height: 1.45;
 }
 
-.changed-files-list {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 180px;
-  overflow: auto;
-}
-
 /* ─── 后台任务面板（context-background） ─────────────────────────────────── */
-
-.bg-task-list {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 220px;
-  overflow: auto;
-}
-
-.bg-task-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px;
-  align-items: center;
-  min-width: 0;
-  border-radius: var(--radius-sm);
-}
-
-.bg-task-row:hover,
-.bg-task-row:focus-within {
-  background: var(--panel-soft);
-}
-
-.bg-task-row__main {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
-  min-height: 26px;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.bg-task-row__main:disabled {
-  cursor: default;
-  color: var(--text-muted);
-}
-
-.bg-task-row__mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  font-size: 10px;
-  font-weight: 700;
-  flex: 0 0 auto;
-}
-
-.bg-task-row__mark--running {
-  color: var(--accent);
-  animation: bg-task-pulse 1.6s ease-in-out infinite;
-}
-
-.bg-task-row__mark--attention {
-  color: #fff;
-  background: var(--orange);
-}
-
-.bg-task-row__mark--queued {
-  color: var(--text-muted);
-}
-
-.bg-task-row__mark--done {
-  color: var(--text-muted);
-}
-
-.bg-task-row__mark--failed,
-.bg-task-row__mark--stopped {
-  color: var(--red);
-}
-
-@keyframes bg-task-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-.bg-task-row__body {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-
-.bg-task-row__title {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 11.5px;
-  line-height: 1.35;
-}
-
-.bg-task-row__meta {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text-muted);
-  font-size: 10.5px;
-  line-height: 1.3;
-}
-
-.bg-task-row__state {
-  color: var(--text-muted);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.bg-task-row--attention .bg-task-row__state {
-  color: var(--orange);
-  font-weight: 600;
-}
-
-.bg-task-row__kill {
-  opacity: 0;
-}
-
-.bg-task-row:hover .bg-task-row__kill,
-.bg-task-row__kill:focus-visible {
-  opacity: 1;
-}
-
-.bg-task-attention-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  margin-left: auto;
-  border-radius: 999px;
-  color: #fff;
-  background: var(--orange);
-  font-size: 10px;
-  font-weight: 700;
-}
-
-
-.changed-files-list::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text-muted) 48%, transparent);
-}
-
-.changed-file-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px;
-  align-items: center;
-  width: 100%;
-  min-height: 26px;
-  border-radius: var(--radius-sm);
-}
-
-.changed-file-row:hover,
-.changed-file-row:focus-within {
-  background: var(--panel-soft);
-}
-
-.changed-file-row__main {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
-  min-height: 26px;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  background: transparent;
-  font: inherit;
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.changed-file-row__path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.changed-file-row__actions {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 1px;
-  padding-right: 2px;
-}
-
-.changed-file-row__action {
-  color: var(--text-muted);
-}
-
-.changed-files-note {
-  margin: 4px 0 0;
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.35;
-}
 
 .handoff-block__hint {
   margin: 4px 0 0;
@@ -4253,17 +3687,6 @@
 }
 
 /* Claude Code ExitPlanMode: a readable plan page, not a 160px JSON dump. */
-.permission-dialog--plan {
-  display: grid;
-  width: min(960px, 96vw);
-  height: min(90vh, 960px);
-  max-height: min(90vh, 960px);
-  padding: 18px 20px 16px;
-  gap: 12px;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  align-content: stretch;
-  overflow: hidden;
-}
 
 .permission-dialog__header {
   display: flex;
@@ -4322,46 +3745,6 @@
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.permission-dialog__plan {
-  min-height: 0;
-  overflow: auto;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--panel-soft);
-}
-
-.permission-dialog__plan .md-body,
-.permission-dialog__md {
-  margin-top: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text);
-}
-
-.permission-dialog__plan .md-body p,
-.permission-dialog__plan .md-body__p {
-  margin: 0.4em 0;
-}
-
-.permission-dialog__plan .md-body h1,
-.permission-dialog__plan .md-body h2,
-.permission-dialog__plan .md-body h3,
-.permission-dialog__plan .md-body h4 {
-  margin: 0.7em 0 0.3em;
-}
-
-.permission-dialog--plan .permission-dialog__header > svg {
-  color: var(--accent);
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.permission-dialog--plan .permission-dialog__actions {
-  justify-content: flex-start;
-  flex-shrink: 0;
 }
 
 .permission-dialog__actions {
@@ -4480,12 +3863,4 @@
 .activity-timeline__grid,
 .activity-timeline__axis .is-mid {
   display: none;
-}
-
-/* A tally segment is one movable inline-block: the FLIP travel in
-   components/TallyTravel moves it, so it must not be split across lines. */
-.activity-panel__title .tally-seg {
-  display: inline-block;
-  white-space: nowrap;
-  will-change: transform;
 }

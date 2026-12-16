@@ -5,7 +5,6 @@
 //! 返回结构化的 [`Rejection`]，绝不 panic、绝不静默放行。
 
 use super::types::{ChiefConfig, RemoteMode, TaskStatus};
-use serde_json::{json, Value};
 
 /// 一次策略裁决结果。`Ok(Grant)` 携带 Host 校验后的参数（Chief 给的字面值
 /// 不直接采用——默认值、允许表在这里定型）。
@@ -26,15 +25,6 @@ pub enum Decision {
 }
 
 impl Decision {
-    #[allow(dead_code)]
-    pub fn into_value(self) -> Value {
-        match self {
-            Decision::Grant { .. } => json!({ "ok": true }),
-            Decision::Reject { error, note } => {
-                json!({ "ok": false, "error": error, "note": note })
-            }
-        }
-    }
 }
 
 /// `marionette_task_start` 的入口校验。`requested_agent` / `requested_model`
@@ -110,19 +100,9 @@ pub fn validate_task_start(
     }
 }
 
-/// `remote_mode` 能否承载「可能写文件/跑命令」的任务。read_only 项目里
-/// Chief 仍可发起任务，worker 起在只读权限档；写预授权完全交给本地配置。
-#[allow(dead_code)]
-pub fn can_write(remote_mode: RemoteMode) -> bool {
-    matches!(
-        remote_mode,
-        RemoteMode::ApproveWrites | RemoteMode::WritePreauthorized
-    )
-}
-
 /// `marionette_task_send` / `task_cancel` / `task_collect` 的所有权校验：
 /// 只允许本 Chief 的任务、终态任务拒绝 send、cancelled 幂等放行。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn validate_task_access(
     task: &super::types::Task,
     chief_session_id: &str,

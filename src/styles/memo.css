@@ -738,7 +738,7 @@
 
 /* The workspace minimum is larger than these windows. Apply it only to the
    workspace, otherwise a narrow surface is laid out off the right edge. */
-body:has(.detached-surface-shell) {
+body.is-detached-surface {
   min-width: 0;
   min-height: 0;
 }

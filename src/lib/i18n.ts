@@ -149,10 +149,3 @@ export function useT(): (key: DictKey, params?: Params) => string {
   return t;
 }
 
-/** Tooltip for the sidebar language button, mirroring themeToggleTitle. */
-export function localeToggleTitle(locale: Locale): string {
-  return t("common.languageToggle", {
-    current: LOCALE_LABELS[locale],
-    next: LOCALE_LABELS[nextLocale(locale)],
-  });
-}

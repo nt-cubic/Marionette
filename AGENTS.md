@@ -290,7 +290,7 @@ PR #6 的 localStorage 台账,验收后 squash 合入并按产品定案补齐）
 
 设计稿：画布「v2 · 图片（对话里读到的图）」。改前先记：
 
-- **数据现算，不新增存储**：`lib/seenImages.ts::collectSeenImages` 从当前对话事件折出（You 卡 `attachments` + `tool_call` 的 `images` / 路径），同一张图只算一次、时间与定位取最近一次；`useSeenImages` 节流（1.5s 前沿 + 后沿，结果没变不换引用）——流式每个分块都会 bump events，别在 App 里直接 `useMemo` 扫。只统计**已加载**的对话（`isHeadTruncated` → 页脚提示），更早的随「加载更早」增加。文案口径是「读到 / 附上的图」，**不是「模型看过」**——我们只知道发了什么。
+- **数据现算，不新增存储**：`lib/seenImages.ts::collectSeenImages` 从当前对话事件折出（You 卡 `attachments` + `tool_call` 的 `images` / 路径），同一张图只算一次、时间与定位取最近一次；`useSeenImages` 节流（1.5s 前沿 + 后沿，结果没变不换引用）——流式每个分块都会 bump events，别在 App 里直接 `useMemo` 扫。只统计**已加载**的对话（`isHeadTruncated` → 页脚提示），更早的随「加载更早」增加。**回复正文里的图也收（2026-12-16，`via:"reply"`）**：`replyImageTargets` 用 mdast 解析，代码块里的不算；只在回复里出现过的图标 `replyOnly`，不计入 token 估算。文案口径是「读到 / 附上的图」，**不是「模型看过」**——我们只知道发了什么。
 - **「在对话中定位」**：App 派发 `marionette-locate-seen`（`{sessionId, ref}`），SessionView 用 `findSeenEventIndex(visibleEvents, ref)` + 与查找命中同一套 renderUnit 定位，给该单元加 `is-locate-hit` 1.4s。**下标必须按 `visibleEvents`（去掉 file_change）算**，renderUnit 的 index 就是它的下标，别换成 displayEvents。图在折叠的过程卡里时闪的是整张过程卡。
 - **能不能看图 = 三态，只信别人报的**（`lib/imageSupport.ts`：`yes` / `no` / `unknown`，只有明确 `no` 才变灰并写「没送到它那里」，`unknown` 什么都不提示）。来源：agent 层是 ACP initialize 的 `promptCapabilities.image` → Rust `CapabilitySnapshot.agent_prompt_image: Option<bool>`（None = 没说）；模型层是 `availableModels[]` 里的 `model_entry_images`（尽力而为：布尔 `supportsImage(s)`/`vision`、`inputModalities`/`modalities[.input]`、`capabilities.*`，**没有任何按模型名猜的表**）→ `model_images`；桥接模型（`marionette/…`）走引擎目录的 `engine_model_images` 命令（读缓存目录，不拉起引擎）。**坑**：magpie 对没有任何元数据的条目（`context_window == 0`）把 `images` 默认成 false，那是「不知道」不是「不能」——`image_flags_from_rows` 只报 `images == true` 或带元数据的条目。**旧字段 `prompt_image: bool` 仍恒为 true（发送路径不变），别把它当 agent 的真实声明读**；agent 明确报 `image:false` 时发送仍会带图块（与以前一致），要不要拦是单独的产品决定。本机日志实测：目前见到的 agent 都报 `image:true`，原生 agent 的模型列表里没有见到任何模态字段，所以原生模型多数是 `unknown`。
 - **组件**在 `components/seen/`：`SeenThumb`（共用缩略图，左缘 2px 来源色条：绿 = 你附的、`--agent-ink` = 工具产生的）、`SeenImagesSection`（右栏小节：默认一行 4 张 + 「+N」，展开 3 列按「刚刚/今天/昨天/M·D」分组、可切 全部·你的·工具，一次最多 60 张；开合存 localStorage `marionette-seen-images-open`）、`SeenImageViewer`（← → 翻页、L 定位、Esc 关；缩放拖拽用 `lib/usePanZoom`，`ImageLightbox` 也改用同一个 hook，行为不变）。图片走 asset 协议懒加载（`SeenImageImg`，失败回退 Rust 读取），**别把整库解成 data URL 放进内存**。样式 `styles/seen-images/`，i18n 片段 `fe-seen{shell,rail,view}`。分区组件由 GLM 5.3 子代理按简报实现。
@@ -306,6 +306,12 @@ PR #6 的 localStorage 台账,验收后 squash 合入并按产品定案补齐）
 - 同一时间附近有 `[watchdog] MAIN THREAD STALLED` 表示主线程冻结（假死），一般与 panic 无关，是主线程上的耗时操作。
 - Windows 事件日志（Application / Application Error）只提供退出码：`0xc0000409` ≈ Rust panic-abort（fail-fast），`0xc0000005` 是访问违规。
 - 崩溃转储：`C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_Marionette.exe_*`（有时能拿到 Report.wer 的堆栈模块偏移）。
+
+### 启动时弹出命令行窗口
+
+正式版没有控制台，子进程只要没带 `CREATE_NO_WINDOW` 就会弹一个黑窗（v1.1.3 的
+`codex --version` 启动探测就是这样，2026-12-16 修）。新增子进程一律走
+`process_util::hide_console`；`node scripts/verify-no-console-windows.mjs` 静态守着。
 
 ### 已知崩溃历史
 
@@ -907,7 +913,7 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
   不要在 MdLink 里写死调用方。
 - **Document 是分屏树里的窗格标签（2026-11-18 改）**：`document:<绝对路径>` 进
   `PaneLeaf.tabIds`，与会话标签同树同拖拽；点开默认落在聚焦窗格内切标签。DocCompareLayout
-  不再是正常入口，也不要把它重新塞回 Document 页。文档标签可拖出主窗口成独立小窗，也可从独立小窗合并回主窗。
+  已删，不要把对照布局塞回 Document 页。文档标签可拖出主窗口成独立小窗，也可从独立小窗合并回主窗。
 - **草稿跟随文档路径，不跟随组件实例**：切标签或暂时回对话会卸载 DocPage，内存草稿
   由 DocPage.tsx 的 path cache 恢复；保存成功/明确放弃/关闭标签才删。关闭有未保存
   内容的标签必须走 App 级确认，不能从公共 tab X 绕过。
@@ -1043,10 +1049,11 @@ Marionette 前端失去响应（点新建对话、点关闭都没反应），Rus
 - **面板的折叠清单是唯一真相，采纳时不写回**：只在 `collapsedKey !== localCollapsed.join("|")`
   时 `setLocalCollapsed(collapsedGroups ?? [])`。**空清单也要采纳**（单叶树重建会丢折叠），
   但采纳里不许调 `onCollapsedGroupsChange`。`localCollapsed` 只是点击的乐观镜像。
-- **切标签不许折任何组**：溢出策略（`nextAutoCollapseKey`，按最久没用、跳过当前组与
-  surface/flat）用 `autoFoldActiveRef` 记住上一个 active，**active 变了的这一提交直接
-  return**；另外当前组被派生展开时（`effectiveCollapsed.length !== localCollapsed.length`）
-  也不折——那份多出来的宽度由标签条自己横向滚动兜住。
+- **溢出时谁让位、什么时候折（2026-12-16 重做）**：宽度是 CSS 的事——每组一个 inline-grid，
+  列由 `--tab-cols` 给（普通标签缩到 80px、当前标签 120px、组名 58px），所有组一起缩，折着的组
+  最后缩，单个标签上限 220px；缩到底还放不下才横向滚动，两端淡出（`data-cut-left/right`）。
+  折组只由 `foldPass` 触发：**指针在标签条上时绝不折、切标签的那次提交绝不折**，指针离开或
+  条宽变化后再算一次。别在组件里另写一套宽度估算。
 - **折叠清单的写入只有两个来源**：用户点组头、溢出策略自己折。写入走
   `App.tsx::applyPaneCollapsedGroups`（只动树上的折叠字段），**不要走 `commitSplit`**：
   标签条可能在「新会话刚进平铺列表、树还没同步」的同一次提交里发这次写入，
@@ -1170,41 +1177,6 @@ Browser / Document / Memo 不再有独立布局组件（`SurfaceWorkspace` 已�
   `npx tsx scripts/verify-browser-pick.mts`（prompt 安全/URL 脱敏/多页分组/输入屏障）+
   `npx tsc --noEmit` + `npx tsx scripts/verify-workspace-surface.mts`；真机手册见
   docs/CURRENT.md 浏览器节。
-
-## 浏览器元素批注（2026-11-17，DevTools 式拾取 + 框选）
-
-浏览器工具栏十字准星 → 页内拾取（悬停高亮/点击拾取、框选拖拽）→ 批注抽屉
-（`.browser-page__picker`，截图缩略 + 逐条批注）→「发给对话」**预填 composer**（不自动
-发送）+ 元素/区域截图走附件管线。改前先记六条：
-
-- **模块**：`browser/pick.rs`（表达式构建器，probe.rs 同款：全 serde_json 禁拼接）+
-  `browser/js/picker.js`（自有脚本，probe.js 同款自装 IIFE，**每个 eval 内联整份脚本 +
-  三元守卫**，因为 addScriptToEvaluateOnNewDocument 只管未来文档）。覆盖层全部在
-  **closed Shadow DOM**（页面 CSS 伤不到）；拾取期间 capture 相吞页面的
-  pointer/click/contextmenu——「指着」绝不能「点了」。
-- **node→ref 反向映射只有一条路**：读元素上的 `_ariaRef` expando（bundle 在同 world
-  里缓存的）+ 公开 `elementForRef(gen, ref) === el` 校验。bundle 不暴露反向 API，
-  **别给 bundle 加函数**（vendored 产物，改 = 重放上游构建）。
-- **generation 必须用快照返回的四段串**（`GENERATION.seq.hostGen.navEpoch`）原样传给
-  `resolveRefs`/`elementForRef`——host 的 epoch 是两段，混用全拒。`pick_resolve` 每次
-  发送**只拍一张快照**（120K chars，树丢弃只为 ref 表重建），不按 pick 逐个拍。
-- **`on_cdp_event` 的 `__marionettePick` 分支零 CDP**（事件可能在别的调用的 pump 里
-  触发）：只 parse + 存 payload（VecDeque，64 上限）+ emit
-  `marionette-browser-pick`。裁剪（`browser_pick_finalize`：captureHide →
-  captureScreenshot → captureRestore 三步一个租约，rect×dpr 本地裁剪）与 ref 解析
-  （`browser_pick_resolve`）全是前端驱动的命令，租约照取。
-- **pick 三命令是 UI 路径，不加 grant**——grant 只挡 agent 工具调用
-  （`tool_read`/`control_gate` 一处原则不动）；本批**没有**新增任何 agent 工具，
-  批注 prompt 让 agent 用现有 browser_snapshot/click/set_value。
-- **前端**：抽屉在 bar 与 host 之间（压矮 host，ResizeObserver 自动重同步 bounds）；
-  拾取状态按 tabId 记 Map，导航双侧清空（Rust `apply_main_frame_navigation` 清
-  payload + 前端 effect 监听 url 变化清模式）；`sendBrowserPicksToChat`：
-  `savePastedImage(dataUrl)` → `attachmentFromPath` → `composerImageInjection` +
-  `prefillComposer`（无真实会话先建，memo「开新对话」同路）。截图 finalize 对
-  CDP-busy 有 6×400ms 重试，失败亮「截图失败」chip，行照常可批注。
-- 回归：`cargo test --bin marionette pick`（表达式构建器 6 项）+
-  `npx tsx scripts/verify-browser-pick.mts`（prompt 组装/净化/词典 25 项）+
-  `npx tsc --noEmit`；真机手册见 docs/CURRENT.md 浏览器节。
 
 ## 浏览器 ref lease 与 browser_help（2026-11-18，ego-lite M0/M1）
 
@@ -2295,18 +2267,30 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   **全删了**——它们都在给「淡入队列无上限、文字躲在透明队列后面」打补丁；队列按 Rune
   封顶之后它们没有存在理由，留着只会中途换模式（那一下就是卡）。期望积压保留到达
   间隔 × 0.9（Rune 0.65；0.9 是实测过不再断流的值）。回归
-  `npx tsx scripts/verify-stream-pacer.mts`（21 项）。
+  `npx tsx scripts/verify-stream-pacer.mts`（17 项）。
 - **没人在看的时候不演出（2026-12-14，恢复补账）**：最小化 / 托盘隐藏会冻住页面，
   整场回合的事件在 WebView2 里排队，回来时一次灌入。旧行为按 200 条一片应用，回复卡
   从开头一路长出来（实锤「已完成的内容又从头流一遍」）。现在 `lib/revealCatchUp.ts`
   在可见性恢复时开一个补账窗口：ACP 收件箱整批落定（3000 条以内一次吃完；分片也只是
   几次静止的落定），窗口内 `PacedMarkdown` 直接显示全文——不节拍、不逐词淡入、
-  `GrowingRow` 立即落位、回合末的回复底栏不展开；窗口在积压排空 300ms 后关闭（硬上限
+  回合末的回复底栏不展开；窗口在积压排空 300ms 后关闭（硬上限
   4s），之后真正新到的字才恢复流式演出。`useStreamPacer` 的 `settle` 让挂载也全量
   （短回复不再从 0 播）。`MarkdownBody` 在 wordFade 关闭的渲染里同步 `wordLastLen`，
   否则窗口关闭后第一段新字会把整段补账再淡一遍。别改成「恢复后固定静音 N 秒」——窗口
   跟着收件箱排空走，持续输出的回合不会把演出一直压着。回归：
   `npx tsx scripts/verify-reveal-catch-up.mts`。
+- **滚动热路径（2026-12-16，「卡一下卡一下」的根因批）**：
+  ①**阅读时位置归浏览器管**：列表不贴底就挂 `is-reading`，用原生 `overflow-anchor`，量到新行高
+  **不许再写 `scrollTop` 补偿**——JS 补偿晚一帧，读者看到的就是内容自己跳（真机实测一次上翻
+  10 跳、最大 118px；现在 0）。贴底时才由钉底逻辑写。「加载更早」按事件身份锚定。
+  ②**滚动位置放 ref，不进 state**：只有挂载的行区间变了才重渲染，而且只渲染 `VirtualRows`，
+  不渲染整个 SessionView。
+  ③**CSS 里不许出现会让整张列表重算样式的选择器**：`* + *`、裸 `:nth-child`、`body:has(...)`、
+  最右侧没有类名的 `:not():has()`。虚拟列表每插一行，这类规则都会让几千个元素重算。
+  KaTeX 固定 `output:"html"`（`KATEX_OPTIONS`）也是这个原因：MathML 的浏览器内置样式带 `:nth-child`。
+  ④**对话流里只放缩略图**：`image_preview`（Rust，最大 1024×720，带宽高）→ `useLocalImage` →
+  `<img decoding="async" width height>`；原图只在查看器里加载，别再转 base64。
+  尺子：`node scripts/verify-durability-e2e.mjs --scroll`，`slips` 必须是 0。
 - **虚拟窗口的两条命门**（`lib/useVirtualWindow.ts`）：
   ①前缀和的重算起点只在**被消费时**清零（`createRebuildTracker`）。旧实现把起点放在
   state 里、又在 effect 里重置成「干净」，rAF 里排队的「从第 0 行重算」会被同一次提交
@@ -2368,46 +2352,20 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   躲在长队列后面透明着。新词 = 起点在上一次解析长度之后；块缩短（被替换）→ 清空记账
   整块显示。卡挂载时已有的块不淡，之后才开的块从第一个词淡。代码不包 span。回归
   `npx tsx scripts/verify-stream-tail.mts`（16 项，含中文续写不再淡、链有上限）。
-- **行高走 growth 弹簧**（`components/GrowingRow` + `lib/growthSpring`，移植 Rune
-  `rune-core/src/growth.rs`）：流式最后一行的布局高度不瞬变（新卡不在此列——见⑤）。
-  `GROWTH` 0.32s 临界阻尼 +
-  速度帽（起速 112pt/s、690/960 两档、距离 >240pt 才用高档）、离目标越近上限越低
-  （`14·d+3`，尾巴是减速进来的）、降速 ≤1800pt/s²；每帧 1/240s 子步。没追上时行按呈现
-  高度裁切、底部 0–16px 羽化（`--growth-feather`，Rune `StreamEdge::FEATHER`）——**换行是滑
-  下去，不是跳一行**。红线：①**每一行都包同一个 wrapper**（只有最后一行 `active`），否则最后
-  一行一变就换元素类型、整张卡重挂；②内容在内层量自然高度（外层裁切不参与测量）；③落定
-  且回合结束后高度必须回到 `auto`（留内联高度就是永久裁切）；④reduced-motion 直接落位；
-  ⑤**新到的卡整版出现，不许从 0 长**（2026-12-10 用户验收：思考卡从上到下渐变、回复卡
-  从下往上滑都「很丑」）——`GrowingRow` 首帧就落在内容自然高度，没有 `growIn`/m-arrive/
-  行级入场动画；只有卡到了屏幕**之后**再长出来的内容才走弹簧。羽化遮罩也只在真的没追上
-  （shortfall>1px）时挂，整版落地的那一帧不裁不罩；⑥**行一离开生长槽必须无条件
-  `settle()`**（不能只在 `is-clipped` 时才 settle），且 settle 里要 `spring =
-  growthAt(target)`——2026-12-10 实锤：活动卡从 live（trace+thought）塌成一行时，wrapper
-  留着旧的 200+px 内联高度，回复卡因此出现在一张卡之外；不把 spring 同步到新 target，
-  迟到的 ResizeObserver 回调还会把旧高度再「复活」一次。这两条缺一条，gap 就回来。
-  ⑦**回复卡长的是卡里的正文，不是卡片本身**（2026-12-11 用户反馈「回答卡片底部的那个高度
-  总是不断改变，没有稳定往下」）：`PacedMarkdown grow` 把 `.md-body` 包进
-  `growing-row--body`（同一个弹簧），裁切与羽化只作用在正文底边；卡片的边框、内边距、底栏
-  占位留在 wrapper 外面，所以卡片底边是一条稳定的边，随正文一起往下走。行级 `GrowingRow`
-  对回复行必须 `active=false`（SessionView `replyBody`）——行级裁切会把卡片底部边框切掉、
-  羽化带落在底栏空白上，底边随「裁/不裁」反复淡入淡出（实测每段 43 次裁切开关）。正文的
-  上边距挪到 wrapper（默认 4px，soft 0），量到的就是正文自身高度。⑧**流式结束不要立刻
-  `settle()`**：弹簧还在追内容时（用户看到的是每次回合末尾掉 20–30px），让 tick 先追到
-  target 再回到 `auto`；`finishing` 记这个状态，`measure()` 在 finishing 期间也继续 warm。
-  只有「从未生长过」的行才立刻 settle。⑨**内容变少的行离开生长槽要立刻 settle**
-  （2026-12-11 用户反馈「结果卡先出现、再往上滑一段接到工具思考轮上」）：回复一挂上，
-  活动卡的 live 轨迹与思考预览就在同一帧卸载；这时若还走 `finishing`，wrapper 会带着已
-  消失内容的 150–200px 高度慢慢收，刚出现的回复卡就悬在这截空档下面往上滑。判据是
-  **target 比弹簧短就 settle、长得更快才 finishing**（`target <= spring.height + 0.5`）；
-  实测每张回复卡的位移从 120–210px 降到 0–20px（长段落约 100px），落地时就已经贴在
-  过程卡下面。
-- **跟随到底时列表只增不减**（SessionView `holdSpare` + `.event-list__spare`，Rune 的
-  growth `spare`）：回合进行中、视图跟着末尾时，底部某行变矮（活动卡塌成一行、尾部补丁
-  撤掉、重测）会让浏览器把钉住的滚动往回夹，屏幕上每张卡先往下掉、回复长出来再顶上去——
-  每次工具调用卡片都上下跳（2026-12-10 trace 实测每轮倒退 45–63 次、最多 110px）。现在
-  缩掉的高度由列表末尾一块看不见的留白接住，内容长回来时还回去，回合结束剩下的在 220ms
-  内缓出。修后同口径 0–9 次，多为一行高的小抖。量法：`--feel --trace` 后统计 trace 里
-  `scrollTop` 相邻帧的负增量。别为「更贴底」把它删掉。
+- **行高不做动画**：以前的 `GrowingRow` / `growthSpring` 已删（2026-12-16，早已没有调用方）。
+  新卡整版出现，内容长高由钉底接住。
+- **跟随 = 一个连续、匀速的运动（2026-12-16）**（`transcriptScroll.ts::stepFollow` 控制律 + SessionView
+  `followFrame` / `pinToBottom` / `.event-list__spare`）：回合进行中视图按「内容最近几秒的平均产出速度」走，
+  **不按行、不按卡、不按页动**。末尾下面常留一段空位（视口 30%，60–220px），内容一行一行来、活动卡开合的
+  高度差都由这段空位吸收，速度几乎不变。四条红线：①**跟随时 `scrollTop` 只增不减**——内容变短就加大空位，
+  浏览器夹掉的位置在同一帧写回；②别改回「贴底逐行顶」（楼梯）或「翻页留白」（v1.1.2 的做法：停一下、冲一下，
+  用户实锤「一缩一缩」；空位不封顶时还会整屏空白）；③空位超过视口 75% 才直接落回末尾；④内容高度读
+  `spare.offsetTop`，短对话的 `scrollHeight` 不可信。回合结束后空位留着，读者滚走 / 回到底部 / 切对话才清。
+  直接落位（不滑）只有：打开对话、落后超过 1.5 屏、没人在看、reduced-motion。
+  量法：`--feel --only F6 --trace`，`scrollTop` 负增量必须为 0、每 100ms 的速度不得反复归零。
+- **短列表和长列表是同一个 `VirtualRows`**（`windowed`）：满 48 行开始开窗时不重挂、不丢真实行高。以前换组件，
+  总高当场少 1600px。行高补偿按**元素自己的上次高度**算，不按下标——前面插一张卡，下标就全错位了。
+- **活动卡的实时轨迹等 900ms 再展开**（`LiveTrace`）：一下就结束的工具调用始终只是一行，不闪开又合上。
 - **回复卡底栏等回合结束才出现 = Rune 的收尾交接**（SessionView `footerState` + `.event-card__footer-slot`，
   opencode-rune `working/fade.rs`）：路由 · 耗时 · token 和分叉/复制按钮属于「答完的回复」——回复所在
   的回合还在跑时**底栏连位置都不占**（不渲染；2026-12-11 用户否掉了「先占位、看不见」的白条），回合
@@ -2417,26 +2375,19 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
   展开期间卡底被钉住、正文上移一格，ResizeObserver 每帧钉底接住。历史回复、重挂载的卡直接显示；
   `prefers-reduced-motion` 直接落位。回归口径：e2e `--feel --trace` 流式期间 `footerH=-1`（没有槽位），
   回合末 `cardH` 只增不减、无单帧大跳。
+- **一个回合只有最后一张回复有底栏（2026-12-16）**：工具之间的中段回复不占底栏高度，分叉 / 复制在悬停时浮在
+  卡片右下角（`.is-overlay`）。以前回合一结束，每张回复一起长出一行，整屏往上蹿。
 - **活动卡折叠 = Rune 的 disclosure**（ActivityPanel `useFold`，opencode-rune `disclosure.rs`：
   0.20s 临界阻尼弹簧、无速度帽、移动的底边羽化 24px）：summary 的点击由我们接管（原生 toggle
   会先把内容藏掉，动画无从谈起），只动 body 的高度，曲线是弹簧采样成的 CSS `linear()`；收起时
   body 留到折完才卸（`is-shutting`，箭头立刻转回、soft 卡的 padding/底色随折叠一起过渡——
-  `:has(> .activity-panel[open]:not(.is-shutting))`）。中途反向从当前高度起。**GrowingRow 只给
-  流式行起弹簧**：非流式行的尺寸变化直接落位——之前折叠打开时被增长速度帽（起步 ~110px/s）
-  拖着「慢慢抽出来」，2026-12-10 用户实测「很慢、不跟手」。
+  `:has(> .activity-panel[open]:not(.is-shutting))`）。中途反向从当前高度起。
 - **活动摘要和工具行不显示耗时**（2026-12-10 用户定案）：tally 后面的「7s」（含运行中计时）
   和完成的工具行末尾的时长都删了，工具行末尾只留红字 failed。别加回来——运行中它是又一个
   一直在动的东西，结束后也没说出什么。
-- **tally 分段 + FLIP travel**（`components/TallyTravel.tsx` + `tallySegments`）：活动摘要的
-  tally 不再是字符串，是按**规范序**（command → read → edit → write → search → fetch → task →
-  thought → other）的分段；新段插到前面时，后面的段量出新 x、先 `translateX` 回旧 x、再
-  过渡到 0（180ms `--ease-out`），段内计数仍由 RollingText 滚。**只动 transform**，布局本身
-  不动画；每段 `inline-block + nowrap`（否则跨行拆开后没法移动）。规范序是刻意的（Rune
-  如此）：运行后再跑命令，读的段会往右让位——先见序就没有这个运动。reduced-motion 跳过。
-  回归在 `verify-activity-cluster.mts`（段序、段的 key 不随插入改变）。
-  **只在段增减时才 travel**（2026-12-10）：段的 key 集合没变、只是位置变了（折叠改了标题墨色/
-  宽度、栏宽变了）一律原地站好不滑——之前打开「N commands, 1 thought」时字重 400→600 改了
-  字宽，thought 段每次开合都自己滑来滑去。soft 风格标题字重固定 500，开合只换颜色。
+- **tally 按规范序分段，不做位移**（`tallySegments`）：command → read → edit → write → search → fetch → task →
+  thought → other；段内计数由 RollingText 滚，新段直接出现。2026-12-16 删掉了 FLIP 位移（`TallyTravel`）：
+  后面的段从旧位置滑过来时会压在新段上，逐帧看就是两段字叠在一起。
 - **新发的消息亮一下、复制对勾弹出**（Rune `arrivals.rs` / `copied.rs`）：读者在看着这个对话时新落地
   的 You 卡叠一层强调色薄光（70ms 亮起、快衰减加慢尾巴、~0.9s 退完；`is-arrived::after`，只动透明度，
   无阴影无位移）；打开、切换、恢复、加载历史都不亮。复制按钮的对勾 0.15s 从 0.7 倍长出，停 2s，换回

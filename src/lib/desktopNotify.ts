@@ -250,10 +250,6 @@ export function setDesktopNotifyEnabled(value: boolean): void {
   emit();
 }
 
-export function getNotifyPrefs(): NotifyPrefs {
-  return prefs;
-}
-
 export function setNotifyPrefs(next: NotifyPrefs): void {
   prefs = {
     ...next,

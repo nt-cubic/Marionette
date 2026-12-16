@@ -30,9 +30,6 @@ pub const MAX_HISTORY_LINES: usize = 2_000;
 pub const MAX_INDEX_BYTES: u64 = 256 * 1024;
 pub const MAX_PROPOSALS_BYTES: u64 = 128 * 1024;
 pub const MAX_SOURCE_REFS: usize = 32;
-#[allow(dead_code)]
-pub const RECENT_JOURNAL_DAYS: usize = 7;
-
 static MEMORY_LOCK: Mutex<()> = Mutex::new(());
 static ROOT_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -77,15 +74,6 @@ pub struct MemorySourceRef {
 }
 
 impl MemorySourceRef {
-    #[allow(dead_code)]
-    pub fn session(session_id: impl Into<String>) -> Self {
-        Self {
-            kind: "session".to_string(),
-            session_id: Some(session_id.into()),
-            ..Default::default()
-        }
-    }
-
     pub fn task(task_id: impl Into<String>) -> Self {
         Self {
             kind: "task".to_string(),
@@ -626,14 +614,6 @@ pub fn read_pinned(staff_id: &str) -> Result<String, String> {
     read_file_unlocked(staff_id, "pinned.md", MAX_PINNED_BYTES)
 }
 
-#[allow(dead_code)]
-pub fn read_state(staff_id: &str) -> Result<String, String> {
-    let _guard = MEMORY_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    read_file_unlocked(staff_id, "state.md", MAX_STATE_BYTES)
-}
-
 pub fn write_pinned(staff_id: &str, body: &str) -> Result<MemoryFileMeta, String> {
     write_pinned_with_source_refs(staff_id, body, Vec::new())
 }
@@ -813,15 +793,6 @@ fn list_journal_dates_unlocked(staff_id: &str) -> Result<Vec<String>, String> {
     Ok(dates)
 }
 
-#[allow(dead_code)]
-pub fn read_proposals(staff_id: &str) -> Result<Vec<MemoryProposal>, String> {
-    let _guard = MEMORY_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let index = read_index_unlocked(staff_id);
-    read_proposals_unlocked(staff_id, &index)
-}
-
 fn read_proposals_unlocked(
     staff_id: &str,
     index: &MemoryIndex,
@@ -993,21 +964,6 @@ pub fn read_history(staff_id: &str) -> Vec<MemoryHistoryEntry> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     read_history_unlocked(staff_id)
-}
-
-#[allow(dead_code)]
-pub fn append_history(
-    staff_id: &str,
-    action: &str,
-    target: &str,
-    summary: &str,
-    source_refs: Vec<MemorySourceRef>,
-) -> Result<MemoryHistoryEntry, String> {
-    let _guard = MEMORY_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_paths_and_files_unlocked(staff_id)?;
-    append_history_unlocked(staff_id, action, target, summary, source_refs)
 }
 
 #[cfg(test)]

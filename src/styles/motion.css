@@ -8,8 +8,8 @@
  * - Only transform / opacity travel. Nothing resizes on a timer, so the
  *   virtual window's measurements never go stale mid-animation.
  * - Loops (shimmer) run only on live elements, never on history.
- * - A new transcript row has no entrance motion: it appears whole, and only
- *   growth after it is on screen springs (components/GrowingRow).
+ * - A new transcript row has no entrance motion: it appears whole, and its
+ *   height is never animated.
  * - Every animation has a reduced-motion branch at the bottom.
  */
 
@@ -70,14 +70,6 @@
    (its file list opens by hand, and virtual remounts come back closed). */
 
 /* ------------------------------------------------------------------
- * Data that changes in place: bars follow the number instead of jumping
- * ------------------------------------------------------------------ */
-
-.usage-meter__track span {
-  transition: width var(--dur-slow) var(--ease-out);
-}
-
-/* ------------------------------------------------------------------
  * Theme switch: the whole window cross-fades (withViewTransition)
  * ------------------------------------------------------------------ */
 
@@ -126,8 +118,7 @@
 
 /* ------------------------------------------------------------------
  * Arrival: a card that joins the rail appears whole. No height wipe, no
- * travel from below — only the growth that happens after it is on screen
- * moves (GrowingRow). Rune appears its blocks whole.
+ * travel from below.
  * ------------------------------------------------------------------ */
 
 .event-list__virt-item {
@@ -388,29 +379,6 @@
   100% {
     -webkit-mask-position: 0 0;
     mask-position: 0 0;
-  }
-}
-
-@keyframes m-shimmer {
-  0% {
-    background-position: 100% 0;
-  }
-  70%,
-  100% {
-    background-position: 0 0;
-  }
-}
-
-@keyframes m-draw {
-  from {
-    stroke-dashoffset: 24;
-  }
-}
-
-@keyframes m-settle-tint {
-  from {
-    color: var(--accent);
-    opacity: 1;
   }
 }
 

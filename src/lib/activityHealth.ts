@@ -105,33 +105,6 @@ export function formatAgo(ms: number, now: number = Date.now()): string {
   return `${hr}h ${min % 60}m ago`;
 }
 
-export function activityBarLabel(
-  status: "starting" | "running" | "waiting" | "exited" | "error" | string,
-  health: ActivityHealth,
-  opts?: ActivityHealthOpts
-): string {
-  if (status === "starting") {
-    if (health === "stuck" || health === "stalled") return "Connecting failed to progress…";
-    if (health === "quiet") return "Connecting is slow…";
-    return "Connecting…";
-  }
-  if (status === "running") {
-    // OpenCode/Claude nested agents: parent ACP is often silent on purpose.
-    if (opts?.openSubagent) {
-      if (health === "stuck") return "Subagent silent too long — likely waiting on hidden approval";
-      if (health === "stalled") return "Subagent still silent — may be stuck on permissions";
-      if (health === "quiet") return "Subagent running (no nested stream over ACP)";
-      return "Subagent running (no nested stream over ACP)";
-    }
-    if (health === "stuck") return "Appears stuck — no stream updates";
-    if (health === "stalled") return "Likely stalled — no updates recently";
-    if (health === "quiet") return "Still working… no updates recently";
-    return "Working";
-  }
-  if (status === "error") return "Error";
-  return "";
-}
-
 /**
  * Tools that run a nested agent inside the agent process.
  *
@@ -215,27 +188,3 @@ export function stallBannerCopy(health: ActivityHealth, opts: {
   };
 }
 
-export function composerBusyCopy(
-  health: ActivityHealth,
-  opts?: ActivityHealthOpts
-): string {
-  if (opts?.openSubagent) {
-    if (health === "stuck") {
-      return "Subagent silent too long — Esc×2 or ■ (may be hidden permission)";
-    }
-    if (health === "stalled") {
-      return "Subagent still silent — Esc×2 or ■ if it feels hung";
-    }
-    return "Subagent running (no nested ACP stream) — Esc×2 or ■ to interrupt";
-  }
-  if (health === "stuck") {
-    return "Appears stuck — Esc×2 or ■ to interrupt and regain control";
-  }
-  if (health === "stalled") {
-    return `No updates for ${silenceLabel(ACTIVITY_THRESHOLDS.stalledMs)} — may be stuck. Esc×2 or ■ to interrupt`;
-  }
-  if (health === "quiet") {
-    return "Still working (no recent stream updates) — Esc×2 or ■ to interrupt";
-  }
-  return "Agent working — Esc×2 or ■ to interrupt";
-}

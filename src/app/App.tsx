@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { ChevronLeft, ChevronRight, FolderOpen, Merge, UsersRound, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, memo, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, memo, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
 import { agents, projects, sessions } from "../lib/mockData";
 import { previewScene, sceneAgents, sceneGreetingCapabilities, scenePlanBySession, sceneProjects, sceneSessions, SCENE_SESSION_GREET_ID } from "../lib/mockScene";
@@ -14053,6 +14053,10 @@ function AppMain() {
 function DetachedSurfaceShell({ surface }: { surface: DetachedSurfaceRef }) {
   const t = useT();
   const [docPath, setDocPath] = useState(surface.kind === "document" ? surface.path : "");
+  useLayoutEffect(() => {
+    // The workspace's minimum size does not apply to this window (memo.css).
+    document.body.classList.add("is-detached-surface");
+  }, []);
   const title =
     surface.kind === "memo"
       ? t("session.memoBox")

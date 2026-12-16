@@ -3239,16 +3239,6 @@ pub fn ensure_grok_model_table(model_id: &str, preset_id: &str) -> Result<bool, 
     ensure_grok_model_table_at(&path, model_id, preset, GROK_KEY_ENV)
 }
 
-/// 真实路径包装：删除全部 marionette/ owned 表。目前没有调用方（解绑路径
-/// 走 `bind_session` → `remove_grok_model_tables_at` 的路径注入版）；保留
-/// 是为了给未来的全局清理（如设置页「移除全部跨用表」）一个直接入口。
-#[allow(dead_code)]
-pub fn remove_grok_model_tables() -> Result<bool, String> {
-    let path = grok_config_path()
-        .ok_or_else(|| crate::ts!("无法定位用户目录", "Could not locate the user directory"))?;
-    remove_grok_model_tables_at(&path)
-}
-
 /// 智谱 Coding Plan 的 OpenAI Chat 端点。套餐 key 打到按量 `/api/paas/v4`
 /// 会 429 / code 1113「余额不足或无可用资源包,请充值。」——ZCode 能用、Grok
 /// 自定义 `zhipu-glm-*` 表不能用，就是这个差。

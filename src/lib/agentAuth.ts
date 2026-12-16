@@ -93,6 +93,3 @@ export function agentAuthSpec(
   return agentId ? AGENT_AUTH[agentId] : undefined;
 }
 
-export function agentSupportsLogin(agentId: string | undefined | null): boolean {
-  return Boolean(agentAuthSpec(agentId)?.login);
-}

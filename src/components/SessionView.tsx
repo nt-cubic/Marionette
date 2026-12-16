@@ -5,6 +5,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type CSSProperties,
@@ -82,15 +83,20 @@ import {
   captureScrollSnap,
   distanceFromTranscriptBottom,
   isOwnScrollEvent,
-  PAGED_SCROLL_TRIGGER_PX,
+  readerMovedUpUnreported,
+  followReserve,
+  followRoomLimit,
+  TRANSCRIPT_RESTICK_PX,
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
   resolveScrollAnchorTop,
-  stepPagedHeadroom,
+  stepFollow,
+  type FollowState,
   type TranscriptAnchorRect,
   type TranscriptScrollAnchor,
 } from "../lib/transcriptScroll";
-import { useVirtualWindow } from "../lib/useVirtualWindow";
+import { READING_CLASS } from "../lib/useVirtualWindow";
+import { VirtualRows, type VirtualRow, type VirtualRowsHandle } from "./VirtualRows";
 import { useLatestCallback } from "../lib/useLatestCallback";
 import { isSelectionDrag } from "../lib/selectionGesture";
 import { observeSubagent, type SubagentObservationState } from "../lib/subagentObservation";
@@ -111,7 +117,7 @@ import {
   type TabGroup,
   type TabLookupEntry,
 } from "../lib/tabGroups";
-import { ActivityKindGroup, ActivityPanel, ActivityTimeline, LiveActivityTimeline, LiveThoughtPreview } from "./ActivityPanel";
+import { ActivityKindGroup, ActivityPanel, ActivityTimeline, LiveActivityTimeline, LiveThoughtPreview, LiveTrace } from "./ActivityPanel";
 import { StreamPromptCard, type StreamPromptHandlers } from "./StreamPromptCard";
 import { ClippedBody } from "./ClippedBody";
 import { ExpandableBody } from "./ExpandableBody";
@@ -124,6 +130,7 @@ import { MessageOutline } from "./MessageOutline";
 import { MessageTimestamp } from "./MessageTimestamp";
 import { ToolImageStrip } from "./ToolImageStrip";
 import { findSeenEventIndex, type SeenImageRef } from "../lib/seenImages";
+import { prefersReducedMotion } from "../lib/reducedMotion";
 import { isRevealSettled } from "../lib/revealCatchUp";
 import { showToast } from "../lib/toast";
 import { ToolImageThumbs } from "./ToolImageThumbs";
@@ -956,7 +963,8 @@ export function SessionTabs({
       const listRect = list.getBoundingClientRect();
       if (listRect.width <= 0) return;
       const targetRect = target.getBoundingClientRect();
-      const padding = 8;
+      // Clear of the 20px edge fade.
+      const padding = 22;
       const leftEdge = listRect.left + padding;
       const rightEdge = listRect.right - padding;
       if (targetRect.left < leftEdge) {
@@ -965,12 +973,29 @@ export function SessionTabs({
         list.scrollLeft += targetRect.right - rightEdge;
       }
     };
-    keepVisible();
-    const observer = new ResizeObserver(keepVisible);
+    // A row that still scrolls at every tab's minimum fades at the cut edge,
+    // so a half tab reads as "more this way", not as a broken one.
+    const markEdges = () => {
+      list.toggleAttribute("data-cut-left", list.scrollLeft > 1);
+      list.toggleAttribute(
+        "data-cut-right",
+        list.scrollLeft + list.clientWidth < list.scrollWidth - 1,
+      );
+    };
+    const sync = () => {
+      keepVisible();
+      markEdges();
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
     observer.observe(list);
     observer.observe(target);
-    return () => observer.disconnect();
-  }, [activeStripTabId, collapsedKey]);
+    list.addEventListener("scroll", markEdges, { passive: true });
+    return () => {
+      observer.disconnect();
+      list.removeEventListener("scroll", markEdges);
+    };
+  }, [activeStripTabId, collapsedKey, stripTabIds.length]);
 
   const updateCollapsed = (next: string[]) => {
     setLocalCollapsed(next);
@@ -994,28 +1019,40 @@ export function SessionTabs({
    * Overflow policy: fold the least recently used group that is neither the
    * active one nor a surface group, one per pass, until the row fits.
    *
-   * Two rules here exist because of the same flicker:
-   * - a tab switch never folds anything (the strip must not move under the
-   *   pointer just because the user picked a tab);
-   * - while the active group is being force-opened by the derivation above,
-   *   its extra width is not a reason to fold other groups — the strip scrolls
-   *   the active chip into view instead.
+   * The strip must not move under the pointer just because the user picked a
+   * tab (the 2026-12-14 flicker), so the commit that switched tabs never folds
+   * and nothing folds while the pointer is on the strip. It waits: the pointer
+   * leaving, and the strip changing width, each ask for another pass.
    */
   const autoFoldActiveRef = useRef<string | null | undefined>(activeStripTabId);
+  const [foldPass, askFoldPass] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const list = tablistRef.current;
+    if (!list) return;
+    let width = list.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (list.clientWidth === width) return;
+      width = list.clientWidth;
+      askFoldPass();
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     if (!groupingEnabled) return;
     const activeChanged = autoFoldActiveRef.current !== activeStripTabId;
     autoFoldActiveRef.current = activeStripTabId;
+    if (activeChanged) askFoldPass();
     if (activeChanged) return;
     // Wait for any pending external adoption (restore / a rebuilt leaf):
     // folding on the stale list overwrites what that write carries.
     if (collapsedKey !== localCollapsed.join("|")) return;
-    if (effectiveCollapsed.length !== localCollapsed.length) return;
     const listEl = tablistRef.current;
-    if (!listEl || listEl.clientWidth <= 0) return;
+    if (!listEl || listEl.clientWidth <= 0 || listEl.matches(":hover")) return;
     // The effect re-runs after each fold, so groups fold one at a time, least
-    // recently used first, only until the row fits. Soft groups never shrink,
-    // so the real row is measured; Classic squeezes tabs, so it estimates.
+    // recently used first, only until the row fits. Soft tabs have a floor, so
+    // a row over its width is real overflow; Classic squeezes on, so it
+    // estimates.
     let estimate = 0;
     for (const group of groups) {
       const headless = group.kind === "surface" || group.kind === "flat";
@@ -1031,7 +1068,7 @@ export function SessionTabs({
     const key = nextAutoCollapseKey(groups, activeStripTabId, collapsedSet);
     if (!key) return;
     updateCollapsed([...localCollapsed, key]);
-  }, [groupingEnabled, groups, activeStripTabId, localCollapsed, softTabs, collapsedKey]);
+  }, [groupingEnabled, groups, activeStripTabId, localCollapsed, softTabs, collapsedKey, foldPass]);
 
   const selectStripTab = (tabId: string) => {
     const sessionTab = sessionById.get(tabId);
@@ -1736,7 +1773,23 @@ export function SessionTabs({
           key={group.key}
           className={`editor-tab-group is-${group.kind}${collapsed ? " is-collapsed" : ""}${dragging ? " is-dragging" : ""}`}
           data-group-key={group.key}
-          style={dragging ? { transform: `translateX(${groupDrag.dx}px)` } : undefined}
+          style={
+            {
+              // Grid tracks, because a track's floor is what the group may
+              // shrink to: long titles give way first, short ones stay whole.
+              "--tab-cols": [
+                "minmax(58px, max-content)",
+                ...(collapsed
+                  ? []
+                  : group.tabIds.map((id) =>
+                      id === activeStripTabId
+                        ? "minmax(120px, max-content)"
+                        : "minmax(80px, max-content)",
+                    )),
+              ].join(" "),
+              ...(dragging ? { transform: `translateX(${groupDrag.dx}px)` } : null),
+            } as CSSProperties
+          }
         >
           <button
             type="button"
@@ -1769,7 +1822,10 @@ export function SessionTabs({
       role="tablist"
       aria-label="Session tabs"
       ref={tablistRef}
-      onPointerLeave={releaseCloseFreeze}
+      onPointerLeave={() => {
+        releaseCloseFreeze();
+        askFoldPass();
+      }}
       onWheel={(event) => {
         const list = event.currentTarget;
         if (
@@ -2383,6 +2439,12 @@ function toolExpandKey(event: ToolCallEvent, index: number): string {
 }
 
 type TranscriptUnit = ActivityClusterUnit;
+
+/** The event a unit opens with: it keeps its identity when history is put in front. */
+function unitFirstEvent(unit: TranscriptUnit | TurnDeliveryUnit | StaffTaskUnit | undefined): SessionEvent | null {
+  if (unit?.kind === "activity") return unit.items[0]?.event ?? null;
+  return unit?.kind === "row" ? unit.event : null;
+}
 /** 员工聊天的平铺行（未聚类的 row 单元）：工作卡按事件下标并进这一列。 */
 type StaffChatRowUnit = Extract<TranscriptUnit, { kind: "row" }>;
 type TranscriptActivity = Extract<ActivityClusterUnit, { kind: "activity" }>;
@@ -2452,67 +2514,6 @@ function mountedTranscriptUnitRects(list: HTMLElement): TranscriptAnchorRect[] {
     .filter((item): item is TranscriptAnchorRect => item != null);
 }
 
-/** Virtual row that remeasures when a nested fold changes height. */
-const virtMeasureCallbacks = new WeakMap<Element, () => void>();
-let sharedVirtResizeObserver: ResizeObserver | null = null;
-
-function getSharedVirtResizeObserver(): ResizeObserver | null {
-  if (typeof ResizeObserver === "undefined") return null;
-  if (!sharedVirtResizeObserver) {
-    sharedVirtResizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        virtMeasureCallbacks.get(entry.target)?.();
-      }
-    });
-  }
-  return sharedVirtResizeObserver;
-}
-
-/**
- * Virtualized row wrapper that reports its own height back to the list's
- * size map on mount and whenever content reflows (collapsed tool cards
- * expanding, async markdown/images, streaming text). Shares a single
- * ResizeObserver across all mounted rows instead of allocating one per row.
- */
-function VirtItem({
-  index,
-  unitKey,
-  measureRef,
-  className,
-  children,
-}: {
-  index: number;
-  unitKey?: string;
-  measureRef: (index: number, node: HTMLElement | null) => void;
-  className?: string;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    measureRef(index, el);
-    const ro = getSharedVirtResizeObserver();
-    if (!ro) return;
-    virtMeasureCallbacks.set(el, () => measureRef(index, el));
-    ro.observe(el);
-    return () => {
-      ro.unobserve(el);
-      virtMeasureCallbacks.delete(el);
-    };
-  }, [index, measureRef]);
-  return (
-    <div
-      ref={ref}
-      data-unit-index={index}
-      {...(unitKey ? { "data-unit-key": unitKey } : {})}
-      className={className ? `event-list__virt-item ${className}` : "event-list__virt-item"}
-    >
-      {children}
-    </div>
-  );
-}
-
 /** A card body opened by hand unfolds inside this window (in-place reveal). */
 const OPEN_REVEAL_MS = 420;
 
@@ -2525,6 +2526,16 @@ const OPEN_REVEAL_MS = 420;
  */
 const GLIDE_SECONDS = 0.32;
 const GLIDE_REACH = 2;
+/** Whether the reply at `index` is the last one before the reader's next message. */
+function closesTurn(events: readonly SessionEvent[], index: number): boolean {
+  for (let next = index + 1; next < events.length; next += 1) {
+    const type = events[next]!.type;
+    if (type === "user_message") return true;
+    if (type === "assistant_message") return false;
+  }
+  return true;
+}
+
 /** Landing tolerance in points (and 40× of it in points a second), as in Rune. */
 const GLIDE_LAND = 0.1;
 
@@ -2764,7 +2775,6 @@ function StaffChatMessage({
   events,
   staffName,
   staffTitle,
-  scrollRootRef,
   live,
 }: {
   event: SessionEvent;
@@ -2772,7 +2782,6 @@ function StaffChatMessage({
   events: readonly StaffChatEvent[];
   staffName: string;
   staffTitle: string;
-  scrollRootRef: React.RefObject<HTMLDivElement | null>;
   /** The dialog is running: a reply without a duration is then still streaming. */
   live: boolean;
 }) {
@@ -2858,7 +2867,7 @@ function StaffChatMessage({
         )}
         <div className="staff-chat__bubble" {...(!isUser ? { "data-message-id": event.messageId } : {})}>
           {isUser && event.attachments && event.attachments.length > 0 && (
-            <UserImageCard attachments={event.attachments} scrollRootRef={scrollRootRef} />
+            <UserImageCard attachments={event.attachments} />
           )}
           {content && (isUser ? <ExpandableBody>{content}</ExpandableBody> : content)}
         </div>
@@ -3017,26 +3026,36 @@ function CleanPlaceholder({
   const bottomJumpUntilRef = useRef(0);
   const bottomJumpFrameRef = useRef<number | null>(null);
   const bottomJumpTokenRef = useRef(0);
+  /** The view following the end of the list (see followFrame); null until the first pin and after the reader took over. */
+  const followRef = useRef<FollowState | null>(null);
+  const followFrameRef = useRef<number | null>(null);
+  const stopFollow = useCallback(() => {
+    if (followFrameRef.current != null) window.cancelAnimationFrame(followFrameRef.current);
+    followFrameRef.current = null;
+    followRef.current = null;
+  }, []);
   const cancelBottomJump = useCallback(() => {
+    stopFollow();
     bottomJumpUntilRef.current = 0;
     bottomJumpTokenRef.current += 1;
     if (bottomJumpFrameRef.current != null) {
       window.cancelAnimationFrame(bottomJumpFrameRef.current);
       bottomJumpFrameRef.current = null;
     }
-  }, []);
+  }, [stopFollow]);
   useEffect(() => () => cancelBottomJump(), [cancelBottomJump]);
   /**
-   * 「加载更早」的滚动锚定：前插历史会让所有内容下移，记下点击时的
-   * scrollTop/scrollHeight，列表高度变化后把 scrollTop 平移同样的像素，
-   * 用户看到的第一条消息保持不动（估算高度有小漂移，可接受）。
+   * 「加载更早」的滚动锚定：记下视口顶部那张卡（按事件对象认，单元的 key 带
+   * 下标、前插后会变）和它在屏幕上的位置；历史前插进来之后把同一张卡放回原处。
    */
-  const pendingPrependScrollRef = useRef<{ top: number; height: number } | null>(null);
+  const pendingPrependScrollRef = useRef<{ event: SessionEvent; index: number; offset: number } | null>(null);
   const handleLoadOlder = useCallback(() => {
     cancelBottomJump();
     pendingScrollRestoreRef.current = null;
     const el = listRef.current;
-    if (el) pendingPrependScrollRef.current = { top: el.scrollTop, height: el.scrollHeight };
+    const anchor = el ? captureScrollAnchor(mountedTranscriptUnitRects(el), el.scrollTop) : undefined;
+    const event = anchor ? unitFirstEvent(renderUnitsRef.current[anchor.index]) : null;
+    pendingPrependScrollRef.current = anchor && event ? { event, index: anchor.index, offset: anchor.offset } : null;
     onLoadOlder?.();
   }, [cancelBottomJump, onLoadOlder]);
   /** When true, new content may stick the viewport to the bottom. */
@@ -3216,28 +3235,45 @@ function CleanPlaceholder({
    */
   const useVirtual = renderUnits.length >= 48;
   const isLongTranscript = useVirtual;
-  const virtual = useVirtualWindow(listRef, useVirtual ? renderUnits.length : 0, {
-    estimate: 48,
-    overscan: 12,
-    // The list is a flex column with a 6px gap. Without this, every row makes
-    // offsetOf() drift another 6px from the real DOM position.
-    gap: 6,
-    // Cache is keyed so tab switches reuse measured heights instead of
-    // collapsing to 48px estimates.
-    resetKey: `${session.id}|clean|${useVirtual ? "v" : "full"}`,
-    // A row above the viewport measuring larger moves the scroll to hold the
-    // reader's place: that write is the app's own, not the reader leaving.
-    onCompensate: markOwnScroll,
+  const rowsRef = useRef<VirtualRowsHandle>(null);
+  /** The mounted rows' geometry; inert while the list is short enough to mount whole. */
+  const virtual = useMemo<VirtualRowsHandle>(
+    () => ({
+      offsetOf: (index) => rowsRef.current?.offsetOf(index) ?? 0,
+      syncFromDom: () => rowsRef.current?.syncFromDom(),
+      forceRemeasure: () => rowsRef.current?.forceRemeasure(),
+      shiftSizes: (added) => rowsRef.current?.shiftSizes(added),
+    }),
+    [],
+  );
+  const renderUnitsRef = useRef(renderUnits);
+  renderUnitsRef.current = renderUnits;
+  /** Where this dialog is about to be scrolled: its first render mounts those rows, not the top ones. */
+  const initialListTop = useLatestCallback(() => {
+    const snap = readTranscriptScrollSnap(session.id);
+    return !snap || snap.stickToBottom ? Number.MAX_SAFE_INTEGER : snap.scrollTop;
   });
   // 「加载更早」前插后的滚动复位（见 handleLoadOlder 的注释）。
   useLayoutEffect(() => {
     const pending = pendingPrependScrollRef.current;
     const el = listRef.current;
     if (!pending || !el) return;
-    const delta = el.scrollHeight - pending.height;
-    if (delta > 0) el.scrollTop = pending.top + delta;
+    const index = renderUnits.findIndex((unit) => unitFirstEvent(unit) === pending.event);
+    if (index === pending.index) return;
     pendingPrependScrollRef.current = null;
-  }, [virtual.totalSize]);
+    if (index < 0) return;
+    virtual.shiftSizes(index - pending.index);
+    const settle = () => {
+      const top = resolveVirtualUnitTop(index);
+      if (top == null) return;
+      el.scrollTop = top + pending.offset;
+      markOwnScroll();
+      virtual.syncFromDom();
+    };
+    settle();
+    const frame = window.requestAnimationFrame(settle);
+    return () => window.cancelAnimationFrame(frame);
+  }, [markOwnScroll, renderUnits, virtual]);
 
   // ── 对话内查找(Ctrl F / 命令面板 marionette:open-find) ───────────────
   // v1 只搜主干卡(你/回复/计划/提问/交接/子代理/改动,见 conversationFind.ts);
@@ -3705,8 +3741,8 @@ function CleanPlaceholder({
   const onListScroll = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
-    const scrolledDown = el.scrollTop >= lastScrollTopRef.current - 0.5;
-    lastScrollTopRef.current = el.scrollTop;
+    const before = lastScrollTopRef.current;
+    const scrolledDown = el.scrollTop >= before - 0.5;
     // The event for a pin the app wrote itself. By the time it arrives, the
     // next chunk may already have grown below that pin — content the pin is
     // about to catch, not the reader leaving. Judged by distance alone it
@@ -3715,15 +3751,25 @@ function CleanPlaceholder({
     // One write, one event: a later scroll at the same place is the reader's.
     const ownPin = isOwnScrollEvent(el.scrollTop, pinnedScrollTopRef.current);
     pinnedScrollTopRef.current = -1;
+    // Following, and the view did not go up: content changed length under it
+    // (a fold clamps the offset by a few pixels, a page of room opens below).
+    // However far that leaves the end, nobody scrolled away. The place it is
+    // measured from stays, so a slow scrollbar drag still adds up to leaving.
+    if (!ownPin && stickToBottomRef.current && el.scrollTop > before - TRANSCRIPT_RESTICK_PX) {
+      if (el.scrollTop > before) lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+    lastScrollTopRef.current = el.scrollTop;
     if (ownPin) return;
     // A scroll that is not the app's own while a jump glides: the reader took
     // the camera, so the glide lets go (Rune: a hand leaves Glide at once).
-    if (bottomJumpFrameRef.current != null) cancelBottomJump();
+    if (bottomJumpFrameRef.current != null || followRef.current) cancelBottomJump();
     const dist = distanceFromTranscriptBottom(el);
     const wasStuck = stickToBottomRef.current;
     const next = applyTranscriptStickOnScroll(
       { stickToBottom: wasStuck, released: releasedStickRef.current },
-      dist,
+      // Coming down, the end is the end of the content, not of the room under it.
+      scrolledDown ? Math.max(0, dist - spareHeightRef.current) : dist,
       scrolledDown,
       bottomJumpUntilRef.current > Date.now(),
     );
@@ -3738,7 +3784,6 @@ function CleanPlaceholder({
       spareHeightRef.current > 0 &&
       dist > spareHeightRef.current + 20
     ) {
-      spareFloorRef.current = 0;
       setSpare(0);
     }
     // Do not query every row here. Snapshots are captured at wheel-up,
@@ -3768,22 +3813,15 @@ function CleanPlaceholder({
   }, [cancelTranscriptNavigation, rememberScrollSnap]);
 
   /**
-   * Paged headroom spacer below the transcript (2026-12-15).
-   *
-   * Instead of gliding `scrollTop` upward every frame while text arrives, we
-   * open one calm page of headroom (~45% viewport, 160–400px) whenever the
-   * live tail comes within ~2 lines of the bottom edge. As paced words fill
-   * that room (or as a live activity card collapses), this spacer shrinks or
-   * absorbs the difference so `scrollHeight` and `scrollTop` stay completely
-   * motionless — zero vertical jitter, zero "escalator" loss of control.
-   *
-   * When the turn ends, leftover headroom stays steady instead of yanking the
-   * finished answer downward; it clears naturally on tab switch, jump-to-bottom,
-   * or scrolling away.
+   * Room under the last card while the view follows a turn (see stepFollow).
+   * It takes up the difference between the view's even movement and content
+   * that arrives in lines and cards, and what a folding card gives back. When
+   * the turn ends it stays: pulling the finished answer down would move it
+   * under the reader's eyes. Jump-to-bottom, switching dialogs or scrolling
+   * away clears it.
    */
   const spareRef = useRef<HTMLDivElement>(null);
   const spareHeightRef = useRef(0);
-  const spareFloorRef = useRef(0);
   const viewRunningRef = useRef(viewRunning);
   viewRunningRef.current = viewRunning;
   const setSpare = (height: number) => {
@@ -3795,16 +3833,15 @@ function CleanPlaceholder({
   };
   useEffect(() => {
     // Another dialog: none of this one's room carries over.
-    spareFloorRef.current = 0;
+    stopFollow();
     setSpare(0);
-  }, [session.id]);
+  }, [session.id, stopFollow]);
 
   const jumpToBottom = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
     cancelBottomJump();
     // Explicit jump lands on the true end of content, not below leftover headroom.
-    spareFloorRef.current = 0;
     setSpare(0);
     const token = bottomJumpTokenRef.current;
     bottomJumpUntilRef.current = Date.now() + 700;
@@ -3881,50 +3918,129 @@ function CleanPlaceholder({
   // Never while selection is locked — scroll jumps clear the caret/highlight.
   // Re-pin when virtual measurements (totalSize) or row count change — a single
   // post-paint pin against estimate heights is what sent tab-restores to the top.
-  const pinToBottom = useCallback(() => {
-    const el = listRef.current;
-    if (!el) return;
-    const naturalHeight = Math.max(0, el.scrollHeight - spareHeightRef.current);
-    const next = stepPagedHeadroom({
-      naturalHeight,
-      clientHeight: el.clientHeight,
-      floor: spareFloorRef.current,
-      streaming: viewRunningRef.current,
-    });
-    spareFloorRef.current = next.floor;
-    setSpare(next.spare);
-    const tailHidden =
-      next.spare > 0 &&
-      el.scrollTop + el.clientHeight < naturalHeight + PAGED_SCROLL_TRIGGER_PX;
-    if (next.shouldScrollToBottom || tailHidden) {
-      el.scrollTop = el.scrollHeight;
-      // Read back: the browser may clamp the write.
-      pinnedScrollTopRef.current = el.scrollTop;
-      lastScrollTopRef.current = el.scrollTop;
+  const writeOwnScroll = (el: HTMLElement, top: number) => {
+    el.scrollTop = top;
+    // Read back: the browser may clamp the write.
+    pinnedScrollTopRef.current = el.scrollTop;
+    lastScrollTopRef.current = el.scrollTop;
+  };
+  /** Where the content ends, without the room under it. A short list is shorter than its scrollHeight. */
+  const contentHeight = (el: HTMLElement) => {
+    const spare = spareRef.current;
+    if (!spare) return Math.max(0, el.scrollHeight - spareHeightRef.current);
+    return spare.offsetTop + (Number.parseFloat(getComputedStyle(el).paddingBottom) || 0);
+  };
+  /** Give the list enough room for the view to be at `at`. In coarse steps: it is below the edge, nobody sees it. */
+  const makeRoom = (el: HTMLElement, natural: number, at: number) => {
+    const needed = Math.ceil(Math.max(0, at + el.clientHeight - natural) / 64) * 64;
+    const reserve = viewRunningRef.current && natural > el.clientHeight / 2 ? followReserve(el.clientHeight) : 0;
+    setSpare(Math.max(needed, reserve));
+  };
+  const placeAt = (el: HTMLElement, natural: number, at: number) => {
+    const state = followRef.current;
+    followRef.current = {
+      at: Math.max(0, at),
+      velocity: 0,
+      rate: state?.rate ?? 0,
+      smoothRate: state?.smoothRate ?? 0,
+      natural,
+    };
+    makeRoom(el, natural, Math.max(0, at));
+    writeOwnScroll(el, Math.max(0, at));
+  };
+  /**
+   * Account for what happened to the list since the last step, and put the
+   * view where it was: rows measured above it moved it, content that shrank
+   * let the browser pull it up. False when the reader has the list.
+   */
+  const reconcileFollow = (el: HTMLElement, state: FollowState, natural: number): boolean => {
+    const moved = el.scrollTop - state.at;
+    if (Math.abs(moved) > 1.5) {
+      const clamped = moved < 0 && distanceFromTranscriptBottom(el) < 2;
+      if (!clamped) {
+        if (readerMovedUpUnreported(el, lastScrollTopRef.current)) return false;
+        state.at = el.scrollTop;
+        state.natural += moved;
+      }
     }
-  }, []);
+    makeRoom(el, natural, state.at);
+    if (Math.abs(el.scrollTop - state.at) > 1.5) writeOwnScroll(el, state.at);
+    return true;
+  };
+  const followLastRef = useRef(0);
+  const followFrame = useLatestCallback(() => {
+    followFrameRef.current = null;
+    const el = listRef.current;
+    const state = followRef.current;
+    if (!el || !state || selectionLocked || !stickToBottomRef.current) return;
+    const natural = contentHeight(el);
+    if (!reconcileFollow(el, state, natural)) return;
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - followLastRef.current) / 1000));
+    followLastRef.current = now;
+    const streaming = viewRunningRef.current;
+    const next = stepFollow(state, { natural, clientHeight: el.clientHeight, dt, streaming });
+    followRef.current = next;
+    if (next.at !== state.at) {
+      makeRoom(el, natural, next.at);
+      writeOwnScroll(el, next.at);
+    }
+    if (streaming || next.velocity > 1) followFrameRef.current = window.requestAnimationFrame(followFrame);
+  });
+  /**
+   * Keep the end of the list in view. The first time, after a trip too long to
+   * watch, and when nobody is watching it is simply put there; otherwise
+   * followFrame moves it, and this only keeps the place between two frames.
+   */
+  const pinToBottom = useLatestCallback(() => {
+    const el = listRef.current;
+    if (!el || el.clientHeight === 0) return;
+    // The reader is already on the way up: their scroll event decides.
+    if (readerMovedUpUnreported(el, lastScrollTopRef.current)) return;
+    const natural = contentHeight(el);
+    const state = followRef.current;
+    const still = prefersReducedMotion();
+    const reserve = viewRunningRef.current && !still ? followReserve(el.clientHeight) : 0;
+    if (!state) {
+      // Opening a dialog lands at its end. A reader coming back to the end of
+      // a running turn is there already: go on from where they are.
+      const end = natural - el.clientHeight;
+      placeAt(el, natural, viewRunningRef.current && el.scrollTop > end - 100 ? el.scrollTop : end);
+    } else {
+      if (!reconcileFollow(el, state, natural)) return;
+      const gap = natural - el.clientHeight - state.at;
+      if (
+        -gap > followRoomLimit(el.clientHeight) ||
+        gap > el.clientHeight * 1.5 ||
+        (gap > 0 && (still || document.hidden || isRevealSettled()))
+      ) {
+        placeAt(el, natural, natural + reserve - el.clientHeight);
+      }
+    }
+    if (followFrameRef.current == null && !still) {
+      const ahead = followRef.current!;
+      if (viewRunningRef.current || natural - el.clientHeight - ahead.at > 0.5) {
+        followLastRef.current = performance.now();
+        followFrameRef.current = window.requestAnimationFrame(followFrame);
+      }
+    }
+  });
 
-  useLayoutEffect(() => {
+  /** After rows changed or measured: keep the tail (or the place being restored) where it belongs. */
+  const followTail = useLatestCallback(() => {
     if (selectionLocked) return;
     // A jump-to-bottom glide owns the camera until it lands (Rune's Glide mode:
     // the viewport does not follow its content while it glides).
     if (bottomJumpFrameRef.current != null) return;
-    const el = listRef.current;
-    if (!el) return;
+    if (!listRef.current) return;
     if (!stickToBottomRef.current) {
       restorePendingScroll();
       return;
     }
     pinToBottom();
     rememberScrollSnap();
-  }, [
-    scrollKey,
-    selectionLocked,
-    virtual.totalSize,
-    rememberScrollSnap,
-    pinToBottom,
-    restorePendingScroll,
-  ]);
+  });
+  useLayoutEffect(followTail, [followTail, scrollKey, selectionLocked, session.id]);
 
   // Non-virtual cards (markdown / images) grow after first layout. Observe
   // children so a tail pin survives that growth the same way ClippedBody does.
@@ -4152,7 +4268,7 @@ function CleanPlaceholder({
           </label>
       </div>
       )}
-      <div className="clean-surface__body">
+      <div className={findOpen ? "clean-surface__body is-finding" : "clean-surface__body"}>
       {findOpen && (
         <div className="find-bar" role="search">
           <Search size={12} aria-hidden />
@@ -4230,7 +4346,7 @@ function CleanPlaceholder({
       )}
       <div
         ref={listRef}
-        className={`event-list${isLongTranscript ? " is-long" : ""}${staffChat ? " event-list--staff-chat" : ""} scrollbar-hidden`}
+        className={`event-list${isLongTranscript ? " is-long" : ""}${staffChat ? " event-list--staff-chat" : ""}${atBottom ? "" : ` ${READING_CLASS}`} scrollbar-hidden`}
         onScroll={onListScroll}
         onWheel={onListWheelUp}
         onPointerDown={cancelBottomJump}
@@ -4318,7 +4434,6 @@ function CleanPlaceholder({
                 events={staffChatEvents}
                 staffName={staffName}
                 staffTitle={staffTitle}
-                scrollRootRef={listRef}
                 live={viewRunning}
               />
             );
@@ -5360,7 +5475,6 @@ function CleanPlaceholder({
                       event.attachments.length > 0 && (
                         <UserImageCard
                           attachments={event.attachments}
-                          scrollRootRef={listRef}
                         />
                       )}
                     {(() => {
@@ -5410,15 +5524,20 @@ function CleanPlaceholder({
                       event.durationMs != null,
                     );
                     if (footer === "hidden") return null;
+                    // One footer per turn, on the reply that closes it. The
+                    // replies between two tool runs keep fork and copy, laid
+                    // over the card on hover: they take no room, so a finished
+                    // turn does not grow a strip in every one of its cards.
+                    const closing = closesTurn(visibleEvents, index);
                     return (
                       <div
-                        className={`event-card__footer-slot${footer === "arriving" ? " is-arriving" : ""}`}
+                        className={`event-card__footer-slot${closing ? "" : " is-overlay"}${closing && footer === "arriving" ? " is-arriving" : ""}`}
                       >
                         <div className="event-card__footer-slot__inner">
                           <div
                             className="event-card__footer"
                           >
-                            {event.agentId && softStyle ? (
+                            {closing && event.agentId && softStyle ? (
                               <div className="event-card__meta event-card__meta--soft">
                                 {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel].some(Boolean) && (
                                   <span className="meta-soft__route">
@@ -5447,7 +5566,7 @@ function CleanPlaceholder({
                                   </>
                                 )}
                               </div>
-                            ) : event.agentId ? (
+                            ) : closing && event.agentId ? (
                               <div className="event-card__meta">
                                 {event.modeLabel && (
                                   <>
@@ -5555,7 +5674,7 @@ function CleanPlaceholder({
                 liveIcon={liveIcon}
                 cwd={session.cwd}
                 trace={live ? (
-                  <>
+                  <LiveTrace>
                     <LiveActivityTimeline
                       items={unit.items}
                       live
@@ -5563,7 +5682,7 @@ function CleanPlaceholder({
                       startedAtMs={startedAtMs}
                     />
                     <LiveThoughtPreview items={unit.items} thinking={liveEvent?.type === "thought"} />
-                  </>
+                  </LiveTrace>
                 ) : null}
                 onToggle={(isOpen) =>
                   setActivityFoldPins((current) => {
@@ -5613,11 +5732,9 @@ function CleanPlaceholder({
             );
           };
 
-          const slice = useVirtual
-            ? renderUnits.slice(virtual.start, virtual.end)
-            : renderUnits;
-          const nodes = slice.map((unit, sliceIndex) => {
-            const absoluteIndex = useVirtual ? virtual.start + sliceIndex : sliceIndex;
+          const renderRow = (unitIndex: number): VirtualRow | null => {
+            const unit = renderUnits[unitIndex];
+            if (!unit) return null;
             let rowClass = "";
             if (unit.key === findHitKey) {
               rowClass = rowClass ? `${rowClass} is-find-hit` : "is-find-hit";
@@ -5651,36 +5768,9 @@ function CleanPlaceholder({
               ) : (
                 renderEvent(unit.event, unit.index)
               );
-            if (!node) return node;
-            // Paged-headroom streaming keeps the viewport completely still while
-            // words fade in; wrapping every row in GrowingRow caused 60fps upward
-            // creep, layout-observer fights, and switch-time ResizeObserver cost.
-            const row = node;
-            if (!useVirtual) {
-              return (
-                <div
-                  key={unit.key}
-                  data-unit-index={absoluteIndex}
-                  data-unit-key={unit.key}
-                  className={rowClass ? `event-list__virt-item ${rowClass}` : "event-list__virt-item"}
-                >
-                  {row}
-                </div>
-              );
-            }
-            return (
-              <VirtItem
-                key={unit.key}
-                index={absoluteIndex}
-                unitKey={unit.key}
-                measureRef={virtual.measureRef}
-                className={rowClass}
-              >
-                {row}
-              </VirtItem>
-            );
-          });
-          if (!useVirtual) return nodes;
+            return node ? { key: unit.key, className: rowClass, node } : null;
+          };
+
           return (
             <>
               {olderCount > 0 ? (
@@ -5697,16 +5787,21 @@ function CleanPlaceholder({
                   </button>
                 </div>
               ) : null}
-              <div
-                className="event-list__virt-spacer"
-                style={{ height: virtual.paddingTop }}
-                aria-hidden
-              />
-              {nodes}
-              <div
-                className="event-list__virt-spacer"
-                style={{ height: virtual.paddingBottom }}
-                aria-hidden
+              <VirtualRows
+                handleRef={rowsRef}
+                listRef={listRef}
+                count={renderUnits.length}
+                estimate={48}
+                overscan={12}
+                // The list is a flex column with a 6px gap: offsets include it.
+                gap={6}
+                windowed={useVirtual}
+                // Keyed per dialog so tab switches reuse measured heights.
+                resetKey={`${session.id}|clean|v`}
+                renderRow={renderRow}
+                initialTop={initialListTop}
+                onCompensate={markOwnScroll}
+                onTotalSize={followTail}
               />
             </>
           );
