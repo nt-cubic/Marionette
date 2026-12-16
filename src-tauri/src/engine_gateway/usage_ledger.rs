@@ -28,10 +28,39 @@
 //! 桶按方言提（chat：sniff.go:187-203 + chat.go:1142/1183 cUsage；
 //! responses：sniff.go:204-242 + responses.go:1659/1675 rUsage；anthropic：
 //! sniff.go:243-269 + anthropic.go:1519/1570 aUsage），多帧**后到的非零桶
-//! 覆盖**（ir.go:652 `Usage.add`）。落账时机在**流尾收口**——reader
+//! 覆盖**（ir.go:652 `Usage.add`；Chat 方言的 prompt 另有流级归一，见下文
+//! 「缓存只计一次」）。落账时机在**流尾收口**——reader
 //! EOF / 读错误 / drop（客户端断开）都落，已发字节算已服务（Go serve
 //! 尽头一口账的口径），millis = 回合起点→流尾。厂商没报的桶就是 None：
 //! 显式 0 与缺字段一律不记（Go `add` 只认 >0，同款）。
+//!
+//! ## 缓存只计一次（2026-12-16，上游 df26923a1 + 4c044e498 两件修）
+//!
+//! 上游 magpie 修了两类「缓存被计两次」的账，本模块各修对应半边：
+//!
+//! - **流里多帧重复报 prompt**（df26923a1，cyberestro 报的 Responses 客户端
+//!   case）：Chat 线协议的 prompt_tokens 含缓存，一条流里 prompt 分多帧
+//!   重复报、缓存只在其中几帧点名——「每桶末次非零覆盖」会让后到的整段
+//!   prompt 与仍持有的缓存叠加（input 2006 + read 1920 被记成 in 2006 /
+//!   read 1920，客户端被灌 3926 的 input_tokens，命中率腰斩触发早压缩）。
+//!   修法是 Go ir.go:666 `promptCount`：Chat 方言的 usage 帧经
+//!   [`PromptCount::fit`] 按流的末次 prompt/read/write 重算 input——同一
+//!   条流的 prompt 只计一次。**重复的同一帧在 `add` 下本就幂等，要修的
+//!   是分帧口径不一致**（prompt 与缓存分头到达），注释与测试都钉着这点。
+//!   Anthropic 的 input 本就不含缓存、Responses 只在 response.completed
+//!   报一次，两个方言不需要（Go 同款结论，df26923a1 没碰这两条线）。
+//! - **input_tokens 把缓存抄进去**（4c044e498，LaooooooSong 报的 OpenKodo
+//!   case）：中转的 Anthropic 端点把 OpenAI 的 prompt_tokens 口径（含缓存）
+//!   抄进 input_tokens、又在 cache_read_input_tokens 再报一遍，缓存计了
+//!   两次（一次还按 input 价：336 通 Claude Code 记成 $2.29，对方台账
+//!   $0.35）。修法是 Go cache_in_input.go：Anthropic 方言落账前过
+//!   [`cache_taken_out`]——缓存 ≥ input 的 3/4 且 input 单独约等于请求的
+//!   prompt（估算 ≤ 6/5 × input）时，把缓存从 input 里扣掉；input 小于
+//!   缓存的应答说明该来源按 Anthropic 口径分开数（[`cache_apart`]），记进
+//!   进程内记忆、以后原样落。请求体估算（[`prompt_estimate`]：文本
+//!   chars/4 + 每图 1600）**接线在候选循环批**——tap 构造链上没有请求体，
+//!   接口留成参数（[`UsageTap::set_prompt_estimate`]），responses.rs:719
+//!   的翻译路径接线由后续批做；est 未知（0）时一律不调整（fail-safe）。
 //!
 //! ## 与 Go 的差距清单（有意不做，接端点前先过一遍）
 //!
@@ -170,6 +199,13 @@ struct Inner {
     /// 台账文件路径（open 时定死，查询/写盘共用，不再重读 env）。
     path: Option<PathBuf>,
     write_failures: Arc<AtomicU64>,
+    /// 「按 Anthropic 口径分开数」的 (provider, model) 记忆（Go
+    /// gateway.go:705 `Server.cacheApart` 的 sync.Map，4c044e498；键同款
+    /// `id + "\x00" + model`，model 用客户端问的串——一个来源一条线协议，
+    /// 记忆键稳定即可）。进程内记忆、重启即忘；挂在台账内芯上，Clone
+    /// 共享（tap 揣的克隆看见同一份）。Go 在 attempt 收口挂 cacheOnce，
+    /// 我们挂在 [`UsageTap::count_cache_once`]（finish 落账前）。
+    cache_apart: Mutex<HashSet<String>>,
 }
 
 impl UsageLedger {
@@ -210,6 +246,7 @@ impl UsageLedger {
                 tx,
                 path,
                 write_failures,
+                cache_apart: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -299,6 +336,27 @@ impl UsageLedger {
     pub(crate) fn write_failures(&self) -> u64 {
         self.inner.write_failures.load(Ordering::Relaxed)
     }
+
+    /// 记住一个「按 Anthropic 口径分开数」的 (provider, model)（Go
+    /// gateway.go:705 `Server.cacheApart.Store`，4c044e498）：以后该来源
+    /// 原样落账，无论估算说什么。
+    fn note_cache_apart(&self, key: &str) {
+        let mut m = self
+            .inner
+            .cache_apart
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        m.insert(key.to_string());
+    }
+
+    /// 该 (provider, model) 是否已被记住按 apart 记账。
+    fn cache_apart_known(&self, key: &str) -> bool {
+        self.inner
+            .cache_apart
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(key)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -330,13 +388,16 @@ struct Buckets {
     cache_write: u64,
 }
 
-/// chat 方言的桶（Go chat.go:1142 cUsage / :1183 usage()，与 chattidy.rs
+/// chat 方言的桶（Go chat.go:1594 cUsage.counted()，与 chattidy.rs
 /// `mend_usage` 同一读取序）：`prompt_tokens` 含缓存（OpenAI 口径，
 /// `whole=true`）→ in = prompt − read − write；缓存读优先
 /// `prompt_tokens_details.cached_tokens`，回落 DeepSeek/Moonshot/Mistral
 /// 的别名，最后 Anthropic 的名字（那对名字里 prompt 只数非缓存——
-/// `prompt >= read+write` 不成立时 prompt 原样当净额）。
-fn chat_buckets(u: &serde_json::Value) -> Buckets {
+/// `prompt >= read+write` 不成立时 prompt 原样当净额）。返回
+/// (桶, prompt_tokens 原值, prompt 是否含缓存)：后两件给流级 prompt
+/// 合并（[`PromptCount::fit`]，df26923a1）用——whole=false 的帧不参与
+/// 合并（Go chat.go:1637 `streamed` 的 `if !whole` 同款）。
+fn chat_buckets(u: &serde_json::Value) -> (Buckets, u64, bool) {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let prompt = g("prompt_tokens");
     let details = u.get("prompt_tokens_details").and_then(|d| d.as_object());
@@ -372,12 +433,16 @@ fn chat_buckets(u: &serde_json::Value) -> Buckets {
     } else {
         prompt
     };
-    Buckets {
-        in_tokens: input,
-        out_tokens: g("completion_tokens"),
-        cache_read: read,
-        cache_write: write,
-    }
+    (
+        Buckets {
+            in_tokens: input,
+            out_tokens: g("completion_tokens"),
+            cache_read: read,
+            cache_write: write,
+        },
+        prompt,
+        whole,
+    )
 }
 
 /// responses 方言的桶（Go responses.go:1659 rUsage / :1675 usage()）：
@@ -422,6 +487,162 @@ fn as_obj(x: Option<&serde_json::Value>) -> Option<&serde_json::Value> {
     x.filter(|x| x.is_object())
 }
 
+// ---------------------------------------------------------------------------
+// 缓存只计一次（Go cache_in_input.go + ir.go promptCount 的两件修，
+// 见模块头「缓存只计一次」一节）
+// ---------------------------------------------------------------------------
+
+/// cacheMost 的分子/分母（Go cache_in_input.go:35 `cacheMostNum,
+/// cacheMostDen = 3, 4`）：应答的缓存（读+写）占到 input 的 3/4 以上，
+/// 才去问 input 是否把缓存含了进去——低于这条线，两种读法靠尺寸估算
+/// 分不开，缓存计两次的代价也最小。
+const CACHE_MOST_NUM: u128 = 3;
+const CACHE_MOST_DEN: u128 = 4;
+
+/// estimateSlack 的分子/分母（Go cache_in_input.go:42 `estimateSlackNum,
+/// estimateSlackDen = 6, 5`）：估算最多允许超 input 五分之一，input 仍算
+/// 整段 prompt。反过来读：一个不含缓存的 input 要被误认，需要估算低于
+/// 6/5 ÷ 7/4 ≈ 0.69 倍真实 prompt，而 chars/4 的估算是 0.75–1 倍——
+/// 双闸合起来把误扣压到实际不可能。
+const ESTIMATE_SLACK_NUM: u128 = 6;
+const ESTIMATE_SLACK_DEN: u128 = 5;
+
+/// 一张图按多少 token 估（Go prompt.go:240-242 `imageTokens = 1600`，约
+/// Anthropic 对一张 1092×1092 的读数；估算不读图片字节）。
+const IMAGE_TOKENS: u64 = 1600;
+
+/// 把缓存从 input 里扣出来（Go cache_in_input.go:48 `cacheTakenOut`，
+/// 提交 4c044e498）：Anthropic 线协议的 `input_tokens` 本应只数缓存之外
+/// 的部分（Go ir.go:663 `prompt()` = input + 读 + 写）；中转把 OpenAI 的
+/// prompt_tokens 口径（含缓存）抄进 input_tokens、又在
+/// cache_read_input_tokens 里再报一遍时，缓存被计两次（一次还按 input
+/// 价）。应答本身分不出两种读法，请求能：input 不小于缓存、缓存占 3/4
+/// 以上、且 input 单独就约等于发出去的 prompt（估算 ≤ 6/5 × input）——
+/// 这样的 input 把缓存含了进去，扣成 input − 读 − 写；其余情形原样。
+/// 返回 (调整后的 input, 是否扣减)；比较用 u128 防乘法溢出，扣减经
+/// saturating 不为负（红线：扣减后不为负、不编数）。
+fn cache_taken_out(input: u64, cache_read: u64, cache_write: u64, est: u64) -> (u64, bool) {
+    let (c, input, est) = (
+        cache_read as u128 + cache_write as u128,
+        input as u128,
+        est as u128,
+    );
+    // Go 的 c <= 0 / est <= 0（无符号下即 == 0）：没有缓存、input 装不下
+    // 缓存、没有估算，都不问。
+    if c == 0 || input < c || est == 0 {
+        return (input as u64, false);
+    }
+    if c * CACHE_MOST_DEN < input * CACHE_MOST_NUM {
+        return (input as u64, false);
+    }
+    if est * ESTIMATE_SLACK_DEN > input * ESTIMATE_SLACK_NUM {
+        return (input as u64, false);
+    }
+    ((input - c) as u64, true)
+}
+
+/// 「按 Anthropic 口径分开数」的判定（Go cache_in_input.go:66
+/// `cacheApart`）：input 比缓存还少——含着缓存的 input 永远不会小于它。
+/// 这样的来源记账原样、并记进进程内记忆（[`Inner::cache_apart`]），
+/// 以后无论估算说什么都不再改。
+fn cache_apart(input: u64, cache_read: u64, cache_write: u64) -> bool {
+    let c = cache_read as u128 + cache_write as u128;
+    c > 0 && (input as u128) < c
+}
+
+/// 一条流的 prompt 单一口径（Go ir.go:666 `promptCount`，提交 df26923a1）：
+/// prompt 计数**含缓存**的线协议（Chat 的 prompt_tokens）在流里可能分多帧
+/// 重复报，缓存只在其中几帧点名——「每桶末次非零覆盖」（[`UsageTap::add`]
+/// 镜像的 ir.go:652 `Usage.add`）会让后到的整段 prompt 与仍持有的缓存叠加：
+/// 一帧只报 prompt_tokens 不带 details（或缓存单独后到）时，input 变成
+/// 整段 prompt、read 还是旧值 → 缓存计两次。这里各记末次非零的
+/// prompt / read / write，input 一律 = prompt − read − write（夹 0）。
+#[derive(Default)]
+struct PromptCount {
+    prompt: u64,
+    read: u64,
+    write: u64,
+}
+
+impl PromptCount {
+    /// Go ir.go:677 `fit`：prompt = 0 表示本帧没数 prompt（保持旧值），
+    /// 本帧点名的缓存并入状态，再按状态整体重算三桶。
+    fn fit(&mut self, mut b: Buckets, prompt: u64) -> Buckets {
+        if prompt > 0 {
+            self.prompt = prompt;
+        }
+        if b.cache_read > 0 {
+            self.read = b.cache_read;
+        }
+        if b.cache_write > 0 {
+            self.write = b.cache_write;
+        }
+        b.in_tokens = self
+            .prompt
+            .saturating_sub(self.read.saturating_add(self.write));
+        b.cache_read = self.read;
+        b.cache_write = self.write;
+        b
+    }
+}
+
+/// 请求体 prompt 的 token 估算（Go cache_in_input.go:74 `promptEstimate` +
+/// gateway.go:3420 `estimate`：内容文本 chars/4 + 每图 [`IMAGE_TOKENS`]）。
+/// **接线在候选循环批**：请求体在端点手上，tap 这层拿不到——调用方在
+/// 开 tap 前算好，经 [`UsageTap::set_prompt_estimate`] 塞进来
+/// （responses.rs:719 一带的翻译路径接线由后续批做）。读不懂（非 JSON）、
+/// 带文件或音频（大小说不出 token 数，Go `estimateWithImages` 的
+/// whole=false）返回 0 = 未知，[`cache_taken_out`] 对 0 一律不调整。
+/// 与 Go 同量级即可：估算只需落在真实 prompt 的 0.75–1 倍附近，JSON
+/// 键与结构开销不计（Go 的 estimate 也只数 system/消息/工具的内容文本）。
+pub(crate) fn prompt_estimate(body: &[u8]) -> u64 {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return 0;
+    };
+    let mut chars: usize = 0;
+    let mut images: u64 = 0;
+    let mut whole = true;
+    estimate_walk(&v, &mut chars, &mut images, &mut whole);
+    if !whole {
+        return 0;
+    }
+    (chars as u64) / 4 + images * IMAGE_TOKENS
+}
+
+/// 递归累加字符串长度（图片件整块按张数计，不再算其内 URL/字节的长度；
+/// 文件/音频件把 whole 置假）。三家线协议的图片件名都认：anthropic
+/// `image`、chat `image_url`、responses `input_image`；`data:image/` 前缀
+/// 的内联图（没包在类型件里的）也按一张计。
+fn estimate_walk(v: &serde_json::Value, chars: &mut usize, images: &mut u64, whole: &mut bool) {
+    match v {
+        serde_json::Value::String(s) => {
+            if s.starts_with("data:image/") {
+                *images += 1;
+            } else if s.starts_with("data:") {
+                *whole = false; // 非图片的 data: 载荷 = 文件/音频类
+            } else {
+                *chars += s.len();
+            }
+        }
+        serde_json::Value::Array(a) => {
+            a.iter().for_each(|x| estimate_walk(x, chars, images, whole))
+        }
+        serde_json::Value::Object(o) => {
+            let kind = o.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            match kind {
+                "image" | "image_url" | "input_image" => *images += 1,
+                // 文件/音频件：token 数无尺寸可估（Go estimateWithImages
+                // 的 File/Audio 分支），整体未知比猜一个好。
+                "file" | "document" | "input_file" | "audio" | "input_audio" => *whole = false,
+                _ => o
+                    .values()
+                    .for_each(|x| estimate_walk(x, chars, images, whole)),
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 四桶的入账形态：None = 厂商没说（不编 0）。
 #[derive(Default, Clone, Copy)]
 struct TapBuckets {
@@ -447,6 +668,13 @@ pub(crate) struct UsageTap {
     status: u16,
     began: Instant,
     buckets: TapBuckets,
+    /// 请求体 prompt 的 token 估算（[`prompt_estimate`] 的返回值；0 =
+    /// 未知）。Anthropic 方言收口时喂给 [`cache_taken_out`]。**接线在候选
+    /// 循环批**（tap 构造链上没有请求体），现在只有测试经
+    /// [`UsageTap::set_prompt_estimate`] 设值；est=0 一律不调整。
+    est: u64,
+    /// Chat 方言的流级 prompt 单一口径（[`PromptCount`]，df26923a1）。
+    prompt_count: PromptCount,
     done: bool,
 }
 
@@ -475,7 +703,18 @@ impl UsageTap {
         match self.dialect {
             Dialect::Chat => {
                 if let Some(u) = as_obj(v.get("usage")) {
-                    self.add(chat_buckets(u));
+                    let (b, prompt, whole) = chat_buckets(u);
+                    // df26923a1：prompt 含缓存的口径走流级合并——同一条流
+                    // 的 prompt 只计一次，防止分帧重复把整段 prompt 与仍
+                    // 持有的缓存叠加。whole=false（Anthropic 名字且
+                    // prompt < 读+写）的帧不参与：prompt 本就只数非缓存，
+                    // 原样入账（Go chat.go:1637 `streamed` 同款）。
+                    let b = if whole {
+                        self.prompt_count.fit(b, prompt)
+                    } else {
+                        b
+                    };
+                    self.add(b);
                 }
             }
             Dialect::Responses => {
@@ -512,7 +751,9 @@ impl UsageTap {
     }
 
     /// Go ir.go:652 `Usage.add`：后到的**非零**桶覆盖，零不清洗已见非零值
-    /// ——显式 0 与缺字段在账面上都是 None，不编数。
+    /// ——显式 0 与缺字段在账面上都是 None，不编数。Chat 方言的调用方
+    /// 先经 [`PromptCount::fit`] 归一（df26923a1：同一流的 prompt 只计
+    /// 一次），这里保持纯覆盖语义不动。
     fn add(&mut self, b: Buckets) {
         let Buckets {
             in_tokens,
@@ -534,7 +775,18 @@ impl UsageTap {
         }
     }
 
+    /// 塞请求体的 prompt 估算（[`prompt_estimate`] 的返回值；0 = 未知）。
+    /// **接线在候选循环批**：端点（chat.rs / messages.rs / responses.rs 的
+    /// tap 创建点）在开 tap 前算好传入；responses.rs:719 的翻译路径接线
+    /// 由后续批做。est 未知时 Anthropic 方言的缓存扣减整体不生效
+    /// （fail-safe，只剩 cacheApart 记忆在工作）。
+    pub(crate) fn set_prompt_estimate(&mut self, est: u64) {
+        self.est = est;
+    }
+
     /// 收口落账（幂等）：millis = 回合起点→此刻，四桶按 Option 如实。
+    /// Anthropic 方言在落账前过 [`UsageTap::count_cache_once`]（4c044e498
+    /// 的 cacheOnce：input 含缓存时扣一次、apart 来源记忆后原样落）。
     /// 亚毫秒的完整回合记 1 而不是 0——回合真的发生了，0 会让用量页的
     /// 生成时长与 `millis > 0` 断言看起来像漏记（2026-11-23：编译布局
     /// 变化就能把假 vendor 的快路径推过这条线，别再留这个脆弱面）。
@@ -543,7 +795,16 @@ impl UsageTap {
             return;
         }
         self.done = true;
-        let b = self.buckets;
+        let mut b = self.buckets;
+        // Go gateway.go:7149-7155 的挂点（4c044e498）判的是**上游线协议**
+        // （`call.To == provider.Anthropic`）；我们按 tap 的方言判——
+        // Anthropic 形状的帧 = messages 直通，或已译成 Anthropic 的客户端
+        // 面。后者（chat 上游 → messages 客户户端）的 input 已被 chat 侧
+        // 口径扣过缓存，缓存重的回合 input < 缓存 → apart 早退，不会
+        // 重复扣；est 未知时更是一条都不会动。
+        if self.dialect == Dialect::Anthropic {
+            b = self.count_cache_once(b);
+        }
         self.ledger.record(UsageRecord {
             ts: 0,
             agent: self.agent.into(),
@@ -559,6 +820,33 @@ impl UsageTap {
             cache_read: b.cache_read,
             cache_write: b.cache_write,
         });
+    }
+
+    /// Go cache_in_input.go:118 `cacheOnce`（4c044e498）：apart 判定先记账
+    /// 记忆（该 (provider, model) 以后原样落）；已记忆的来源不再动；其余
+    /// 在估算可用时试 [`cache_taken_out`]。便宜的检查在前（Go 同款——
+    /// est 这里已是预计算好的数，没有要省的解析）。
+    fn count_cache_once(&self, mut b: TapBuckets) -> TapBuckets {
+        let key = format!("{}\u{0}{}", self.provider, self.model);
+        let (in0, read, write) = (
+            b.in_tokens.unwrap_or(0),
+            b.cache_read.unwrap_or(0),
+            b.cache_write.unwrap_or(0),
+        );
+        if cache_apart(in0, read, write) {
+            self.ledger.note_cache_apart(&key);
+            return b;
+        }
+        if self.ledger.cache_apart_known(&key) {
+            return b;
+        }
+        let (input, taken) = cache_taken_out(in0, read, write, self.est);
+        if taken {
+            // taken 蕴含 in0 ≥ 缓存 > 0，桶必是 Some——只改数，不造数；
+            // 其余桶（out/读/写）原样（Go 也只动 Input）。
+            b.in_tokens = Some(input);
+        }
+        b
     }
 }
 
@@ -610,6 +898,8 @@ impl TurnLog {
             status,
             began: self.began,
             buckets: TapBuckets::default(),
+            est: 0,
+            prompt_count: PromptCount::default(),
             done: false,
         }
     }
@@ -623,7 +913,22 @@ impl TurnLog {
         status: u16,
         body: &[u8],
     ) {
+        self.whole_est(ledger, dialect, provider, status, body, 0);
+    }
+
+    /// 带请求估算的整块落账：同 [`Self::whole`]，`est` 供 Anthropic 方言的
+    /// cacheOnce 扣减（4c044e498）——0 = 未知（fail-safe 不扣）。
+    pub(crate) fn whole_est(
+        &self,
+        ledger: &UsageLedger,
+        dialect: Dialect,
+        provider: &str,
+        status: u16,
+        body: &[u8],
+        est: u64,
+    ) {
         let mut tap = self.tap(ledger.clone(), dialect, provider, status);
+        tap.set_prompt_estimate(est);
         tap.whole(body);
     }
 }
@@ -1151,6 +1456,7 @@ mod tests {
                 tx: None,
                 path: None,
                 write_failures: Arc::new(AtomicU64::new(0)),
+                cache_apart: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -1452,6 +1758,225 @@ mod tests {
         handle.record(rec(7));
         assert_eq!(ledger.records_since(0).len(), 1);
         assert_eq!(ledger.records_since(0)[0].ts, 7);
+    }
+
+    // ------------------------------------------------------------------
+    // 缓存只计一次（df26923a1 流级 prompt / 4c044e498 cacheOnce）
+    // ------------------------------------------------------------------
+
+    /// 取台账全部行（apart 记忆测试要多行）。
+    fn records_of(ledger: &UsageLedger) -> Vec<UsageRecord> {
+        let ring = ledger.inner.ring.lock().unwrap_or_else(|p| p.into_inner());
+        ring.iter().cloned().collect()
+    }
+
+    /// Go cache_in_input_test.go TestCacheTakenOutBounds 的镜像：每条边界
+    /// 的两侧都钉住（c<=0、input<c、缓存不足 3/4、估算超 6/5、恰在边界、
+    /// 正常扣减）。
+    #[test]
+    fn cache_taken_out_bounds() {
+        // (input, read, write, est, 是否扣, 期望 input)
+        let cases: [(u64, u64, u64, u64, bool, u64); 8] = [
+            (38700, 37760, 0, 34000, true, 940),   // 含缓存：正常扣减
+            (10000, 8000, 0, 12000, true, 2000),   // 估算恰超五分之一：仍扣
+            (10000, 8000, 0, 12001, false, 10000), // 估算超过五分之一：不扣
+            (10000, 7000, 500, 10000, true, 2500), // 缓存恰 3/4：扣（边界含）
+            (10000, 7499, 0, 10000, false, 10000), // 缓存不足 3/4：不扣
+            (940, 37760, 0, 34000, false, 940),    // input < 缓存：不扣
+            (38700, 0, 0, 34000, false, 38700),    // 没有缓存（c==0）：不扣
+            (38700, 37760, 0, 0, false, 38700),    // 没有估算：不扣
+        ];
+        for (input, read, write, est, taken, want) in cases {
+            let (got, t) = cache_taken_out(input, read, write, est);
+            assert_eq!(t, taken, "input {input} read {read} write {write} est {est}");
+            assert_eq!(got, want, "input {input} read {read} write {write} est {est}");
+        }
+    }
+
+    /// cacheApart 判定（Go cache_in_input.go:66）：input 比缓存（读+写）少
+    /// = 按 Anthropic 口径分开数；含着缓存的 input 永远不会小于它。
+    #[test]
+    fn cache_apart_judgement() {
+        assert!(cache_apart(940, 37760, 0), "input < read：apart");
+        assert!(cache_apart(100, 60, 60), "read+write 合起来超过 input：apart");
+        assert!(cache_apart(0, 100, 0), "没报 input（当 0）而报了缓存：apart");
+        assert!(!cache_apart(38700, 37760, 0), "input ≥ 缓存：不判 apart");
+        assert!(!cache_apart(38700, 0, 0), "没有缓存：不判 apart");
+        assert!(!cache_apart(0, 0, 0), "全空：不判 apart");
+    }
+
+    /// df26923a1：Chat 方言的流把 prompt 分多帧重复报、缓存只在其中几帧
+    /// 点名——「末次非零覆盖」会把后到的整段 prompt 与仍持有的缓存叠加
+    /// （双计）。流级 promptCount 让同一条流的 prompt 只计一次；重复的
+    /// **同一**帧在 add 下本就幂等（要修的是分帧口径不一致，不是重复帧）。
+    #[test]
+    fn chat_stream_prompt_counted_once() {
+        // 场景 A（报过缓存之后又来一帧只报 prompt 的）：上游真数
+        // prompt 2006 / cached 1920（净 86）。
+        let ledger = memory_ledger();
+        let mut tap = turn("chat").tap(ledger.clone(), Dialect::Chat, "pv", 200);
+        tap.note_line(
+            br#"data: {"choices":[],"usage":{"prompt_tokens":2006,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":1920}}}"#,
+        );
+        tap.note_line(br#"data: {"choices":[],"usage":{"prompt_tokens":2006}}"#);
+        tap.finish();
+        let r = tap_record_of(&ledger);
+        assert_eq!(r.in_tokens, Some(86), "2006 − 1920：prompt 只计一次");
+        assert_eq!(r.cache_read, Some(1920));
+        assert_eq!(r.out_tokens, Some(10));
+
+        // 场景 B（prompt 先到、缓存后到）。
+        let ledger = memory_ledger();
+        let mut tap = turn("chat").tap(ledger.clone(), Dialect::Chat, "pv", 200);
+        tap.note_line(br#"data: {"usage":{"prompt_tokens":2006}}"#);
+        tap.note_line(
+            br#"data: {"usage":{"prompt_tokens_details":{"cached_tokens":1920}}}"#,
+        );
+        tap.finish();
+        let r = tap_record_of(&ledger);
+        assert_eq!(r.in_tokens, Some(86));
+        assert_eq!(r.cache_read, Some(1920));
+
+        // 重复的同一帧（带完整 details）幂等：两帧一样，结果不变。
+        let ledger = memory_ledger();
+        let mut tap = turn("chat").tap(ledger.clone(), Dialect::Chat, "pv", 200);
+        for _ in 0..2 {
+            tap.note_line(
+                br#"data: {"usage":{"prompt_tokens":2006,"prompt_tokens_details":{"cached_tokens":1920}}}"#,
+            );
+        }
+        tap.finish();
+        let r = tap_record_of(&ledger);
+        assert_eq!(r.in_tokens, Some(86));
+        assert_eq!(r.cache_read, Some(1920));
+    }
+
+    /// 4c044e498：Anthropic 方言的应答 input_tokens 含缓存时，落账前把
+    /// 缓存扣出来（est 命中 3/4 + 6/5 双闸）。报告里的均值调用：38,700
+    /// prompt、37,760 read、1,321 out、est≈34,000 → 落 940 in。流式
+    /// （message_start 空占位 + message_delta 全量）与整块两路；没有估算
+    /// （est=0，候选循环批接线前的现状）原样落，不猜。
+    #[test]
+    fn anthropic_input_holding_cache_counts_once() {
+        let ledger = memory_ledger();
+        let mut tap = turn("anthropic").tap(ledger.clone(), Dialect::Anthropic, "okodo", 200);
+        tap.set_prompt_estimate(34000);
+        tap.note_line(
+            br#"data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":0,"output_tokens":0}}}"#,
+        );
+        tap.note_line(
+            br#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":38700,"output_tokens":1321,"cache_read_input_tokens":37760,"cache_creation_input_tokens":0}}"#,
+        );
+        tap.finish();
+        let r = tap_record_of(&ledger);
+        assert_eq!(r.in_tokens, Some(940), "38700 − 37760：缓存只计一次");
+        assert_eq!(r.cache_read, Some(37760));
+        assert_eq!(r.out_tokens, Some(1321));
+
+        // 整块应答同一口径。
+        let ledger = memory_ledger();
+        let mut tap = turn("anthropic").tap(ledger.clone(), Dialect::Anthropic, "okodo", 200);
+        tap.set_prompt_estimate(34000);
+        tap.whole(
+            br#"{"content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":38700,"output_tokens":1321,"cache_read_input_tokens":37760}}"#,
+        );
+        let r = tap_record_of(&ledger);
+        assert_eq!(r.in_tokens, Some(940));
+        assert_eq!(r.cache_read, Some(37760));
+
+        // est 未知（接线前所有真路径的现状）：原样落（fail-safe）。
+        let ledger = memory_ledger();
+        turn("anthropic").whole(
+            &ledger,
+            Dialect::Anthropic,
+            "okodo",
+            200,
+            br#"{"usage":{"input_tokens":38700,"output_tokens":1321,"cache_read_input_tokens":37760}}"#,
+        );
+        let r = tap_record_of(&ledger);
+        assert_eq!(r.in_tokens, Some(38700), "est 未知时不调整");
+        assert_eq!(r.cache_read, Some(37760));
+    }
+
+    /// cacheApart 记忆（Go TestAnthropicInputApartFromTheCacheAsTold）：
+    /// 暖回复（input < 缓存）把 (provider, model) 记成「按 Anthropic 口径
+    /// 分开数」，之后数字长得像含缓存也原样落；别的 (provider, model)
+    /// 不受牵连。
+    #[test]
+    fn anthropic_apart_remembered_as_told() {
+        let ledger = memory_ledger();
+        // 第一应答（暖回复）：940 in / 37760 read → apart，原样落 + 记忆。
+        let mut tap = turn("anthropic").tap(ledger.clone(), Dialect::Anthropic, "fake", 200);
+        tap.set_prompt_estimate(34000);
+        tap.whole(
+            br#"{"usage":{"input_tokens":940,"output_tokens":1321,"cache_read_input_tokens":37760}}"#,
+        );
+        // 第二应答：38,000 in / 30,000 read（est 34,000 本会命中双闸）——
+        // 已记忆 apart，原样落。
+        let mut tap2 = turn("anthropic").tap(ledger.clone(), Dialect::Anthropic, "fake", 200);
+        tap2.set_prompt_estimate(34000);
+        tap2.whole(
+            br#"{"usage":{"input_tokens":38000,"output_tokens":900,"cache_read_input_tokens":30000}}"#,
+        );
+        let rs = records_of(&ledger);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs[0].in_tokens, Some(940), "apart 的应答原样落");
+        assert_eq!(rs[1].in_tokens, Some(38000), "已记忆 apart：不再改");
+
+        // 另一个 provider 同样数字：没有记忆，双闸命中照扣（38000−30000）。
+        let mut tap3 = turn("anthropic").tap(ledger.clone(), Dialect::Anthropic, "other", 200);
+        tap3.set_prompt_estimate(34000);
+        tap3.whole(
+            br#"{"usage":{"input_tokens":38000,"output_tokens":900,"cache_read_input_tokens":30000}}"#,
+        );
+        let rs = records_of(&ledger);
+        assert_eq!(rs[2].in_tokens, Some(8000), "不同 (provider, model) 不受记忆牵连");
+    }
+
+    /// prompt 估算（Go estimate + imageTokens 的最小版）：文本 chars/4、
+    /// 每图 1600；图片件整块按张数计（内含 URL/字节不算长度）；带文件或
+    /// 音频、读不懂的体 = 0（未知）。
+    #[test]
+    fn prompt_estimate_text_images_and_files() {
+        // 纯文本：400 个字符的 system → 100。
+        let mut body = String::from(r#"{"system":""#);
+        for _ in 0..400 {
+            body.push('a');
+        }
+        body.push_str(r#""}"#);
+        assert_eq!(prompt_estimate(body.as_bytes()), 100);
+
+        // 三家线协议的图片件名：chat "image_url"（块内 URL 不算长度）。
+        let body = br#"{"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"https://x/y.png"}}]}]}"#;
+        // 字符串字面量："user"(4) + "text"(4) + "hi"(2) = 10 chars → 10/4 = 2，
+        // 图片一张 → 1600，共 1602。
+        assert_eq!(prompt_estimate(body), 1602);
+        // anthropic "image" / responses "input_image" 同样按张数计。
+        assert_eq!(
+            prompt_estimate(br#"{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo"}}]}"#),
+            1600
+        );
+        assert_eq!(
+            prompt_estimate(br#"{"input":[{"type":"input_image","image_url":"https://x/y.png"}]}"#),
+            1600
+        );
+        // 裸 data:image/ 前缀的内联图（没包在类型件里的）也按一张计。
+        assert_eq!(prompt_estimate(br#"{"content":"data:image/png;base64,iVBORw0KGgo="}"#), 1600);
+
+        // 文件 / 音频 / 非图片 data: 载荷 / 读不懂的体：0 = 未知。
+        assert_eq!(
+            prompt_estimate(
+                br#"{"content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0xLjQK"}}]}"#
+            ),
+            0,
+            "Anthropic document 块（文件）：未知"
+        );
+        assert_eq!(
+            prompt_estimate(br#"{"content":"data:application/pdf;base64,JVBERi0"}"#),
+            0,
+            "非图片 data: 载荷：未知"
+        );
+        assert_eq!(prompt_estimate(b"not json"), 0, "读不懂的体：未知");
     }
 
     /// 一字节一段吐出的 reader（tap 切割不变量用）。

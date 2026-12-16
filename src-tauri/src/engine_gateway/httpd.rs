@@ -216,9 +216,66 @@ fn handle(stream: TcpStream, gateway: &Gateway, token: Option<&str>) -> std::io:
         body: body.bytes,
     };
     clear_passthrough();
-    let reply = super::routes::route(&request, gateway);
+    let mut reply = super::routes::route(&request, gateway);
     extra.extend(take_passthrough());
+    // 远 429 收回合（Go far_reset.go，adf5625b0）：终局 429 且等待 > 5 分钟
+    // 时改写成客户端立刻结束回合的形状（Retry-After 头保留）。
+    apply_far_reset(&request.path, &mut reply, &mut extra);
+    let reply = wrap_loop_guard(&request.path, &request.body, reply);
     write_reply(&mut stream, reply, &extra)
+}
+
+/// 流侧 loop guard 挂点（Go holdWriter 的 cutLoop，fallback.go:3815）：所有
+/// 三协议 SSE 的 `Reply::Stream`（直通、翻译、订阅拦截）在写出前经这一个
+/// 单点包一层「透传 + 旁路检测」reader。非 SSE / 非对话端点 / 非 2xx / 守卫
+/// 关闭时原样返回（字节不变）。
+fn wrap_loop_guard(path: &str, body: &[u8], reply: Reply) -> Reply {
+    wrap_loop_guard_with(path, body, reply, super::tool_loop::env_disabled())
+}
+
+#[cfg(test)]
+pub(crate) fn test_wrap_loop_guard_for_tests(
+    path: &str,
+    body: &[u8],
+    reply: Reply,
+    disabled: bool,
+) -> Reply {
+    wrap_loop_guard_with(path, body, reply, disabled)
+}
+
+fn wrap_loop_guard_with(path: &str, body: &[u8], reply: Reply, disabled: bool) -> Reply {
+    match reply {
+        Reply::Stream {
+            status,
+            content_type,
+            reader,
+        } => {
+            if disabled
+                || status >= 400
+                || !content_type.to_ascii_lowercase().contains("event-stream")
+            {
+                return Reply::Stream {
+                    status,
+                    content_type,
+                    reader,
+                };
+            }
+            let Some(proto) = super::loop_guard::stream_proto(path) else {
+                return Reply::Stream {
+                    status,
+                    content_type,
+                    reader,
+                };
+            };
+            let lang = super::tool_loop::conversation_lang(proto, body);
+            Reply::Stream {
+                status,
+                content_type,
+                reader: super::loop_guard::wrap_reader(reader, proto, lang),
+            }
+        }
+        other => other,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +329,197 @@ pub fn note_upstream(response: &ureq::Response) {
 /// 路由层自己加一个应答头（如 `X-Magpie-Left-Out`），随本次应答写出。
 pub fn note_header(name: &str, value: &str) {
     PASSTHROUGH.with(|p| p.borrow_mut().push((name.to_string(), value.to_string())));
+}
+
+// ---------------------------------------------------------------------------
+// 远 429 收回合（Go far_reset.go / retry_after_cap.go，adf5625b0）
+// ---------------------------------------------------------------------------
+
+/// 429 的等待超过它就不再当「一会儿的限流」：改写成客户端立刻结束回合的
+/// 拒绝（Go farWait = 5 分钟）。Codex 把无类型的 429 当 RetryLimit 睡完整个
+/// Retry-After（实测 221106 秒让它停在「Thinking」好几天）。
+const FAR_WAIT: Duration = Duration::from_secs(5 * 60);
+/// 体最大改写到 64 KiB——更长的多半不是错误对象，原样放行（只加头）。
+const FAR_BODY_MOST: usize = 64 << 10;
+/// Codex 自己认的 ChatGPT 后端错误类型：原样放行（Go codexOutTypes）。
+const CODEX_OUT_TYPES: [&str; 2] = ["usage_limit_reached", "usage_not_included"];
+/// x-codex-promo-message 的字数上限（Go promoMost）。
+const PROMO_MOST: usize = 600;
+
+#[derive(Clone, Copy, PartialEq)]
+enum FarProto {
+    Anthropic,
+    Responses,
+    Chat,
+}
+
+/// Go protoOfPath 的最小版：`/v1/responses` 与 `/v1/messages` 单独，其余 chat。
+fn far_proto(path: &str) -> FarProto {
+    let p = path.split('?').next().unwrap_or(path);
+    if p == "/v1/messages" || p.starts_with("/v1/messages/") {
+        FarProto::Anthropic
+    } else if p == "/v1/responses" || p.starts_with("/v1/responses/") {
+        FarProto::Responses
+    } else {
+        FarProto::Chat
+    }
+}
+
+/// Go farReset：`extra` 里 Retry-After（秒 / HTTP 日期）或 Retry-After-Ms 说
+/// 的等待 > FAR_WAIT 时返回它（Retry-After 优先）。
+fn far_reset_wait(extra: &[(String, String)]) -> Option<Duration> {
+    let get = |name: &str| {
+        extra
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_string())
+    };
+    let wait = if let Some(v) = get("retry-after") {
+        if let Ok(n) = v.parse::<f64>() {
+            (n > 0.0).then(|| Duration::from_secs_f64(n))
+        } else {
+            super::chat::parse_http_date(&v)
+                .map(|t| Duration::from_secs(t.saturating_sub(unix_now())))
+        }
+    } else {
+        get("retry-after-ms")
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|n| *n > 0.0)
+            .map(|ms| Duration::from_secs_f64(ms / 1000.0))
+    };
+    wait.filter(|d| *d > FAR_WAIT)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Go promoWords：把厂商的话变成 Codex 显示在「or try again at …」前面的
+/// header 值（可见 ASCII，破折号/引号转平，空白折单，≤600 字节在词界截断）。
+fn promo_words(msg: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for r in msg.chars() {
+        let r = match r {
+            '—' | '–' | '−' => '-',
+            '‘' | '’' => '\'',
+            '“' | '”' => '"',
+            '…' => {
+                out.push_str("...");
+                space = false;
+                continue;
+            }
+            _ => r,
+        };
+        if r.is_whitespace() {
+            if !space && !out.is_empty() {
+                out.push(' ');
+            }
+            space = true;
+            continue;
+        }
+        if !('\u{21}'..='\u{7e}').contains(&r) {
+            continue;
+        }
+        space = false;
+        out.push(r);
+    }
+    if out.len() > PROMO_MOST {
+        out.truncate(PROMO_MOST);
+        if let Some(i) = out.rfind(' ') {
+            if i > PROMO_MOST / 2 {
+                out.truncate(i);
+            }
+        }
+    }
+    out.trim_end_matches([' ', '.', ',', ';', ':']).to_string()
+}
+
+fn has_codex_header(extra: &[(String, String)]) -> bool {
+    extra
+        .iter()
+        .any(|(k, _)| k.to_ascii_lowercase().starts_with("x-codex-"))
+}
+
+/// Go endTurnSaid + retryCapWriter（adf5625b0）：把**终局** 429 按客户端
+/// 立刻停下的形状改写——`X-Should-Retry: false` 头永远加；体 ≤ 64 KiB 且
+/// 是错误对象时按协议改（Responses → `usage_limit_reached` + resets_at；
+/// Chat → 缺 code 补 `insufficient_quota`；Anthropic 体不动）。Retry-After
+/// 原样保留（前面的 magpie 还靠它休息账号）。
+fn apply_far_reset(path: &str, reply: &mut Reply, extra: &mut Vec<(String, String)>) {
+    let Some(wait) = far_reset_wait(extra) else {
+        return;
+    };
+    let Reply::Json { status, body } = reply else {
+        return;
+    };
+    if *status != 429 {
+        return;
+    }
+    if !extra
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("x-should-retry"))
+    {
+        extra.push(("X-Should-Retry".into(), "false".into()));
+    }
+    if body.len() > FAR_BODY_MOST {
+        return;
+    }
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return;
+    };
+    let Some(top) = value.as_object_mut() else {
+        return;
+    };
+    let Some(err) = top.get_mut("error").and_then(|e| e.as_object_mut()) else {
+        return;
+    };
+    let secs = wait.as_secs();
+    let quota_code = |e: &mut serde_json::Map<String, serde_json::Value>| {
+        let named = e
+            .get("code")
+            .and_then(|c| c.as_str())
+            .is_some_and(|s| !s.is_empty());
+        if !named {
+            e.insert(
+                "code".into(),
+                serde_json::Value::String("insufficient_quota".into()),
+            );
+        }
+    };
+    match far_proto(path) {
+        FarProto::Anthropic => return,
+        FarProto::Responses => {
+            let t = err.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if CODEX_OUT_TYPES.contains(&t) {
+                return;
+            }
+            err.insert(
+                "type".into(),
+                serde_json::Value::String("usage_limit_reached".into()),
+            );
+            err.insert("resets_at".into(), serde_json::json!(unix_now() + secs));
+            err.insert("resets_in_seconds".into(), serde_json::json!(secs));
+            if !err.get("plan_type").is_some_and(|p| p.is_string()) {
+                err.remove("plan_type");
+            }
+            quota_code(err);
+            if let Some(msg) = err.get("message").and_then(|m| m.as_str()).map(String::from) {
+                let promo = promo_words(&msg);
+                if !promo.is_empty() && !has_codex_header(extra) {
+                    extra.push(("X-Codex-Promo-Message".into(), promo));
+                }
+            }
+        }
+        FarProto::Chat => quota_code(err),
+    }
+    if let Ok(mut out) = serde_json::to_vec(&value) {
+        out.push(b'\n');
+        *body = out;
+    }
 }
 
 /// Bearer 闸（见 handle）：`Authorization: Bearer <token>` 对不对。
@@ -1343,5 +1591,461 @@ mod tests {
             assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
             assert!(reply.contains("zz-none/surro-x"), "{reply}");
         });
+    }
+}
+
+#[cfg(test)]
+mod far_reset_tests {
+    use super::*;
+
+    fn retry_after(v: &str) -> Vec<(String, String)> {
+        vec![("Retry-After".into(), v.into())]
+    }
+
+    fn has_header(extra: &[(String, String)], name: &str) -> bool {
+        extra.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+    }
+
+    #[test]
+    fn far_429_chat_adds_insufficient_quota_and_should_retry() {
+        let mut reply = Reply::Json {
+            status: 429,
+            body: br#"{"error":{"message":"slow down"}}"#.to_vec(),
+        };
+        let mut extra = retry_after("7200");
+        apply_far_reset("/v1/chat/completions", &mut reply, &mut extra);
+        let Reply::Json { status, body } = reply else {
+            panic!("json")
+        };
+        assert_eq!(status, 429);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["code"], "insufficient_quota");
+        assert!(has_header(&extra, "x-should-retry"));
+        // 已有 code 保留。
+        let mut reply = Reply::Json {
+            status: 429,
+            body: br#"{"error":{"code":"rate_limit_exceeded","message":"x"}}"#.to_vec(),
+        };
+        let mut extra = retry_after("7200");
+        apply_far_reset("/v1/chat/completions", &mut reply, &mut extra);
+        let Reply::Json { body, .. } = reply else {
+            panic!("json")
+        };
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["code"], "rate_limit_exceeded");
+    }
+
+    #[test]
+    fn far_429_responses_rewrites_type_and_resets() {
+        let mut reply = Reply::Json {
+            status: 429,
+            body: br#"{"error":{"message":"You've hit your usage limit"}}"#.to_vec(),
+        };
+        let mut extra = retry_after("7200");
+        apply_far_reset("/v1/responses", &mut reply, &mut extra);
+        let Reply::Json { body, .. } = reply else {
+            panic!("json")
+        };
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["type"], "usage_limit_reached");
+        assert_eq!(v["error"]["resets_in_seconds"], 7200);
+        assert!(v["error"]["resets_at"].as_u64().unwrap() > 0);
+        assert_eq!(v["error"]["code"], "insufficient_quota");
+        assert!(has_header(&extra, "x-codex-promo-message"));
+        // Codex 自家类型原样放行（不补 resets 字段）。
+        let mut reply = Reply::Json {
+            status: 429,
+            body: br#"{"error":{"type":"usage_limit_reached","message":"x"}}"#.to_vec(),
+        };
+        let mut extra = retry_after("7200");
+        apply_far_reset("/v1/responses", &mut reply, &mut extra);
+        let Reply::Json { body, .. } = reply else {
+            panic!("json")
+        };
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["type"], "usage_limit_reached");
+        assert!(v["error"].get("resets_at").is_none());
+    }
+
+    #[test]
+    fn short_wait_anthropic_and_other_statuses_untouched() {
+        // 5 分钟以内是限流：体不动，也不加头。
+        let mut reply = Reply::Json {
+            status: 429,
+            body: br#"{"error":{"message":"x"}}"#.to_vec(),
+        };
+        let mut extra = retry_after("60");
+        apply_far_reset("/v1/chat/completions", &mut reply, &mut extra);
+        let Reply::Json { body, .. } = reply else {
+            panic!("json")
+        };
+        assert_eq!(body, br#"{"error":{"message":"x"}}"#);
+        assert!(!has_header(&extra, "x-should-retry"));
+        // Anthropic：只加头，体不动。
+        let mut reply = Reply::Json {
+            status: 429,
+            body: br#"{"error":{"type":"rate_limit_error","message":"x"}}"#.to_vec(),
+        };
+        let mut extra = retry_after("7200");
+        apply_far_reset("/v1/messages", &mut reply, &mut extra);
+        let Reply::Json { body, .. } = reply else {
+            panic!("json")
+        };
+        assert_eq!(body, br#"{"error":{"type":"rate_limit_error","message":"x"}}"#);
+        assert!(has_header(&extra, "x-should-retry"));
+        // 非 429 不动。
+        let mut reply = Reply::Json {
+            status: 503,
+            body: b"x".to_vec(),
+        };
+        let mut extra = retry_after("7200");
+        apply_far_reset("/v1/chat/completions", &mut reply, &mut extra);
+        assert!(!has_header(&extra, "x-should-retry"));
+    }
+
+    #[test]
+    fn retry_after_ms_and_http_date_forms_work() {
+        let extra = vec![("retry-after-ms".into(), "600000".into())];
+        assert!(far_reset_wait(&extra).is_some());
+        assert!(far_reset_wait(&retry_after("Wed, 02 Jan 2030 00:00:00 GMT")).is_some());
+        assert!(far_reset_wait(&retry_after("not-a-date")).is_none());
+        assert!(far_reset_wait(&retry_after("300")).is_none());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 流侧 loop guard 的 httpd 单点挂载测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod loop_guard_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn read_reply(reply: Reply) -> (u16, String, Vec<u8>) {
+        match reply {
+            Reply::Json { status, body } => (status, "application/json".into(), body),
+            Reply::Stream {
+                status,
+                content_type,
+                mut reader,
+            } => {
+                let mut body = Vec::new();
+                reader.read_to_end(&mut body).expect("read stream");
+                (status, content_type, body)
+            }
+        }
+    }
+
+    fn chat_loop_sse(lines: usize) -> String {
+        let seq = [
+            "Now.", "Writing.", "Go.", "Let me write.", "OK.", "Here.", "Produce.",
+            "Now.", "Writing.", "Final.", "Go.", "Let me write.", "OK.", "Producing.",
+        ];
+        let mut out = String::new();
+        for i in 0..lines {
+            let v = json!({
+                "id": "c1",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"reasoning_content": format!("{}\n\n", seq[i % seq.len()])}}]
+            });
+            out.push_str(&format!("data: {v}\n\n"));
+        }
+        out.push_str("data: [DONE]\n\n");
+        out
+    }
+
+    #[test]
+    fn httpd_wrap_loop_guard_only_wraps_valid_sse_dialogued_streams() {
+        // 非 SSE：不动
+        let reply = Reply::Stream {
+            status: 200,
+            content_type: "application/json".into(),
+            reader: Box::new(std::io::Cursor::new(b"{\"x\":1}".to_vec())),
+        };
+        let (_, _, out) =
+            read_reply(wrap_loop_guard_with("/v1/chat/completions", b"{}", reply, false));
+        assert_eq!(out, b"{\"x\":1}");
+        // 非对话端点：不动
+        let looped = chat_loop_sse(300).into_bytes();
+        let reply = Reply::Stream {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            reader: Box::new(std::io::Cursor::new(looped.clone())),
+        };
+        let (_, _, out) =
+            read_reply(wrap_loop_guard_with("/v1/models", b"{}", reply, false));
+        assert_eq!(out, looped);
+        // 非 2xx：不动
+        let reply = Reply::Stream {
+            status: 400,
+            content_type: "text/event-stream".into(),
+            reader: Box::new(std::io::Cursor::new(looped.clone())),
+        };
+        let (_, _, out) = read_reply(wrap_loop_guard_with(
+            "/v1/chat/completions",
+            br#"{"messages":[{"role":"user","content":"hi"}]}"#,
+            reply,
+            false,
+        ));
+        assert_eq!(out, looped);
+        // 开关关掉：不动
+        let reply = Reply::Stream {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            reader: Box::new(std::io::Cursor::new(looped.clone())),
+        };
+        let (_, _, out) = read_reply(wrap_loop_guard_with(
+            "/v1/chat/completions",
+            br#"{"messages":[{"role":"user","content":"hi"}]}"#,
+            reply,
+            true,
+        ));
+        assert_eq!(out, looped);
+    }
+
+    #[test]
+    fn httpd_wrap_loop_guard_cuts_loop_and_keeps_normal_stream_exact() {
+        let normal = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"你好\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let reply = Reply::Stream {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            reader: Box::new(std::io::Cursor::new(normal.as_bytes().to_vec())),
+        };
+        let (status, _, out) = read_reply(wrap_loop_guard_with(
+            "/v1/chat/completions",
+            br#"{"messages":[{"role":"user","content":"hi"}]}"#,
+            reply,
+            false,
+        ));
+        assert_eq!(status, 200);
+        assert_eq!(out, normal.as_bytes(), "normal stream must pass through byte for byte");
+
+        // 三协议命中：错误帧 + 不再有正常收尾
+        for (path, looped, failed_marker, done_marker) in [
+            (
+                "/v1/chat/completions",
+                chat_loop_sse(600),
+                "\"type\":\"api_error\"",
+                "data: [DONE]",
+            ),
+            (
+                "/v1/responses",
+                {
+                    let mut s = String::new();
+                    for i in 0..600 {
+                        let v = json!({
+                            "type": "response.reasoning_summary_text.delta",
+                            "delta": format!("{}\n\n", ["Now.", "Writing.", "Go.", "Let me write.", "OK.", "Here.", "Produce."][i % 7])
+                        });
+                        s.push_str(&format!("event: response.reasoning_summary_text.delta\ndata: {v}\n\n"));
+                    }
+                    s.push_str("event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n");
+                    s
+                },
+                "\"type\":\"response.failed\"",
+                "\"type\":\"response.completed\"",
+            ),
+            (
+                "/v1/messages",
+                {
+                    let mut s = String::new();
+                    for i in 0..600 {
+                        let v = json!({
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "thinking_delta", "thinking": format!("{}\n\n", ["Now.", "Writing.", "Go.", "Let me write.", "OK.", "Here.", "Produce."][i % 7])}
+                        });
+                        s.push_str(&format!("event: content_block_delta\ndata: {v}\n\n"));
+                    }
+                    s.push_str("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+                    s
+                },
+                "event: error",
+                "\"type\":\"message_stop\"",
+            ),
+        ] {
+            let reply = Reply::Stream {
+                status: 200,
+                content_type: "text/event-stream".into(),
+                reader: Box::new(ChunkedRead::new(looped.into_bytes(), 4096)),
+            };
+            let body = match crate::engine_gateway::loop_guard::stream_proto(path) {
+                Some(_) => br#"{"messages":[{"role":"user","content":"hi"}],"input":"hi"}"#.to_vec(),
+                None => unreachable!(),
+            };
+            let (status, _, out) =
+                read_reply(wrap_loop_guard_with(path, &body, reply, false));
+            assert_eq!(status, 200, "{path}");
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("This reply was stopped"), "{path}: {text}");
+            assert!(text.contains(failed_marker), "{path}: {text}");
+            assert!(!text.contains(done_marker), "{path}: done marker survived: {text}");
+            assert!(text.contains("stuck in a loop"), "{path}: {text}");
+        }
+    }
+
+    struct ChunkedRead {
+        data: Vec<u8>,
+        pos: usize,
+        step: usize,
+    }
+    impl ChunkedRead {
+        fn new(data: Vec<u8>, step: usize) -> Self {
+            ChunkedRead { data, pos: 0, step }
+        }
+    }
+    impl Read for ChunkedRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = self.step.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    /// 真 TCP 走 `serve_on` → routes → 假厂商 SSE：验证 httpd 挂点的实际线
+    /// 路行为：普通流字节逐字节原样、循环流被截断写错误帧、假厂商各问一次。
+    #[test]
+    fn httpd_stream_loop_guard_over_tcp_loop_and_passthrough() {
+        let lock = crate::engine_gateway::TEST_SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // 假厂商：读完整请求，按 outbound body 的 model 决定回普通/循环 SSE。
+        let vendor_listener = TcpListener::bind("127.0.0.1:0").expect("bind vendor");
+        let vendor_port = vendor_listener.local_addr().unwrap().port();
+        let vendor_seen = Arc::new(AtomicUsize::new(0));
+        let seen_t = vendor_seen.clone();
+        let _vendor_thread = std::thread::spawn(move || {
+            for stream in vendor_listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let mut reader = BufReader::new(match stream.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                });
+                let mut start = String::new();
+                if reader.read_line(&mut start).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            length = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; length];
+                if length > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let body_str = String::from_utf8_lossy(&body);
+                seen_t.fetch_add(1, Ordering::SeqCst);
+                let sse = if body_str.contains("\"model\":\"loop\"") {
+                    chat_loop_sse(2000)
+                } else {
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string()
+                };
+                let mut stream = stream;
+                let _ = enc_write_all(
+                    &mut stream,
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        sse.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = enc_write_all(&mut stream, sse.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        // 沙箱 providers.json
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "marionette-test-httpd-loop-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(dir.join("magpie")).unwrap();
+        std::fs::write(
+            dir.join("magpie").join("providers.json"),
+            format!(
+                r#"{{"providers":[{{"id":"wb","name":"WB","key":"k","chat":"http://127.0.0.1:{vendor_port}/v1"}}]}}"#
+            ),
+        )
+        .unwrap();
+        let prior_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+        let gateway = Arc::new(Gateway::open().expect("gateway"));
+        match &prior_xdg {
+            Some(p) => std::env::set_var("XDG_CONFIG_HOME", p),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
+        let addr = listener.local_addr().unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = shutdown.clone();
+        let gw = gateway.clone();
+        let server = std::thread::spawn(move || serve_on(listener, gw, flag, None));
+
+        let ask = |model: &str| -> String {
+            let body = format!(
+                r#"{{"model":"wb/{model}","stream":true,"messages":[{{"role":"user","content":"hi"}}]}}"#
+            );
+            let mut c = TcpStream::connect(addr).unwrap();
+            let req = format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            c.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            let (_, body) = out.split_once("\r\n\r\n").expect("http headers");
+            body.to_string()
+        };
+        let normal_expected = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let first = ask("normal");
+        assert_eq!(first, normal_expected, "normal stream bytes changed");
+        let second = ask("loop");
+        assert!(second.contains("This reply was stopped"), "{second}");
+        assert!(second.contains("stuck in a loop"), "{second}");
+        assert!(!second.contains("data: [DONE]"), "{second}");
+        shutdown.store(true, Ordering::Release);
+        server.join().expect("server panic").expect("server err");
+        let vendor_connections = vendor_seen.load(Ordering::SeqCst);
+        assert_eq!(vendor_connections, 2, "each request asked the vendor once");
+        // 停假厂商：drop listener? 线程阻塞在 incoming；不必等待，测试进程退出即止。
+        drop(dir_cleanup(dir, lock));
+    }
+
+    fn enc_write_all(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+        stream.write_all(bytes)
+    }
+
+    fn dir_cleanup(
+        dir: std::path::PathBuf,
+        lock: std::sync::MutexGuard<'static, ()>,
+    ) -> (std::path::PathBuf, std::sync::MutexGuard<'static, ()>) {
+        let _ = std::fs::remove_dir_all(&dir);
+        (dir, lock)
     }
 }

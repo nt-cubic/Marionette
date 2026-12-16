@@ -781,6 +781,8 @@ fn call_model(
         }
     }
     let mut headers = source.headers.clone();
+    // 进程内引擎才有 opencode_client（magpie 回退 SKU 无 engine_gateway 模块）。
+    #[cfg(engine_rust_active)]
     if crate::engine_gateway::opencode_client::opencode_url(&url) {
         // OpenCode Zen/Go reject requests without OpenCode client session headers
         // (400 MissingSessionID); synthesize them the same way the gateway does.
@@ -1549,6 +1551,7 @@ mod tests {
                 endpoint: "https://relay.example/v1".into(),
                 protocol: "chat".into(),
                 models: vec!["cheap-1".into()],
+                image_side: None,
             },
         )
         .unwrap();
@@ -1662,6 +1665,7 @@ mod tests {
                 endpoint: "https://m.example/v1".into(),
                 protocol: "chat".into(),
                 models: vec!["m1".into()],
+                image_side: None,
             },
         )
         .unwrap();

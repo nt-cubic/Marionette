@@ -22,7 +22,9 @@
 //!   流式 2xx 一旦把 Stream 交出去就是最终答案，已发出的字节绝不回头。
 //!
 //! 与 Go 版刻意收敛的差异：Smart/usage/pace/free/fast/cheap/drain/expiring 无
-//! 额度数据（见上）；无「休息」记忆（失败成员不会被后续请求降权）；无
+//! 额度数据（见上）；休息记忆只有进程内分级（chat.rs 的 rest 表：按
+//! resets_at/Retry-After 休息到那时、过载短休、其余 60s——Go restingUntil
+//! 家族的子集，不落盘、无逐次退避）；无
 //! FirstToken/Patience 等待；无 rules/classifier/auto 派生组；无 Placed 排序；
 //! `Within` 继承（空 routing 的嵌套组沿用外层池化路由）不做——嵌套组按自己的
 //! routing 走。
@@ -451,8 +453,11 @@ fn plan_raw(groups: &[Group], asked: &str, ctx: &PlanCtx, advance: bool) -> Vec<
     out
 }
 
-/// 出站用候选表：provider 不存在的成员跳过（Go 的成员解析失败同款），推进
-/// 轮转状态。空 = 无处可发（调用方 404）。
+/// 出站用候选表：provider 不存在的成员跳过（Go 的成员解析失败同款），
+/// `extra["off"]==true` 的来源也跳过（Go Provider.Off `json:"off"`，agents_off
+/// 语义：关掉的来源钥匙/设置留着，但组、后备与点名请求都不再去它——我们
+/// 的界面不写这字段，这是 providers.json 手改用户的互通承诺），推进轮转
+/// 状态。空 = 无处可发（调用方 404）。
 pub fn plan_with(
     groups: &[Group],
     providers: &[Provider],
@@ -461,7 +466,11 @@ pub fn plan_with(
 ) -> Vec<Candidate> {
     plan_raw(groups, asked, ctx, true)
         .into_iter()
-        .filter(|c| providers.iter().any(|p| p.id == c.provider))
+        .filter(|c| {
+            providers.iter().any(|p| {
+                p.id == c.provider && !p.extra.get("off").and_then(|v| v.as_bool()).unwrap_or(false)
+            })
+        })
         .collect()
 }
 
@@ -523,9 +532,18 @@ pub fn drive(cands: &[Candidate], mut f: impl FnMut(&Candidate) -> Attempt) -> R
     last.unwrap_or_else(|| Reply::error(404, "no member to send to"))
 }
 
-/// Go `retryable` 的口径：换个成员可能做得更好的失败——厂商忙/欠费/挂了，
-/// 或这把钥匙/这个来源服务不了——**不是请求本身的错**。会话超窗（tooLong）
-/// 在每个成员上一样长，不换（agent 该去压缩）。
+/// Go `retryable`（fallback.go:2665 现版）的口径：换个成员可能做得更好的
+/// 失败——厂商忙/欠费/挂了，或这把钥匙/这个来源服务不了——**不是请求本身
+/// 的错**。会话超窗（tooLong）在每个成员上一样长，不换（agent 该去压缩）。
+/// 2026-12-16 大扩：451 任意体、modelRetired、EdgeBlocked（405 防火墙页）、
+/// restrictedSaid（ZCode 3012 / WorkBuddy 11140 受限账号提示，任意 4xx）、
+/// imageLimitRefused（图片尺寸/张数上限措辞）、failCredit（4xx 里积分/余额
+/// 措辞但无 quota 词）、claudeOffWords（账号被停用）、refusedWords（厂商拒
+/// prompt）、upstreamFailedWords（中转说上游拒了）、reasoningBackRefused
+/// （要求回传 reasoning）、bodyArrivalTimeout（体没按时到达）；400/422 分支
+/// 在原 quota/model 词之上补 shapeWords/unsaidWords/regionWords/zhipuImageRef。
+/// 词表全部手写等价（不引 regex crate），取词与 Go wordsOf 同口径
+/// （bodycap::error_words，含 `\uXXXX` 解码半边）。
 pub fn retryable(status: u16, body: &[u8]) -> bool {
     if status < 400 {
         return false;
@@ -533,40 +551,853 @@ pub fn retryable(status: u16, body: &[u8]) -> bool {
     if super::bodycap::window_full(status, body) {
         return false;
     }
+    if body_arrival_timeout(status, body) {
+        return true;
+    }
     match status {
-        401 | 402 | 403 | 404 | 408 | 429 => true,
-        s if s >= 500 => true,
-        400 | 422 => {
-            // 400/422 里只有措辞说明「这个成员不行」才换：额度/欠费/模型不在。
-            let lower = String::from_utf8_lossy(body).to_lowercase();
-            const WORDS: [&str; 18] = [
-                "quota",
-                "insufficient",
-                "balance",
-                "credit",
-                "billing",
-                "余额",
-                "额度",
-                "欠费",
-                "model_not_found",
-                "model not found",
-                "does not exist",
-                "not supported",
-                "unknown model",
-                "invalid model",
-                "no such model",
-                "model is not available",
-                "not available in",
-                "unsupported model",
-            ];
-            WORDS.iter().any(|w| lower.contains(w))
+        401 | 402 | 403 | 404 | 408 | 429 => return true,
+        s if s >= 500 => return true,
+        // 451 任意体（legalRefused，e95bab751）：厂商不服务这个内容/地区，
+        // 换个成员可能行。
+        451 => return true,
+        _ => {}
+    }
+    let m = super::bodycap::error_words(body);
+    // modelRetired（fallback.go:2301）：模型退役措辞 + 无 quota 词 → 换人。
+    if matches!(status, 400 | 404 | 410 | 422) && model_retired(&m) && !quota_words(&m) {
+        return true;
+    }
+    // provider.EdgeBlocked（notapi.go:1658）：405 防火墙页等——地址被挡，
+    // 换个来源走别的路。
+    if edge_blocked(&m) {
+        return true;
+    }
+    // restrictedSaid（routing.go:978）：受限账号提示（magpie/插件自己话或
+    // 厂商自家 11140/3012 措辞），任意 4xx。
+    if restricted_said(&m) {
+        return true;
+    }
+    // imageLimitRefused（fallback.go:2377，cff339b99）：图片尺寸/张数上限。
+    if image_limit_refused(status, &m) {
+        return true;
+    }
+    let four_xx = status < 500;
+    // failCredit（f3cfb5d91）：4xx 里积分/余额措辞但无 quota 词——另一个
+    // 账号可能有余额。
+    if four_xx && credit_refused(&m) {
+        return true;
+    }
+    // claudeOffWords（routing.go:1010）：账号被停用（组织 disabled / on
+    // hold），与请求无关。
+    if four_xx && claude_off_words(&m) {
+        return true;
+    }
+    // refusedWords（fallback.go:2347）：厂商拒这个客户端/prompt（任意 4xx）。
+    if four_xx && refused_words(&m) {
+        return true;
+    }
+    if status == 400 || status == 422 {
+        return quota_or_model_words(&m)
+            || shape_words(&m)
+            || unsaid_words(&m)
+            || region_words(&m)
+            || zhipu_image_refusal(&m)
+            || upstream_failed_words(&m)
+            || reasoning_back_refused(&m);
+    }
+    false
+}
+
+/// 既有 400/422 的 quota/模型词表（保留原文，未动语义）。
+fn quota_or_model_words(m: &str) -> bool {
+    const WORDS: [&str; 18] = [
+        "quota",
+        "insufficient",
+        "balance",
+        "credit",
+        "billing",
+        "余额",
+        "额度",
+        "欠费",
+        "model_not_found",
+        "model not found",
+        "does not exist",
+        "not supported",
+        "unknown model",
+        "invalid model",
+        "no such model",
+        "model is not available",
+        "not available in",
+        "unsupported model",
+    ];
+    WORDS.iter().any(|w| m.contains(w))
+}
+
+/// Go provider.QuotaWords 的判别子集（modelRetired 的守卫用；对不上
+/// quota_or_model_words 的全部形状没关系——守卫宁可漏判也不误拦换人）。
+fn quota_words(m: &str) -> bool {
+    ["quota", "额度", "用量", "usage limit", "rate limit", "使用上限"]
+        .iter()
+        .any(|w| m.contains(w))
+}
+
+/// Go creditWords（routing.go:389）的判别子集 + f3cfb5d91 的积分措辞；
+/// failCredit 的口径是「有 credit 词且没有 quota 词」。
+fn credit_refused(m: &str) -> bool {
+    if quota_words(m) {
+        return false;
+    }
+    [
+        "insufficient balance",
+        "insufficient credit",
+        "insufficient fund",
+        "balance",
+        "credit",
+        "billing",
+        "payment",
+        "arrear",
+        "overdue",
+        "suspended",
+        "余额",
+        "欠费",
+        "充值",
+        "积分已不足",
+        "可用积分已不足",
+    ]
+    .iter()
+    .any(|w| m.contains(w))
+}
+
+/// Go bodyArrivalTimeout（fallback.go:3100，f90e23b7b）：Command Code 的
+/// 上传超时——400 + 精确的 code/message 对。
+fn body_arrival_timeout(status: u16, body: &[u8]) -> bool {
+    if status != 400 {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            let e = v.get("error")?;
+            Some(
+                e.get("code").and_then(|c| c.as_str()) == Some("invalid_request")
+                    && e.get("message").and_then(|c| c.as_str())
+                        == Some("The request body did not arrive in time."),
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Go retiredWords（fallback.go:2290）：`"ModelDeprecated"` / model_deprecated /
+/// `model.{0,80}(has been|was|is now|is) (deprecated|retired|discontinued|
+/// decommissioned|sunset)`。substring 语义与 Go 正则一致（无 \b）。
+fn model_retired(m: &str) -> bool {
+    if m.contains("modeldeprecated") || m.contains("model_deprecated") {
+        return true;
+    }
+    const VERBS: [&str; 4] = ["has been", "was", "is now", "is"];
+    const STATES: [&str; 5] = [
+        "deprecated",
+        "retired",
+        "discontinued",
+        "decommissioned",
+        "sunset",
+    ];
+    let mut from = 0;
+    while let Some(pos) = m[from..].find("model") {
+        let at = from + pos + "model".len();
+        let limit = (at + 80).min(m.len());
+        for verb in VERBS {
+            let mut v = at;
+            while v <= limit {
+                if m[v..].starts_with(verb) {
+                    let gap = v + verb.len();
+                    if m.as_bytes().get(gap) == Some(&b' ') {
+                        let s = gap + 1;
+                        if STATES.iter().any(|st| m[s..].starts_with(st)) {
+                            return true;
+                        }
+                    }
+                }
+                v += 1;
+            }
         }
-        _ => false,
+        from = at;
+    }
+    false
+}
+
+/// Go provider.EdgeBlocked（notapi.go:1658）+ BlockedHint 判别片段：
+/// 防火墙/边缘拦截页（Alibaba Cloud 405、Cloudflare、error code: 1005-1009/
+/// 1010-1012/1020）。
+fn edge_blocked(m: &str) -> bool {
+    if m.contains("request has been blocked")
+        || m.contains("errors.aliyun.com")
+        || m.contains("you have been blocked")
+        || m.contains("used cloudflare to restrict access")
+        || m.contains("the provider's network firewall blocked requests from this ip")
+    {
+        return true;
+    }
+    // error code: 10(0[5-9]|1[0-2]|20)\b
+    let mut from = 0;
+    while let Some(pos) = m[from..].find("error code: 10") {
+        let at = from + pos + "error code: 10".len();
+        let hit = matches!(
+            (m.as_bytes().get(at), m.as_bytes().get(at + 1)),
+            (Some(b'0'), Some(b'5'..=b'9')) | (Some(b'1'), Some(b'0'..=b'2')) | (Some(b'2'), Some(b'0'))
+        );
+        if hit {
+            let end = at + 2;
+            let boundary = m[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            if boundary {
+                return true;
+            }
+        }
+        from = at;
+    }
+    false
+}
+
+/// Go restrictedSaid（routing.go:978）：magpie/插件自己话的受限账号提示
+/// （WB/ZCode 3012/Copilot ToS hint 的判别片段——中转链里上游 Go magpie
+/// 写下的话我们也要认得）+ WorkBuddy 自家 11140 displayMsg 措辞（中英）。
+fn restricted_said(m: &str) -> bool {
+    [
+        "restricted this account for unusual activity",
+        "risk control blocked this account",
+        "unusual activity (code 3012)",
+        "account has been restricted due to unusual activity",
+        "账号存在异常行为",
+        "帳號存在異常行為",
+        "copilot requests away under its terms of service",
+    ]
+    .iter()
+    .any(|w| m.contains(w))
+}
+
+/// Go claudeOffWords（routing.go:1010）：Anthropic 账号停用措辞（撇号三种
+/// 形态都认）。
+fn claude_off_words(m: &str) -> bool {
+    if m.contains("this organization has been disabled")
+        || m.contains("organization has disabled claude subscription access")
+        || m.contains("oauth authentication is currently not allowed for this organization")
+    {
+        return true;
+    }
+    // can(' | ’ | not) 三种撇号/否定形态（Go claudeOffWords 的 (?:'|\x{2019}|no)t）。
+    for joiner in ["can't", "can’t", "cannot"] {
+        if m.contains(&format!("account is on hold and {joiner} use claude")) {
+            return true;
+        }
+        for tail in ["replies", "responses"] {
+            if m.contains(&format!("account {joiner} receive {tail} from claude")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Go refusedWords（fallback.go:2347）：厂商拒这个客户端/prompt。
+fn refused_words(m: &str) -> bool {
+    m.contains("unapproved channel")
+        || m.contains("illegal api invocation")
+        || m.contains("system prompt carries another agent's identity line")
+}
+
+/// Go upstreamFailedWords（codex_backend.go:4644，#4632）：中转说上游拒了。
+fn upstream_failed_words(m: &str) -> bool {
+    m.contains("upstream request failed")
+}
+
+/// Go regionWords（fallback.go:2504）：地区不支持。
+fn region_words(m: &str) -> bool {
+    m.contains("user location is not supported for the api use")
+        || m.contains("unsupported_country_region_territory")
+        || m.contains("country, region or territory not supported")
+        || m.contains("country,region or territory not supported")
+}
+
+/// Go zhipuImageRefusal（webp.go:35，#4732）：GLM 读不了的图。
+fn zhipu_image_refusal(m: &str) -> bool {
+    m.contains("必须传入file_id、file_url、file_data至少之一")
+        || m.contains("图片输入格式")
+        || m.contains("[1210][")
+        || m.contains("[1214][")
+}
+
+/// Go shapeWords（fallback.go:2415）。
+fn shape_words(m: &str) -> bool {
+    if m.contains("failed to deserialize")
+        || m.contains("does not match any of the expected tags")
+        || m.contains("unknown_parameter")
+        || m.contains("extra inputs are not permitted")
+        || m.contains("extra fields are not permitted")
+        || m.contains("additional properties are not allowed")
+        || m.contains("schema exceeds the maximum nesting depth")
+        || m.contains("schema exceeds the maximum depth")
+        || m.contains("schema specified other fields alongside any_of")
+        || m.contains("schema specified other fields alongside anyof")
+        || m.contains("inferhub.001001005.400")
+    {
+        return true;
+    }
+    // unknown (item |content |input )?(type|variant|field|parameter)
+    for pre in ["", "item ", "content ", "input "] {
+        for kind in ["type", "variant", "field", "parameter"] {
+            if m.contains(&format!("unknown {pre}{kind}")) {
+                return true;
+            }
+        }
+    }
+    // unrecognized (request argument|field|parameter)
+    for kind in ["request argument", "field", "parameter"] {
+        if m.contains(&format!("unrecognized {kind}")) {
+            return true;
+        }
+    }
+    // schema[^"]{0,60}nesting depth
+    if gap_then(m, "schema", 60, "nesting depth", |c| c != '"') {
+        return true;
+    }
+    // function_declarations\[\d+\].parameters
+    let mut from = 0;
+    while let Some(pos) = m[from..].find("function_declarations[") {
+        let at = from + pos + "function_declarations[".len();
+        let mut d = at;
+        while m.as_bytes().get(d).is_some_and(|b| b.is_ascii_digit()) {
+            d += 1;
+        }
+        if d > at && m[d..].starts_with("].parameters") {
+            return true;
+        }
+        from = at;
+    }
+    false
+}
+
+/// Go unsaidWords（fallback.go:2432，#2313）：Command Code 只给 trace_id 的
+/// 拒答——行首（或引号/冒号后）`invalid request error trace_id: <hex16+>`。
+fn unsaid_words(m: &str) -> bool {
+    let needle = "invalid request error trace_id: ";
+    let mut from = 0;
+    while let Some(pos) = m[from..].find(needle) {
+        let at = from + pos;
+        // 前缀：串首、`"`、`\"` 或 `: `
+        let head_ok = at == 0
+            || m[..at].ends_with("\\\"")
+            || m[..at].ends_with('"')
+            || m[..at].ends_with(": ");
+        if head_ok {
+            let mut h = at + needle.len();
+            while m.as_bytes().get(h).is_some_and(|b| b.is_ascii_hexdigit()) {
+                h += 1;
+            }
+            if h >= at + needle.len() + 16 {
+                // 结尾（Go `(\\?"|\s*$)`）：串尾、`"`、`\"`，或其后只剩空白。
+                let tail_ok = match m[h..].chars().next() {
+                    None => true,
+                    Some('"') | Some('\\') => true,
+                    _ => m[h..].chars().all(|c| c.is_whitespace()),
+                };
+                if tail_ok {
+                    return true;
+                }
+            }
+        }
+        from = at + 1;
+    }
+    false
+}
+
+/// Go thinkingBackRefusal + reasoningBackWords（thinking_back.go）。
+fn reasoning_back_refused(m: &str) -> bool {
+    if m.contains("in the thinking mode must be passed back")
+        && (m.contains("content[].thinking") || m.contains("reasoning_content"))
+    {
+        return true;
+    }
+    // \breasoning_content\b[^"]{0,40}\b(is missing|required|must be passed|…)
+    let mut from = 0;
+    while let Some(pos) = m[from..].find("reasoning_content") {
+        let at = from + pos + "reasoning_content".len();
+        for tail in ["is missing", "is required", "must be passed", "must be provided", "must be included"] {
+            if bounded_from(m, at, 40, tail, |c| c != '"') {
+                return true;
+            }
+        }
+        from = at;
+    }
+    // \b(missing|required)\b[^"]{0,80}\breasoning_content\b
+    for head in ["missing", "required"] {
+        let mut f = 0;
+        while let Some(pos) = m[f..].find(head) {
+            let at = f + pos + head.len();
+            if word_boundary(m, f + pos, at)
+                && bounded_from(m, at, 80, "reasoning_content", |c| c != '"')
+            {
+                return true;
+            }
+            f = at;
+        }
+    }
+    false
+}
+
+/// 图片词（imageLimitRefused 的名词表，Go `(?:images?|pictures?|photos?)\b`）。
+const IMAGE_NOUNS: [&str; 6] = ["image", "images", "picture", "pictures", "photo", "photos"];
+
+/// Go imageLimitRefused（fallback.go:2377）：图片尺寸/张数上限，400/413/422
+/// 且不是窗口满。
+fn image_limit_refused(status: u16, m: &str) -> bool {
+    if !matches!(status, 400 | 413 | 422) || super::bodycap::window_full(status, m.as_bytes()) {
+        return false;
+    }
+    image_size_limit(m) || image_count_limit(m)
+}
+
+/// Go imageSizeLimitWords（fallback.go:2352）四分支的有界扫描等价。
+fn image_size_limit(m: &str) -> bool {
+    // 1) 图片 ≤40 (larger than|too large|exceeds|exceeded|exceed|over) ≤30 数字+单位
+    for noun in IMAGE_NOUNS {
+        let mut from = 0;
+        while let Some(pos) = m[from..].find(noun) {
+            let at = from + pos + noun.len();
+            if word_boundary(m, from + pos, at) {
+                for verb in ["larger than", "too large", "exceeds", "exceeded", "exceed", "over"] {
+                    if let Some(vend) = np_at(m, at, 40, verb) {
+                        if let Some(nstart) = np_any(m, vend, 30) {
+                            if size_unit_at(m, nstart) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            from = at;
+        }
+    }
+    // 2) (maximum|max) ≤30 图片 ≤25 (size|payload)
+    for head in ["maximum", "max"] {
+        let mut from = 0;
+        while let Some(pos) = m[from..].find(head) {
+            let at = from + pos + head.len();
+            if word_boundary(m, from + pos, at) {
+                for (nstart, nend) in np_word_positions(m, at, 30, &IMAGE_NOUNS) {
+                    let _ = nstart;
+                    if np_at(m, nend, 25, "size").is_some()
+                        || np_at(m, nend, 25, "payload").is_some()
+                    {
+                        return true;
+                    }
+                }
+            }
+            from = at;
+        }
+    }
+    // 3+4) 图片 ≤25 (size|payload|file size) ≤35 (limit|max|maximum) / ≤25 动词 ≤25 数字
+    for noun in IMAGE_NOUNS {
+        let mut from = 0;
+        while let Some(pos) = m[from..].find(noun) {
+            let at = from + pos + noun.len();
+            if !word_boundary(m, from + pos, at) {
+                from = at;
+                continue;
+            }
+            for unit in ["size", "payload", "file size"] {
+                if let Some(uend) = np_at(m, at, 25, unit) {
+                    for tail in ["limit", "max", "maximum"] {
+                        if np_at(m, uend, 35, tail).is_some() {
+                            return true;
+                        }
+                    }
+                    for verb in ["exceeds", "exceeded", "exceed", "over"] {
+                        if let Some(vend) = np_at(m, uend, 25, verb) {
+                            if let Some(nstart) = np_any(m, vend, 25) {
+                                if size_unit_at(m, nstart) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            from = at;
+        }
+    }
+    false
+}
+
+/// Go imageCountLimitWords（fallback.go:2370，#10284）的分支等价。
+fn image_count_limit(m: &str) -> bool {
+    // 1) too many (new |total )?图片
+    for mid in ["", "new ", "total "] {
+        for noun in IMAGE_NOUNS {
+            if m.contains(&format!("too many {mid}{noun}")) {
+                return true;
+            }
+        }
+    }
+    // 2) (at most|up to|no more than|more than|over|exceeds|exceeded|exceed|max of|max|maximum) \d+ (\s+[a-z]+){0,3} 图片
+    for head in [
+        "at most",
+        "up to",
+        "no more than",
+        "more than",
+        "over",
+        "exceeds",
+        "exceeded",
+        "exceed",
+        "max of",
+        "max",
+        "maximum",
+    ] {
+        let mut from = 0;
+        while let Some(pos) = m[from..].find(head) {
+            let at = from + pos + head.len();
+            if m.as_bytes().get(at) == Some(&b' ') {
+                let mut d = at + 1;
+                while m.as_bytes().get(d).is_some_and(|b| b.is_ascii_digit()) {
+                    d += 1;
+                }
+                if d > at + 1 {
+                    // \s+([a-z]+\s+){0,3} 图片：跳空白，至多三段小写词再跳空白
+                    let mut w = d;
+                    let skip_ws = |w: &mut usize| {
+                        while matches!(m.as_bytes().get(*w), Some(b' ' | b'\t')) {
+                            *w += 1;
+                        }
+                    };
+                    skip_ws(&mut w);
+                    for _ in 0..4 {
+                        if IMAGE_NOUNS.iter().any(|n| m[w..].starts_with(n)) {
+                            return true;
+                        }
+                        let start = w;
+                        while m.as_bytes().get(w).is_some_and(|b| b.is_ascii_lowercase()) {
+                            w += 1;
+                        }
+                        if w == start {
+                            break;
+                        }
+                        skip_ws(&mut w);
+                    }
+                }
+            }
+            from = at;
+        }
+    }
+    // 3) (maximum|max) (number of )?图片 (per …|count|limit|is|allowed|supported)
+    for head in ["maximum", "max"] {
+        for mid in ["", "number of "] {
+            for noun in IMAGE_NOUNS {
+                let stem = format!("{head} {mid}{noun} ");
+                let mut from = 0;
+                while let Some(pos) = m[from..].find(&stem) {
+                    let at = from + pos + stem.len();
+                    for tail in [
+                        "per request",
+                        "per message",
+                        "per turn",
+                        "per prompt",
+                        "count",
+                        "limit",
+                        "is",
+                        "allowed",
+                        "supported",
+                    ] {
+                        if m[at..].starts_with(tail) {
+                            return true;
+                        }
+                    }
+                    from = at;
+                }
+            }
+        }
+    }
+    // 4/5/6) 图片 ≤30 (count|number) ≤25 (limit|max…) / 图片 ≤30 动词 ≤25 max ≤20 (count|number|limit)
+    for noun in IMAGE_NOUNS {
+        let mut from = 0;
+        while let Some(pos) = m[from..].find(noun) {
+            let at = from + pos + noun.len();
+            if word_boundary(m, from + pos, at) {
+                for unit in ["count", "number"] {
+                    if let Some(uend) = np_at(m, at, 30, unit) {
+                        for tail in ["limit", "max", "maximum", "exceeds", "exceeded", "exceed", "over"] {
+                            if np_at(m, uend, 25, tail).is_some() {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                for verb in ["exceeds", "exceeded", "exceed", "over"] {
+                    if let Some(vend) = np_at(m, at, 30, verb) {
+                        if let Some(mend) = np_at(m, vend, 25, "max").or_else(|| np_at(m, vend, 25, "maximum")) {
+                            for tail in ["count", "number", "limit"] {
+                                if np_at(m, mend, 20, tail).is_some() {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            from = at;
+        }
+    }
+    // 6b) (number|count) of 图片 ≤30 (exceeds|…|too high|too large|too many)
+    for head in ["number", "count"] {
+        for noun in IMAGE_NOUNS {
+            let stem = format!("{head} of {noun}");
+            let mut from = 0;
+            while let Some(pos) = m[from..].find(&stem) {
+                let at = from + pos + stem.len();
+                for tail in [
+                    "exceeds",
+                    "exceeded",
+                    "exceed",
+                    "over",
+                    "limit",
+                    "max",
+                    "maximum",
+                    "too high",
+                    "too large",
+                    "too many",
+                ] {
+                    if np_at(m, at, 30, tail).is_some() {
+                        return true;
+                    }
+                }
+                from = at;
+            }
+        }
+    }
+    // 7) 中文：图片(数量|个数|张数) ≤20 (超过|超出|过多|最多|上限|限制)；最多 ≤12 数字 张?图片
+    for unit in ["数量", "个数", "张数"] {
+        let stem = format!("图片{unit}");
+        let mut from = 0;
+        while let Some(pos) = m[from..].find(&stem) {
+            let at = from + pos + stem.len();
+            for tail in ["超过", "超出", "过多", "最多", "上限", "限制"] {
+                if cn_gap_then(m, at, 20, tail) {
+                    return true;
+                }
+            }
+            from = at;
+        }
+    }
+    {
+        let mut from = 0;
+        while let Some(pos) = m[from..].find("最多") {
+            let at = from + pos + "最多".len();
+            let mut c = at;
+            let mut used = 0;
+            while used <= 12 {
+                if m[c..].starts_with("图片") {
+                    return true;
+                }
+                if m[c..].starts_with("张图片") {
+                    return true;
+                }
+                match m[c..].chars().next() {
+                    Some(ch) if !"。！？.!?\r\n".contains(ch) => {
+                        c += ch.len_utf8();
+                        used += 1;
+                    }
+                    _ => break,
+                }
+            }
+            from = at;
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// 词表小工具
+// ---------------------------------------------------------------------------
+
+/// `head` 串内位置 `[start, end)` 前后都是词边界（词 = [0-9a-z_]）。
+fn word_boundary(m: &str, start: usize, end: usize) -> bool {
+    let before = m[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    let after = m[end..]
+        .chars()
+        .next()
+        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    before && after
+}
+
+/// 从 `at` 起，跳过至多 `gap` 个满足 `ok` 的字符后 `needle` 起头（Go
+/// `head[^X]{0,gap}needle` 的等价；每一步字符要么继续跳要么停）。
+fn bounded_from(m: &str, at: usize, gap: usize, needle: &str, ok: impl Fn(char) -> bool) -> bool {
+    let mut cursor = at;
+    let mut used = 0usize;
+    loop {
+        if m[cursor..].starts_with(needle) {
+            return true;
+        }
+        if used >= gap {
+            return false;
+        }
+        match m[cursor..].chars().next() {
+            Some(ch) if ok(ch) => {
+                cursor += ch.len_utf8();
+                used += 1;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// `gap_then` 的泛化（head 已定位，只查后半段）。词表内部用
+/// [`bounded_from`]，这个别名留给 `schema[^"]{0,60}nesting depth` 一类。
+fn gap_then(m: &str, head: &str, gap: usize, tail: &str, ok: impl Fn(char) -> bool + Copy) -> bool {
+    let mut from = 0;
+    while let Some(pos) = m[from..].find(head) {
+        if bounded_from(m, from + pos + head.len(), gap, tail, ok) {
+            return true;
+        }
+        from = from + pos + 1;
+    }
+    false
+}
+
+/// Go `[^.!?\r\n]{0,gap}`：跳过至多 `gap` 个非句读字符后 `needle` 起头，
+/// 命中返回 needle 结尾的下标。
+fn np_at(m: &str, at: usize, gap: usize, needle: &str) -> Option<usize> {
+    let mut cursor = at;
+    let mut used = 0usize;
+    loop {
+        if m[cursor..].starts_with(needle) {
+            return Some(cursor + needle.len());
+        }
+        if used >= gap {
+            return None;
+        }
+        match m[cursor..].chars().next() {
+            Some(ch) if !".!?\r\n".contains(ch) => {
+                cursor += ch.len_utf8();
+                used += 1;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// [`np_at`] 的多词版：gap 内每个 `words` 起头位置（start, end），按位置序。
+fn np_word_positions(m: &str, at: usize, gap: usize, words: &[&str]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut cursor = at;
+    let mut used = 0usize;
+    loop {
+        for w in words {
+            if m[cursor..].starts_with(w) {
+                out.push((cursor, cursor + w.len()));
+            }
+        }
+        if used >= gap {
+            return out;
+        }
+        match m[cursor..].chars().next() {
+            Some(ch) if !".!?\r\n".contains(ch) => {
+                cursor += ch.len_utf8();
+                used += 1;
+            }
+            _ => return out,
+        }
+    }
+}
+
+/// 从 `at` 起（≤gap 非句读内）出现的第一个 ASCII 数字位置。
+fn np_any(m: &str, at: usize, gap: usize) -> Option<usize> {
+    let mut cursor = at;
+    let mut used = 0usize;
+    loop {
+        if m.as_bytes().get(cursor).is_some_and(|b| b.is_ascii_digit()) {
+            return Some(cursor);
+        }
+        if used >= gap {
+            return None;
+        }
+        match m[cursor..].chars().next() {
+            Some(ch) if !".!?\r\n".contains(ch) => {
+                cursor += ch.len_utf8();
+                used += 1;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `\d+(\.\d+)?\s*(bytes?|b|[kmgt]i?b|kilobytes?|megabytes?|gigabytes?)\b`
+/// 在数字起点 `at` 处。
+fn size_unit_at(m: &str, at: usize) -> bool {
+    let mut d = at;
+    while m.as_bytes().get(d).is_some_and(|b| b.is_ascii_digit()) {
+        d += 1;
+    }
+    if d == at {
+        return false;
+    }
+    if m.as_bytes().get(d) == Some(&b'.') && m.as_bytes().get(d + 1).is_some_and(|b| b.is_ascii_digit()) {
+        d += 1;
+        while m.as_bytes().get(d).is_some_and(|b| b.is_ascii_digit()) {
+            d += 1;
+        }
+    }
+    while matches!(m.as_bytes().get(d), Some(b' ' | b'\t')) {
+        d += 1;
+    }
+    const UNITS: [&str; 13] = [
+        "kilobytes", "megabytes", "gigabytes", "kib", "mib", "gib", "tib", "kb", "mb", "gb", "tb", "bytes", "b",
+    ];
+    for unit in UNITS {
+        if m[d..].starts_with(unit) {
+            let end = d + unit.len();
+            let boundary = m[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            if boundary {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 中文有界扫描：`at` 起跳过至多 `gap` 个非句读字符后 `tail` 起头。
+fn cn_gap_then(m: &str, at: usize, gap: usize, tail: &str) -> bool {
+    let mut cursor = at;
+    let mut used = 0usize;
+    loop {
+        if m[cursor..].starts_with(tail) {
+            return true;
+        }
+        if used >= gap {
+            return false;
+        }
+        match m[cursor..].chars().next() {
+            Some(ch) if !"。！？.!?\r\n".contains(ch) => {
+                cursor += ch.len_utf8();
+                used += 1;
+            }
+            _ => return false,
+        }
     }
 }
 
 /// 网关层入口：从 store 快照 groups/providers（锁内只克隆，锁外解析，目录
-/// 联网也在锁外），算出出站候选表。
+/// 联网也在锁外），算出出站候选表。**休息中的候选被跳过；全在休息则无视
+/// 照发**（Go restingUntil 查询的同款兜底）——2026-12-16 起这条也罩住
+/// responses/messages 翻译路径的 `groups::drive`（chat.rs:1795-1798 注释
+/// 自述的欠账收口：此前只有 chat 直通循环查休息表）。
 pub fn plan_for(gw: &super::Gateway, asked: &str) -> Vec<Candidate> {
     let (groups, providers) = {
         let Ok(store) = gw.store.lock() else {
@@ -586,7 +1417,7 @@ pub fn plan_for(gw: &super::Gateway, asked: &str) -> Vec<Candidate> {
             })
             .collect()
     };
-    plan_with(
+    let cands = plan_with(
         &groups,
         &providers,
         asked,
@@ -594,7 +1425,17 @@ pub fn plan_for(gw: &super::Gateway, asked: &str) -> Vec<Candidate> {
             has_model: &known,
             catalog_ids: &ids,
         },
-    )
+    );
+    let live: Vec<Candidate> = cands
+        .iter()
+        .filter(|c| !super::chat::resting(&c.provider, &c.model))
+        .cloned()
+        .collect();
+    if live.is_empty() {
+        cands
+    } else {
+        live
+    }
 }
 
 /// 按候选的成员强度改写请求体（Go `withEffort`）：每个候选各算各的——
@@ -1129,6 +1970,262 @@ mod tests {
             b"This model's maximum context length is 8192 tokens"
         ));
         assert!(!retryable(400, b"prompt is too long"));
+    }
+
+    // ----- 2026-12-16 retryable 词表大扩（Go fallback.go:2665 现版家族） -----
+
+    #[test]
+    fn status_451_fails_over_on_any_body() {
+        // e95bab751：451 任意体（legalRefused）。
+        assert!(retryable(451, b""));
+        assert!(retryable(451, br#"{"error":"censorship_blocked"}"#));
+        assert!(retryable(451, b"<html>blocked</html>"));
+    }
+
+    #[test]
+    fn body_arrival_timeout_is_retryable() {
+        // f90e23b7b：Command Code 的上传超时（code/message 精确对）。
+        assert!(retryable(
+            400,
+            br#"{"error":{"code":"invalid_request","message":"The request body did not arrive in time."}}"#
+        ));
+        // 消息不同 / 状态不同都不算。
+        assert!(!retryable(
+            400,
+            br#"{"error":{"code":"invalid_request","message":"The request body arrived late."}}"#
+        ));
+        assert!(!retryable(
+            422,
+            br#"{"error":{"code":"invalid_request","message":"The request body did not arrive in time."}}"#
+        ));
+    }
+
+    #[test]
+    fn retired_models_fail_over() {
+        // Go retiredWords：OpenCode Zen 410 / OpenAI deprecated。
+        assert!(retryable(
+            410,
+            br#"{"type":"error","error":{"type":"ModelDeprecated","message":"Model exo-free has been deprecated."}}"#
+        ));
+        assert!(retryable(
+            400,
+            b"The model `gpt-4-turbo-2024` has been deprecated."
+        ));
+        assert!(retryable(404, b"model x was retired"));
+        assert!(retryable(422, b"model y is now discontinued"));
+        assert!(retryable(400, b"model_z is sunset"));
+        // 带 quota 词的不算退役（Go：Not when it also says quota or credit）——
+        // 词表层直接断言（retryable 的 400 分支随后仍会被 quota 词换人）。
+        let words = super::super::bodycap::error_words(b"model quota model has been deprecated");
+        assert!(model_retired(&words));
+        assert!(!model_retired(&super::super::bodycap::error_words(b"quota only, no retired talk")));
+        // 退役词不在 400/404/410/422 上不触发（409 保持不换）。
+        assert!(!retryable(409, b"model has been deprecated"));
+    }
+
+    #[test]
+    fn edge_blocked_firewall_pages_fail_over() {
+        // provider.EdgeBlocked：405 防火墙页（Alibaba Cloud）、Cloudflare、
+        // error code: 1005-1009/1010-1012/1020。
+        assert!(retryable(405, b"request has been blocked due to unusual activity"));
+        assert!(retryable(403, br#"see https://errors.aliyun.com"#));
+        assert!(retryable(403, b"you have been blocked"));
+        assert!(retryable(503, b"used cloudflare to restrict access"));
+        assert!(retryable(405, b"error code: 1006, visit the url"));
+        assert!(retryable(405, b"error code: 1020"));
+        // 边界：1004 / 1013 / 1021 不在表里。
+        assert!(!retryable(405, b"error code: 1004"));
+        assert!(!retryable(405, b"error code: 1013"));
+        assert!(!retryable(405, b"error code: 1021"));
+        // 1020x 有边界要求。
+        assert!(!retryable(405, b"error code: 10200"));
+    }
+
+    #[test]
+    fn restricted_accounts_fail_over_on_any_4xx() {
+        // 36b76f775 / routing.go:978：ZCode 3012、WorkBuddy 11140。
+        assert!(retryable(
+            405,
+            b"ZCode's risk control blocked this account for unusual activity (code 3012)"
+        ));
+        assert!(retryable(
+            400,
+            br#"{"error":{"message":"Your account has been restricted due to unusual activity","code":11140}}"#
+        ));
+        assert!(retryable(403, "账号存在异常行为，请联系客服".as_bytes()));
+    }
+
+    #[test]
+    fn image_limit_refusals_fail_over() {
+        // cff339b99 / #7870 / #10284：图片尺寸与张数上限（400/413/422）。
+        assert!(retryable(413, b"images larger than 10 MB are not accepted"));
+        assert!(retryable(
+            400,
+            b"maximum allowed image size is 3.5 MB"
+        ));
+        assert!(retryable(
+            400,
+            b"The maximum image size is 20 MB per image"
+        ));
+        assert!(retryable(
+            422,
+            b"image payload limit exceeded for this member"
+        ));
+        assert!(retryable(400, b"too many images in the request"));
+        assert!(retryable(
+            400,
+            b"You can send at most 16 new images per request"
+        ));
+        assert!(retryable(
+            429,
+            b"maximum number of images per request is 16"
+        ));
+        assert!(retryable(400, "图片数量超过上限".as_bytes()));
+        assert!(retryable(400, "最多 16 张图片".as_bytes()));
+        // 窗口满的图片措辞不算（tooLong 优先）。
+        assert!(!retryable(
+            400,
+            b"prompt is too long; the images exceed the context"
+        ));
+    }
+
+    #[test]
+    fn credit_refusals_without_quota_words_fail_over_on_4xx() {
+        // f3cfb5d91（#4095）：400 里积分措辞但无 quota 词——另一个账号有余额。
+        assert!(retryable(
+            400,
+            "您的可用积分已不足，请通过「充值」通道补充积分".as_bytes()
+        ));
+        assert!(retryable(403, b"insufficient credit balance"));
+        // 有 quota 词的不是 credit（Go failQuota 走 429/自身的路）。
+        assert!(!retryable(
+            405,
+            b"quota exceeded and credit balance is low"
+        ));
+    }
+
+    #[test]
+    fn claude_off_accounts_fail_over() {
+        // routing.go:1010（Ramon317317）：400 的组织停用也要换人。
+        assert!(retryable(
+            400,
+            br#"{"type":"error","error":{"type":"invalid_request_error","message":"This organization has been disabled."}}"#
+        ));
+        assert!(retryable(
+            403,
+            b"Your account is on hold and can't use Claude Code."
+        ));
+        assert!(retryable(
+            403,
+            "Your account can’t receive replies from Claude right now".as_bytes()
+        ));
+        assert!(retryable(
+            403,
+            b"account cannot receive responses from Claude"
+        ));
+        assert!(!retryable(400, b"organization has moved"));
+    }
+
+    #[test]
+    fn refused_prompt_words_fail_over_on_any_4xx() {
+        // fallback.go:2347（plugins#1094 的 406 / WorkBuddy 400）。
+        assert!(retryable(
+            406,
+            b"AutoClaw refuses chats: system prompt carries another agent's identity line"
+        ));
+        assert!(retryable(400, b"Illegal API invocation from an unapproved channel"));
+    }
+
+    #[test]
+    fn shape_words_fail_over_on_400_422() {
+        // fallback.go:2415（#350 xAI / OpenAI / OpenCode Go / pydantic）。
+        assert!(retryable(
+            422,
+            b"Failed to deserialize the JSON body: unknown item type"
+        ));
+        assert!(retryable(400, b"Unknown parameter: 'verbosity'."));
+        assert!(retryable(400, b"unrecognized request argument supplied"));
+        assert!(retryable(422, b"Input tag 'reasoning' found using 'type' does not match any of the expected tags"));
+        assert!(retryable(400, b"JSON schema exceeds the maximum nesting depth of 10 levels"));
+        assert!(retryable(400, b"tool schema nesting depth is over the cap"));
+        assert!(retryable(400, b"extra inputs are not permitted"));
+        assert!(retryable(400, b"InferHub.001001005.400 stop must be a string"));
+    }
+
+    #[test]
+    fn unsaid_trace_id_refusals_fail_over() {
+        // #2313：Command Code 只给 trace_id 的 400。
+        assert!(retryable(
+            400,
+            br#"{"message":"invalid request error trace_id: 0123456789abcdef0123","type":"invalid_request_error"}"#
+        ));
+        assert!(retryable(
+            422,
+            b"Command Code: invalid request error trace_id: 0123456789abcdef"
+        ));
+        // hex 不足 16 位不算。
+        assert!(!retryable(400, b"invalid request error trace_id: 0123456789abcde"));
+        // 行中夹着不算（前缀必须是串首/引号/冒号）。
+        assert!(!retryable(400, b"x invalid request error trace_id: 0123456789abcdef0123"));
+    }
+
+    #[test]
+    fn region_words_and_zhipu_images_fail_over() {
+        // regionWords（#1621）与 zhipuImageRefusal（#4732）。
+        assert!(retryable(
+            400,
+            b"User location is not supported for the API use."
+        ));
+        assert!(retryable(403, b"unsupported_country_region_territory"));
+        assert!(retryable(
+            400,
+            b"Service to country, region or territory not supported"
+        ));
+        assert!(retryable(400, "必须传入file_id、file_url、file_data至少之一".as_bytes()));
+        assert!(retryable(400, "图片输入格式不正确".as_bytes()));
+        assert!(retryable(400, "[1210][图片过大]".as_bytes()));
+    }
+
+    #[test]
+    fn upstream_failed_and_reasoning_back_fail_over() {
+        // #4632 的中转措辞 + thinking_back.go（Beam / DeepSeek）。
+        assert!(retryable(
+            400,
+            br#"{"error":{"message":"sub2api: Upstream request failed","type":"upstream_error"}}"#
+        ));
+        assert!(retryable(
+            400,
+            b"Missing required parameter: 'messages[1].reasoning_content'"
+        ));
+        assert!(retryable(
+            400,
+            b"The `content[].thinking` in the thinking mode must be passed back to the API"
+        ));
+        // missing 离 reasoning_content 太远不算。
+        assert!(!retryable(
+            400,
+            b"missing something else entirely, and no reasoning word in range of it here"
+        ));
+    }
+
+    #[test]
+    fn off_providers_are_skipped_from_candidates() {
+        // Go Provider.Off（json:"off"）：关掉的来源不去，点名也不去。
+        let mut off = prv("p1");
+        off.extra.insert("off".into(), serde_json::Value::Bool(true));
+        let ps = [off, prv("p2")];
+        let gs = [grp("g", &["p1/a", "p2/b"])];
+        assert_eq!(plan(&gs, &ps, "g", &[]), vec![pm("p2", "b")]);
+        // 点名直通同样不去。
+        assert_eq!(plan(&gs, &ps, "p1/a", &[]), Vec::<(String, String)>::new());
+        // 全 off → 无候选（调用方 404）。
+        let mut only = prv("p1");
+        only.extra.insert("off".into(), serde_json::Value::Bool(true));
+        assert!(plan(&[], &[only], "p1/a", &[]).is_empty());
+        // 假值（字符串 "true"）不算。
+        let mut fake = prv("p3");
+        fake.extra.insert("off".into(), serde_json::Value::String("true".into()));
+        assert_eq!(plan(&[], &[fake], "p3/a", &[]), vec![pm("p3", "a")]);
     }
 
     #[test]

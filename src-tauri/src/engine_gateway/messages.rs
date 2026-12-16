@@ -34,6 +34,12 @@
 //! ChatToolAccum 的拼装与冲刷），截断流只按原文放出。offered 名单取请求
 //! 的 anthropic 工具名（translate 不改名）。anthropic 直通不装（Go 的
 //! anthropicTextCalls 是直通流的独立变体，差距保留）。
+//!
+//! 2026-12 批次补齐的 Go 行为：流内 error 事件把上游 error.type/status
+//! 映射进 anthropic 错误形状（未知才落 api_error，396917990）；整块应答
+//! 保留无名 tool_calls（流式口径，Go renderAnthropic）；直通透传（含
+//! count_tokens 转发）的出站 Accept 用 agent 的（4652b31c1，翻译路径保持
+//! 默认）。
 
 use std::io::{BufRead, BufReader, Read};
 
@@ -100,6 +106,20 @@ fn target_for(gw: &super::Gateway, cand: &Candidate) -> Result<Target, String> {
 /// 非缓存）。会话种子取 body 侧（路由层不传请求头，`stick_key(&[], …)`
 /// ——Claude Code 的 metadata.user_id 在这条上能拿到）。
 pub fn handle(gateway: &super::Gateway, body: &[u8]) -> Reply {
+    handle_with_accept(gateway, DEFAULT_ACCEPT, body)
+}
+
+/// 直通透传的出站 Accept 缺省（4652b31c1 之前引擎写死的值——翻译体永远
+/// 用它；直通体在 [`handle_with_accept`] 被 agent 的 Accept 覆盖）。
+const DEFAULT_ACCEPT: &str = "application/json";
+
+/// 同 [`handle`]，带上入站 Accept（Go 4652b31c1 的 messages 半边）：**直通**
+/// 透传体（含 count_tokens 转发）用 agent 自己的 Accept 问厂商——官方端点
+/// 靠请求头认客户端，引擎写死的 `application/json, text/event-stream` 把
+/// 「第三方客户端」暴露出去过（未改妆的 Claude Code 被 403「Third-party
+/// apps are not allowed」实锤）。**翻译**路径出站仍用引擎默认值（Go 同
+/// 口径：另一家 API 的应答是引擎自己要读的）。
+pub fn handle_with_accept(gateway: &super::Gateway, accept: &str, body: &[u8]) -> Reply {
     let began = std::time::Instant::now();
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
@@ -130,7 +150,9 @@ pub fn handle(gateway: &super::Gateway, body: &[u8]) -> Reply {
         // 成员强度按候选各算各的（失败转移到下一个成员时不沿用首发的）。
         let body = groups::body_for(gateway, super::effort::Proto::Anthropic, cand, body);
         let parsed = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| parsed.clone());
-        attempt(gateway, cand, &body, &parsed, &model, streaming, &log)
+        attempt(
+            gateway, cand, &body, &parsed, &model, streaming, accept, &log,
+        )
     })
 }
 
@@ -143,7 +165,7 @@ pub fn handle(gateway: &super::Gateway, body: &[u8]) -> Reply {
 /// 解析不到来源 → 本地粗估（字节数 / 4，Go `estimate`）。**不数后备成员**
 /// （它可能用另一种分词器，Go 同款）。厂商的其它错误原样转成 anthropic
 /// 形状交给客户端（429 带 Retry-After）。
-pub fn count_tokens(gateway: &super::Gateway, body: &[u8]) -> Reply {
+pub fn count_tokens(gateway: &super::Gateway, accept: &str, body: &[u8]) -> Reply {
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => return error_reply(400, &format!("invalid request body: {e}")),
@@ -160,7 +182,7 @@ pub fn count_tokens(gateway: &super::Gateway, body: &[u8]) -> Reply {
         .filter(|t| !t.anthropic.is_empty());
     if let Some(target) = counted {
         let out_body = rewrite_model(body, &target.bare_model);
-        match send_anthropic(&target, "/v1/messages/count_tokens", &out_body) {
+        match send_anthropic(&target, "/v1/messages/count_tokens", accept, &out_body) {
             Ok(response) => {
                 let status = response.status();
                 let vendor_body = read_all(response.into_reader());
@@ -300,6 +322,7 @@ fn attempt(
     parsed: &Value,
     asked_model: &str,
     streaming: bool,
+    accept: &str,
     log: &super::usage_ledger::TurnLog,
 ) -> Attempt {
     let target = match target_for(gw, cand) {
@@ -307,7 +330,7 @@ fn attempt(
         Err(e) => return Attempt::Retry(error_reply(404, &e)),
     };
     if !target.anthropic.is_empty() {
-        return forward_direct(gw, &target, body, streaming, log);
+        return forward_direct(gw, &target, accept, body, streaming, log);
     }
     if !target.chat.is_empty() {
         return forward_translated(gw, cand, parsed, asked_model, streaming, log);
@@ -330,6 +353,7 @@ fn attempt(
 fn forward_direct(
     gw: &super::Gateway,
     target: &Target,
+    accept: &str,
     body: &[u8],
     streaming: bool,
     log: &super::usage_ledger::TurnLog,
@@ -347,6 +371,14 @@ fn forward_direct(
     } else {
         out_body
     };
+    // 图片按来源的 imageSide 缩长边（image_shrink.go，Anthropic 形状；默认关）。
+    let out_body = super::image_shrink::shrink_for_provider(
+        gw,
+        &target.provider_id,
+        super::effort::Proto::Anthropic,
+        &out_body,
+    )
+    .unwrap_or(out_body);
     // cap 已知时先合身再发（免吃一次拒答）。
     let out_body = bodycap::prefit_shape(
         gw,
@@ -355,7 +387,7 @@ fn forward_direct(
         &out_body,
     )
     .unwrap_or(out_body);
-    let response = match send_messages(target, &out_body) {
+    let response = match send_messages(target, accept, &out_body) {
         Ok(r) => r,
         Err(e) => {
             return Attempt::Retry(error_reply(502, &format!("{}: {}", target.provider_id, e)))
@@ -367,12 +399,13 @@ fn forward_direct(
         if content_type.contains("event-stream") {
             // SSE 原样透传：字节一个不动，content-type 用厂商自己的。usage
             // 捕获（anthropic 方言）包外层——message_start/message_delta 提桶。
-            let tap = log.tap(
+            let mut tap = log.tap(
                 gw.usage.clone(),
                 super::usage_ledger::Dialect::Anthropic,
                 &target.provider_id,
                 status,
             );
+            tap.set_prompt_estimate(super::usage_ledger::prompt_estimate(&out_body));
             return Attempt::Done(Reply::Stream {
                 status,
                 content_type,
@@ -386,12 +419,13 @@ fn forward_direct(
     }
     let vendor_body = read_all(response.into_reader());
     if status < 400 {
-        log.whole(
+        log.whole_est(
             &gw.usage,
             super::usage_ledger::Dialect::Anthropic,
             &target.provider_id,
             status,
             &vendor_body,
+            super::usage_ledger::prompt_estimate(&out_body),
         );
         return Attempt::Done(Reply::Json {
             status,
@@ -405,19 +439,20 @@ fn forward_direct(
         &out_body,
         status,
         &vendor_body,
-        &|b| send_messages(target, b),
+        &|b| send_messages(target, accept, b),
     ) {
         // 重发应答本来就是 anthropic 话：成功原样，失败（含 413 语义）转 anthropic 错误形状。
         return Attempt::Done(match reply {
             Reply::Json { status, body } if status >= 400 => vendor_error_reply(status, &body),
             Reply::Json { status, body } => {
                 if status < 400 {
-                    log.whole(
+                    log.whole_est(
                         &gw.usage,
                         super::usage_ledger::Dialect::Anthropic,
                         &target.provider_id,
                         status,
                         &body,
+                        super::usage_ledger::prompt_estimate(&out_body),
                     );
                 }
                 Reply::Json { status, body }
@@ -427,12 +462,13 @@ fn forward_direct(
                 content_type,
                 reader,
             } => {
-                let tap = log.tap(
+                let mut tap = log.tap(
                     gw.usage.clone(),
                     super::usage_ledger::Dialect::Anthropic,
                     &target.provider_id,
                     status,
                 );
+                tap.set_prompt_estimate(super::usage_ledger::prompt_estimate(&out_body));
                 Reply::Stream {
                     status,
                     content_type,
@@ -451,19 +487,33 @@ fn forward_direct(
 }
 
 /// 直通出站：与 chat::send 同骨架（ureq Status(4xx/5xx) 取回不当错误），
-/// 认证头换 anthropic 三件套。
-fn send_messages(target: &Target, body: &[u8]) -> Result<ureq::Response, String> {
-    send_anthropic(target, "/v1/messages", body)
+/// 认证头换 anthropic 三件套。Accept 用 agent 的（Go agentAccept 同款）。
+fn send_messages(target: &Target, accept: &str, body: &[u8]) -> Result<ureq::Response, String> {
+    send_anthropic(target, "/v1/messages", accept, body)
 }
 
 /// 直通出站（路径可换：/v1/messages 与 /v1/messages/count_tokens 共用）。
-fn send_anthropic(target: &Target, path: &str, body: &[u8]) -> Result<ureq::Response, String> {
+fn send_anthropic(
+    target: &Target,
+    path: &str,
+    accept: &str,
+    body: &[u8],
+) -> Result<ureq::Response, String> {
     let agent = super::outbound_agent();
     let url = format!("{}{}", target.anthropic, path);
+    // xAI 自有 API 的 Anthropic 整形（Go gateway.go:11481 xaiBody）：常规
+    // /v1/messages 与 /v1/messages/count_tokens（gateway.go:3118）共用此出口，
+    // 两个路径都覆盖；非 api.x.ai 且非 grok 模型时原字节返回。
+    let shaped = crate::xai_body::shape_outbound(
+        crate::xai_body::XaiProto::Anthropic,
+        &url,
+        body,
+    );
+    let body = shaped.as_ref();
     let mut request = agent
         .post(&url)
         .set("Content-Type", "application/json")
-        .set("Accept", "application/json")
+        .set("Accept", accept)
         .set("anthropic-version", ANTHROPIC_VERSION);
     if !target.key.is_empty() {
         // 双头都带：官方认 x-api-key，第三方中转多认 Bearer。
@@ -661,6 +711,7 @@ fn forward_translated(
             gw,
             &cand.provider,
             log,
+            super::usage_ledger::prompt_estimate(&chat_bytes),
         )),
     }
 }
@@ -697,6 +748,7 @@ pub(super) fn chat_reply_to_anthropic(
     gw: &super::Gateway,
     provider: &str,
     log: &super::usage_ledger::TurnLog,
+    est: u64,
 ) -> Reply {
     match reply {
         Reply::Stream {
@@ -709,12 +761,13 @@ pub(super) fn chat_reply_to_anthropic(
                 // 都在翻译器里）。textcalls 的 scout 挂在帧编排器上。
                 let mut translator = AnthropicSseTranslator::new(reader, asked_model);
                 translator.frames.scout = scout;
-                let tap = log.tap(
+                let mut tap = log.tap(
                     gw.usage.clone(),
                     super::usage_ledger::Dialect::Anthropic,
                     provider,
                     status,
                 );
+                tap.set_prompt_estimate(est);
                 return Reply::Stream {
                     status,
                     content_type: "text/event-stream".into(),
@@ -723,10 +776,10 @@ pub(super) fn chat_reply_to_anthropic(
             }
             // 厂商没给事件流（无视了 stream）：整读再按非流式转。
             let body = read_all(reader);
-            chat_json_to_anthropic(status, body, asked_model, scout, gw, provider, log)
+            chat_json_to_anthropic(status, body, asked_model, scout, gw, provider, log, est)
         }
         Reply::Json { status, body } => {
-            chat_json_to_anthropic(status, body, asked_model, scout, gw, provider, log)
+            chat_json_to_anthropic(status, body, asked_model, scout, gw, provider, log, est)
         }
     }
 }
@@ -740,6 +793,7 @@ fn chat_json_to_anthropic(
     gw: &super::Gateway,
     provider: &str,
     log: &super::usage_ledger::TurnLog,
+    est: u64,
 ) -> Reply {
     if status >= 400 {
         return vendor_error_reply(status, &body);
@@ -760,12 +814,13 @@ fn chat_json_to_anthropic(
     match chat_response_to_anthropic(&body, asked_model) {
         Ok(v) => {
             let out = serde_json::to_vec(&v).unwrap_or(body);
-            log.whole(
+            log.whole_est(
                 &gw.usage,
                 super::usage_ledger::Dialect::Anthropic,
                 provider,
                 status,
                 &out,
+                est,
             );
             Reply::Json { status, body: out }
         }
@@ -853,21 +908,25 @@ impl AnthropicFrames {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return String::new(); // 杂行安静跳过，绝不中断流
         };
-        // 上游中途失败（codex 翻译器等给出的 `{"error":{…}}` 帧）：封开着的块、
-        // 发 anthropic 的 error 事件并收口——不静默吞成「正常结束」。
-        if let Some(err) = v.get("error").filter(|e| e.is_object()) {
+        // 上游中途失败（codex 翻译器等给出的 `{"error":{…}}` / `{"error":"…"}`
+        // 帧）：封开着的块、发 anthropic 的 error 事件并收口——不静默吞成
+        // 「正常结束」。错误形状按 396917990：上游 error.type 是 anthropic
+        // 认的类型就原样；否则按自报 status（或错误话的词，Go streamStatus
+        // 的主干）归 [`error_type`] 的表；都未知才落 api_error。厂商的 code
+        // 原样带出（Go 把 VendorCode 写进 error 对象）。
+        if let Some((typ, message, code)) = anthropic_stream_error(&v) {
             // textcalls：流错误 → 持有的按原文放（Go KError → release）。
             let mut out = self.release_scout();
             out.push_str(&self.close_think());
             out.push_str(&self.close_text());
             out.push_str(&self.flush_tools());
-            let message = err
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("upstream stream error");
+            let mut error = json!({ "type": typ, "message": message });
+            if let Some(c) = code {
+                error["code"] = json!(c);
+            }
             out.push_str(&sse_frame(
                 "error",
-                &json!({"type": "error", "error": {"type": "api_error", "message": message}}),
+                &json!({"type": "error", "error": error}),
             ));
             self.stopped = true;
             return self.with_start(out, model);
@@ -1219,6 +1278,82 @@ impl Read for AnthropicSseTranslator {
     }
 }
 
+/// 流内错误帧 → anthropic 错误三件（type/message/code）。Go 396917990 的
+/// anthropicEncoder 侧（streamErrorType + VendorCode）：上游 error.type 是
+/// anthropic 认的类型就原样透传（overloaded_error 等官方词）；否则按自报
+/// status 归 [`error_type`] 的表（与 Go errorTypeFor 同表）；status 没有
+/// 就按错误话的词归；都未知才落 api_error。code 是厂商自己的串（词形才
+/// 认——中转塞句子进来不当 code），原样带在 error 对象里。
+fn anthropic_stream_error(v: &Value) -> Option<(String, String, Option<String>)> {
+    let err = v.get("error")?;
+    let (message, typ, code, status) = match err {
+        Value::String(s) if !s.trim().is_empty() => (s.clone(), None, None, None),
+        Value::Object(_) => (
+            err.get("message")
+                .and_then(|m| m.as_str())
+                .filter(|m| !m.trim().is_empty())
+                .or_else(|| err.get("type").and_then(|t| t.as_str()))
+                .unwrap_or("upstream stream error")
+                .to_string(),
+            err.get("type").and_then(|t| t.as_str()).map(String::from),
+            err.get("code")
+                .and_then(|c| c.as_str())
+                .filter(|c| !c.is_empty() && c.len() <= 128 && !c.chars().any(char::is_whitespace))
+                .map(String::from),
+            err.get("status")
+                .and_then(|s| s.as_u64())
+                .filter(|s| (400..=599).contains(s)),
+        ),
+        _ => return None,
+    };
+    const KNOWN_TYPES: [&str; 8] = [
+        "invalid_request_error",
+        "authentication_error",
+        "permission_error",
+        "not_found_error",
+        "request_too_large",
+        "rate_limit_error",
+        "overloaded_error",
+        "api_error",
+    ];
+    let typ = match typ.as_deref() {
+        Some(t) if KNOWN_TYPES.contains(&t) => t.to_string(),
+        _ => match status.or_else(|| error_status_of_words(&message, code.as_deref())) {
+            Some(s) => error_type(s as u16).to_string(),
+            None => "api_error".to_string(),
+        },
+    };
+    Some((typ, message, code))
+}
+
+/// 错误话的词归 status（Go `streamStatus` 的主干，自报 status 缺席时的
+/// 兜底）：过载 / 限流 / 欠费 / 超窗。都认不出返回 None（落 api_error）。
+fn error_status_of_words(message: &str, code: Option<&str>) -> Option<u64> {
+    let m = message.to_lowercase();
+    let c = code.unwrap_or("").to_lowercase();
+    if m.contains("overloaded") || c == "server_is_overloaded" {
+        return Some(529);
+    }
+    if c == "rate_limit_exceeded"
+        || m.contains("rate limit")
+        || m.contains("rate_limit")
+        || m.contains("too many requests")
+    {
+        return Some(429);
+    }
+    if c == "insufficient_quota" {
+        return Some(402);
+    }
+    if c == "context_length_exceeded"
+        || m.contains("context_length")
+        || m.contains("context length")
+        || m.contains("too long")
+    {
+        return Some(400);
+    }
+    None
+}
+
 /// 一条 anthropic SSE 事件的完整帧（`event: <type>\ndata: {…}\n\n`，
 /// translate.rs sse_block 的端点侧镜像——那边是私有的）。
 fn sse_frame(event: &str, data: &Value) -> String {
@@ -1261,28 +1396,6 @@ fn fresh_toolu_id() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("toolu_{:x}-{:x}", nanos, n)
-}
-
-/// 一整段 chat SSE 文本 → 完整 anthropic SSE 文本（refit 回路的整读形态）。
-/// 一条 data 行都映射不上（不是 SSE）返回 None。与流式路径共用
-/// [`AnthropicFrames`]，工具分片在此同样拼装。
-fn sse_text_to_anthropic(body: &[u8], model: &str) -> Option<String> {
-    let text = std::str::from_utf8(body).ok()?;
-    let mut frames = AnthropicFrames::new();
-    let mut out = String::new();
-    for line in text.lines() {
-        if frames.stopped {
-            break;
-        }
-        let Some(data) = line.trim_end().strip_prefix("data:") else {
-            continue;
-        };
-        out.push_str(&frames.feed(data.trim(), model));
-    }
-    if out.is_empty() {
-        return None;
-    }
-    Some(out)
 }
 
 // =====================================================================
@@ -1336,9 +1449,10 @@ pub(super) fn chat_response_to_anthropic(body: &[u8], asked_model: &str) -> Resu
                 .pointer("/function/name")
                 .and_then(|n| n.as_str())
                 .unwrap_or_default();
-            if name.is_empty() {
-                continue;
-            }
+            // 无名调用不丢（与流式 flush_tools 对齐；Go renderAnthropic 的
+            // ToolCall 同样保留）：名字空也是一次真实调用，客户端按 id 回
+            // tool_result——整块路径丢了它，同一厂商同一回合在流式/非流式
+            // 两个入口看到的回合就不一样了。
             // 零分数在解析前丢（serde 的 f64 会把 2500.0 原样序列化回来，
             // Claude Code 系客户端对浮点整数同样严格；integral.rs）。
             let args = tc
@@ -1346,11 +1460,18 @@ pub(super) fn chat_response_to_anthropic(body: &[u8], asked_model: &str) -> Resu
                 .and_then(|a| a.as_str())
                 .unwrap_or_default();
             let args = super::integral::whole_args(args);
+            // chat 的 call_* id 原样透传：往返（下一条请求的 tool_result
+            // 回来）只要求同一根串，不要求 anthropic 的 toolu_ 前缀；空 id
+            // 兜底合成（流式 flush_tools 同款，Go "toolu_"+newID）。
+            let id = tc.get("id").and_then(|i| i.as_str()).unwrap_or_default();
+            let id = if id.is_empty() {
+                fresh_toolu_id()
+            } else {
+                id.to_string()
+            };
             blocks.push(json!({
                 "type": "tool_use",
-                // chat 的 call_* id 原样透传：往返（下一条请求的 tool_result
-                // 回来）只要求同一根串，不要求 anthropic 的 toolu_ 前缀。
-                "id": tc.get("id").and_then(|i| i.as_str()).unwrap_or_default(),
+                "id": id,
                 "name": name,
                 "input": parse_tool_args(&args),
             }));
@@ -2313,9 +2434,12 @@ mod tests {
             vendor.base
         );
         let (gateway, _sandbox) = sandbox(&providers);
+        // 请求体与上报数相称（估算 ≈ 1000 token > 650×6/5）：Anthropic 原生
+        // input(650)+缓存(580) 的整段 prompt 估算不会被 cacheOnce 当成「input
+        // 只含了缓存」而扣减（4c044e498 的估算闸）。
         let request = json!({
             "model": "anth/claude-x", "max_tokens": 32, "stream": true,
-            "messages": [{ "role": "user", "content": "hi" }]
+            "messages": [{ "role": "user", "content": "x".repeat(4000) }]
         });
         let reply = handle(&gateway, serde_json::to_vec(&request).unwrap().as_slice());
         let Reply::Stream { mut reader, .. } = reply else {
@@ -2340,5 +2464,207 @@ mod tests {
         assert_eq!(r.out_tokens, Some(27));
         assert_eq!(r.cache_read, Some(500));
         assert_eq!(r.cache_write, Some(80));
+    }
+
+    // -----------------------------------------------------------------
+    // 流内错误事件的形状（396917990：type/status 映射，未知才 api_error）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn stream_error_maps_upstream_type_status_and_code() {
+        // 已知 anthropic 类型原样透传。
+        let mut frames = AnthropicFrames::new();
+        let out = frames.feed(
+            r#"{"error":{"type":"overloaded_error","message":"at capacity"}}"#,
+            "fake/m",
+        );
+        let events = parse_frames(&out);
+        assert_eq!(events[0].0, "message_start", "首帧编排不破：{out}");
+        assert_eq!(events[1].0, "error");
+        assert_eq!(events[1].1["error"]["type"], "overloaded_error");
+        assert_eq!(events[1].1["error"]["message"], "at capacity");
+
+        // 未知类型 + 自报 status → 按 status 归表。
+        let mut frames = AnthropicFrames::new();
+        let out = frames.feed(
+            r#"{"error":{"message":"Too many requests","status":429}}"#,
+            "fake/m",
+        );
+        let events = parse_frames(&out);
+        assert_eq!(
+            events.last().unwrap().1["error"]["type"],
+            "rate_limit_error",
+            "429 → rate_limit_error"
+        );
+
+        // 厂商 code 原样带出（type 归不出的照旧落表里的词）。
+        let mut frames = AnthropicFrames::new();
+        let out = frames.feed(
+            r#"{"error":{"message":"no credit left","code":"insufficient_quota"}}"#,
+            "fake/m",
+        );
+        let events = parse_frames(&out);
+        let err = &events.last().unwrap().1["error"];
+        assert_eq!(err["type"], "api_error", "402 不在表里 → api_error");
+        assert_eq!(err["code"], "insufficient_quota", "厂商 code 原样带出");
+
+        // 全未知 → api_error。
+        let mut frames = AnthropicFrames::new();
+        let out = frames.feed(
+            r#"{"error":{"type":"weird_vendor_type","message":"boom"}}"#,
+            "fake/m",
+        );
+        let events = parse_frames(&out);
+        assert_eq!(
+            events.last().unwrap().1["error"]["type"],
+            "api_error",
+            "未知才落 api_error"
+        );
+
+        // 词归（没有自报 status）：overloaded 词 → 529 → overloaded_error。
+        let mut frames = AnthropicFrames::new();
+        let out = frames.feed(
+            r#"{"error":{"message":"the server is overloaded somehow"}}"#,
+            "fake/m",
+        );
+        let events = parse_frames(&out);
+        assert_eq!(
+            events.last().unwrap().1["error"]["type"],
+            "overloaded_error"
+        );
+    }
+
+    #[test]
+    fn stream_error_event_reaches_client_with_upstream_type() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"at capacity\"}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let vendor = fake_vendor(200, "text/event-stream", sse);
+        let providers = format!(
+            r#"{{"providers":[{{"id":"fake","name":"Fake","key":"sk-test","chat":"{}/v1"}}]}}"#,
+            vendor.base
+        );
+        let (gateway, _sandbox) = sandbox(&providers);
+        let request = json!({
+            "model": "fake/m", "max_tokens": 64, "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let reply = handle(&gateway, serde_json::to_vec(&request).unwrap().as_slice());
+        let Reply::Stream { mut reader, .. } = reply else {
+            panic!("stream reply")
+        };
+        let mut out = String::new();
+        reader
+            .read_to_string(&mut out)
+            .expect("read translated stream");
+        assert!(out.contains("event: error\n"), "{out}");
+        assert!(out.contains(r#""type":"overloaded_error""#), "{out}");
+        assert!(
+            !out.contains("event: message_stop"),
+            "错误收口不是正常收口：{out}"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // 整块应答的无名 tool_calls（与流式口径对齐）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn whole_reply_keeps_nameless_tool_call_with_synthesized_id() {
+        // 无名 + 无 id 的调用保留（Go renderAnthropic 的 ToolCall），
+        // 空 id 兜底合成（流式 flush_tools 同款）；有名字的原样。
+        let chat_reply = r#"{"id":"c1","object":"chat.completion","model":"m",
+            "choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"","type":"function","function":{"name":"","arguments":"{}"}},
+                {"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\"file_path\":\"/x\"}"}}]},
+                "finish_reason":"tool_calls"}]}"#;
+        let vendor = fake_vendor(200, "application/json", chat_reply);
+        let providers = format!(
+            r#"{{"providers":[{{"id":"fake","name":"Fake","key":"sk-test","chat":"{}/v1"}}]}}"#,
+            vendor.base
+        );
+        let (gateway, _sandbox) = sandbox(&providers);
+        let request = json!({
+            "model": "fake/m", "max_tokens": 64,
+            "messages": [{ "role": "user", "content": "go" }]
+        });
+        let reply = handle(&gateway, serde_json::to_vec(&request).unwrap().as_slice());
+        let Reply::Json { status, body } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).expect("anthropic json");
+        let blocks = v["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2, "无名调用不丢：{blocks:?}");
+        assert_eq!(blocks[0]["type"], "tool_use");
+        assert_eq!(blocks[0]["name"], "");
+        assert!(
+            blocks[0]["id"].as_str().unwrap().starts_with("toolu_"),
+            "空 id 兜底合成：{}",
+            blocks[0]["id"]
+        );
+        assert_eq!(blocks[1]["id"], "call_1", "chat 的 id 原样透传");
+        assert_eq!(blocks[1]["name"], "Read");
+        assert_eq!(v["stop_reason"], "tool_use");
+    }
+
+    // -----------------------------------------------------------------
+    // Accept 穿线（4652b31c1 的 messages 半边）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn direct_passthrough_sends_agent_accept_translated_keeps_default() {
+        let anthropic_reply = r#"{"id":"msg_9","type":"message","role":"assistant","model":"claude-x",
+            "content":[{"type":"text","text":"raw"}],"stop_reason":"end_turn",
+            "usage":{"input_tokens":1,"output_tokens":1}}"#;
+        let vendor = fake_vendor(200, "application/json", anthropic_reply);
+        let providers = format!(
+            r#"{{"providers":[{{"id":"anth","name":"Anth","key":"sk-ant","anthropic":"{}"}}]}}"#,
+            vendor.base
+        );
+        let (gateway, _sandbox) = sandbox(&providers);
+        let request = json!({
+            "model": "anth/claude-x", "max_tokens": 32,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let body = serde_json::to_vec(&request).unwrap();
+        let _ = handle_with_accept(&gateway, "application/json;profile=agent", &body);
+        let seen = vendor.last();
+        assert_eq!(
+            seen.header("accept"),
+            Some("application/json;profile=agent"),
+            "直通用 agent 的 Accept"
+        );
+        // 缺省：引擎默认值。
+        let _ = handle(&gateway, &body);
+        assert_eq!(vendor.last().header("accept"), Some("application/json"));
+
+        // 翻译路径：引擎默认（Go 同口径——另一家 API 的应答是引擎要读的）。
+        let chat_reply = r#"{"id":"c1","object":"chat.completion","model":"m",
+            "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+        let chat_vendor = fake_vendor(200, "application/json", chat_reply);
+        let providers = format!(
+            r#"{{"providers":[{{"id":"fake","name":"Fake","key":"sk-test","chat":"{}/v1"}}]}}"#,
+            chat_vendor.base
+        );
+        // sandbox() 持全局 TEST_SANDBOX_LOCK；同测试第二次取前先放掉，否则自锁死。
+        drop(_sandbox);
+        let (gateway, _sandbox) = sandbox(&providers);
+        let request = json!({
+            "model": "fake/m", "max_tokens": 8,
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let _ = handle_with_accept(
+            &gateway,
+            "application/json;profile=agent",
+            &serde_json::to_vec(&request).unwrap(),
+        );
+        assert_eq!(
+            chat_vendor.last().header("accept"),
+            Some("application/json"),
+            "翻译路径保持引擎默认 Accept"
+        );
     }
 }

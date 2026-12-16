@@ -760,23 +760,12 @@ export async function startAgentLogin(agentId: string): Promise<{ started: boole
 }
 
 /**
- * Toggle the shared engine’s active Codex account. Returns `needsLogin` when
- * fewer than two accounts are signed in (the caller should open the Codex
- * login window, after which the new account becomes active).
+ * 订阅族统一的「切换账号」：同一时间只保留一个活动登录，先登出当前账号
+ * 再打开该族官方登录流程（Antigravity 走浏览器重新授权）。
  */
-export async function codexSwitchAccount(): Promise<{ needsLogin: boolean; active: string } | null> {
+export async function agentSwitchAccount(agentId: string): Promise<{ started?: boolean; message?: string } | null> {
   if (!isTauriRuntime()) return null;
-  return await invoke("codex_switch_account");
-}
-
-/**
- * Gemini/Antigravity "switch account": reopens the Google consent flow in an
- * isolated home so the new account is installed only after the browser flow
- * completes; cancelling leaves the current account untouched.
- */
-export async function antigravitySwitchAccount(): Promise<{ started: boolean; message?: string } | null> {
-  if (!isTauriRuntime()) return null;
-  return await invoke("antigravity_switch_account");
+  return await invoke("agent_switch_account", { agentId });
 }
 
 /** Open `grok update` in its own console. The running session keeps the old binary. */
@@ -1626,11 +1615,11 @@ export async function bridgeScan(): Promise<BridgeScanReport | null> {
   }
 }
 
-export async function bridgeAddCustomProvider(label: string, key: string, endpoint: string, protocol: string, models: string[]): Promise<void> {
-  await invoke("bridge_add_custom_provider", { label, key, config: { endpoint, protocol, models } });
+export async function bridgeAddCustomProvider(label: string, key: string, endpoint: string, protocol: string, models: string[], imageSide: number | null = null): Promise<void> {
+  await invoke("bridge_add_custom_provider", { label, key, config: { endpoint, protocol, models, imageSide } });
 }
 
-export type CustomProviderConfig = { endpoint: string; protocol: string; models: string[] };
+export type CustomProviderConfig = { endpoint: string; protocol: string; models: string[]; imageSide?: number | null };
 
 /** One model of a custom source's catalogue preview. `label` is the service's own display name, often empty. */
 export type ProbedModel = { id: string; label: string };

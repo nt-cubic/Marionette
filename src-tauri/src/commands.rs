@@ -2296,11 +2296,75 @@ pub fn start_agent_login(agent_id: String) -> Result<serde_json::Value, String> 
     start_cli_login(bin, args, id, message)
 }
 
-/// Gemini/Antigravity「切换账号」：强制重走一次 Google OAuth（浏览器），
-/// 新账号授权完成后才替换本机登录文件；中途取消不影响当前账号。
+/// 订阅族统一的「切换账号」：同一时间只保留一个活动登录——先登出当前账号，
+/// 再打开该族官方 CLI 的登录窗口换另一个账号（Antigravity 无 CLI，走浏览器
+/// 重授权，新账号授权完成后才替换 live token）。
 #[tauri::command(async)]
-pub fn antigravity_switch_account() -> Result<serde_json::Value, String> {
-    crate::antigravity_login::start_switch()
+pub fn agent_switch_account(agent_id: String) -> Result<serde_json::Value, String> {
+    match agent_id.as_str() {
+        "antigravity" | "agy-acp-server" => crate::antigravity_login::start_switch(),
+        "claude-code" | "claude" => {
+            logout_cli_for_switch("claude", &["auth", "logout"]);
+            start_cli_login(
+                "claude",
+                &["auth", "login"],
+                "claude-code",
+                "Opened Claude login for another account — complete sign-in in the browser/terminal window, then return here.",
+            )
+        }
+        "codex" | "codex-acp" => {
+            // codex 的登出是顶层命令 `codex logout`（不是 `codex login logout`）。
+            logout_cli_for_switch("codex", &["logout"]);
+            start_cli_login(
+                "codex",
+                &["login"],
+                "codex",
+                "Opened Codex login for another account — complete sign-in in the browser window, then return here.",
+            )
+        }
+        "grok-build" | "grok" => {
+            logout_cli_for_switch("grok", &["logout"]);
+            start_cli_login(
+                "grok",
+                &["login"],
+                "grok-build",
+                "Opened Grok login for another account — complete sign-in in the browser window (tokens last ~7 days), then return here.",
+            )
+        }
+        _ => Err(format!("No in-app switch-account flow for agent `{agent_id}`")),
+    }
+}
+
+/// 「切换账号」前同步跑官方 CLI 的 logout：带超时、不弹控制台；失败或非零
+/// 退出只记日志后忽略——登出失败不挡后面的登录窗口。调用方是 async 命令线程，
+/// 这里绝不能在持锁状态下调（`run_cli_status` 会等子进程退出）。
+fn logout_cli_for_switch(bin: &str, args: &[&str]) {
+    match run_cli_status(bin, args) {
+        Ok((true, _)) => crate::debug_log::append(
+            "auth",
+            "info",
+            "",
+            &format!("switch logout {bin} {}", args.join(" ")),
+            None,
+        ),
+        Ok((false, text)) => crate::debug_log::append(
+            "auth",
+            "warn",
+            "",
+            &format!("switch logout {bin} exited non-zero"),
+            Some(&format!(
+                "args={args:?} output={}",
+                text.chars().take(240).collect::<String>()
+            )),
+        ),
+        Err(error) => crate::debug_log::append(
+            "auth",
+            "warn",
+            "",
+            &format!("switch logout {bin} failed"),
+            Some(&format!("args={args:?} error={error}")),
+        ),
+    }
 }
 
 /// `node <zcode.cjs> login` in its own console — for machines where only the
@@ -3855,14 +3919,6 @@ pub fn model_library_scan() -> serde_json::Value {
 #[tauri::command(async)]
 pub fn model_library_check_source(id: String) -> serde_json::Value {
     crate::model_sources::check_source(&id)
-}
-
-/// Toggle the shared engine's active Codex account. With two signed-in accounts
-/// this flips Plus ↔ Business; when only one is signed in it reports
-/// `needsLogin` so the caller can open the Codex login window to add the other.
-#[tauri::command(async)]
-pub fn codex_switch_account() -> Result<serde_json::Value, String> {
-    crate::engine::codex_switch_account()
 }
 
 #[tauri::command(async)]

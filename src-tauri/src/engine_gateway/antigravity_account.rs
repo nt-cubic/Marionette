@@ -1455,6 +1455,13 @@ fn stream_error(proto: Proto, status: u16, message: &str) -> Reply {
     error_reply(proto, if status == 0 { 502 } else { status }, message)
 }
 
+/// Google 400「Invalid/Corrupted thought signature」→ 重试一次全部改 skip
+/// （Go gemini_signature.go:659 signatureRefused + gateway.go:11812）。
+fn signature_refused(body: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+    lower.contains("invalid thought signature") || lower.contains("corrupted thought signature")
+}
+
 /// 路由层钩子：请求的模型若只能由合成 `antigravity` 来源接住，就在这里走
 /// Code Assist；否则 None（走原有路径）。
 pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> Option<Reply> {
@@ -1559,7 +1566,21 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
         began,
     );
 
-    let response = match generate(&cred, &request_body) {
+    let mut attempt = generate(&cred, &request_body);
+    // 400 Invalid/Corrupted thought signature：重试一次，所有调用改发 skip
+    if let Err((status, ref buf)) = attempt {
+        if status == 400 && signature_refused(buf) {
+            let retry_request =
+                super::antigravity_codeassist::build_request_with(&ir, &sent, true);
+            let retry_body = super::antigravity_codeassist::envelope(
+                retry_request,
+                &sent,
+                &cred.project_id,
+            );
+            attempt = generate(&cred, &retry_body);
+        }
+    }
+    let response = match attempt {
         Ok(r) => r,
         Err((status, buf)) => {
             let said = api_error(&buf, status);
@@ -1661,6 +1682,7 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
             gateway,
             AGY_ID,
             &log,
+            0, // antigravity 请求体是 Code Assist envelope，估算口径不同 → 未知（fail-safe 不扣）
         ),
         Proto::Anthropic => super::messages::chat_reply_to_anthropic(
             chat_reply(stream),
@@ -1670,6 +1692,7 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
             gateway,
             AGY_ID,
             &log,
+            0,
         ),
     })
 }
@@ -3324,6 +3347,66 @@ mod tests {
         assert_eq!(
             project("g1-pro-tier", "g1-pro-tier").entitlements(),
             vec!["g1-pro-tier"]
+        );
+    }
+
+    /// B：400 Invalid thought signature → 同一账号重试一次，全部调用改 skip。
+    #[test]
+    fn a_signature_refusal_retries_once_with_skip_for_all_calls() {
+        let mock = Mock::start();
+        let (gateway, _w) = bridge(&mock, &gemini_sse());
+        mock.route_when(
+            "/v1internal:streamGenerateContent",
+            "YWJjZA==",
+            400,
+            "application/json",
+            r##"{"error":{"code":400,"message":"Invalid thought signature."}}"##,
+        );
+        let signed = super::super::antigravity_codeassist::signed_id("call_1", "YWJjZA==");
+        let body = json!({
+            "model": "antigravity/gemini-3.7-flash",
+            "stream": false,
+            "messages": [
+                {"role": "user", "content": "look"},
+                {"role": "assistant", "content": null, "tool_calls": [
+                    {"id": signed, "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}}
+                ]},
+                {"role": "tool", "tool_call_id": signed, "content": "sunny"}
+            ],
+            "tools": [{"type": "function", "function": {"name": "get_weather", "description": "Weather by city",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]
+        });
+        let (status, reply) = reply_json(super::super::routes::route(
+            &post("/v1/chat/completions", &body),
+            &gateway,
+        ));
+        assert_eq!(status, 200, "{reply}");
+        let bodies: Vec<Value> = mock
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.path.starts_with("/v1internal:streamGenerateContent"))
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 2, "one retry after the 400");
+        let call_of = |envelope: &Value| -> Value {
+            envelope["request"]["contents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default())
+                .find(|p| p["functionCall"]["name"] == "get_weather")
+                .expect("functionCall part")
+        };
+        let first = call_of(&bodies[0]);
+        assert_eq!(first["functionCall"]["id"], "call_1", "id stripped");
+        assert_eq!(first["thoughtSignature"], "YWJjZA==");
+        let second = call_of(&bodies[1]);
+        assert_eq!(second["functionCall"]["id"], "call_1");
+        assert_eq!(
+            second["thoughtSignature"],
+            super::super::antigravity_codeassist::SKIP_SIGNATURE
         );
     }
 }

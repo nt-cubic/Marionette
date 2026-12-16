@@ -20,7 +20,11 @@
 //!   私钥块 / URL 密码 / 密码·密钥·令牌字段赋值 / 邮箱 / 中国身份证 / 手机号 /
 //!   银行卡（各自带 ok 判定：notASlug / secretValue / headerValue / realEmail
 //!   近似 / luhn / 身份证校验位；手机号的 phoneAt 含 fieldName/phoneName/
-//!   nameWords 整族，2026-11-18 收口）。**没搬**：crypto.go 与 more.go 的附加
+//!   nameWords 整族，2026-11-18 收口；2026-12-16 移植 36f6915aa 的守卫族——
+//!   单位/中文量词/`%` 在后、货币在前（amountOrCount）、日志 id 词表扩容并
+//!   认 `_`/`-` 粘连、路径段按前段命名（pathSegment）、小数粘连
+//!   （noNumbers 的 inDecimal 半条），裸 `+`（非 +86）不进命中段）。**没搬**：
+//!   crypto.go 与 more.go 的附加
 //!   规则、CJK 命名规则（密码：/密钥为/apikey 为）、本地 pii 模型、用户
 //!   words/rules/allow/block/warn 动作、SECRET 规则的 `at:` 上下文判定
 //!   fieldAt/notCode 一族（字段赋值规则少了「值其实是下一个字段名/代码调用」
@@ -440,8 +444,10 @@ const PHONE_WORDS: [&str; 14] = [
     "fax",
 ];
 const PHONE_MARKS: [&str; 6] = ["手机", "电话", "電話", "联系", "聯繫", "联络"];
-/// idWords（phone.go:37）：数字前面贴着这些词 = 编号不是手机号（词面 1:1）。
-const ID_WORDS: [&str; 23] = [
+/// idWords（phone.go:37，36f6915aa 扩表）：数字前面贴着这些词 = 编号不是
+/// 手机号——订单/工单之外补上日志自家的一族（trace 139… failed、[req …]、
+/// build … passed、session-…）与 批次号/批号（词面 1:1）。
+const ID_WORDS: [&str; 48] = [
     "order",
     "id",
     "uid",
@@ -451,6 +457,29 @@ const ID_WORDS: [&str; 23] = [
     "number",
     "ticket",
     "invoice",
+    "trace",
+    "span",
+    "req",
+    "request",
+    "build",
+    "run",
+    "job",
+    "task",
+    "commit",
+    "session",
+    "inode",
+    "offset",
+    "seq",
+    "pid",
+    "tweet",
+    "item",
+    "sku",
+    "tx",
+    "txn",
+    "block",
+    "isbn",
+    "nonce",
+    "seed",
     "订单",
     "订单号",
     "单号",
@@ -465,13 +494,71 @@ const ID_WORDS: [&str; 23] = [
     "序号",
     "账单号",
     "id号",
+    "批次号",
+    "批号",
 ];
+/// countUnits（phone.go:44，36f6915aa）：数字**后面**跟这些单位 = 量/尺寸/
+/// 时长，不是手机号（15012345678 bytes、13912345678 ns/op）。单位紧贴数字
+/// 的形态（139…ns）被规则的 bound 挡在更早。
+const COUNT_UNITS: [&str; 42] = [
+    "ns",
+    "ns/op",
+    "us",
+    "\u{b5}s",
+    "ms",
+    "s",
+    "sec",
+    "secs",
+    "second",
+    "seconds",
+    "min",
+    "mins",
+    "minutes",
+    "hours",
+    "hrs",
+    "b",
+    "b/op",
+    "byte",
+    "bytes",
+    "kb",
+    "kib",
+    "mb",
+    "mib",
+    "gb",
+    "gib",
+    "tb",
+    "tib",
+    "bit",
+    "bits",
+    "token",
+    "tokens",
+    "row",
+    "rows",
+    "line",
+    "lines",
+    "item",
+    "items",
+    "record",
+    "records",
+    "entries",
+    "ops",
+    "allocs/op",
+];
+/// cjkUnits（phone.go:49）：中文量词（共 13912345678 条 / 耗时 … 纳秒）。
+const CJK_UNITS: [&str; 13] = [
+    "条", "个", "次", "元", "字节", "毫秒", "纳秒", "微秒", "秒", "行", "笔", "万", "亿",
+];
+/// currencies（phone.go:52）：数字**前面**贴这些 = 金额（$15012345678）。
+/// `¥`=U+00A5、`￥`=U+FFE5（Go 两个都收）。
+const CURRENCIES: [&str; 10] = ["$", "\u{a5}", "\u{ffe5}", "\u{20ac}", "\u{a3}", "usd", "cny", "rmb", "eur", "gbp"];
 
-/// phoneAt（phone.go:41）：>11 位（+86/86 前缀）直接是；恰 11 位先看
-/// **字段形态**（fieldName：`name:`/`name=`/`name：`/`<tag>` 的值位——字段名
-/// 里有电话词才是电话，`id:` 是编号），再看 `#` 前缀，最后散文窗（32 字节）
-/// 里紧贴的 idWords（整词）。2026-11-18 收口：fieldName 从「窗口后缀」近似
-/// 升级成 Go 整读（name/prev/长 CJK 取尾 6 字都搬了）。
+/// phoneAt（phone.go:60，36f6915aa 的新判定顺序）：>11 位（+86/86 前缀）
+/// 直接是；恰 11 位先看 **字段形态**（fieldName：`name:`/`name=`/`name：`/
+/// `<tag>` 的值位——字段名里有电话词才是电话，`id:` 是编号），再看 `#` 前
+/// 缀、量/金额（[`amount_or_count`]）、路径段（[`path_segment`]），最后散文
+/// 窗（32 字节）里紧贴的 idWords（整词，[`id_word_before`]）。
+/// 2026-11-18 收口 fieldName 整读；2026-12-16 移植 36f6915aa 的四条新守卫
+/// （Tomyu_2034 on X：量词/货币/日志 id/路径段被误判成手机号）。
 fn phone_at(s: &str, a: usize, b: usize) -> bool {
     if b - a > 11 {
         return true; // +86 / 86
@@ -483,17 +570,34 @@ fn phone_at(s: &str, a: usize, b: usize) -> bool {
     }
     let bytes = s.as_bytes();
     if a > 0 && bytes[a - 1] == b'#' {
-        return false; // #13912345678（phone.go:49）
+        return false; // #13912345678（phone.go:69）
     }
-    // 32 字节窗（phone.go:51），对齐字符边界（窗口里可能是中文）
+    if amount_or_count(s, a, b) {
+        return false;
+    }
+    if let Some(seg) = path_segment(s, a) {
+        // 路径段按它前面的段命名（字段值的名字同款）：/users/… 是 id、
+        // /contacts/… 和 /phone/… 是电话
+        return phone_name(seg);
+    }
+    !id_word_before(s, a)
+}
+
+/// idWordBefore（phone.go:85）：散文里 s[a] 前紧贴 idWords 里的整词（空
+/// 格、括号、引号、`_` 或 `-` 相隔：order 138…、id_139…、trace-139…、
+/// 订单号是 139…）→ 是编号。电话自己的编号词（phone no. 138…）除外——前
+/// 一词是电话名时它仍是电话。Go 的 numbers=false 半边服务本地 pii 模型路
+/// 径（modelFits），Rust 无本地模型，恒按 true 走。
+fn id_word_before(s: &str, a: usize) -> bool {
+    // 32 字节窗（phone.go:87），对齐字符边界（窗口里可能是中文）
     let mut window_start = a.saturating_sub(32);
     while window_start < a && !s.is_char_boundary(window_start) {
         window_start += 1;
     }
     let mut before = s[window_start..a]
-        .trim_end_matches([' ', '\t', '(', '"', '\'', '\u{201c}', '\u{300c}'])
+        .trim_end_matches([' ', '\t', '(', '"', '\'', '\u{201c}', '\u{300c}', '_', '-'])
         .to_ascii_lowercase();
-    // 收尾的 是/为/為 剥一次（phone.go:52：「我的手机号是 138…」的系词；
+    // 收尾的 是/为/為 剥一次（phone.go:89：「我的手机号是 138…」的系词；
     // 「订单号是 138…」剥完才是订单号）
     for c in ["是", "为", "為"] {
         if let Some(rest) = before.strip_suffix(c) {
@@ -505,7 +609,7 @@ fn phone_at(s: &str, a: usize, b: usize) -> bool {
             continue;
         };
         // 整词：ASCII idWord 前面贴着 [a-z0-9_] 的是更长词的尾巴（recorder
-        // 的 order）；中文 idWord 没有这条（Go 只对 w[0] < 0x80 查，phone.go:62）
+        // 的 order）；中文 idWord 没有这条（Go 只对 w[0] < 0x80 查，phone.go:95）
         if !rest.is_empty() && w.as_bytes()[0] < 0x80 {
             if let Some(c) = rest.chars().next_back() {
                 if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
@@ -513,17 +617,121 @@ fn phone_at(s: &str, a: usize, b: usize) -> bool {
                 }
             }
         }
-        // 但电话自己的编号词：phone no. 138…（phone.go:66，前一词是电话名）
-        if w == "no" || w == "no." || w == "number" {
+        // 但电话自己的编号词：phone no. 138…（phone.go:99，前一词是电话名）
+        if w == "no" || w == "no." || w == "number" || w == "#" {
             let rest = rest.trim_end_matches(' ');
             let from = name_start(rest, rest.len());
             if phone_name(&rest[from..]) {
-                return true;
+                return false;
             }
         }
-        return false;
+        return true;
     }
-    true
+    false
+}
+
+/// amountOrCount（phone.go:113，36f6915aa）：数字是不是量/金额——后面跟
+/// 单位（ASCII 单位词或中文量词，隔最多一个空格）或 `%`，或前面贴货币符
+/// （USD 这类字母货币前直接粘连词尾的除外：「abusd…」）。
+fn amount_or_count(s: &str, a: usize, b: usize) -> bool {
+    let bytes = s.as_bytes();
+    if b < bytes.len() && bytes[b] == b'%' {
+        return true;
+    }
+    let mut j = b;
+    if j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+        j += 1;
+    }
+    let rest = &s[j..];
+    for u in CJK_UNITS {
+        if rest.starts_with(u) {
+            return true;
+        }
+    }
+    // ASCII 单位候选：字母/`/`/µ 的连续段（≤12），段后不能贴字母数字下划线
+    // （那是更长的词）；候选整体去尾 `/` 小写后对表
+    let rb = rest.as_bytes();
+    let mut k = 0usize;
+    while k < rb.len()
+        && k < 12
+        && (rb[k].is_ascii_lowercase()
+            || rb[k].is_ascii_uppercase()
+            || rb[k] == b'/'
+            || rest[k..].starts_with('\u{b5}'))
+    {
+        if rb[k] == 0xc2 {
+            k += 1; // µ 的 UTF-8 引导字节（Go 同款双步进）
+        }
+        k += 1;
+    }
+    if k > 0
+        && (k == rb.len() || !(rb[k].is_ascii_alphabetic() || rb[k].is_ascii_digit() || rb[k] == b'_'))
+    {
+        let u = rest[..k].trim_end_matches('/').to_ascii_lowercase();
+        if COUNT_UNITS.contains(&u.as_str()) {
+            return true;
+        }
+    }
+    // 货币在数字前面（8 字节窗，对齐字符边界）
+    let mut wstart = a.saturating_sub(8);
+    while wstart < a && !s.is_char_boundary(wstart) {
+        wstart += 1;
+    }
+    let before = s[wstart..a].trim_end_matches([' ', '\t']).to_ascii_lowercase();
+    for c in CURRENCIES {
+        let Some(rest) = before.strip_suffix(c) else {
+            continue;
+        };
+        let c0 = c.as_bytes()[0];
+        if c0 < 0x80 && c0 >= b'a' && rest.chars().next_back().is_some_and(|r| r.is_ascii_lowercase())
+        {
+            continue; // 词尾粘连（abusd…）不是货币
+        }
+        return true;
+    }
+    false
+}
+
+/// pathSegment（phone.go:156，36f6915aa）：s[a] 前紧贴 `/` 时，路径/链接
+/// 里它前面的那一段——段里有 ASCII 字母才算名字（`users`、`item.jd.com`）；
+/// 纯数字的段不是名字（`13800138000/13800138001` 是两个电话）。返回的段由
+/// [`phone_name`] 判：`/users/…` 的 phoneName 是 false（id）、`/contacts/…`
+/// 是 true（电话）。
+fn path_segment(s: &str, a: usize) -> Option<&str> {
+    let bytes = s.as_bytes();
+    if a < 2 || bytes[a - 1] != b'/' {
+        return None;
+    }
+    let mut j = a - 1;
+    while j > 0
+        && !matches!(bytes[j - 1], b' ' | b'\t' | b'\n' | b'\r')
+        && !b"/\"'(<[=?&,;".contains(&bytes[j - 1])
+    {
+        j -= 1;
+    }
+    // j 停在 ASCII 停止字节之后 → 恒为字符边界
+    let seg = &s[j..a - 1];
+    if !seg.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(seg)
+}
+
+/// inDecimal（redact.go:1859，noNumbers 对个人类的一半，本移植只在 PHONE
+/// 扫描里挡）：命中的数字是小数的小数/整数半边（前有 `数字.` 或后有
+/// `.数字`）——高度、价格、坐标的分数位不是电话（v1.139…、pi is 3.14159…
+/// 的测试向量靠它）。Go 的另一半 jsonNumber（裸 JSON 数字值不判个人类）
+/// 字段名判定已覆盖常见形态，未整搬。
+fn in_decimal(s: &str, a: usize, b: usize) -> bool {
+    let bytes = s.as_bytes();
+    (a >= 2
+        && bytes[a].is_ascii_digit()
+        && bytes[a - 1] == b'.'
+        && bytes[a - 2].is_ascii_digit())
+        || (b + 1 < bytes.len()
+            && bytes[b - 1].is_ascii_digit()
+            && bytes[b] == b'.'
+            && bytes[b + 1].is_ascii_digit())
 }
 
 /// fieldName（phone.go:100）：s[a] 起的值的字段名——`:`、`=`、`：` 或 XML
@@ -1399,7 +1607,10 @@ fn scan_id_card(s: &str, out: &mut Vec<Hit>) {
     }
 }
 
-/// `(?:\+?86[- ]?)?1[3-9]\d{9}`（bound alnum、at phoneAt 近似）。
+/// `(?:\+?86[- ]?)?1[3-9]\d{9}`（bound alnum、at phoneAt 近似）。命中段从
+/// 86 组起算：裸 `+`（后面不是 86）不属于 match（Go 的 regex 在 `1` 处才
+/// 起跳，36f6915aa 的量词向量「+13912345678 bytes」要靠 11 位本体的守卫放
+/// 行）；小数点粘连的段在 [`in_decimal`] 挡（Go noNumbers 的 PHONE 半条）。
 fn scan_phone(s: &str, out: &mut Vec<Hit>) {
     let bytes = s.as_bytes();
     let mut i = 0usize;
@@ -1423,9 +1634,16 @@ fn scan_phone(s: &str, out: &mut Vec<Hit>) {
                 && bytes.get(j + 1).is_some_and(|c| (b'3'..=b'9').contains(c))
             {
                 let k = run_end(s, j + 2, is_alnum);
-                if k - j == 11 && bound_ok(s, i, k, is_alnum) && phone_at(s, i, k) {
+                // 段起点：裸 '+'（j 只吃了一个 '+'）不进段——phone_at 的
+                // 「b-a > 11」会把 12 字符段直接判死，量词守卫没机会看。
+                let start = if bytes[i] == b'+' && j == i + 1 { j } else { i };
+                if k - j == 11
+                    && bound_ok(s, start, k, is_alnum)
+                    && !in_decimal(s, start, k)
+                    && phone_at(s, start, k)
+                {
                     out.push(Hit {
-                        start: i,
+                        start,
                         end: k,
                         kind: "PHONE",
                     });
@@ -1891,5 +2109,153 @@ mod tests {
         let body = "X-Auth-User-Service-Key=abcdef1234567890";
         let out = String::from_utf8(scrub_with(true, body.as_bytes()).unwrap()).unwrap();
         assert!(out.contains("{{SECRET_"), "{out}");
+    }
+
+    // ----- 手机号新守卫（phone.go 36f6915aa，Tomyu_2034 on X）-----
+
+    /// TestDigitStringsAreNoPhones 的规则路径向量（本地 pii 模型那条臂
+    /// Rust 没有，不搬）：计数/尺寸/时长、金额、日志 id、路径段都不是手机号。
+    #[test]
+    fn digit_strings_are_no_phones() {
+        for body in [
+            // 计数、尺寸、时长：后面跟单位
+            "size 15012345678 bytes",
+            "BenchmarkScan-12  1  13912345678 ns/op",
+            "took 17643168001 ms",
+            "usage: 15012345678 tokens",
+            "共 13912345678 条",
+            "耗时 15012345678 纳秒",
+            "done 13912345678%",
+            "+13912345678 bytes",
+            // 金额：前面有货币
+            "total $15012345678",
+            "合计 \u{ffe5}15012345678",
+            "cost USD 15012345678",
+            // 日志自家的 id
+            "trace 13912345678 failed",
+            "[req 15012345678] 200 OK",
+            "build 13912345678 passed",
+            "inode 13912345678",
+            "id_13912345678",
+            "session-15012345678",
+            "批次号 13912345678",
+            // 路径/链接的段，按它前面的段命名
+            "/api/users/15012345678/profile",
+            "https://item.jd.com/13912345678.html",
+            // 本地模型那条臂的向量里规则也碰得到的
+            "chat_id: -1001391234567",
+            "nonce 015012345678",
+        ] {
+            assert_eq!(
+                scrub_with(true, body.as_bytes()).unwrap(),
+                body.as_bytes(),
+                "{body}"
+            );
+        }
+    }
+
+    /// TestDigitStringsStillWritten：本来就不动的东西继续不动（Unix 时间、
+    /// 雪花 id、更长数字段、日期、位置、十六进制；小数粘连靠 inDecimal）。
+    #[test]
+    fn digit_strings_still_written() {
+        for body in [
+            "created_at 1764316800",
+            "Date.now() = 1764316800123",
+            "time.time() -> 1764316800.123456",
+            "https://x.com/Tomyu_2034/status/2126598926891700718",
+            "tweet 2126598926891700718",
+            "order 2026112813912345678 shipped",
+            "numbers 913800138000123",
+            "bigint 18446744073709551615",
+            "pids: 13912, 13913, 14001, 15002",
+            "v1.13912345678",
+            "pi is 3.14159265359",
+            "score 0.14285714286",
+            "date 20261128 and 2026-11-28 13:45:12",
+            "at app.js:13912:45678",
+            "0x13912345678",
+            "deadbeef 13912345678abcdef",
+            "balance: 15,012,345,678",
+            "trace_id=13912345678",
+            "X-Request-Id: 15012345678",
+            "{\"duration\": 15012345678}",
+        ] {
+            assert_eq!(
+                scrub_with(true, body.as_bytes()).unwrap(),
+                body.as_bytes(),
+                "{body}"
+            );
+        }
+    }
+
+    /// TestPhonesOfEveryRegionStillMasked 的规则路径向量：新守卫没有把真
+    /// 电话放跑（各形态、字段/词点名电话、/contacts/、wa.me/、分不清的
+    /// 「user … logged in」照旧打码；本地模型那条臂的各地号码形态不搬）。
+    #[test]
+    fn phones_still_masked_with_the_new_guards() {
+        for body in [
+            "13800138000",
+            "+86 13800138000",
+            "+8613800138000",
+            "我的手机号是 13800138000",
+            "call 13800138000 now",
+            "联系 13800138000 张经理",
+            "phone-13800138000",
+            "Tel.13800138000",
+            "/contacts/13800138000",
+            "电话 13800138000/13800138001",
+            "wa.me/8613800138000",
+            "user 13800138000 logged in",
+            "13800138000 张三",
+            "(13800138000)",
+            "zhangsan_13800138000.pdf",
+            "phone no. 13800138000",
+            "phone: 13800138000 ms",
+        ] {
+            let out = String::from_utf8(scrub_with(true, body.as_bytes()).unwrap()).unwrap();
+            assert!(out.contains("{{PHONE_"), "{body} → {out}");
+        }
+    }
+
+    #[test]
+    fn phone_guards_off_state_is_byte_identical_zero_copy() {
+        // 守卫只改开态的判定；关态连扫描都不进（ptr 相等 = 零拷贝）。
+        let body = br#"{"log":"size 15012345678 bytes, trace 13912345678, tel 13800138000"}"#;
+        let out = scrub_cow(false, body).unwrap();
+        assert!(matches!(out, Cow::Borrowed(b) if b.as_ptr() == body.as_ptr()));
+        // 开态：同体里量词/日志 id 放行、电话字段打码，三者并存
+        let out = String::from_utf8(scrub_with(true, body).unwrap()).unwrap();
+        assert!(out.contains("size 15012345678 bytes"), "{out}");
+        assert!(out.contains("trace 13912345678"), "{out}");
+        assert!(out.contains("{{PHONE_"), "{out}");
+        assert!(!out.contains("13800138000"), "{out}");
+    }
+
+    /// idWords 的 `_`/`-` 粘连（id_139…、trace-139…）与「是/为」系词剥除的
+    /// 组合，连同整词判定（recorder 的 order 不是 order）。
+    #[test]
+    fn id_words_join_with_underscores_and_dashes() {
+        for body in [
+            "id_13912345678",
+            "trace-13912345678",
+            "session-15012345678",
+            "订单号是 13912345678",
+        ] {
+            assert_eq!(
+                scrub_with(true, body.as_bytes()).unwrap(),
+                body.as_bytes(),
+                "{body}"
+            );
+        }
+        // 整词：recorder 的词尾不是 order
+        let body = "recorder 13800138000 plays";
+        let out = String::from_utf8(scrub_with(true, body.as_bytes()).unwrap()).unwrap();
+        assert!(out.contains("{{PHONE_"), "{out}");
+        // 字母货币直接粘连词尾（abusd…）不算货币；而且按 Go 的 bound 规则
+        // （「字母/数字贴着一侧 = 更长词的一部分，绝不是电话」，phone.go 头注
+        // `9f13800138000abc`）——整个数字段前贴字母，本就不是 PHONE 候选。
+        let body = "abusd15012345678 now";
+        let out = String::from_utf8(scrub_with(true, body.as_bytes()).unwrap()).unwrap();
+        assert!(!out.contains("{{PHONE_"), "{out}");
     }
 }

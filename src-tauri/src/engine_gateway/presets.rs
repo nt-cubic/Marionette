@@ -21,10 +21,11 @@
 //!   第一轮补抓落地（秒级）后恢复。
 //!
 //! 口径红线（C2）：窗口/上限 0 = 不知道——目录数据照实给 0，不编数；
-//! 消费侧只在厂商行缺字段时用这里的兜底值。Go 的投票取多数 / 重命名
-//! （`[1m]` 窗口标记）/ 拼写归一（点横线互认）都不做：providers 按字典序
-//! 遍历、同一裸 id 先到先得（结果确定），匹配规则只有两条——裸 id、
-//! 厂商前缀剥离后的 id（厂商 id 集合从目录数据派生）。
+//! 消费侧只在厂商行缺字段时用这里的兜底值。Go 的投票取多数 / 中继重命名 /
+//! 拼写归一（点横线互认）不做：providers 按字典序遍历、同一裸 id 先到先得
+//! （结果确定），匹配规则三条——裸 id、厂商前缀剥离后的 id（厂商 id 集合
+//! 从目录数据派生）、结尾窗口标记（`[1m]`/`[200k]`/`[1.5m]`）剥离后的
+//! 未标记 id（Go 13f9a578a：标记形 id 自己不是目录模型时才走这条）。
 //!
 //! api.json 的真实字段是 `limit.{context,input,output}` +
 //! `modalities.input` + `name`（见 Go mdModel）；厂商 /v1/models 风格的
@@ -90,7 +91,11 @@ static TEST_MODELS_DEV_URL: Mutex<Option<String>> = Mutex::new(None);
 ///    （`deepseek/deepseek-chat`、`z-ai/glm-5.3`、openrouter 的
 ///    `openai/gpt-4o` 都在此列），小写比对；
 /// 2. 厂商前缀剥离：裸 id 以「目录里出现过的 provider id + `-`/`:`」开头
-///    时，用剥掉前缀的余段再查一次（`z-ai-glm-5.3` → `glm-5.3`）。
+///    时，用剥掉前缀的余段再查一次（`z-ai-glm-5.3` → `glm-5.3`）；
+/// 3. 结尾窗口标记剥离（Go 13f9a578a，#6725）：`claude-fable-5.2[1m]` /
+///    `anthropic/Claude-Mythos-5.2[1M]` 的 `[数字k|m]` 标记剥掉后按未标记
+///    id 再走一遍 ①②——标记形 id 自己是目录模型（列出的窗口变体）时上面
+///    已经命中，走不到这条，变体自己的条目不被基模型的盖掉。
 ///
 /// 没缓存 / 没见过 → None。**不联网、不落盘、不阻塞**——联网只发生在
 /// [`refresh`]。
@@ -100,25 +105,59 @@ pub fn lookup(model_id: &str) -> Option<Preset> {
         if bare.is_empty() {
             return None;
         }
-        if let Some(preset) = lookup_entry(&index.entries, &bare) {
-            return Some(preset.clone());
+        if let Some(preset) = lookup_bare(index, &bare) {
+            return Some(preset);
         }
-        for pid in &index.provider_ids {
-            let Some(rest) = bare.strip_prefix(pid.as_str()) else {
-                continue;
-            };
-            // `/` 分隔在 bare_id（取最后一段）时已经剥过，这里只剩 `-`/`:`。
-            let Some(rest) = rest.strip_prefix('-').or_else(|| rest.strip_prefix(':')) else {
-                continue;
-            };
-            if !rest.is_empty() {
-                if let Some(preset) = lookup_entry(&index.entries, rest) {
-                    return Some(preset.clone());
-                }
+        if let Some(base) = unmarked(&bare) {
+            if let Some(preset) = lookup_bare(index, base) {
+                return Some(preset);
             }
         }
         None
     })
+}
+
+/// 裸 id 的两步查表：直查（含快照后缀链）→ 厂商前缀剥离后再查。
+fn lookup_bare(index: &Index, bare: &str) -> Option<Preset> {
+    if let Some(preset) = lookup_entry(&index.entries, bare) {
+        return Some(preset.clone());
+    }
+    for pid in &index.provider_ids {
+        let Some(rest) = bare.strip_prefix(pid.as_str()) else {
+            continue;
+        };
+        // `/` 分隔在 bare_id（取最后一段）时已经剥过，这里只剩 `-`/`:`。
+        let Some(rest) = rest.strip_prefix('-').or_else(|| rest.strip_prefix(':')) else {
+            continue;
+        };
+        if !rest.is_empty() {
+            if let Some(preset) = lookup_entry(&index.entries, rest) {
+                return Some(preset.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Go catalog.unmarked：结尾的窗口标记 `[1m]` / `[200k]` / `[1.5m]` 剥掉，
+/// 返回未标记 id；不是标记形（不以 `]` 结尾 / `[` 在开头 / 单位不是 k 或
+/// m / 数字不是纯数字点、不为正）返回 None。窗口大小本身不用——Preset 的
+/// 窗口永远以目录数据为准，不拿名字里的标记编数。
+fn unmarked(id: &str) -> Option<&str> {
+    if !id.ends_with(']') {
+        return None;
+    }
+    let open = id.rfind('[')?;
+    if open == 0 {
+        return None;
+    }
+    let mark = &id[open + 1..id.len() - 1];
+    let digits = mark.strip_suffix(['k', 'm'])?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let n: f64 = digits.parse().ok()?;
+    (n > 0.0).then(|| &id[..open])
 }
 
 /// 抓取 models.dev 目录并落盘（唯一联网路径；出站 agent 由调用方传
@@ -1044,6 +1083,61 @@ mod tests {
             lookup("gemma4:131072").is_none(),
             "non-date numeric tags must not inherit"
         );
+    }
+
+    /// Go 13f9a578a（#6725）：带窗口标记的 id（`claude-fable-5.2[1m]` /
+    /// `[200k]` / `[1.5m]`，大小写不敏感）自己不是目录模型时，剥掉标记按
+    /// 未标记模型兜底；列出的窗口变体仍算自己的模型，不被基模型盖掉；
+    /// 非标记形（`[fast]` / `[0m]`）不继承。
+    #[test]
+    fn window_marked_ids_fall_back_to_unmarked() {
+        let _sandbox = sandbox();
+        let (ok_url, _fail_url, _hits) = fake_catalog(r#"{
+            "anthropic": {
+                "name": "Anthropic",
+                "models": {
+                    "claude-fable-5.2": {
+                        "id": "claude-fable-5.2",
+                        "name": "Claude Fable 5.2",
+                        "limit": { "context": 200000, "output": 32000 },
+                        "modalities": { "input": ["text", "image"] }
+                    },
+                    "claude-long-5.2[1m]": {
+                        "id": "claude-long-5.2[1m]",
+                        "name": "Claude Long 1M",
+                        "limit": { "context": 1000000, "output": 32000 },
+                        "modalities": { "input": ["text"] }
+                    }
+                }
+            }
+        }"#);
+        set_test_url(&ok_url);
+        refresh(&super::super::outbound_agent()).expect("refresh ok");
+
+        for marked in [
+            "claude-fable-5.2[1m]",
+            "claude-fable-5.2[200k]",
+            "claude-fable-5.2[1.5m]",
+            "anthropic/Claude-Fable-5.2[1M]",
+            "anthropic/claude-fable-5.2",
+        ] {
+            let preset = lookup(marked).unwrap_or_else(|| panic!("{marked} 应兜底命中"));
+            assert_eq!(preset.context_window, 200_000, "{marked}");
+            assert!(preset.images, "{marked}");
+            assert_eq!(preset.display_name, "Claude Fable 5.2");
+        }
+        // 列出的窗口变体：自己的条目赢（1M、纯文本），不被基模型盖掉。
+        let variant = lookup("claude-long-5.2[1m]").expect("listed variant is its own model");
+        assert_eq!(variant.context_window, 1_000_000);
+        assert!(!variant.images);
+        assert_eq!(variant.display_name, "Claude Long 1M");
+        // 非标记形 / 未知模型不继承。
+        assert!(lookup("claude-fable-5.2[fast]").is_none(), "单位不是 k/m");
+        assert!(lookup("claude-fable-5.2[0m]").is_none(), "0 不算窗口");
+        assert!(lookup("claude-fable-9.9[1m]").is_none(), "未知模型");
+        // 与快照后缀链叠加：标记剥掉后快照链照常工作。
+        let snap = lookup("claude-fable-5.2[1m]").expect("marked");
+        assert_eq!(snap.context_window, 200_000);
     }
 
     #[test]

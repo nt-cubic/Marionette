@@ -14,6 +14,11 @@
 #       third_party/ (upstream's own local go.mod replacements; optional, see below).
 # Dropped: site/ (marketing, ~59MB), build/ (per-OS packaging assets),
 #          .github/, docs/ — none of them are needed by the nogui build.
+#          Also every testdata/ dir: the go tool ignores them by convention
+#          (no runtime code reads them — checked), and upstream v0.1.6552 added
+#          session-snapshot fixtures ~275 chars deep that neither Copy-Item
+#          (PS 5.1, not longPathAware) nor this repo's git (no core.longpaths)
+#          can handle.
 #
 # Usage:
 #   powershell -File tools\import-magpie.ps1
@@ -37,6 +42,26 @@ function Remove-TempBestEffort {
         catch { if ($i -lt $Tries) { Start-Sleep -Milliseconds (200 * $i) } }
     }
     Write-Output "[import] warn: could not clean $Path (still locked); leaving it for a later run"
+}
+
+# Directory trees copy through robocopy, not Copy-Item: PS 5.1's Copy-Item is
+# not longPathAware and dies mid-copy once a path passes MAX_PATH ("part of
+# the path not found"), which upstream's ever-deeper session testdata hit at
+# v0.1.6552 (~275 chars). testdata/ dirs are skipped at the same time — the
+# go tool ignores them by convention so the build loses nothing, and vendoring
+# them would plant >260-char paths into a repo whose git has no
+# core.longpaths. robocopy exit codes 0-7 are success, 8+ are failure.
+function Copy-TreeRobocopy {
+    param([string]$Src, [string]$Dst)
+    $null = New-Item -ItemType Directory -Path $Dst -Force
+    # cmd /c for the same reason as the git clone below: under Stop, PS 5.1
+    # turns a native command's stderr into a terminating error.
+    $rcOut = cmd /c "robocopy `"$Src`" `"$Dst`" /E /R:2 /W:1 /NFL /NDL /NJH /NP /XD testdata 2>&1"
+    if ($LASTEXITCODE -ge 8) {
+        $rcOut | Where-Object { $_ } | Select-Object -Last 12 |
+            ForEach-Object { Write-Output "  robocopy: $_" }
+        throw "robocopy failed copying $Src -> $Dst (exit $LASTEXITCODE)"
+    }
 }
 
 if (-not $Tag) {
@@ -105,7 +130,11 @@ New-Item -ItemType Directory -Path $dest | Out-Null
 foreach ($item in @('main.go', 'go.mod', 'go.sum', 'internal', 'plugins', 'LICENSE', 'README.md')) {
     $src = Join-Path $tmp $item
     if (-not (Test-Path $src)) { throw "upstream is missing expected item: $item" }
-    Copy-Item -Recurse -Force $src $dest
+    if (Test-Path $src -PathType Container) {
+        Copy-TreeRobocopy $src (Join-Path $dest $item)
+    } else {
+        Copy-Item -Force $src $dest
+    }
 }
 
 # THIRD_PARTY_NOTICES: main.go carries it with `//go:embed` (upstream >= the
@@ -128,7 +157,7 @@ if (Test-Path $notices) {
 # Optional on purpose: older tags have no third_party/ at all and must keep pinning.
 $upstreamThirdParty = Join-Path $tmp 'third_party'
 if (Test-Path $upstreamThirdParty) {
-    Copy-Item -Recurse -Force $upstreamThirdParty $dest
+    Copy-TreeRobocopy $upstreamThirdParty (Join-Path $dest 'third_party')
     $tpNames = (Get-ChildItem $upstreamThirdParty -Name) -join ', '
     Write-Output "[import] upstream third_party/ vendored (local go.mod replacements): $tpNames"
 } else {
@@ -218,21 +247,31 @@ if (Test-Path $capTest) {
 $capGo = Join-Path $capDir 'body_cap.go'
 if (-not (Test-Path $capGo)) { throw 'internal\gateway\body_cap.go missing - upstream moved the byte-cap fit; recheck the Marionette patch' }
 $capText = [IO.File]::ReadAllText($capGo)
-$capAnchor = 'page := !byteCapRefusal(res.StatusCode, b)'
-$capSwapped = 'page := !(byteCapRefusal(res.StatusCode, b) || marionetteUnreadBodyOverCap(res.StatusCode, b, len(body)))'
-if ($capText.Contains($capSwapped)) {
+# Two anchor shapes, both kept alive: upstream v0.1.6463 (13e3c7e9c) split the
+# decision so `explicit` takes the vendor's own words and `bedrock`/`page` only
+# fire when it did not (body length renamed `body` -> `cur`). Hooking `explicit`
+# keeps the semantics the old `!(...)` swap had: when our helper fires, bedrock
+# and page both stay false. Pinned older tags still carry the single-line shape.
+$capAnchorNew = 'explicit := byteCapRefusal(res.StatusCode, b)'
+$capSwappedNew = 'explicit := byteCapRefusal(res.StatusCode, b) || marionetteUnreadBodyOverCap(res.StatusCode, b, len(cur))'
+$capAnchorOld = 'page := !byteCapRefusal(res.StatusCode, b)'
+$capSwappedOld = 'page := !(byteCapRefusal(res.StatusCode, b) || marionetteUnreadBodyOverCap(res.StatusCode, b, len(body)))'
+if ($capText.Contains($capSwappedNew) -or $capText.Contains($capSwappedOld)) {
     Write-Output '[import] seed patch: ollama unread-body refusal already counted as a byte cap'
-} elseif ($capText.Contains($capAnchor)) {
-    [IO.File]::WriteAllText($capGo, $capText.Replace($capAnchor, $capSwapped))
+} elseif ($capText.Contains($capAnchorNew)) {
+    [IO.File]::WriteAllText($capGo, $capText.Replace($capAnchorNew, $capSwappedNew))
+    Write-Output '[import] seed patch: ollama unread-body refusal counted as a byte cap (body_cap.go)'
+} elseif ($capText.Contains($capAnchorOld)) {
+    [IO.File]::WriteAllText($capGo, $capText.Replace($capAnchorOld, $capSwappedOld))
     Write-Output '[import] seed patch: ollama unread-body refusal counted as a byte cap (body_cap.go)'
 } else {
-    throw 'internal\gateway\body_cap.go: the byte-cap anchor "page := !byteCapRefusal(res.StatusCode, b)" is gone - upstream rewrote the fit; fix tools\magpie-seed\marionette_body_cap.go'
+    throw 'internal\gateway\body_cap.go: neither byte-cap anchor found - "explicit := byteCapRefusal(res.StatusCode, b)" (upstream >= v0.1.6463) nor "page := !byteCapRefusal(res.StatusCode, b)" (older); upstream rewrote the fit again, fix tools\magpie-seed\marionette_body_cap.go'
 }
 
 @(
     "Vendored from https://github.com/yetone/magpie (MIT) at tag $Tag on $(Get-Date -Format yyyy-MM-dd).",
     "Imported by tools\import-magpie.ps1 — default Tag is GitHub latest stable; pass -Tag or MAGPIE_TAG to pin.",
-    "Subset only: build inputs for the nogui CLI, plus upstream third_party/ when the tag ships local go.mod replacements. Upstream site/, build/, .github/, docs/ are intentionally absent.",
+    "Subset only: build inputs for the nogui CLI, plus upstream third_party/ when the tag ships local go.mod replacements. Upstream site/, build/, .github/, docs/ are intentionally absent, as are testdata/ dirs (ignored by the go tool; their fixture paths outgrow MAX_PATH).",
     "Marionette patch: main_seed.go (build tag marionette_seed) is the slim gateway-only main; import re-applies it. See tools\magpie-seed\main_seed.go.",
     "Marionette patch: marionette_peel.go peels Codex [effort] (and Claude [1m]) in GroupFor so share aliases match. See tools\magpie-seed\marionette_peel.go.",
     "Marionette patch: marionette_body_cap.go counts ollama.com's 'failed to read request body' 400 as a byte-cap refusal, so a Codex turn over the cap drops its oldest images instead of stalling. See tools\magpie-seed\marionette_body_cap.go.",

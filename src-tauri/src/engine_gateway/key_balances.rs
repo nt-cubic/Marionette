@@ -12,7 +12,10 @@
 //!   `$ ¥ € £` 前缀、`%` 后缀、`label: expr; …` 多段）；
 //! - 手加的中继站没写 balanceURL 时，按 Go balance_probe 的两个常见查询
 //!   （sub2api `/v1/usage`、new-api `/api/usage/token`）探测，命中缓存 24h、
-//!   没命中 6h、连不上 5min（进程内存，不落盘）。
+//!   没命中 6h、连不上 5min（进程内存，不落盘）；
+//! - 429 退避（Go balance_rate_limit，#7888）：限流的端点按 5s→15m 指数
+//!   退避暂停重试（余额耗尽类 429 不算限流），暂停期间余额卡保留上次
+//!   成功值，探测也绝不把 429 记成「此处无余额」（进程内存，不落盘）。
 //!
 //! 「用户自建 `source-*` 来源出行」的真相：Go 里它们不是靠通用余额探测，而是
 //! 靠 host 命中 plan 表（opencode.ai Go、智谱 coding、ollama.com，见
@@ -27,7 +30,7 @@
 //! 文本；单来源 10s 封顶；HTTP 不持 store 锁（拿到的是快照）。
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -360,9 +363,164 @@ fn read_with(reader: &Reader, body: &str) -> Option<String> {
     }
 }
 
-/// 问一次余额（Go balanceRead 的出站半边）。
-fn ask(p: &Provider, src: &Source, key: &str) -> Option<String> {
+// ---------------------------------------------------------------------------
+// 429 退避（Go balance_rate_limit.go，033cade22 / #7888 的 Rust 半边）
+// ---------------------------------------------------------------------------
+
+/// 退避起点 / 上限（Go balanceRetryBase / balanceRetryMax；Retry-After 头拿
+/// 不到——quota_kit::Reply 只带状态与体——统一走 Go「没给 Retry-After」的
+/// 指数退避路径）。
+const RATE_RETRY_BASE: Duration = Duration::from_secs(5);
+const RATE_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+/// 连续 429 的计数上限（Go failures 封顶 10）。
+const RATE_FAILURES_CAP: u32 = 10;
+
+struct RateEntry {
+    failures: u32,
+    until: Instant,
+}
+
+/// 端点暂停记账：id = origin+path（query 不进键——自定义 URL 可能把钥匙放
+/// query，Go balanceReadID 同款），429 后到退避点为止同端点的读取直接跳过。
+fn rate_cell() -> &'static Mutex<HashMap<String, RateEntry>> {
+    static CELL: std::sync::OnceLock<Mutex<HashMap<String, RateEntry>>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 上次成功余额（id = 来源 + 钥匙哈希）：429 暂停期间余额卡保留它，不消失。
+fn last_good_cell() -> &'static Mutex<HashMap<String, String>> {
+    static CELL: std::sync::OnceLock<Mutex<HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn rate_id(url: &str) -> String {
+    let origin = origin_of(url);
+    if origin.is_empty() {
+        // 解析不出 origin 的怪 URL：哈希整串进键（不把可能带钥匙的明文
+        // 放进内存 map 的键）。
+        let digest = Sha256::digest(url.as_bytes());
+        return digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    }
+    format!("{}{}", origin.to_ascii_lowercase(), url_path_of(url))
+}
+
+/// Go backoff：5s 起步、逐次翻倍封顶 15m，±d/4 抖动（std 没有 rand，拿
+/// 时钟纳秒当抖动源——量级对即可），下限 1s。
+fn backoff_of(failures: u32) -> Duration {
+    let mut d = RATE_RETRY_BASE;
+    for _ in 0..failures.saturating_sub(1).min(8) {
+        d = (d * 2).min(RATE_RETRY_MAX);
+    }
+    let spread = d / 4;
+    if !spread.is_zero() {
+        let span = spread.as_nanos() as u64 * 2;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|t| t.subsec_nanos() as u64)
+            .unwrap_or(0);
+        let jitter = Duration::from_nanos(nanos % span);
+        d = d + jitter;
+        d = d.saturating_sub(spread);
+    }
+    d.max(Duration::from_secs(1)).min(RATE_RETRY_MAX)
+}
+
+fn rate_paused(id: &str) -> bool {
+    rate_cell()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(id)
+        .is_some_and(|e| Instant::now() < e.until)
+}
+
+/// 记一次限流 429（Go rateLimited）：失败计数 +1、退避到 until；已有的
+/// 暂停不被缩短（Go：r.until.After(until) 时保留原值）。
+fn rate_limited(id: &str) {
+    let now = Instant::now();
+    let mut cell = rate_cell().lock().unwrap_or_else(|p| p.into_inner());
+    let failures = cell.get(id).map_or(1, |e| e.failures + 1).min(RATE_FAILURES_CAP);
+    let until = now + backoff_of(failures);
+    let kept = cell.get(id).map_or(until, |e| e.until.max(until));
+    cell.insert(id.to_string(), RateEntry { failures, until: kept });
+}
+
+/// 非 429 的应答清掉暂停（Go clear）——但不清别人刚立的新暂停
+///（until 在未来的保留）。
+fn rate_clear(id: &str) {
+    let now = Instant::now();
+    let mut cell = rate_cell().lock().unwrap_or_else(|p| p.into_inner());
+    if cell.get(id).is_some_and(|e| e.until > now) {
+        return;
+    }
+    cell.remove(id);
+}
+
+/// Go balanceCreditsExhausted：429 的体说的是「钱用完了」而不是限流——
+/// 那是真实读数（失败），不退避。
+fn credits_exhausted(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    [
+        "insufficient balance",
+        "balance is insufficient",
+        "balance exhausted",
+        "insufficient credit",
+        "credit exhausted",
+        "insufficient_quota",
+        "余额不足",
+        "余额已耗尽",
+        "额度已用尽",
+        "积分不足",
+        "欠费",
+        "请充值",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+/// 测试缝：退避 / 上次成功值全清。
+#[cfg(test)]
+pub(super) fn reset_rate_limits_for_tests() {
+    rate_cell()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    last_good_cell()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+}
+
+/// 测试缝：把所有暂停拨到「已到期」（不沿用真实时钟等待）。
+#[cfg(test)]
+fn expire_rate_limits_for_tests() {
+    let mut cell = rate_cell().lock().unwrap_or_else(|p| p.into_inner());
+    let ids: Vec<String> = cell.keys().cloned().collect();
+    for id in ids {
+        if let Some(entry) = cell.get_mut(&id) {
+            entry.until = Instant::now();
+        }
+    }
+}
+
+/// 一次余额读取的结果：读到了 / 429 限流（端点已进退避，卡应保留上次
+/// 成功值）/ 读不出。
+enum Asked {
+    Balance(String),
+    RateLimited,
+    Unread,
+}
+
+/// 问一次余额（Go balanceRead 的出站半边 + 429 闸门）。
+fn ask(p: &Provider, src: &Source, key: &str) -> Asked {
     let url = with_key(&src.url, key, true);
+    let id = rate_id(&url);
+    // 暂停中：不出网（并发多钥匙同端点时不做 Go 的 50ms 错峰，靠这道闸
+    // 收敛——至少谁都不把 429 记成「无余额」）。
+    if rate_paused(&id) {
+        return Asked::RateLimited;
+    }
     let mut headers: Vec<(String, String)> = Vec::new();
     if !src.token.is_empty() {
         if src.custom {
@@ -379,11 +537,21 @@ fn ask(p: &Provider, src: &Source, key: &str) -> Option<String> {
     }
     headers.push(h("Accept", "application/json"));
     let body = if src.method == "POST" { Some("") } else { None };
-    let reply = send(src.method, &url, &headers, body)?;
-    if refusal(&reply.body) || !reply.ok() {
-        return None;
+    let Some(reply) = send(src.method, &url, &headers, body) else {
+        return Asked::Unread;
+    };
+    if reply.status == 429 && !credits_exhausted(&reply.body) {
+        rate_limited(&id);
+        return Asked::RateLimited;
     }
-    read_with(&src.reader, &reply.body).filter(|s| !s.is_empty())
+    rate_clear(&id);
+    if refusal(&reply.body) || !reply.ok() {
+        return Asked::Unread;
+    }
+    match read_with(&src.reader, &reply.body).filter(|s| !s.is_empty()) {
+        Some(balance) => Asked::Balance(balance),
+        None => Asked::Unread,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -547,7 +715,11 @@ fn probe_key(origins: &[String], key: &str) -> String {
     format!("{} {tag}", origins.join(" "))
 }
 
-fn probe_balance(p: &Provider, key: &str) -> Option<String> {
+/// 探测一个手加中继站的余额查询。返回 (找到的查询 URL, 是否撞上 429 暂停)。
+/// 撞上 429 时**什么都不记**（Go：The probe stops at a 429 and remembers
+/// nothing——旧版把 429 当「此处无余额」缓存 6h，卡就消失了），外层靠
+/// 退避闸门 + 上次成功值保卡。
+fn probe_balance(p: &Provider, key: &str) -> (Option<String>, bool) {
     let origins = probe_origins(p);
     let cache_key = probe_key(&origins, key);
     let previous = {
@@ -556,7 +728,7 @@ fn probe_balance(p: &Provider, key: &str) -> Option<String> {
     };
     if let Some((found, until)) = &previous {
         if Instant::now() < *until {
-            return found.clone();
+            return (found.clone(), false);
         }
     }
     let previous_url = previous.and_then(|(u, _)| u);
@@ -566,6 +738,10 @@ fn probe_balance(p: &Provider, key: &str) -> Option<String> {
     'origins: for origin in &origins {
         for path in [SUB2API_KEY_USAGE, NEW_API_KEY_USAGE] {
             let url = format!("{origin}{path}");
+            let rate = rate_id(&url);
+            if rate_paused(&rate) {
+                return (previous_url.clone(), true);
+            }
             let mut headers = vec![
                 h("Authorization", &format!("Bearer {key}")),
                 h("Accept", "application/json"),
@@ -576,6 +752,11 @@ fn probe_balance(p: &Provider, key: &str) -> Option<String> {
             let Some(reply) = send("GET", &url, &headers, None) else {
                 continue;
             };
+            if reply.status == 429 && !credits_exhausted(&reply.body) {
+                rate_limited(&rate);
+                return (previous_url.clone(), true);
+            }
+            rate_clear(&rate);
             reached = true;
             if previous_url.as_deref() == Some(url.as_str())
                 && (reply.status == 401 || reply.status == 403)
@@ -605,7 +786,7 @@ fn probe_balance(p: &Provider, key: &str) -> Option<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(cache_key, (found.clone(), Instant::now() + wait));
-    found
+    (found, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -822,19 +1003,52 @@ fn row_of(p: &Provider, user: &str, balance: &str) -> Value {
     row
 }
 
+/// 上次成功值的行（id = 来源 + 钥匙哈希）；没有就 None（卡本来就不在）。
+fn last_good_row(p: &Provider, id: &str, user: &str) -> Option<Value> {
+    let balance = last_good_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .cloned()?;
+    Some(row_of(p, user, &balance))
+}
+
 fn card_for(p: &Provider, key: &str, user: &str) -> Option<Value> {
+    let good_id = format!(
+        "{} {}",
+        p.id,
+        Sha256::digest(key.as_bytes())[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
     let src = match source_of(p) {
         Some(src) => src,
         None if probes(p) => {
-            let found = probe_balance(p, key)?;
+            let (found, paused) = probe_balance(p, key);
+            if paused {
+                // 探测撞 429 / 端点暂停：不记「无余额」，保卡。
+                return last_good_row(p, &good_id, user);
+            }
+            let found = found?;
             let mut q = p.clone();
             q.extra.insert("balanceURL".into(), json!(found));
             source_of(&q)?
         }
         None => return None,
     };
-    let balance = ask(p, &src, key)?;
-    Some(row_of(p, user, &balance))
+    match ask(p, &src, key) {
+        Asked::Balance(balance) => {
+            last_good_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(good_id, balance.clone());
+            Some(row_of(p, user, &balance))
+        }
+        // 429 限流：保留上次成功值，卡不消失（#7888）。
+        Asked::RateLimited => last_good_row(p, &good_id, user),
+        Asked::Unread => None,
+    }
 }
 
 /// 补全来源的余额行。没有已知读法 / 读不出 = 不出行；账号级读数（Command Code /
@@ -1131,6 +1345,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         reset_probes_for_tests();
+        reset_rate_limits_for_tests();
         let mock = Mock::start();
         mock.route(
             "/alpha/billing/credits",
@@ -1226,6 +1441,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         reset_probes_for_tests();
+        reset_rate_limits_for_tests();
         let mock = Mock::start();
         // sub2api 的 /v1/usage 没有，new-api 的 /api/usage/token 有
         mock.route(
@@ -1250,6 +1466,7 @@ mod tests {
 
         // 什么都没有的中继：探一轮（两个路径）后缓存 miss，下次不再打
         reset_probes_for_tests();
+        reset_rate_limits_for_tests();
         let mock2 = Mock::start();
         let _r2 = Redirects::new(&[redirect("https://empty.test", &mock2.base)]);
         let empty = vec![provider(
@@ -1260,6 +1477,94 @@ mod tests {
         assert_eq!(n, 2);
         assert!(rows(&empty).is_empty());
         assert_eq!(mock2.requests().len(), n, "miss 缓存 6h");
+    }
+
+    /// 429 限流（Go 033cade22 / #7888）：读答 429 → 端点进退避、卡保留上次
+    /// 成功值不消失；退避窗口内不再出网；退避到期重试。余额耗尽类 429
+    /// 不算限流（照常出网、照常读不出）。
+    #[test]
+    fn rate_limited_429_keeps_last_balance_and_pauses() {
+        let _lock = super::super::TEST_SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reset_probes_for_tests();
+        reset_rate_limits_for_tests();
+        let mock = Mock::start();
+        mock.route("/relay/balance", 200, r#"{"data":{"left":12.5}}"#);
+        let _r = Redirects::new(&[redirect("https://relay.test", &mock.base)]);
+        let providers = vec![provider(
+            r#"{"id":"relay","name":"Relay","key":"sk-rl","chat":"https://relay.test/v1","balanceURL":"https://relay.test/relay/balance","balancePath":"$data.left"}"#,
+        )];
+        let first = rows(&providers);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["balance"], "$12.50");
+        // 限流：卡不消失，保留上次成功值。
+        mock.route("/relay/balance", 429, r#"{"error":"rate limited"}"#);
+        let second = rows(&providers);
+        assert_eq!(second.len(), 1, "429 不得让卡消失");
+        assert_eq!(second[0]["balance"], "$12.50");
+        // 退避窗口内：直接跳过，一个请求都不发。
+        let before = mock.requests().len();
+        let third = rows(&providers);
+        assert_eq!(third.len(), 1);
+        assert_eq!(mock.requests().len(), before, "退避期内不出网");
+        // 退避到期：重新出网（还是 429 → 再进退避，卡仍保留）。
+        expire_rate_limits_for_tests();
+        let fourth = rows(&providers);
+        assert_eq!(mock.requests().len(), before + 1, "到期后重试");
+        assert_eq!(fourth.len(), 1);
+        assert_eq!(fourth[0]["balance"], "$12.50");
+    }
+
+    /// 429 的体说的是「余额不足」：不是限流，不进退避（下次照常出网），
+    /// 读数照常失败（卡如常消失——那是真实状态不是抖动）。
+    #[test]
+    fn credits_exhausted_429_is_not_backed_off() {
+        let _lock = super::super::TEST_SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reset_probes_for_tests();
+        reset_rate_limits_for_tests();
+        let mock = Mock::start();
+        mock.route("/relay/balance", 429, r#"{"error":{"message":"余额不足，请充值"}}"#);
+        let _r = Redirects::new(&[redirect("https://relay.test", &mock.base)]);
+        let providers = vec![provider(
+            r#"{"id":"relay","name":"Relay","key":"sk-rl","chat":"https://relay.test/v1","balanceURL":"https://relay.test/relay/balance","balancePath":"$data.left"}"#,
+        )];
+        assert!(rows(&providers).is_empty(), "余额耗尽读不出");
+        // 没进退避：每次都真出网。
+        let first = mock.requests().len();
+        assert!(rows(&providers).is_empty());
+        assert_eq!(mock.requests().len(), first + 1, "耗尽类 429 不暂停端点");
+        assert!(credits_exhausted(r#"{"msg":"insufficient_quota"}"#));
+        assert!(!credits_exhausted(r#"{"msg":"rate limited"}"#));
+    }
+
+    /// 手加中继的探测撞 429：什么都不记（旧版把 429 当「此处无余额」缓存
+    /// 6h，卡从此消失）；退避期内跳过出网；退避到期后重新探测。
+    #[test]
+    fn probe_429_is_not_remembered_as_no_balance() {
+        let _lock = super::super::TEST_SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reset_probes_for_tests();
+        reset_rate_limits_for_tests();
+        let mock = Mock::start();
+        mock.route("/v1/usage", 429, r#"{"error":"rate limited"}"#);
+        mock.route("/api/usage/token", 429, r#"{"error":"rate limited"}"#);
+        let _r = Redirects::new(&[redirect("https://relay.test", &mock.base)]);
+        let providers = vec![provider(
+            r#"{"id":"relay","name":"Relay","key":"sk-rl","chat":"https://relay.test/v1"}"#,
+        )];
+        assert!(rows(&providers).is_empty(), "从未读到过余额：没有卡（没有可保留的）");
+        assert_eq!(mock.requests().len(), 1, "第一个查询 429 即停（Go 同款：探测停在 429）");
+        // 退避期内：探测被闸门拦下，一个请求都不发。
+        assert!(rows(&providers).is_empty());
+        assert_eq!(mock.requests().len(), 1, "暂停期内不再打");
+        // 退避到期：重新探测（429 没被记成 miss——否则这里仍会是 1 个请求）。
+        expire_rate_limits_for_tests();
+        assert!(rows(&providers).is_empty());
+        assert_eq!(mock.requests().len(), 2, "429 没有被记住为「无余额」");
     }
 
     #[test]

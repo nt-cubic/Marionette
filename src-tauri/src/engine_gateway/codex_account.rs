@@ -2,8 +2,8 @@
 //!
 //! 范围（Go 参照 internal/provider：account.go codexAccount、codex_request.go
 //! codexSign/codexBody、codex_models.go、subscription_usage.go codexWindows）：
-//! - 凭据发现：`<config_dir>/logins.json` 里 `agent=="codex"` 的条目与 Codex CLI
-//!   自己的 `$CODEX_HOME|~/.codex/auth.json`，取 access_token 到期更晚的那份；
+//! - 凭据发现（单登录态）：只读 Codex CLI 自己的 `$CODEX_HOME|~/.codex/auth.json`
+//!   这一份活动登录；不读引擎的 `logins.json`（不再保存/切换多个账号）。
 //! - 合成来源 `codex`（只在内存，**绝不写进 providers.json**；用户自己定义了
 //!   同名来源就让位）；
 //! - `/v1/responses` → `{CodexBase}/responses`：Codex CLI 同款头、上游恒 stream、
@@ -20,11 +20,10 @@
 //! 翻回 chat / anthropic（translate.rs 的 ResponsesToChat；anthropic 出站复用
 //! messages.rs 的 chat→anthropic 翻译器）。
 //!
-//! 多账号：`logins.json` 的 codex 条目 + CLI 自己的 auth.json 按
-//! (chatgpt-account-id, email) 去重；默认取「未过期且到期最晚」的一份，
-//! `codex/<model>#<账号>`（账号 = logins 条目 id / 邮箱 / account_id）钉死到
-//! 指定账号（钉了却找不到 = 明确报错，**不**落到别的账号）；额度每账号一行。
-//! 凭据每个请求现读（Codex CLI 在跑时自己保鲜 auth.json）。
+//! 单登录态：只认 Codex CLI 当前这一份登录（auth.json），不再有账号池、账号
+//! 选择偏好、`#<账号>` 钉死或每账号一行；切换账号由 Codex CLI 自己的
+//! `codex logout` / `codex login` 改写 auth.json 完成。凭据每个请求现读
+//! （Codex CLI 在跑时自己保鲜 auth.json）。
 //!
 //! 出站压缩（Go codex_zstd.go CodexCompressed 的 Rust 侧）：>64KB 的请求体
 //! gzip 后 `Content-Encoding: gzip` 发送。**与 Go 的有意偏差**：Go 用 zstd
@@ -35,12 +34,37 @@
 //!
 //! 订阅耗尽回退（Go codex_backend.go codexFallBack :1818 / codexFallsBack
 //! :1749 / codexAccountOut :1734 的最小版）：上游 402/403(usage_not_included)
-//! /429/带额度词表的错误时按账号序换下一份重试；单账号/全耗尽 → 429 +
-//! 「订阅耗尽」文案（`groups::retryable` 对 429 恒真，上层组路由的候选循环
-//! 可以据此换成员）。
+//! /429/带额度词表的错误 → 429 + 「订阅耗尽」文案（`groups::retryable` 对 429
+//! 恒真，上层组路由的候选循环可以据此换成员）。单账号没有可换的下一份；
+//! 拒绝按进程内 hold 记着（见下）。
 //!
 //! 未移植（见交付报告）：Go 的组级 fallback（FallbackModels/GroupsAfter——
-//! Rust 侧交上层候选循环）、resets/credits 明细、账号热备。
+//! Rust 侧交上层候选循环）、resets/credits 明细（多账号池按产品定案不做）。
+//!
+//! ## 2026-12-16 上游批次移植（Go 对照注在各函数处）
+//!
+//! - **未答 tool call 配对**（7ae9f269c pairToolItems → [`pair_tool_after`]）：
+//!   只有其后跟有结果的调用才算已答；未答的取前面最近的未用同 id 结果挪到
+//!   run 末尾、没有就合成 interrupted。否则 ChatGPT 400 `No tool output found
+//!   for function call` 且此后每轮都挂。
+//! - **外来 seal 剥除重发**（d40bd4d30/7c5d6c2b0 foreignReasoning →
+//!   [`strip_seals`]/[`note_refused_seals`]）：别家签的 `encrypted_content`
+//!   被 400 拒 → 剥掉重发一次并按内容哈希记住，以后直接剥（affinity.rs
+//!   差距清单第 8 条的 codex 半边）。
+//! - **client_version 多来源**（df5ea9863 codexVersion → [`client_version`]）：
+//!   内置下限 + models_cache.json（原有）+ 本机 CLI `--version` 探测（锁外、
+//!   5s 超时、10 分钟缓存）+ 网关见过的客户端自报版本（[`saw_codex_client`]）。
+//! - **service_tier fast→priority**（167101d57，[`shape_body`]）。
+//! - **过载 / 429 resets hold**（1ad2682b5 + codex_held.go →
+//!   [`note_overload_hold`]/[`note_account_rest`]）：单账号进程内 hold——模型级
+//!   过载 hold 走 30s 翻倍阶梯；429 带 resets_at/resets_in_seconds hold 到那时
+//!   （否则默认 15 分钟）；401 永不 hold，不落盘。
+//! - **负载均衡 cookie 回传**（e74ffbfcd codex_cookies.go →
+//!   [`heard_codex_cookies`]/[`cookie_header_for`]）：Set-Cookie 记进程内
+//!   jar、后续请求带上（只留 Codex 留的那批名字）。
+//! - **`X-Reasoning-Included` 应答头**（c2b89d139 → [`forward_responses`]）：
+//!   我们把每轮 reasoning 计进 usage，对 Codex Responses 客户端回这个头，
+//!   免得它把自己的估算再叠一遍。
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -90,7 +114,8 @@ const FALLBACK_INSTRUCTIONS: &str = "You are Codex, a coding agent. Be concise a
 #[derive(Clone)]
 pub(crate) struct Seam {
     pub base: String,
-    pub logins_dir: PathBuf,
+    /// 测试用引擎数据目录（写入旧 `logins.json` fixture 用）。
+    pub data_dir: PathBuf,
     pub codex_home: PathBuf,
 }
 
@@ -115,15 +140,6 @@ fn base_url() -> String {
 }
 
 #[cfg(test)]
-fn logins_dir() -> Option<PathBuf> {
-    seam().map(|s| s.logins_dir)
-}
-#[cfg(not(test))]
-fn logins_dir() -> Option<PathBuf> {
-    super::config_dir()
-}
-
-#[cfg(test)]
 fn codex_home() -> Option<PathBuf> {
     seam().map(|s| s.codex_home)
 }
@@ -144,17 +160,12 @@ fn codex_home() -> Option<PathBuf> {
 /// 发现到的一份 ChatGPT 登录（令牌值不 Debug、不进日志）。
 #[derive(Clone)]
 pub(crate) struct Account {
-    /// logins.json 条目的稳定 id（auth.json 来源没有 = 空）。
-    id: String,
     token: String,
     account_id: String,
     email: String,
     plan: String,
     /// access token 的 JWT `exp`（unix 秒）；读不出 = None。
     exp: Option<i64>,
-    /// 这份登录来自 Codex CLI 自己的 `auth.json`（用户最近一次登录的那个账号），
-    /// 不是引擎 `logins.json` 里保存的历史账号。
-    from_cli: bool,
 }
 
 impl Account {
@@ -191,14 +202,10 @@ fn claim_str(claims: &Value, path: &[&str]) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
-/// `{tokens:{access_token,id_token,account_id}, auth_mode?}` → Account。
-fn account_from_auth(
-    auth: &Value,
-    id: &str,
-    fallback_user: &str,
-    fallback_plan: &str,
-    from_cli: bool,
-) -> Option<Account> {
+/// `{tokens:{access_token,id_token,account_id}, auth_mode?}` → Account
+/// （Go account.go :codexAccount 的只读凭据解析：JWT 的 chatgpt_plan_type /
+/// chatgpt_account_id 是从 auth.json 的 tokens 里读的）。
+fn account_from_auth(auth: &Value) -> Option<Account> {
     if auth.get("auth_mode").and_then(|m| m.as_str()) == Some("apikey") {
         return None;
     }
@@ -217,16 +224,10 @@ fn account_from_auth(
     if email.is_empty() {
         email = claim_str(&access_claims, &["https://api.openai.com/profile", "email"]);
     }
-    if email.is_empty() {
-        email = fallback_user.to_string();
-    }
-    let mut plan = claim_str(
+    let plan = claim_str(
         &id_claims,
         &["https://api.openai.com/auth", "chatgpt_plan_type"],
     );
-    if plan.is_empty() {
-        plan = fallback_plan.to_string();
-    }
     let mut account_id = tokens
         .get("account_id")
         .and_then(|a| a.as_str())
@@ -239,380 +240,54 @@ fn account_from_auth(
         );
     }
     Some(Account {
-        id: id.to_string(),
         exp: access_claims.get("exp").and_then(|e| e.as_i64()),
         token,
         account_id,
         email,
         plan,
-        from_cli,
     })
 }
 
-/// 收集全部候选账号（logins.json 的 codex 条目 + CLI 自己的 auth.json），
-/// 同一账号（chatgpt-account-id + 邮箱相同）只留到期更晚的那份。顺序：先出现
-/// 的在前（logins.json 在前）。每次调用现读文件——不缓存（Codex CLI 会自己
-/// 刷新 auth.json）。
-pub(crate) fn discover_all() -> Vec<Account> {
-    let mut found: Vec<Account> = Vec::new();
-    if let Some(dir) = logins_dir() {
-        if let Some(list) = std::fs::read(dir.join("logins.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        {
-            for entry in list.as_array().into_iter().flatten() {
-                if entry.get("agent").and_then(|a| a.as_str()) != Some("codex") {
-                    continue;
-                }
-                let Some(auth) = entry.get("auth").filter(|a| a.is_object()) else {
-                    continue;
-                };
-                let id = entry.get("id").and_then(|u| u.as_str()).unwrap_or("");
-                let user = entry.get("user").and_then(|u| u.as_str()).unwrap_or("");
-                let plan = entry.get("plan").and_then(|u| u.as_str()).unwrap_or("");
-                if let Some(a) = account_from_auth(auth, id, user, plan, false) {
-                    found.push(a);
-                }
-            }
-        }
-    }
-    if let Some(home) = codex_home() {
-        if let Some(auth) = std::fs::read(home.join("auth.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        {
-            if let Some(a) = account_from_auth(&auth, "", "", "", true) {
-                found.push(a);
-            }
-        }
-    }
-    let mut out: Vec<Account> = Vec::new();
-    for a in found {
-        let key = |x: &Account| (x.account_id.clone(), x.email.to_ascii_lowercase());
-        match out.iter_mut().find(|o| key(o) == key(&a)) {
-            Some(o) => {
-                let keep_id = if o.id.is_empty() {
-                    a.id.clone()
-                } else {
-                    o.id.clone()
-                };
-                // 同一账号若在 CLI auth.json 里也出现，合并后的那份仍算「最近登录」。
-                let from_cli = o.from_cli || a.from_cli;
-                if a.exp.unwrap_or(0) > o.exp.unwrap_or(0) {
-                    *o = a;
-                }
-                o.id = keep_id;
-                o.from_cli = from_cli;
-            }
-            None => out.push(a),
-        }
-    }
-    out
-}
-
-/// Whether this login is on a ChatGPT Plus plan. `plan` comes from the logins
-/// entry or the JWT's `chatgpt_plan_type`.
-fn is_plus_plan(plan: &str) -> bool {
-    plan.to_ascii_lowercase().contains("plus")
-}
-
-/// Account preference: a live account beats an expired one, a Plus account
-/// beats any other plan (spend the Plus quota before a Pro/Team one), then the
-/// later expiry wins. Ties keep the earlier entry (callers compare strictly).
-fn account_is_better(a: &Account, b: &Account) -> bool {
-    match (a.expired(), b.expired()) {
-        (false, true) => return true,
-        (true, false) => return false,
-        _ => {}
-    }
-    match (is_plus_plan(&a.plan), is_plus_plan(&b.plan)) {
-        (true, false) => return true,
-        (false, true) => return false,
-        _ => {}
-    }
-    a.exp.unwrap_or(0) > b.exp.unwrap_or(0)
-}
-
-/// 未过期的优先，再取 Plus 账号（有的话），再取到期最晚的；全过期仍返回
-/// 一份（让调用方报「登录过期」而不是「没登录」）。平局先出现的赢。
-fn pick_best(list: Vec<Account>) -> Option<Account> {
-    let mut best: Option<Account> = None;
-    for a in list {
-        let better = match &best {
-            None => true,
-            Some(b) => account_is_better(&a, b),
-        };
-        if better {
-            best = Some(a);
-        }
-    }
-    best
-}
-
-/// 用户显式切换过账号后记下的偏好，存在引擎数据目录（与 logins.json 同层）。
-const ACTIVE_PREF_FILE: &str = "codex-active-account.json";
-/// 偏好值 `@cli` = 「用 Codex CLI 最近登录的那个账号」（auth.json 来的那份）。
-/// 用户点「切换账号」但只有一个已登录账号时先记这个，等他在登录窗口里换号后
-/// 新账号自动生效，不会被 Plus 优先规则挡回去。
-const ACTIVE_PREF_CLI: &str = "@cli";
-
-fn active_pref_path() -> Option<PathBuf> {
-    logins_dir().map(|dir| dir.join(ACTIVE_PREF_FILE))
-}
-
-fn read_active_pref() -> String {
-    let Some(path) = active_pref_path() else {
-        return String::new();
+/// 唯一登录来源：Codex CLI 自己的 `$CODEX_HOME|~/.codex/auth.json`（单登录态
+/// 产品定案 2026-12-16：不再读引擎的 `logins.json`，也不保留多保存账号）。
+/// 每次现读、不缓存——Codex CLI 会自己刷新 auth.json；过期也返回，让调用方
+/// 如实报 `EXPIRED_MESSAGE`。没有 auth.json / apikey 形态 → 空。
+fn discover_all() -> Vec<Account> {
+    let Some(home) = codex_home() else {
+        return Vec::new();
     };
-    std::fs::read(path)
+    let Some(auth) = std::fs::read(home.join("auth.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|value| {
-            value
-                .get("pin")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .map(str::to_string)
-        })
-        .unwrap_or_default()
-}
-
-fn write_active_pref(pin: &str) {
-    let Some(path) = active_pref_path() else {
-        return;
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return Vec::new();
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let body = serde_json::json!({ "pin": pin });
-    if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
-        let _ = std::fs::write(path, bytes);
-    }
+    account_from_auth(&auth).into_iter().collect()
 }
 
-/// 用户显式切换选中的账号（未过期才认）；没有偏好或偏好失效 = None。
-fn chosen_account(all: &[Account]) -> Option<Account> {
-    let pref = read_active_pref();
-    if pref.is_empty() {
-        return None;
-    }
-    if pref == ACTIVE_PREF_CLI {
-        return all
-            .iter()
-            .find(|account| account.from_cli && !account.expired())
-            .cloned();
-    }
-    pick_best(
-        all.iter()
-            .filter(|account| !account.expired() && matches_ref(account, &pref))
-            .cloned()
-            .collect(),
-    )
-}
-
-/// 默认账号：用户显式切换过的优先，否则沿用 Plus 优先的最优账号。
-fn active_account(all: Vec<Account>) -> Option<Account> {
-    chosen_account(&all).or_else(|| pick_best(all))
-}
-
+/// 当前唯一活动登录；过期也返回（调用方报「登录过期」而不是「没登录」）。
 pub(crate) fn discover() -> Option<Account> {
-    active_account(discover_all())
+    discover_all().into_iter().next()
 }
 
-/// 一次「切换账号」的结果：`needs_login` 表示已登录账号不足两个，前端应打开
-/// Codex 登录窗口去加另一个（此时已记下 `@cli`，登录完成后新账号自动生效）。
-pub(crate) struct SwitchOutcome {
-    pub needs_login: bool,
-    pub active: String,
-}
-
-/// 在已登录的 Codex 账号之间来回切。两个账号时就是 Plus ↔ Business 的互补
-/// 切换；更多账号时按发现顺序推进。只有一个账号时无号可切，记下 `@cli` 让
-/// 下一次登录的账号接管。
-pub(crate) fn switch_active() -> Result<SwitchOutcome, String> {
-    let live: Vec<Account> = discover_all()
-        .into_iter()
-        .filter(|account| !account.expired())
-        .collect();
-    if live.is_empty() {
-        return Err("no signed-in Codex account to switch".to_string());
-    }
-    if live.len() == 1 {
-        write_active_pref(ACTIVE_PREF_CLI);
-        return Ok(SwitchOutcome {
-            needs_login: true,
-            active: pin_for(&live[0], &live),
-        });
-    }
-    let current = active_account(live.clone()).unwrap_or_else(|| live[0].clone());
-    let current_pin = pin_for(&current, &live);
-    let pins: Vec<String> = live.iter().map(|account| pin_for(account, &live)).collect();
-    let index = pins
-        .iter()
-        .position(|pin| pin == &current_pin)
-        .unwrap_or(0);
-    let next = &live[(index + 1) % live.len()];
-    let pref = if next.from_cli {
-        ACTIVE_PREF_CLI.to_string()
-    } else {
-        let pin = pin_for(next, &live);
-        if pin.is_empty() {
-            return Err("the next Codex account has no stable identity to pin".to_string());
-        }
-        pin
-    };
-    write_active_pref(&pref);
-    Ok(SwitchOutcome {
-        needs_login: false,
-        active: pin_for(next, &live),
-    })
-}
-
-fn same_identity(a: &Account, b: &Account) -> bool {
-    !a.email.is_empty()
-        && a.email.eq_ignore_ascii_case(&b.email)
-        && (a.account_id.is_empty() || b.account_id.is_empty() || a.account_id == b.account_id)
-}
-
-/// The `#account` spelling exposed in model ids. Email is preferred because it
-/// is readable in the picker; duplicate emails fall back to the saved login id
-/// or ChatGPT account id so a pin can never fan out to two accounts.
-fn pin_for(account: &Account, all: &[Account]) -> String {
-    if !account.email.is_empty()
-        && all
-            .iter()
-            .filter(|other| other.email.eq_ignore_ascii_case(&account.email))
-            .count()
-            == 1
-    {
-        return account.email.clone();
-    }
-    if !account.id.is_empty() {
-        return account.id.clone();
-    }
-    account.account_id.clone()
-}
-
-/// Display-only account identities for the model-sharing settings. Values come
-/// from the same read-only discovery used by routing and quota rows.
+/// Display-only account identities for the model-sharing settings. 单登录态
+/// 最多一项（email/plan 来自 auth.json）；`account_ref` 已无账号钉死语义，
+/// 照兄弟模块留空。
 pub(crate) fn subscription_accounts() -> Vec<super::SubscriptionAccount> {
-    let all = discover_all();
-    let default = active_account(all.clone());
-    all.iter()
-        .map(|account| super::SubscriptionAccount {
-            email: account.email.clone(),
-            display_name: String::new(),
-            plan: account.plan.clone(),
-            organization: String::new(),
-            project: String::new(),
-            account_ref: pin_for(account, &all),
-            is_default: default
-                .as_ref()
-                .is_some_and(|chosen| same_identity(chosen, account)),
-            expired: account.expired(),
-        })
-        .collect()
-}
-
-/// Add explicit `model#account` rows for every signed-in Codex account. Native
-/// Codex keeps using its own built-in ids; the picker uses these rows as the
-/// explicit account switch without touching `auth.json` or rotating tokens.
-fn account_scoped_rows(rows: &[VendorRow]) -> Vec<VendorRow> {
-    let all = discover_all();
-    if all.len() < 2 {
-        return rows.to_vec();
-    }
-    let mut out = rows.to_vec();
-    for account in all.iter().filter(|account| !account.expired()) {
-        let pin = pin_for(account, &all);
-        if pin.is_empty() {
-            continue;
-        }
-        let identity = if account.email.is_empty() {
-            pin.clone()
-        } else if account.plan.is_empty() {
-            account.email.clone()
-        } else {
-            format!("{} / {}", account.email, account.plan)
-        };
-        for row in rows {
-            let mut scoped = row.clone();
-            scoped.id = format!("{}#{pin}", row.id);
-            if scoped.raw.is_object() {
-                let display = scoped
-                    .raw
-                    .get("display_name")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or(&row.id)
-                    .to_string();
-                scoped.raw["display_name"] = json!(format!("{display} / {identity}"));
-            }
-            out.push(scoped);
-        }
-    }
-    out
-}
-
-/// 轮换账号序（Go codexFallBack 的账号轮换半边）：未过期的账号、当前生效的
-/// 账号提到队首（用户显式切换过就是它，否则是 Plus 优先的最优账号），其余按
-/// 发现序跟在后面——上一个账号被额度类错误拒了就换下一个。
-fn ordered_live(all: Vec<Account>) -> Vec<Account> {
-    let mut live: Vec<Account> = all.into_iter().filter(|a| !a.expired()).collect();
-    if live.len() > 1 {
-        let leader = chosen_account(&live).unwrap_or_else(|| {
-            let mut best = 0;
-            for i in 1..live.len() {
-                if account_is_better(&live[i], &live[best]) {
-                    best = i;
-                }
-            }
-            live[best].clone()
-        });
-        let leader_pin = pin_for(&leader, &live);
-        if let Some(index) = live
-            .iter()
-            .position(|account| pin_for(account, &live) == leader_pin)
-        {
-            live.rotate_left(index);
-        }
-    }
-    live
-}
-
-/// 账号引用（`#` 后的串）命中哪些账号：logins 条目 id（精确）/ 邮箱（不分
-/// 大小写）/ chatgpt-account-id（精确）。
-fn matches_ref(a: &Account, want: &str) -> bool {
-    let want = want.trim();
-    !want.is_empty()
-        && ((!a.id.is_empty() && a.id == want)
-            || a.email.eq_ignore_ascii_case(want)
-            || (!a.account_id.is_empty() && a.account_id == want))
-}
-
-enum Selected {
-    Ok(Account),
-    /// 一个 codex 账号都没有。
-    NoAccount,
-    /// 钉了账号但没有这个账号（不落到别的账号上——Go memberAccountKept 同款）。
-    UnknownPin(String),
-}
-
-fn select_account(pin: Option<&str>) -> Selected {
-    let all = discover_all();
-    match pin.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(want) => {
-            let hits: Vec<Account> = all.into_iter().filter(|a| matches_ref(a, want)).collect();
-            match pick_best(hits) {
-                Some(a) => Selected::Ok(a),
-                None => Selected::UnknownPin(want.to_string()),
-            }
-        }
-        None => match active_account(all) {
-            Some(a) => Selected::Ok(a),
-            None => Selected::NoAccount,
-        },
-    }
+    let Some(account) = discover() else {
+        return Vec::new();
+    };
+    let expired = account.expired();
+    vec![super::SubscriptionAccount {
+        email: account.email,
+        display_name: String::new(),
+        plan: account.plan,
+        organization: String::new(),
+        project: String::new(),
+        account_ref: String::new(),
+        is_default: true,
+        expired,
+    }]
 }
 
 /// 合成来源：有账号才有。`responses` 指向 Codex 后端；不带 key/headers
@@ -645,8 +320,18 @@ fn newer_version(a: &str, b: &str) -> String {
     }
 }
 
-/// Codex CLI 自己问过的版本（models_cache.json 的 client_version）与内置版本
-/// 取新（Go codexVersion）。
+/// Go codexVersion（codex_models.go :166，df5ea9863「六来源」版）：问模型
+/// 表用哪个客户端版本——ChatGPT 后端只把新模型列给够新的客户端（GPT-6.3
+/// Astra 要 0.177.x；问老了整行缺失）。移植本机可行的来源：
+/// ①内置下限 [`CLIENT_VERSION`]；②`~/.codex/models_cache.json` 的
+/// `client_version`；③本机 `codex` CLI 探测（`--version` 子进程，见
+/// [`cli_version_probe`]）；④网关应答里见过的客户端自报版本（`version`
+/// 头 / UA，进程内记忆，Go codexSeen，[`saw_codex_client`]）。
+/// **没移植**（不可行，如实记录）：⑤Go 的 CodexAppVersions（Codex 桌面
+/// 应用 / 编辑器扩展自带的 codex，由 agent 侧注入 provider——我们的引擎
+/// 没有那条接线）；⑥npm latest 后台问询（Go codexPublished：向 npm
+/// registry 发网络请求 + 6h 节流的 goroutine——引擎侧不对厂商域之外发
+/// 非必要外联，内置下限 + 本机来源已覆盖「用户装了新版 CLI」的主路径）。
 fn client_version() -> String {
     let mut v = CLIENT_VERSION.to_string();
     if let Some(home) = codex_home() {
@@ -662,7 +347,202 @@ fn client_version() -> String {
             v = newer_version(&v, &c);
         }
     }
+    if let Some(c) = cli_version_probe() {
+        v = newer_version(&v, &c);
+    }
+    let seen = lock_codex_seen();
+    v = newer_version(&v, &seen);
     v
+}
+
+// ---- Go codexSeen（codex_models.go :300）：网关见过的客户端自报版本 ----
+
+fn lock_codex_seen() -> std::sync::MutexGuard<'static, String> {
+    static G: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
+    G.get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Go claudeSemverRE（version.go :15 `\d+\.\d+\.\d+`）：串里第一个
+/// N.N.N（前缀匹配用；`0.177.0-alpha.2.1` 取 `0.177.0`，同 Go 只取前段）。
+fn semver_of(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len()
+            && (b[j].is_ascii_digit()
+                || (b[j] == b'.' && j + 1 < b.len() && b[j + 1].is_ascii_digit()))
+        {
+            j += 1;
+        }
+        let tok = &s[i..j];
+        let parts: Vec<&str> = tok.split('.').collect();
+        if parts.len() >= 3 && parts.iter().take(3).all(|p| !p.is_empty()) {
+            return Some(format!("{}.{}.{}", parts[0], parts[1], parts[2]));
+        }
+        i = j.max(i + 1);
+    }
+    None
+}
+
+/// Go SawCodexClient（codex_models.go :304）：请求是 Codex 的（originator
+/// 非空，或 UA 以 codex 开头）时记下它自报的版本——`version` 头优先，其次
+/// UA 里 `/` 后紧跟的 semver（codex_cli_rs/0.159.0、Codex Desktop/0.159.0）。
+/// 只记新者（Go seenVersion.saw）。
+fn saw_codex_client(headers: &[(String, String)]) {
+    let get = |name: &str| {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let ua = get("user-agent");
+    let originator = get("originator");
+    if originator.is_empty() && !ua.to_ascii_lowercase().starts_with("codex") {
+        return;
+    }
+    let mut found = semver_of(&get("version"));
+    if found.is_none() {
+        if let Some((_, rest)) = ua.split_once('/') {
+            // Go 要求 semver 出现在 `/` 后的开头（FindStringIndex m[0]==0）
+            if let Some(v) = semver_of(rest) {
+                if rest.starts_with(v.as_str()) {
+                    found = Some(v);
+                }
+            }
+        }
+    }
+    if let Some(v) = found {
+        let mut seen = lock_codex_seen();
+        if newer_version(&seen, &v) != seen.as_str() {
+            *seen = v;
+        }
+    }
+}
+
+// ---- 本机 codex CLI 探测（Go codexExecutable + proc.Version 的子进程半边）----
+
+/// 探测结果缓存窗口（Go codexVersionCache 10 分钟；失败也缓存到窗口末，
+/// 宁可慢一轮也不每个请求都 spawn 子进程。Go 的「失败按二进制指纹永久
+/// 缓存」没搬——窗口已足够挡住高频重试）。
+const CLI_PROBE_EVERY: Duration = Duration::from_secs(10 * 60);
+/// `codex --version` 的子进程超时。Go runVersion 是 10s；这里 5s——探测
+/// 跑在请求路径上（首个窗口内的第一次 fetch_models / intercept），收敛
+/// 一半以免拖慢一轮对话。**锁内禁子进程**：本函数的全部调用点
+/// （client_version → fetch_models / quota_row_of / intercept）都在任何
+/// storage 锁之外，这里也绝不拿锁跨 spawn。
+const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct CliProbe {
+    at: Instant,
+    v: Option<String>,
+}
+
+fn lock_cli_probe() -> std::sync::MutexGuard<'static, Option<CliProbe>> {
+    static G: std::sync::OnceLock<Mutex<Option<CliProbe>>> = std::sync::OnceLock::new();
+    G.get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// PATH 上的 codex 候选（Windows 下 npm 的 `.cmd` 垫片要走 `cmd /C`——
+/// CreateProcess 不认 `.cmd`；Go codexExecutable 还会看 npm/nvm/volta 等
+/// 安装位，这里只加 npm 默认前缀 `%APPDATA%\npm`，其余装位靠 PATH 覆盖）。
+fn codex_cli_candidates() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["codex.exe", "codex.cmd", "codex.bat"]
+    } else {
+        &["codex"]
+    };
+    let mut out = Vec::new();
+    for dir in dirs {
+        for name in names {
+            let p = dir.join(name);
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// `--version` 跑一遍（stdout+stderr 合读，Go CombinedOutput 语义；超时
+/// 杀进程）。stdin 关死——别给子进程任何等输入的机会。
+fn run_cli_version(exe: &std::path::Path, via_cmd: bool) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut cmd = if via_cmd {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(exe);
+        c
+    } else {
+        Command::new(exe)
+    };
+    cmd.arg("--version")
+        .env_remove("MARIONETTE_CODEX_CLI")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() >= CLI_PROBE_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut s) = child.stdout.take() {
+        let _ = s.read_to_string(&mut out);
+    }
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_string(&mut out);
+    }
+    Some(out)
+}
+
+/// 本机 `codex` CLI 的版本（`codex-cli 0.177.3` 之类输出里抠 semver），
+/// 10 分钟缓存（成败都缓存）、失败安静跳过。测试环境默认无 codex 可执行
+/// 时就是一个 None，不影响其余来源。
+fn cli_version_probe() -> Option<String> {
+    {
+        let guard = lock_cli_probe();
+        if let Some(p) = guard.as_ref() {
+            if p.at.elapsed() < CLI_PROBE_EVERY {
+                return p.v.clone();
+            }
+        }
+    }
+    let found = codex_cli_candidates()
+        .iter()
+        .find_map(|p| run_cli_version(p, p.extension().is_some_and(|e| e == "cmd" || e == "bat")))
+        .and_then(|out| semver_of(&out));
+    *lock_cli_probe() = Some(CliProbe {
+        at: Instant::now(),
+        v: found.clone(),
+    });
+    found
 }
 
 fn user_agent(ver: &str) -> String {
@@ -749,6 +629,18 @@ pub(crate) fn reset_for_tests() {
     let mut g = lock_ws_guard();
     g.shun.clear();
     g.too_big.clear();
+    // 2026-12-16 批的进程级状态同清：拒收 seal 哈希、过载/限速 hold、
+    // cookie jar、见过的客户端版本、CLI 探测缓存。
+    lock_refused_seals().clear();
+    {
+        let mut books = lock_holds();
+        books.over.clear();
+        books.over_runs.clear();
+        books.rate.clear();
+    }
+    lock_cookie_jars().clear();
+    *lock_codex_seen() = String::new();
+    *lock_cli_probe() = None;
 }
 
 /// 让缓存立刻过期但保留旧行（测 stale-on-error 用）。
@@ -859,22 +751,16 @@ fn fetch_models(account: &Account) -> Result<(Vec<VendorRow>, HashMap<String, St
 /// 账号 / 令牌过期 / 用户自有 `codex` 来源 / 订阅共享未开启（2026-11-22 四族
 /// 默认不共享）→ 空（过期时有旧缓存就继续给旧的）。
 pub fn listed_rows(providers: &[Provider]) -> Vec<VendorRow> {
-    rows_impl(providers, true, true)
+    rows_impl(providers, true)
 }
 
 /// 管理面（模型设置里点开订阅行）：无视共享开关的只读清单，不进菜单/注入。
 pub fn listed_rows_for_inspection(providers: &[Provider]) -> Vec<VendorRow> {
-    rows_impl(providers, false, false)
+    rows_impl(providers, false)
 }
 
-fn rows_for_view(rows: &[VendorRow], include_accounts: bool) -> Vec<VendorRow> {
-    rows.iter()
-        .filter(|row| include_accounts || !row.id.contains('#'))
-        .cloned()
-        .collect()
-}
-
-fn rows_impl(providers: &[Provider], gated: bool, include_accounts: bool) -> Vec<VendorRow> {
+/// 单登录态只有一张模型表（没有 `#账号` 行）。
+fn rows_impl(providers: &[Provider], gated: bool) -> Vec<VendorRow> {
     if providers.iter().any(|p| p.id == CODEX_ID) || (gated && !super::family_enabled(CODEX_ID)) {
         return Vec::new();
     }
@@ -885,13 +771,13 @@ fn rows_impl(providers: &[Provider], gated: bool, include_accounts: bool) -> Vec
         let state = lock_state();
         if let Some(c) = state.cache.as_ref() {
             if c.at.elapsed() < CACHE_TTL {
-                return rows_for_view(&c.rows, include_accounts);
+                return c.rows.clone();
             }
         }
         let stale = state
             .cache
             .as_ref()
-            .map(|c| rows_for_view(&c.rows, include_accounts))
+            .map(|c| c.rows.clone())
             .unwrap_or_default();
         if account.expired() || state.backoff_until.is_some_and(|u| Instant::now() < u) {
             return stale;
@@ -899,7 +785,6 @@ fn rows_impl(providers: &[Provider], gated: bool, include_accounts: bool) -> Vec
     }
     match fetch_models(&account) {
         Ok((rows, prompts)) => {
-            let rows = account_scoped_rows(&rows);
             let mut state = lock_state();
             state.backoff_until = None;
             state.cache = Some(ModelCache {
@@ -907,7 +792,7 @@ fn rows_impl(providers: &[Provider], gated: bool, include_accounts: bool) -> Vec
                 rows: rows.clone(),
                 prompts,
             });
-            rows_for_view(&rows, include_accounts)
+            rows
         }
         Err(_) => {
             let mut state = lock_state();
@@ -915,7 +800,7 @@ fn rows_impl(providers: &[Provider], gated: bool, include_accounts: bool) -> Vec
             state
                 .cache
                 .as_ref()
-                .map(|c| rows_for_view(&c.rows, include_accounts))
+                .map(|c| c.rows.clone())
                 .unwrap_or_default()
         }
     }
@@ -1007,29 +892,26 @@ fn window_row(w: &Value) -> Value {
     row
 }
 
-/// 订阅额度行（C3），**每个账号一行**（user=邮箱）。没账号 / 过期 / 用户自有
-/// `codex` 来源 / 请求失败 → 该账号不出行（展示面，安静跳过）。多账号并发问。
+/// 订阅额度行（C3）：单登录态只问 Codex CLI 当前这一份登录（auth.json）。
+/// 没账号 / 过期 / 用户自有 `codex` 来源 / 请求失败 → 不出行（展示面，安静
+/// 跳过）。行字段只有原生的 `user` / `plan` / `windows` / `credits` / `balance`
+/// 与 `/wham/usage` 报的 `resets`（rate_limit_reset_credits），不再带账号池的
+/// `isDefault`/`accountRef`/`resting` 等字段。
 pub fn quota_rows(providers: &[Provider]) -> Vec<Value> {
     if providers.iter().any(|p| p.id == CODEX_ID) {
         return Vec::new();
     }
-    let accounts: Vec<Account> = discover_all()
-        .into_iter()
-        .filter(|a| !a.expired())
-        .collect();
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = accounts
-            .iter()
-            .map(|a| scope.spawn(move || quota_row_of(a)))
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok().flatten())
-            .collect()
-    })
+    let Some(account) = discover() else {
+        return Vec::new();
+    };
+    if account.expired() {
+        return Vec::new();
+    }
+    quota_row_of(&account).into_iter().collect()
 }
 
-/// 单行便捷入口（只取最优账号那一行；多账号用 [`quota_rows`]）。
+/// 单行便捷入口（单登录态与 [`quota_rows`] 同一份账号；仅测试用）。
+#[cfg(test)]
 pub fn quota_row(providers: &[Provider]) -> Option<Value> {
     if providers.iter().any(|p| p.id == CODEX_ID) {
         return None;
@@ -1083,11 +965,25 @@ fn quota_row_of(account: &Account) -> Option<Value> {
         "icon": "codex-color",
         "windows": windows,
     });
-    if !account.email.is_empty() {
-        row["user"] = json!(account.email);
+    let user = if !account.email.is_empty() {
+        account.email.clone()
+    } else {
+        account.account_id.clone()
+    };
+    if !user.is_empty() {
+        row["user"] = json!(user);
     }
     if !plan.is_empty() {
         row["plan"] = json!(plan);
+    }
+    // Go codexUsage.RateLimitResetCredits（subscription_usage.go :1571）：账户持有的 Codex rate-limit reset
+    // 张数（只有 available_count；细目接口未搬，0 不报）。
+    if let Some(n) = data
+        .pointer("/rate_limit_reset_credits/available_count")
+        .and_then(|v| v.as_i64())
+        .filter(|n| *n > 0)
+    {
+        row["resets"] = json!({ "count": n });
     }
     // 买的/送的 credits（Go：has && !unlimited && balance>0 → "N credits"）。
     if let Some(c) = data.get("credits") {
@@ -1634,6 +1530,143 @@ fn shape_input(mut input: Vec<Value>) -> Vec<Value> {
         }
         out.push(item);
     }
+    pair_tool_after(out)
+}
+
+// ---- Go pairToolItems（responses.go，7ae9f269c「a tool call is answered by
+// ---- a result after it, on a ChatGPT sign-in too」）----
+
+/// Go interruptedTool（anthropic.go :1523）：未答调用合成的结果文本。
+const INTERRUPTED_TOOL: &str =
+    "[The result of this tool call is unavailable: the turn was interrupted.]";
+
+/// Go resultOf：这种调用被哪种结果应答（None = 不是能配对的调用）。
+fn result_kind_of(ty: &str) -> Option<&'static str> {
+    match ty {
+        "function_call" => Some("function_call_output"),
+        "custom_tool_call" => Some("custom_tool_call_output"),
+        _ => None,
+    }
+}
+
+fn is_tool_result(ty: &str) -> bool {
+    matches!(ty, "function_call_output" | "custom_tool_call_output")
+}
+
+/// Go exchange（pairToolItems 里的 toolCallItem ‖ toolResultItem）：一次
+/// 工具交换的条目（run 的成员）。
+fn is_exchange_item(ty: &str) -> bool {
+    matches!(
+        ty,
+        "function_call"
+            | "custom_tool_call"
+            | "tool_search_call"
+            | "function_call_output"
+            | "custom_tool_call_output"
+            | "tool_search_output"
+    )
+}
+
+/// Go pairToolItems（7ae9f269c，配对口径 = 上游新版「只有其后跟有结果的
+/// 调用才算已答」）：ChatGPT 后端与 OpenAI 的 API 一样，拒收没有**其后**
+/// 结果的调用——400 `No tool output found for function call <id>`，且此后
+/// 每轮都挂（压缩代理把结果放在调用之前、同一 id 复用第二次等形状都会踩）。
+/// 未答的调用取**前面最近的未用同 id 同类结果**挪到它所在 run 的末尾（工具
+/// 说过的话保住、同一 id 不答两次）；没有就合成 interrupted 结果。全都有答
+/// 的输入逐字节原样返回。对照 9698622e0：挪动的结果落在 run 之后，绝不
+/// 夹在 call 与 output 之间。
+fn pair_tool_after(input: Vec<Value>) -> Vec<Value> {
+    let kinds: Vec<(String, String)> = input
+        .iter()
+        .map(|it| {
+            (
+                it.get("type")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                it.get("call_id")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            )
+        })
+        .collect();
+    // later[i]：i 处的调用其后是否存在同 id 的结果（Go after 表反向扫）。
+    let mut later = vec![false; input.len()];
+    let mut after: HashMap<String, bool> = HashMap::new();
+    for i in (0..input.len()).rev() {
+        let (ty, id) = &kinds[i];
+        if id.is_empty() {
+            continue;
+        }
+        if is_tool_result(ty) {
+            after.insert(id.clone(), true);
+        } else if result_kind_of(ty).is_some() {
+            later[i] = after.get(id).copied().unwrap_or(false);
+        }
+    }
+    let mut called: HashMap<String, bool> = HashMap::new();
+    let mut spare: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut owed: HashMap<usize, Value> = HashMap::new();
+    let mut moved: HashMap<usize, bool> = HashMap::new();
+    for (i, (ty, id)) in kinds.iter().enumerate() {
+        if id.is_empty() {
+            continue;
+        }
+        if is_tool_result(ty) {
+            if !called.get(id).copied().unwrap_or(false) {
+                spare.entry(id.clone()).or_default().push(i);
+            }
+        } else if let Some(kind) = result_kind_of(ty) {
+            called.insert(id.clone(), true);
+            if later[i] {
+                continue;
+            }
+            let taken = spare.get(id).and_then(|rs| {
+                rs.iter()
+                    .rev()
+                    .find(|r| !moved.get(r).copied().unwrap_or(false) && kinds[**r].0 == kind)
+                    .copied()
+            });
+            if let Some(t) = taken {
+                moved.insert(t, true);
+                owed.insert(i, input[t].clone());
+                continue;
+            }
+            owed.insert(
+                i,
+                json!({ "type": kind, "call_id": id, "output": INTERRUPTED_TOOL }),
+            );
+        }
+    }
+    if owed.is_empty() {
+        return input;
+    }
+    // run 末尾（Go runEnds）：下一个未挪条目不是交换项、或到头。
+    let run_ends = |i: usize| -> bool {
+        for j in i + 1..kinds.len() {
+            if !moved.get(&j).copied().unwrap_or(false) {
+                return !is_exchange_item(&kinds[j].0);
+            }
+        }
+        true
+    };
+    let mut out = Vec::with_capacity(input.len() + owed.len());
+    let mut due: Vec<Value> = Vec::new();
+    for (i, raw) in input.into_iter().enumerate() {
+        if moved.get(&i).copied().unwrap_or(false) {
+            continue;
+        }
+        let is_exchange = is_exchange_item(&kinds[i].0);
+        out.push(raw);
+        if let Some(r) = owed.remove(&i) {
+            due.push(r);
+        }
+        if !due.is_empty() && is_exchange && run_ends(i) {
+            out.append(&mut due);
+        }
+    }
     out
 }
 
@@ -1900,6 +1933,13 @@ fn shape_body(mut v: Value, bare: &str, prompt: Option<String>) -> Value {
     ] {
         map.remove(k);
     }
+    // Go codexBody（167101d57）：`fast` 是 Codex 自己对 Fast 模式的旧叫法，
+    // 后端收的词是 `priority`（codex-rs ServiceTier::from_request_value 把
+    // fast/priority 同读为 Fast、request_value 发 priority）——归一而不是剥掉，
+    // 否则客户端写了 fast 会拿到 default 档。
+    if map.get("service_tier").and_then(|t| t.as_str()) == Some("fast") {
+        map.insert("service_tier".into(), Value::String("priority".into()));
+    }
     let tier_ok = matches!(
         map.get("service_tier").and_then(|t| t.as_str()),
         Some("priority" | "ultrafast")
@@ -2149,23 +2189,25 @@ fn gzip_payload(payload: &[u8]) -> Option<Vec<u8>> {
 }
 
 // =====================================================================
-// 出站 WebSocket（Go codex_socket.go + codex_socket_keep.go 的移植；默认
-// 关，失败当轮回退 HTTP）
+// 出站 WebSocket（Go codex_socket.go + codex_socket_keep.go 的移植；默认开，
+// 失败当轮回退 HTTP）
 // =====================================================================
 
-/// WS 出站开关：`MARIONETTE_CODEX_WS=1` 时对话出站改走 ChatGPT 后端的
-/// WebSocket（HTTP 流在 ~120s 被中间层掐断、WS 能跑完整个回合——Go
-/// codex_socket.go 头注释的实测）。**默认关**：稳态发布（HTTP 路径）不受
-/// 任何影响；真机验证 WS 路径后可翻默认（把这里的判空改掉即可）。WS 的
-/// 任何「应答未交付」失败（握手被拒/连接失败/写失败/应答前断线）当轮回退
-/// HTTPS POST（Go errCodexSocketFallBack :213 同款语义），所以开关开着的最
-/// 坏情况也只是多一次白连。开着时另有三件 Go 同款记忆：**keep 连接复用**
+/// WS 出站开关：对话出站先试 ChatGPT 后端的 WebSocket（HTTP 流在 ~120s
+/// 被中间层掐断、WS 能跑完整个回合——Go codex_socket.go 头注释的实测）。
+/// **默认开**（与上游一致），逃生门 `MARIONETTE_CODEX_WS=0`（或 `off`）钉回
+/// 纯 HTTP。WS 的任何「应答未交付」失败（握手被拒/连接失败/写失败/应答前断线）
+/// 当轮回退 HTTPS POST（Go errCodexSocketFallBack :213 同款语义），所以开着
+/// 的最坏情况也只是多一次白连。开着时另有三件 Go 同款记忆：**keep 连接复用**
 /// （会话的 socket 留在池里，后续回合以 previous_response_id 只发增量输入，
 /// codex_socket_keep.go）、**shun 名单**（握手被拒的主机 10 分钟内直接 HTTP，
 /// codex_socket.go :63）、**1009 尺寸记忆**（message too big 后按主机记最小
 /// 拒收尺寸，期内同等大小直接 HTTP，:83 refusedTooBig）。
 fn ws_enabled() -> bool {
-    std::env::var("MARIONETTE_CODEX_WS").is_ok_and(|v| v.trim() == "1")
+    !std::env::var("MARIONETTE_CODEX_WS").is_ok_and(|v| {
+        let v = v.trim();
+        v == "0" || v.eq_ignore_ascii_case("off")
+    })
 }
 
 /// Go codexSocketBeta（codex_socket.go :61）：WS 握手的 OpenAI-Beta 值
@@ -2331,7 +2373,11 @@ struct KeptConn {
     /// 上一回合发送的 input 摘要 + 应答的 output 摘要（Go `input`/`output`）。
     input: Vec<[u8; 32]>,
     output: Vec<[u8; 32]>,
-    /// 上一回合 response.completed 的 response.id（Go `replyID`）。
+    /// 每个 output 是否 reasoning/sealed 条目（Go codexKept.sealed :92）：
+    /// chat/messages 翻译客户端下一轮不带 Responses 的 reasoning item，delta
+    /// 比对时允许缺它们；带了则仍须逐项相等。
+    sealed: Vec<bool>,
+    /// 上一回合 response.completed 的 response.id（Go `replyId`）。
     reply_id: String,
 }
 
@@ -2510,6 +2556,21 @@ fn reply_item_digest(frame: &[u8]) -> Option<[u8; 32]> {
     item_digest(item)
 }
 
+/// Go codexSocketBody `b.sealed = append(b.sealed, it.Get("type") == "reasoning")`
+/// （codex_socket.go :918）：这条 output_item.done 是不是 reasoning（sealed）
+/// 条目——translated 客户端的 delta 允许缺它。
+fn reply_item_sealed(frame: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(frame)
+        .ok()
+        .and_then(|v| {
+            v.get("item")
+                .and_then(|i| i.get("type"))
+                .and_then(|t| t.as_str())
+                .map(|t| t == "reasoning")
+        })
+        .unwrap_or(false)
+}
+
 /// response.completed 帧的 response.id（Go :700 gjson `response.id`；空 = 没有）。
 fn completed_response_id(frame: &[u8]) -> String {
     serde_json::from_slice::<Value>(frame)
@@ -2522,21 +2583,55 @@ fn completed_response_id(frame: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-/// Go codexKept.delta（:300）：本回合能否作为池内连接的增量续跑——除
-/// input/client_metadata/stream_options 外字段全同；input 的前缀 = 上一回合
-/// 发过的 input + 上一回合应答的 output（逐条摘要相等）。可行则产出
-/// response.create 消息：input 只留新条目 + previous_response_id 指向上一
-/// 回合。Go 用字节拼贴保原序，这里改经 Value 重组（serde 键序确定，后端
-/// 只看 JSON 语义）。
-fn delta_message(kept: &KeptConn, body: &Value, shape: &TurnShape) -> Option<Vec<u8>> {
+/// Go codexKept.delta（:300，含 3de07a44d 的 translated sealed 修正）：
+/// 本回合能否作为池内连接的增量续跑——除 input/client_metadata/
+/// stream_options 外字段全同；input 的前缀 = 上一回合发过的 input + 上一
+/// 回合应答的 output（逐条摘要相等）。
+///
+/// **translated 客户端**（chat / anthropic 经 translate.rs 翻成 Responses）：
+/// 客户端下一轮不带 Responses 的 sealed reasoning item（另一套 API 不保留
+/// 它），严格比对永不命中、每轮回退整段。Go 用 `kept.sealed` 标出上一回合
+/// output 里哪些是 reasoning，`translated` 时允许这些条目**缺**；但客户端
+/// 若带来了（下一个待比对条目就是 reasoning）仍须逐项摘要相等，非 translated
+/// 维持严格（Go codex_socket_keep.go :392）。
+///
+/// 可行则产出 response.create 消息：input 只留新条目 + previous_response_id
+/// 指向上一回合。Go 用字节拼贴保原序，这里经 Value 重组（serde 键序确定，
+/// 后端只看 JSON 语义）。
+fn delta_message(
+    kept: &KeptConn,
+    body: &Value,
+    shape: &TurnShape,
+    translated: bool,
+) -> Option<Vec<u8>> {
     if kept.reply_id.is_empty() || shape.fields != kept.fields {
         return None;
     }
-    let n = kept.input.len() + kept.output.len();
-    if shape.sums.len() < n
-        || shape.sums[..kept.input.len()] != kept.input[..]
-        || shape.sums[kept.input.len()..n] != kept.output[..]
-    {
+    let input_len = kept.input.len();
+    if shape.sums.len() < input_len || shape.sums[..input_len] != kept.input[..] {
+        return None;
+    }
+    let mut n = input_len;
+    for (i, sum) in kept.output.iter().enumerate() {
+        if n < shape.sums.len() && shape.sums[n] == *sum {
+            n += 1;
+            continue;
+        }
+        let sealed = kept.sealed.get(i).copied().unwrap_or(false);
+        if translated && sealed {
+            // 允许客户端省略上轮的 reasoning item；但若它带了（下一条待
+            // 比对条目就是 reasoning），摘要不等必须拒收，绝不把改过的
+            // reasoning 当「新输入」混进增量。
+            let next_is_reasoning = shape
+                .items
+                .get(n)
+                .and_then(|it| it.get("type"))
+                .and_then(|t| t.as_str())
+                == Some("reasoning");
+            if !next_is_reasoning {
+                continue;
+            }
+        }
         return None;
     }
     let mut out = body.clone();
@@ -2643,6 +2738,12 @@ fn ws_plan(account: &Account, ver: &str, body: &Value) -> Option<WsPlan> {
         headers.push(("session-id".into(), key.to_string()));
         headers.push(("thread-id".into(), key.to_string()));
     }
+    // 负载均衡 cookie（e74ffbfcd）：WS 握手同 HTTP 一样带上进程内 jar
+    //（Go sendCodexCookies 也进 handshake）。应答侧的 Set-Cookie 只在 HTTP
+    // 路径收（WS 帧里没有它）。
+    if let Some(cookies) = cookie_header_for() {
+        headers.push(("Cookie".into(), cookies));
+    }
     Some(WsPlan {
         url: ws_url(&base_url()),
         headers,
@@ -2743,6 +2844,9 @@ struct KeepTurn {
     fields: BTreeMap<String, String>,
     input: Vec<[u8; 32]>,
     output: Vec<[u8; 32]>,
+    /// 与 `output` 同长：每个 output 是否 reasoning/sealed 条目（Go
+    /// codexKept.sealed，3de07a44d translated delta 用）。
+    sealed: Vec<bool>,
 }
 
 /// WS 帧流 → SSE 行流（Go codexSocketBody :653）：每条 text 帧一条 SSE 事件
@@ -2827,7 +2931,10 @@ fn frame_keep_step(
 ) {
     if kind == "response.output_item.done" {
         match (keep.as_mut(), reply_item_digest(data)) {
-            (Some(k), Some(d)) => k.output.push(d),
+            (Some(k), Some(d)) => {
+                k.output.push(d);
+                k.sealed.push(reply_item_sealed(data));
+            }
             (Some(_), None) => *keep = None, // 形状作废：不 keep（Go shape=nil）
             _ => {}
         }
@@ -2844,6 +2951,7 @@ fn frame_keep_step(
                     fields: k.fields,
                     input: k.input,
                     output: k.output,
+                    sealed: k.sealed,
                     reply_id: id,
                 });
                 // 连接已回池：终态置 done 后 reader 只吐 pending，不再碰连接。
@@ -2972,7 +3080,7 @@ fn ws_turn_over(
 ///    池内连接走新连接；复用连接应答交付前失败（Again）→ 也走新连接；
 /// 3. 整段消息已到 1009 记忆线 → 直接 HTTP；
 /// 4. dial 新连接 → 回合；握手被拒按 Go :375-386 的分类决定要不要 shun。
-fn open_upstream_ws(account: &Account, ver: &str, body: &Value) -> WsOutcome {
+fn open_upstream_ws(account: &Account, ver: &str, body: &Value, translated: bool) -> WsOutcome {
     let Some(plan) = ws_plan(account, ver, body) else {
         return WsOutcome::FallBack;
     };
@@ -2986,27 +3094,36 @@ fn open_upstream_ws(account: &Account, ver: &str, body: &Value) -> WsOutcome {
         _ => None,
     };
     if let Some((key, shape)) = key.clone() {
-        if let Some(kept) = keep_take(&key) {
-            // 能续跑就只发增量；不能（字段变了/前缀对不上/上轮无 id）就整段
-            // 发在同一条连接上（Go :188-190）。
-            let send = delta_message(&kept, body, &shape).unwrap_or_else(|| plan.message.clone());
-            if !message_too_big(&host, send.len()) {
-                let keep = KeepTurn {
-                    key,
-                    opened: kept.opened,
-                    fields: shape.fields.clone(),
-                    input: shape.sums.clone(),
-                    output: Vec::new(),
-                };
-                // kept 的其余字段（fields/input/output/reply_id）已被增量判定
-                // 消费；conn 交给回合，失败即弃（Again/交付前断连都关连接）。
-                match ws_turn_over(kept.conn, &send, &host, true, Some(keep)) {
-                    WsOutcome::Again => {} // 换新连接整段重发（Go :196-198）
-                    other => return other,
+        if let Some(mut kept) = keep_take(&key) {
+            // 复用前判活（0af65d02a / Go codex_socket_alive.go）：静默死连接
+            // 先 Ping 等 Pong；超时/出错就弃池，落到下面新连接路径。判活失败
+            // 时 kept 在本块末尾 drop = CloseNow。
+            if let Err(_why) = kept.conn.probe_alive(super::ws::WS_KEEP_PING_TIMEOUT) {
+                // 死连接不记 shun：这是连接本身失效，不是主机拒绝握手。
+            } else {
+                // 能续跑就只发增量；不能（字段变了/前缀对不上/上轮无 id）就
+                // 整段发在同一条连接上（Go :188-190）。
+                let send = delta_message(&kept, body, &shape, translated)
+                    .unwrap_or_else(|| plan.message.clone());
+                if !message_too_big(&host, send.len()) {
+                    let keep = KeepTurn {
+                        key,
+                        opened: kept.opened,
+                        fields: shape.fields.clone(),
+                        input: shape.sums.clone(),
+                        output: Vec::new(),
+                        sealed: Vec::new(),
+                    };
+                    // kept 的其余字段（fields/input/output/reply_id）已被增量判定
+                    // 消费；conn 交给回合，失败即弃（Again/交付前断连都关连接）。
+                    match ws_turn_over(kept.conn, &send, &host, true, Some(keep)) {
+                        WsOutcome::Again => {} // 换新连接整段重发（Go :196-198）
+                        other => return other,
+                    }
                 }
+                // 增量太大：池内连接弃用（drop = CloseNow，Go :192-194 k.close()），
+                // 落到下面新连接路径。
             }
-            // 增量太大：池内连接弃用（drop = CloseNow，Go :192-194 k.close()），
-            // 落到下面新连接路径。
         }
     }
     if message_too_big(&host, plan.message.len()) {
@@ -3020,6 +3137,7 @@ fn open_upstream_ws(account: &Account, ver: &str, body: &Value) -> WsOutcome {
                 fields: shape.fields,
                 input: shape.sums,
                 output: Vec::new(),
+                sealed: Vec::new(),
             });
             ws_turn_over(conn, &plan.message, &host, false, keep)
         }
@@ -3033,11 +3151,656 @@ fn open_upstream_ws(account: &Account, ver: &str, body: &Value) -> WsOutcome {
     }
 }
 
-/// 打开上游流（HTTP 或 WS）。WS 开（`MARIONETTE_CODEX_WS=1`）时先试 WS，
-/// 未交付即回退 HTTP——HTTP 半边与原路径一字不差。
-fn open_stream(account: &Account, ver: &str, body: &Value) -> Result<ByteStream, (u16, Vec<u8>)> {
+// =====================================================================
+// 外来 seal 剥除（Go affinity.go 的 foreignReasoning / withoutSeals /
+// withoutRefused，d40bd4d30 + 7c5d6c2b0；affinity.rs 差距清单第 8 条的
+// codex 半边）
+// =====================================================================
+
+/// Go sealedKinds（affinity.go）：这类 item 的 seal 就是它的全部，拒收时
+/// **整条丢**；其它 item 只剥 `encrypted_content` 成员。
+const SEALED_KINDS: [&str; 4] = [
+    "reasoning",
+    "compaction",
+    "compaction_summary",
+    "context_compaction",
+];
+
+/// 拒收 seal 记忆的上限（Go refusedSeals 4096 条 + stickKeep 30 天；进程内
+/// set 没有落盘，超限丢最老的）。
+const REFUSED_SEALS_KEPT: usize = 4096;
+
+fn lock_refused_seals(
+) -> std::sync::MutexGuard<'static, HashMap<[u8; 32], std::time::Instant>> {
+    static G: std::sync::OnceLock<Mutex<HashMap<[u8; 32], std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    G.get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Go foreignReasoning 词表（affinity.go :1612，7c5d6c2b0 补了 `invalid
+/// encrypted reasoning` 与 `created for a different account or provider`）。
+/// 词面 1:1；`[ _]` 归一成空格、`.{0,N}` 用 has_after 近似（本文件词表惯例）。
+fn foreign_reasoning_words(body: &[u8]) -> bool {
+    // 归一面：小写、'_'→' '、连续空白折成单空格。
+    let mut norm: Vec<u8> = Vec::with_capacity(body.len());
+    let mut in_space = false;
+    for &b in body {
+        let b = if b == b'_' { b' ' } else { b.to_ascii_lowercase() };
+        if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+            in_space = !norm.is_empty();
+        } else {
+            if in_space {
+                norm.push(b' ');
+                in_space = false;
+            }
+            norm.push(b);
+        }
+    }
+    has(&norm, b"invalid encrypted content")
+        || has(&norm, b"invalid encrypted summary")
+        || has(&norm, b"invalid encrypted reasoning")
+        || has_after(&norm, b"encrypted content", b"could not be verified", 80)
+        || has_after(&norm, b"encrypted content", b"could not be decrypted", 80)
+        || has_after(&norm, b"could not decrypt", b"encrypted content", 40)
+        || has_after(&norm, b"could not verify", b"encrypted content", 40)
+        || has_after(&norm, b"encrypted reasoning", b"created for a different", 80)
+        || has_after(&norm, b"could not decode", b"compaction blob", 20)
+        || has_after(&norm, b"could not decrypt", b"compaction blob", 20)
+        || has_after(&norm, b"requested item", b"created under a different", 80)
+}
+
+/// 这次失败是不是「读不懂别家签的 encrypted_content」（Go：status>=400 +
+/// foreignReasoning.Match(errBody)，不限于 400）。
+fn foreign_reasoning_refusal(status: u16, body: &[u8]) -> bool {
+    status >= 400 && foreign_reasoning_words(body)
+}
+
+/// item 顶层的 encrypted_content（Go sealedItem.Enc）。
+fn item_seal(it: &Value) -> Option<String> {
+    it.get("encrypted_content")
+        .and_then(|c| c.as_str())
+        .filter(|c| !c.is_empty())
+        .map(String::from)
+}
+
+/// seal 的内容哈希（类型钉死，供 HashMap<[u8;32]> 查键）。
+fn seal_hash(enc: &str) -> [u8; 32] {
+    Sha256::digest(enc.as_bytes()).into()
+}
+
+/// Go withoutSealedAgentMessage 的备注文本（d40bd4d30：不点名 magpie 也不
+/// 点名厂商——封消息的可能是第三方 Responses 中转，也可能是 ChatGPT）。
+fn sealed_agent_note(author: &str) -> String {
+    let from = if author.is_empty() { "another agent" } else { author };
+    format!("[This message from {from} was sealed by the server that answered that agent, and only that server can open it, so it was left out here. An agent's final result still reaches the agent that spawned it as text.]")
+}
+
+/// 剥除模式：`All` = 重试那一次（Go withoutSeals：reasoning **全丢**、其余
+/// 剥成员、agent_message 的 seal 部件换备注）；`Refused` = 以后各轮
+/// （Go withoutRefused：只动哈希在拒收集里的）。
+enum SealStrip<'a> {
+    All,
+    Refused(&'a HashMap<[u8; 32], std::time::Instant>),
+}
+
+impl SealStrip<'_> {
+    fn takes(&self, enc: &str) -> bool {
+        match self {
+            SealStrip::All => true,
+            SealStrip::Refused(set) => set.contains_key(&seal_hash(enc)),
+        }
+    }
+}
+
+/// 按模式剥 seal，返回（新体, 被拿掉的 seal 哈希）；没动过 → (None, [])。
+fn strip_seals(body: &Value, mode: &SealStrip) -> (Option<Value>, Vec<[u8; 32]>) {
+    let Some(items) = body.get("input").and_then(|i| i.as_array()) else {
+        return (None, Vec::new());
+    };
+    let mut removed: Vec<[u8; 32]> = Vec::new();
+    let mut out: Vec<Value> = Vec::with_capacity(items.len());
+    let mut changed = false;
+    for it in items {
+        let ty = it.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        // reasoning：withoutSeals 模式下全丢（Go：its seal is all there is）；
+        // Refused 模式只有带 seal 且命中的才丢。
+        if ty == "reasoning" {
+            let drop_it = match mode {
+                SealStrip::All => true,
+                SealStrip::Refused(set) => {
+                    item_seal(it).is_some_and(|enc| set.contains_key(&seal_hash(&enc)))
+                }
+            };
+            if drop_it {
+                if let Some(enc) = item_seal(it) {
+                    removed.push(Sha256::digest(enc.as_bytes()).into());
+                }
+                changed = true;
+                continue;
+            }
+            out.push(it.clone());
+            continue;
+        }
+        let mut item = it.clone();
+        // 顶层 encrypted_content：sealedKind（compaction 族）的 seal 是全部，
+        // 保留整条（Go keepsSeal）；其余剥成员。
+        if !SEALED_KINDS.contains(&ty) {
+            if let Some(enc) = item_seal(&item) {
+                if mode.takes(&enc) {
+                    if let Some(o) = item.as_object_mut() {
+                        o.remove("encrypted_content");
+                    }
+                    removed.push(Sha256::digest(enc.as_bytes()).into());
+                    changed = true;
+                }
+            }
+        }
+        // agent_message：Message Type: MESSAGE 的加密部件换备注（NEW_TASK
+        // 留着——子任务没有内容就没法干了，Go 同款）。
+        if ty == "agent_message" {
+            let message_header = item
+                .get("content")
+                .and_then(|c| c.as_array())
+                .map(|parts| {
+                    parts.iter().any(|p| {
+                        p.get("type").and_then(|t| t.as_str()) == Some("input_text")
+                            && p.get("text")
+                                .and_then(|t| t.as_str())
+                                .is_some_and(|t| t.starts_with("Message Type: MESSAGE\n"))
+                    })
+                })
+                .unwrap_or(false);
+            if message_header {
+                let author = item
+                    .get("author")
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(parts) = item
+                    .as_object_mut()
+                    .and_then(|o| o.get_mut("content"))
+                    .and_then(|c| c.as_array_mut())
+                {
+                    for part in parts.iter_mut() {
+                        if part.get("type").and_then(|t| t.as_str()) == Some("encrypted_content")
+                        {
+                            let enc = part
+                                .get("encrypted_content")
+                                .and_then(|c| c.as_str())
+                                .unwrap_or("");
+                            if !enc.is_empty() && mode.takes(enc) {
+                                removed.push(Sha256::digest(enc.as_bytes()).into());
+                                *part = json!({
+                                    "type": "input_text",
+                                    "text": sealed_agent_note(&author)
+                                });
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.push(item);
+    }
+    if !changed {
+        return (None, removed);
+    }
+    let mut next = body.clone();
+    if let Some(o) = next.as_object_mut() {
+        o.insert("input".into(), Value::Array(out));
+    }
+    (Some(next), removed)
+}
+
+/// 记住这次被拒收的 seal 哈希（Go noteRefused；超限丢最老）。
+fn note_refused_seals(hashes: Vec<[u8; 32]>) {
+    if hashes.is_empty() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut set = lock_refused_seals();
+    for h in hashes {
+        set.insert(h, now);
+    }
+    if set.len() > REFUSED_SEALS_KEPT {
+        let mut by_age: Vec<([u8; 32], std::time::Instant)> =
+            set.iter().map(|(k, v)| (*k, *v)).collect();
+        by_age.sort_by_key(|(_, at)| *at);
+        let drop_n = set.len() - REFUSED_SEALS_KEPT;
+        for (k, _) in by_age.into_iter().take(drop_n) {
+            set.remove(&k);
+        }
+    }
+}
+
+// =====================================================================
+// 过载 / 限速 hold 表（Go codex_held.go noteCodexHold + 1ad2682b5
+// noteCodexOverload 的 codex_account 落点）
+// =====================================================================
+
+/// Go overloadRest（30s 起）→ overloadRestMost（封顶 10 分钟）→
+/// overloadForget（30 分钟没再过载就重开一档）。
+const OVERLOAD_REST: Duration = Duration::from_secs(30);
+const OVERLOAD_REST_MOST: Duration = Duration::from_secs(10 * 60);
+const OVERLOAD_FORGET: Duration = Duration::from_secs(30 * 60);
+/// Go longestQuota（routing.go :273）：429 带 resets_at/resets_in_seconds 时
+/// 的 hold 上限（8 天）。
+const RATE_HOLD_MOST: Duration = Duration::from_secs(8 * 24 * 3600);
+/// Go quotaRest（routing.go :262）：额度用尽且拒绝体没说何时恢复时的默认
+/// 休息时长（15 分钟）。
+const QUOTA_REST: Duration = Duration::from_secs(15 * 60);
+/// 单登录态的进程内键（Go codexHoldKey codex_held.go :44 用登录账号名；我们
+/// 只有一份 auth.json 登录，cookie jar / 429 hold 共用这个常量键）。
+const CODEX_SCOPE: &str = "codex";
+/// hold 表条目上限（防御；Go 的 codexHolds 没有显式上限，我们单进程兜一个）。
+const HOLDS_KEPT: usize = 1024;
+
+/// 一次 hold：到什么时候、拿什么应答（Go codexHeld.go :28 codexHold：原状态
+/// + 原体）。
+#[derive(Clone)]
+struct Held {
+    until: std::time::Instant,
+    status: u16,
+    body: Vec<u8>,
+    /// 供 Retry-After 应答头换算。
+    retry_after_secs: Option<u64>,
+}
+
+#[derive(Default)]
+struct HoldBooks {
+    /// 模型级过载 hold（Go codexOverKey codex_held.go :112）。
+    over: HashMap<String, Held>,
+    /// 模型级过载阶梯（Go codexHolds.over 的 slowRun）。
+    over_runs: HashMap<String, (u32, std::time::Instant)>,
+    /// 登录级 429/额度 hold（Go noteCodexHold codex_held.go :64，key 恒
+    /// [`CODEX_SCOPE`]）。
+    rate: HashMap<String, Held>,
+}
+
+fn lock_holds() -> std::sync::MutexGuard<'static, HoldBooks> {
+    static G: std::sync::OnceLock<Mutex<HoldBooks>> = std::sync::OnceLock::new();
+    G.get_or_init(|| Mutex::new(HoldBooks::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// 模型级过载键（Go codexOverKey codex_held.go :112：who + "/" + model；单登录
+/// 态的 who 固定 [`CODEX_SCOPE`]）。
+fn over_key(model: &str) -> String {
+    if model.is_empty() {
+        String::new()
+    } else {
+        format!("{CODEX_SCOPE}/{model}")
+    }
+}
+
+/// Go overloadJitter（±20%）：没有 rand 依赖，用键哈希的确定性抖动——
+/// 不同模型错开、同键同档稳定（测试友好；偏差已记注释）。
+fn hold_jitter(key: &str, n: u32) -> f64 {
+    let mut h = Sha256::new();
+    h.update(key.as_bytes());
+    h.update(n.to_le_bytes());
+    let d = h.finalize();
+    let frac = (d[0] as u16 | ((d[1] as u16) << 8)) as f64 / 65535.0;
+    0.8 + 0.4 * frac
+}
+
+/// Go overloadStep + overloadRestFor：过载后该歇多久。首次 30s、每再犯
+/// 翻倍、封顶 10 分钟，±20% 抖动；歇着又过载保持同档。
+fn note_overload_hold(model: &str, status: u16, body: &[u8]) {
+    let key = over_key(model);
+    if key.is_empty() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut books = lock_holds();
+    let resting = books.over.get(&key).is_some_and(|h| now < h.until);
+    let run = books.over_runs.entry(key.clone()).or_insert((0, now));
+    if now.saturating_duration_since(run.1) >= OVERLOAD_FORGET {
+        run.0 = 0;
+    }
+    if !resting || run.0 == 0 {
+        run.0 += 1;
+    }
+    run.1 = now;
+    let steps = run.0.saturating_sub(1).min(10) as u32;
+    let mut secs = (OVERLOAD_REST.as_secs() as f64 * (1u64 << steps) as f64)
+        .min(OVERLOAD_REST_MOST.as_secs() as f64)
+        * hold_jitter(&key, run.0);
+    secs = secs.clamp(1.0, OVERLOAD_REST_MOST.as_secs() as f64);
+    let until = now + Duration::from_secs_f64(secs);
+    // 已有更长的 hold 不缩短（Go：a longer hold stands）。
+    if books.over.get(&key).is_some_and(|h| h.until > until) {
+        return;
+    }
+    books.over.insert(
+        key,
+        Held {
+            until,
+            status,
+            body: body.to_vec(),
+            retry_after_secs: Some(secs.ceil() as u64),
+        },
+    );
+    trim_holds(&mut books);
+}
+
+/// 该模型现在是否被过载 hold 挡着；是就取回应答。
+fn overload_held(model: &str) -> Option<Held> {
+    let key = over_key(model);
+    if key.is_empty() {
+        return None;
+    }
+    let mut books = lock_holds();
+    match books.over.get(&key) {
+        Some(h) if std::time::Instant::now() < h.until => Some(h.clone()),
+        Some(_) => {
+            books.over.remove(&key);
+            None
+        }
+        None => None,
+    }
+}
+
+/// 答上来了：过载阶梯清零（Go codexOverloadAnswered codex_held.go :157）。
+fn overload_answered(model: &str) {
+    let key = over_key(model);
+    if key.is_empty() {
+        return;
+    }
+    let mut books = lock_holds();
+    books.over.remove(&key);
+    books.over_runs.remove(&key);
+}
+
+/// Go resetsIn（routing.go :576）：429 体里的 `error.resets_at`（unix 秒）/
+/// `resets_in_seconds`（顶层与 error 下都认——流错误帧只留 error 对象时也在）。
+fn resets_in_body(body: &[u8]) -> Option<Duration> {
+    let v = serde_json::from_slice::<Value>(body).ok()?;
+    for scope in [v.pointer("/error"), Some(&v)] {
+        let Some(scope) = scope else { continue };
+        if let Some(at) = scope.get("resets_at").and_then(|a| a.as_i64()) {
+            if at > now_secs() {
+                return Some(Duration::from_secs(
+                    (at - now_secs()).min(RATE_HOLD_MOST.as_secs() as i64) as u64,
+                ));
+            }
+        }
+        if let Some(secs) = scope
+            .get("resets_in_seconds")
+            .and_then(|s| s.as_i64())
+            .filter(|s| *s > 0)
+        {
+            return Some(Duration::from_secs(
+                secs.min(RATE_HOLD_MOST.as_secs() as i64) as u64,
+            ));
+        }
+    }
+    None
+}
+
+/// 记一次额度类休息（仅进程内；Go fallback.go :1825 quotaHeld + routing.go
+/// :2180 failQuota）：原拒绝体留着，hold 期间原样回给客户端；不落盘
+/// （单登录态没有账号池持久 rest）。
+fn record_account_rest(status: u16, body: &[u8], wait: Duration) {
+    if wait.is_zero() {
+        return;
+    }
+    let wait = wait.min(RATE_HOLD_MOST);
+    let until = std::time::Instant::now() + wait;
+    let mut books = lock_holds();
+    if !books.rate.get(CODEX_SCOPE).is_some_and(|h| h.until > until) {
+        books.rate.insert(
+            CODEX_SCOPE.to_string(),
+            Held {
+                until,
+                status,
+                body: body.to_vec(),
+                retry_after_secs: Some(wait.as_secs().max(1)),
+            },
+        );
+        trim_holds(&mut books);
+    }
+}
+
+/// Go fallback.go :1825 quotaHeld + routing.go :2180 failQuota：额度类拒答
+/// （[`codex_account_out`]）记进程内休息。拒绝体带 resets_at/resets_in_seconds
+/// （[`resets_in_body`]，沿用原 429 resets hold 的解析）→ 休到那时（封顶 8 天，
+/// [`RATE_HOLD_MOST`]）；没说的 → 默认 [`QUOTA_REST`] 15 分钟。**401 永不
+/// 休息**（调用方只对 codex_account_out 调，这里再守一道）。
+fn note_account_rest(status: u16, body: &[u8]) {
+    if status == 401 || status == 0 {
+        return;
+    }
+    let wait = resets_in_body(body)
+        .unwrap_or(QUOTA_REST)
+        .min(RATE_HOLD_MOST);
+    record_account_rest(status, body, wait);
+}
+
+/// 该登录现在是否被额度/限速 hold 挡着（进程内）。返回原拒绝体。
+fn rate_held() -> Option<Held> {
+    let mut books = lock_holds();
+    match books.rate.get(CODEX_SCOPE) {
+        Some(h) if std::time::Instant::now() < h.until => Some(h.clone()),
+        Some(_) => {
+            books.rate.remove(CODEX_SCOPE);
+            None
+        }
+        None => None,
+    }
+}
+
+/// 成功应答清该登录的进程内 rest（Go servedCandidate → clearRest）。
+fn clear_account_rest() {
+    let mut books = lock_holds();
+    books.rate.remove(CODEX_SCOPE);
+}
+
+/// 当前是否被模型级过载 hold 或登录级额度 rest 挡住；调用方回原拒绝体 +
+/// Retry-After（Go writeCodexHeld/quotaHeld 的单账号半边）。
+fn account_resting(model: &str) -> Option<Held> {
+    overload_held(model).or_else(rate_held)
+}
+
+fn trim_holds(books: &mut HoldBooks) {
+    if books.over.len() + books.rate.len() <= HOLDS_KEPT {
+        return;
+    }
+    let mut all: Vec<(String, std::time::Instant, bool)> = books
+        .over
+        .iter()
+        .map(|(k, h)| (k.clone(), h.until, true))
+        .chain(books.rate.iter().map(|(k, h)| (k.clone(), h.until, false)))
+        .collect();
+    all.sort_by_key(|(_, until, _)| *until);
+    let drop_n = (books.over.len() + books.rate.len()).saturating_sub(HOLDS_KEPT);
+    for (k, _, is_over) in all.into_iter().take(drop_n) {
+        if is_over {
+            books.over.remove(&k);
+            books.over_runs.remove(&k);
+        } else {
+            books.rate.remove(&k);
+        }
+    }
+}
+
+/// Go vendorOverloaded（routing.go :2569 = saidOverloaded ‖ demandRefused 的
+/// Codex 相关子集）：厂商服务器过载——529、5xx 里说 overloaded、或措辞
+/// 「高负载/满载/稍后再试」一族（demandWords 主干）。401/402 永不算。
+fn vendor_overloaded(status: u16, body: &[u8]) -> bool {
+    if status == 401 || status == 402 {
+        return false;
+    }
+    let lower: Vec<u8> = body.iter().map(|b| b.to_ascii_lowercase()).collect();
+    if status == 529 {
+        return true;
+    }
+    if status >= 500 && has(&lower, b"overloaded") {
+        return true;
+    }
+    // demandWords 主干（英文 + 中文；完整正则的冷门分支从略）。额度/余额
+    // 措辞不算过载（Go spentSaidWords/brokeWords 守卫——那些走 account-out）。
+    let w = Words::of(body);
+    if planned_words(&w) || credit_words(&w) {
+        return false;
+    }
+    [
+        &b"high demand"[..],
+        b"heavy load",
+        b"heavy traffic",
+        b"increased load",
+        b"experiencing high demand",
+        b"at capacity",
+        b"capacity issues",
+        b"capacity constraints",
+        b"server busy",
+        b"service busy",
+        b"system busy",
+        b"model busy",
+        b"overloaded",
+        b"try again shortly",
+    ]
+    .iter()
+    .any(|needle| has(&lower, needle))
+        || has(&lower, "服务器繁忙".as_bytes())
+        || has(&lower, "系统繁忙".as_bytes())
+        || has(&lower, "负载过高".as_bytes())
+}
+
+// =====================================================================
+// 负载均衡 cookie（Go codex_cookies.go，e74ffbfcd：ChatGPT 前端用
+// __oailb/__cflb 把客户端钉在一个负载均衡后端上，Codex 自己记 jar 回传，
+// 不回传会让一轮的每个请求落到不同后端 → 反复 529）
+// =====================================================================
+
+/// Go codexCookieNames（codex-rs is_allowed_cloudflare_cookie_name）+
+/// `cf_chl_*` 前缀。
+const COOKIE_NAMES_KEPT: [&str; 10] = [
+    "__cf_bm",
+    "__cflb",
+    "__cfruid",
+    "__cfseq",
+    "__cfwaitingroom",
+    "__oailb",
+    "_cfuvid",
+    "cf_clearance",
+    "cf_ob_info",
+    "cf_use_ob",
+];
+
+fn cookie_kept(name: &str) -> bool {
+    COOKIE_NAMES_KEPT.contains(&name) || name.starts_with("cf_chl_")
+}
+
+struct CookieJar {
+    at: std::time::Instant,
+    /// name → (value, 到期；None = 会话 cookie，jar 淘汰前一直带)。
+    cookies: HashMap<String, (String, Option<std::time::Instant>)>,
+}
+
+/// jar 数量上限与闲置窗口（Go codexJarIdle 6h / 256 个）。
+const COOKIE_JARS_KEPT: usize = 256;
+const COOKIE_JAR_IDLE: Duration = Duration::from_secs(6 * 3600);
+
+fn lock_cookie_jars() -> std::sync::MutexGuard<'static, HashMap<String, CookieJar>> {
+    static G: std::sync::OnceLock<Mutex<HashMap<String, CookieJar>>> =
+        std::sync::OnceLock::new();
+    G.get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// 解析一条 Set-Cookie（只认 name=value 与 Max-Age；Expires 的 HTTP 日期
+/// 不解析，当会话 cookie 处理——偏差已记注释，__cf_bm/__oailb 都发
+/// Max-Age）。
+fn parse_set_cookie(line: &str) -> Option<(String, String, Option<std::time::Instant>)> {
+    let mut parts = line.split(';');
+    let first = parts.next()?.trim();
+    let (name, value) = first.split_once('=')?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let mut expiry = None;
+    for attr in parts {
+        let attr = attr.trim();
+        if let Some(secs) = attr
+            .strip_prefix("Max-Age=")
+            .or_else(|| attr.strip_prefix("max-age="))
+            .and_then(|s| s.trim().parse::<u64>().ok())
+        {
+            expiry = Some(std::time::Instant::now() + Duration::from_secs(secs));
+        }
+    }
+    Some((name, value.trim().to_string(), expiry))
+}
+
+/// Go heardCodexCookies（codex_cookies.go，e74ffbfcd）：从上游应答收 cookie
+/// （只收 Codex 留的那批名字；本函数只在 open_upstream 调用——请求 URL 恒为
+/// base_url() 的 /responses，「只收 CodexBase 主机的应答」按构造成立）。
+/// 单登录态只有一个 jar（键 [`CODEX_SCOPE`]）。
+fn heard_codex_cookies(lines: Vec<&str>) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut jars = lock_cookie_jars();
+    let now = std::time::Instant::now();
+    let jar = jars
+        .entry(CODEX_SCOPE.to_string())
+        .or_insert_with(|| CookieJar {
+            at: now,
+            cookies: HashMap::new(),
+        });
+    jar.at = now;
+    for line in lines {
+        if let Some((name, value, expiry)) = parse_set_cookie(line) {
+            if cookie_kept(&name) {
+                jar.cookies.insert(name, (value, expiry));
+            }
+        }
+    }
+    if jars.len() > COOKIE_JARS_KEPT {
+        jars.retain(|_, j| now.duration_since(j.at) <= COOKIE_JAR_IDLE);
+    }
+}
+
+/// Go sendCodexCookies（codex_cookies.go，e74ffbfcd）：jar 里还活着的 cookie
+/// 拼 `Cookie` 头；没有就 None（不设头）。
+fn cookie_header_for() -> Option<String> {
+    let now = std::time::Instant::now();
+    let mut jars = lock_cookie_jars();
+    let jar = jars.get_mut(CODEX_SCOPE)?;
+    jar.at = now;
+    jar.cookies.retain(|_, (_, expiry)| expiry.is_none_or(|e| now < e));
+    let mut pairs: Vec<String> = jar
+        .cookies
+        .iter()
+        .map(|(name, (value, _))| format!("{name}={value}"))
+        .collect();
+    pairs.sort();
+    if pairs.is_empty() {
+        None
+    } else {
+        Some(pairs.join("; "))
+    }
+}
+
+/// 打开上游流（HTTP 或 WS）。WS 默认开（`MARIONETTE_CODEX_WS=0` 关）时先试
+/// WS，未交付即回退 HTTP——HTTP 半边与原路径一字不差。`translated`：入站是
+/// chat/messages（经 translate.rs 翻成 Responses）时为真——WS delta 允许
+/// 客户端缺上一轮 sealed reasoning（见 [`delta_message`]）。
+fn open_stream(
+    account: &Account,
+    ver: &str,
+    body: &Value,
+    translated: bool,
+) -> Result<ByteStream, (u16, Vec<u8>)> {
     if ws_enabled() {
-        match open_upstream_ws(account, ver, body) {
+        match open_upstream_ws(account, ver, body, translated) {
             WsOutcome::Stream(reader) => return Ok(reader),
             WsOutcome::Error(status, body) => return Err((status, body)),
             // Again 由 open_upstream_ws 内部消化（换新连接重发）；漏到这里
@@ -3059,6 +3822,12 @@ fn open_upstream(
     let payload = serde_json::to_vec(body).unwrap_or_default();
     let mut request = sign(super::outbound_agent().post(&url), account, ver, Some(body))
         .set("Content-Type", "application/json");
+    // 负载均衡 cookie 回传（Go sendCodexCookies，e74ffbfcd）：进程内 jar
+    // 里还活着的 cookie 跟着请求走——ChatGPT 前端用它们把客户端钉在
+    // 一个负载均衡后端上（__oailb/__cflb），不回传一轮里每个请求都换后端。
+    if let Some(cookies) = cookie_header_for() {
+        request = request.set("Cookie", &cookies);
+    }
     // Go CodexCompressed：已带非 identity 编码的绝不二压（sign 从不设它，
     // 这里照抄守卫语义）。
     let already = request
@@ -3083,6 +3852,9 @@ fn open_upstream(
             return Err((502, serde_json::to_vec(&msg).unwrap_or_default()));
         }
     };
+    // Go heardCodexCookies：应答的 Set-Cookie 记进 jar（任何状态都收——
+    // 4xx 应答也会换负载均衡 cookie）。
+    heard_codex_cookies(response.all("set-cookie"));
     let status = response.status();
     if status != 200 {
         let mut buf = Vec::new();
@@ -3092,65 +3864,172 @@ fn open_upstream(
     Ok(response)
 }
 
-/// 一次轮换里的失败：原样错误（现有路径）或「全部账号都耗尽」。
+// =====================================================================
+// 单账号出站（hold / 错误映射；Go codex_held.go + codex_backend.go
+// codexFallBack :1818 / codexAccountOut :1734 的单登录态半边）
+// =====================================================================
+
+/// 一次上游回合的失败：原样错误（现有路径）或「订阅耗尽」。
 enum UpstreamFailure {
     Raw(u16, Vec<u8>),
     Exhausted { upstream: u16, body: Vec<u8> },
 }
 
-/// 按账号序试到成功（Go codexFallBack 的账号轮换半边）：额度类错误
-/// （[`codex_account_out`]）换下一账号重发**同一个**整形请求；其它错误
-/// （401/400/5xx 过载……）原样返回——那些不是「这个账号不行」。全部账号
-/// 都耗尽 → [`UpstreamFailure::Exhausted`]。WS 开关开时每个账号先试 WS、
-/// 未交付回退该账号的 HTTP（[`open_stream`]）。
-fn open_stream_rotating(
-    accounts: &[Account],
+/// 单账号出站：
+/// - **hold 中**：不打上游，回记下的原拒绝体（状态 + 体，Retry-After 按剩余
+///   时间）——Go writeCodexHeld/quotaHeld 的单账号行为。
+/// - **成功**：清模型过载阶梯与额度 rest（Go codexOverloadAnswered /
+///   servedCandidate clearRest）。
+/// - **401**：永不 hold、原样返回（Go codexAccountOut :1734 排除 401）。
+/// - **额度类拒答**（[`codex_account_out`]，402/403/429 等）：记进程内额度
+///   rest（[`note_account_rest`]：带 resets 休到那时，否则 [`QUOTA_REST`]
+///   15 分钟），按「订阅耗尽」映射（[`UpstreamFailure::Exhausted`] → 429
+///   文案）。
+/// - **厂商过载**（[`vendor_overloaded`] routing.go :2569）：记模型级过载
+///   hold（30s 起翻倍封顶 10 分钟，[`note_overload_hold`]），原样返回该错误。
+/// - 其余（400/404/5xx…）：原样返回，不 hold、不换号（单账号无号可换）。
+fn send_single(
+    account: &Account,
     ver: &str,
     body: &Value,
+    model: &str,
+    translated: bool,
 ) -> Result<ByteStream, UpstreamFailure> {
-    let mut last: Option<(u16, Vec<u8>)> = None;
-    for (i, account) in accounts.iter().enumerate() {
-        match open_stream(account, ver, body) {
-            Ok(r) => return Ok(r),
-            Err((status, err_body)) => {
-                let out = codex_account_out(status, &err_body);
-                if out && i + 1 < accounts.len() {
-                    last = Some((status, err_body));
-                    continue;
-                }
-                if out {
-                    return Err(UpstreamFailure::Exhausted {
-                        upstream: status,
-                        body: err_body,
-                    });
-                }
+    if let Some(held) = account_resting(model) {
+        let wait = held
+            .until
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs()
+            .max(1);
+        super::httpd::note_header("Retry-After", &wait.to_string());
+        return Err(UpstreamFailure::Raw(held.status, held.body));
+    }
+    match open_stream(account, ver, body, translated) {
+        Ok(r) => {
+            overload_answered(model);
+            clear_account_rest();
+            Ok(r)
+        }
+        Err((status, err_body)) => {
+            // 401 永不 hold（Go codexAccountOut :1734 排除 401）。
+            if status == 401 {
                 return Err(UpstreamFailure::Raw(status, err_body));
+            }
+            let out = codex_account_out(status, &err_body);
+            let overloaded = vendor_overloaded(status, &err_body);
+            if out {
+                note_account_rest(status, &err_body);
+            }
+            if overloaded {
+                note_overload_hold(model, status, &err_body);
+            }
+            if out {
+                Err(UpstreamFailure::Exhausted {
+                    upstream: status,
+                    body: err_body,
+                })
+            } else {
+                Err(UpstreamFailure::Raw(status, err_body))
             }
         }
     }
-    // 到这里只有一个可能：accounts 为空（调用方保证非空，防御一下）。
-    match last {
-        Some((status, body)) => Err(UpstreamFailure::Raw(status, body)),
-        None => Err(UpstreamFailure::Raw(
-            502,
-            br#"{"error":{"message":"codex: no account to try","type":"engine_error"}}"#.to_vec(),
-        )),
+}
+
+/// 单账号出站 + 外来 seal 剥除重发（Go withoutRefused / foreignReasoning 的
+/// withoutSeals 恢复路径；d40bd4d30/7c5d6c2b0）：
+/// - 先按拒收记忆剥（上次被这个后端拒过的 seal 直接留下）。
+/// - 4xx/5xx 且词面是「读不懂别家签的 encrypted_content」→ 剥掉全部 seal
+///   重试一次，并把被剥的内容哈希记进程内 set，以后各轮先剥再发。
+/// - WS 开关开时先试 WS、未交付回退 HTTP（[`open_stream`]）；`translated`
+///   传进 WS delta（chat/messages 客户端下一轮允许缺 sealed reasoning，
+///   3de07a44d）。
+fn open_stream_single(
+    account: &Account,
+    ver: &str,
+    body: &Value,
+    translated: bool,
+) -> Result<ByteStream, UpstreamFailure> {
+    let model = body
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or("")
+        .to_string();
+    // 先按拒收记忆剥（Go withoutRefused：上次被这个后端拒过的 seal 直接留下）。
+    let sent = {
+        let refused = lock_refused_seals().clone();
+        match strip_seals(body, &SealStrip::Refused(&refused)) {
+            (Some(stripped), _) => stripped,
+            _ => body.clone(),
+        }
+    };
+    match send_single(account, ver, &sent, &model, translated) {
+        Ok(r) => Ok(r),
+        Err(failure) => {
+            let (status, err_body) = match &failure {
+                UpstreamFailure::Raw(status, body) => (*status, body.clone()),
+                UpstreamFailure::Exhausted { upstream, body } => (*upstream, body.clone()),
+            };
+            if !foreign_reasoning_refusal(status, &err_body) {
+                return Err(failure);
+            }
+            // 剥掉 seal 重发一次（Go foreignReasoning 恢复路径的 withoutSeals
+            // 半边）；被剥的哈希记住，以后直接剥。
+            let (stripped, removed) = strip_seals(&sent, &SealStrip::All);
+            let Some(stripped) = stripped else {
+                return Err(failure); // 本来就没有 seal 可剥：原样返回
+            };
+            note_refused_seals(removed);
+            send_single(account, ver, &stripped, &model, translated)
+        }
     }
 }
 
+/// Go reasoningIncludedHeader（reasoning_included.go :53）：Codex 读存在
+/// 即认（codex-rs 0.177.1 sse/responses.rs）——回合的 usage 已把每轮
+/// reasoning 计进输入，别再自己估一遍（否则 700k 窗口在 210k 就压缩）。
+const REASONING_INCLUDED_HEADER: &str = "X-Reasoning-Included";
+
+/// Go fromCodex（codexNamed + hostedCodex）：请求是不是 Codex 自己发的
+/// （originator / User-Agent 是 Codex 的名字之一，或 VS Code 的 agent host）。
+fn from_codex(request: &Request) -> bool {
+    let val = |name: &str| {
+        request
+            .header(name)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    };
+    let codex_named = |v: &str| {
+        ["codex", "acp-extension-codex", "@agentclientprotocol/codex-acp"]
+            .iter()
+            .any(|n| v.starts_with(n))
+            || v.starts_with("vscode_agent_host")
+    };
+    let (ua, originator) = (val("user-agent"), val("originator"));
+    codex_named(&originator) || codex_named(&ua)
+}
+
 fn forward_responses(
-    accounts: &[Account],
+    account: &Account,
     ver: &str,
     body: &Value,
     client_wants_stream: bool,
+    claim_reasoning: bool,
 ) -> Reply {
-    let response = match open_stream_rotating(accounts, ver, body) {
+    let response = match open_stream_single(account, ver, body, false) {
         Ok(r) => r,
         Err(UpstreamFailure::Raw(status, body)) => return Reply::Json { status, body },
         Err(UpstreamFailure::Exhausted { upstream, body }) => {
             return exhausted_reply(Proto::Responses, upstream, &body)
         }
     };
+    // c2b89d139：我们这条 ChatGPT 直通把每轮 reasoning 全量重放进输入，
+    // usage 已把它计入——对 Codex 客户端回 `X-Reasoning-Included: true`
+    //（Go 对 ChatGPT 账号靠后端自己的这个头，但我们的 Reply 形状带不上
+    // 上游头，由我们自己替它说；经 httpd 的 note_header 侧道随应答写出）。
+    if claim_reasoning {
+        super::httpd::note_header(REASONING_INCLUDED_HEADER, "true");
+    }
     if client_wants_stream {
         return Reply::Stream {
             status: 200,
@@ -3164,7 +4043,7 @@ fn forward_responses(
 /// chat / anthropic 入站：已翻成 Responses 并整形的请求 → 上游 → 翻回去。
 fn forward_translated(
     proto: Proto,
-    accounts: &[Account],
+    account: &Account,
     ver: &str,
     shaped: &Value,
     names_back: super::translate::NamesBack,
@@ -3172,7 +4051,7 @@ fn forward_translated(
     client_wants_stream: bool,
     include_usage: bool,
 ) -> Reply {
-    let response = match open_stream_rotating(accounts, ver, shaped) {
+    let response = match open_stream_single(account, ver, shaped, true) {
         Ok(r) => r,
         Err(UpstreamFailure::Raw(status, body)) => {
             return upstream_error_reply(proto, status, body)
@@ -3221,17 +4100,6 @@ fn forward_translated(
     }
 }
 
-/// `codex/<slug>#<账号>` 直写形态：从裸模型名里剥出账号引用。
-fn split_direct_pin(bare: &str) -> (String, Option<String>) {
-    if let Some(i) = bare.rfind('#') {
-        let acct = bare[i + 1..].trim();
-        if i > 0 && !acct.is_empty() && !acct.contains('/') {
-            return (bare[..i].to_string(), Some(acct.to_string()));
-        }
-    }
-    (bare.to_string(), None)
-}
-
 /// 路由层钩子：请求的模型若只能由合成 `codex` 来源接住，就在这里处理；
 /// 否则 None（走原有路径）。三种入站协议都真转发：Responses 直通，chat /
 /// anthropic 翻成 Responses 出站、应答翻回去。
@@ -3272,44 +4140,16 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
     if cand.provider != CODEX_ID {
         return None;
     }
-    let (bare, levels, member_pin, fast) = (cand.model, cand.levels, cand.account, cand.fast);
-    let (bare, direct_pin) = split_direct_pin(&bare);
-    let pin = member_pin.or(direct_pin);
-    // 账号序（Go codexFallBack 的账号轮换半边）：钉了就只有它（找不到 =
-    // 明确报错，不落到别的账号）；没钉取「最优打头 + 发现序」的未过期
-    // 队列——上一个被额度类错误拒了就换下一个。凭据每个请求现读，
-    // 从不写、从不刷新。
-    let accounts: Vec<Account> = match pin.as_deref() {
-        Some(_) => match select_account(pin.as_deref()) {
-            Selected::Ok(a) => {
-                if a.expired() {
-                    return Some(proto_error(proto, 401, EXPIRED_MESSAGE));
-                }
-                vec![a]
-            }
-            Selected::NoAccount => return None,
-            Selected::UnknownPin(p) => {
-                return Some(proto_error(
-                    proto,
-                    404,
-                    &format!(
-                    "no Codex account matches \"{p}\" (use the account's email, id or account id)"
-                ),
-                ))
-            }
-        },
-        None => {
-            let live = ordered_live(discover_all());
-            if live.is_empty() {
-                // 没有账号（原路径 404）或全过期（最优那份报「登录过期」）。
-                return match discover() {
-                    None => None,
-                    Some(_) => Some(proto_error(proto, 401, EXPIRED_MESSAGE)),
-                };
-            }
-            live
-        }
+    let (bare, levels, fast) = (cand.model, cand.levels, cand.fast);
+    // 单登录态（产品定案 2026-12-16）：cand.account / 模型名里的 `#x` 不再当
+    // 账号钉死——没有账号池、没有切换；模型名原样处理。凭据只认 Codex CLI
+    // 当前这一份 auth.json，每个请求现读、从不写、从不刷新；过期如实报 401。
+    let Some(account) = discover() else {
+        return None;
     };
+    if account.expired() {
+        return Some(proto_error(proto, 401, EXPIRED_MESSAGE));
+    }
     // 成员强度后缀（`codex/gpt-6-luna:xhigh`）：与其它来源同一套语义，按入站协议的字段改。
     let body = if levels.is_empty() {
         request.body.clone()
@@ -3322,6 +4162,9 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
         .get("stream")
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
+    // Go SawCodexClient：Codex 客户端自报的版本记进进程内记忆（codexSeen，
+    // df5ea9863 的来源之一——后端只把新模型列给够新的客户端）。
+    saw_codex_client(&request.headers);
     let ver = newer_version(&client_version(), request.header("version").unwrap_or(""));
     // 入站 → Responses 请求
     let responses_request = match proto {
@@ -3343,10 +4186,11 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
     }
     if proto == Proto::Responses {
         return Some(forward_responses(
-            &accounts,
+            &account,
             &ver,
             &shaped,
             client_wants_stream,
+            from_codex(request),
         ));
     }
     let include_usage = inbound
@@ -3355,7 +4199,7 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
         .unwrap_or(false);
     Some(forward_translated(
         proto,
-        &accounts,
+        &account,
         &ver,
         &shaped,
         names_back,
@@ -3581,6 +4425,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         reset_for_tests();
+        // 测试默认走 HTTP（沿用旧默认语义）；WS 用例显式 WsEnv::on() 清掉它。
+        std::env::set_var("MARIONETTE_CODEX_WS", "0");
         let dir = std::env::temp_dir().join(format!(
             "marionette-engine-codex-{}-{}",
             std::process::id(),
@@ -3591,7 +4437,7 @@ mod tests {
         std::fs::write(dir.join("magpie").join("providers.json"), providers_json).unwrap();
         *TEST_SEAM.lock().unwrap_or_else(|p| p.into_inner()) = Some(Seam {
             base: base.to_string(),
-            logins_dir: dir.join("magpie"),
+            data_dir: dir.join("magpie"),
             codex_home: dir.join("home"),
         });
         let prior = std::env::var("XDG_CONFIG_HOME").ok();
@@ -3602,16 +4448,6 @@ mod tests {
             None => std::env::remove_var("XDG_CONFIG_HOME"),
         }
         (gateway, World { dir, _lock: lock })
-    }
-
-    fn write_logins(world: &World, access: &str, email: &str) {
-        let logins = json!([{ "id": "x", "agent": "codex", "user": email, "plan": "pro",
-                              "auth": auth_json(access, email) }]);
-        std::fs::write(
-            world.dir.join("magpie").join("logins.json"),
-            serde_json::to_vec(&logins).unwrap(),
-        )
-        .unwrap();
     }
 
     fn write_codex_auth(world: &World, access: &str, email: &str) {
@@ -3718,7 +4554,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         let token = valid_token();
-        write_logins(&w, &token, "me@example.test");
+        write_codex_auth(&w, &token, "me@example.test");
 
         let body = reply_json(super::super::routes::route(&get("/v1/models"), &gateway)).1;
         let data = body["data"].as_array().unwrap();
@@ -3758,40 +4594,6 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     }
 
     #[test]
-    fn catalog_lists_each_codex_account_with_an_explicit_pin() {
-        let mock = Mock::start();
-        mock.route(
-            "/backend-api/codex/models",
-            200,
-            "application/json",
-            MODELS_BODY,
-        );
-        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let a = valid_token();
-        let b = fake_jwt(json!({ "exp": now_secs() + 5000 }));
-        write_logins_multi(
-            &w,
-            &[
-                ("acc-a", "plus@example.test", &a, "acct-a"),
-                ("acc-b", "team@example.test", &b, "acct-b"),
-            ],
-        );
-
-        let body = reply_json(super::super::routes::route(&get("/v1/models"), &gateway)).1;
-        let ids: Vec<&str> = body["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|row| row["id"].as_str())
-            .collect();
-        assert!(ids.contains(&"codex/gpt-6-luna#plus@example.test"));
-        assert!(ids.contains(&"codex/gpt-6-luna#team@example.test"));
-
-        let inspect = listed_rows_for_inspection(&[]);
-        assert!(inspect.iter().all(|row| !row.id.contains('#')));
-    }
-
-    #[test]
     fn failing_codex_does_not_hide_other_providers() {
         let mock = Mock::start(); // 没有任何 route → /models 404
         let vendor = Mock::start();
@@ -3806,7 +4608,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             vendor.base.trim_end_matches("/backend-api/codex")
         );
         let (gateway, w) = world(&providers, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let body = reply_json(super::super::routes::route(&get("/v1/models"), &gateway)).1;
         let ids: Vec<&str> = body["data"]
             .as_array()
@@ -3828,7 +4630,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         let token = valid_token();
-        write_logins(&w, &token, "me@example.test");
+        write_codex_auth(&w, &token, "me@example.test");
         let reply = super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -3873,7 +4675,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             SSE_OK,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let reply = super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -3904,7 +4706,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"nope\"}}}\n\n",
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, body) = reply_json(super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -3926,7 +4728,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             r#"{"detail":"Model not found"}"#,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, body) = reply_json(super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -3956,7 +4758,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let providers = r#"{"providers":[],"groups":[
             {"id":"gpt-6.1-sol","name":"gpt-6.1-sol","members":["codex/gpt-6-luna:xhigh"],"pick":"codex/gpt-6-luna:xhigh"}]}"#;
         let (gateway, w) = world(providers, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, _) = reply_json(super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -3988,7 +4790,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             MODELS_BODY,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         // 先拉模型表（填指令缓存）
         let _ = super::super::routes::route(&get("/v1/models"), &gateway);
         let _ = super::super::routes::route(
@@ -4015,7 +4817,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             MODELS_BODY,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &expired_token(), "me@example.test");
+        write_codex_auth(&w, &expired_token(), "me@example.test");
         // 账号存在（合成来源在）→ 路由给出明确原因，不是 404
         assert!(synthetic_provider().is_some());
         let (status, body) = reply_json(super::super::routes::route(
@@ -4033,7 +4835,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     }
 
     #[test]
-    fn later_expiry_source_wins_and_files_are_never_written() {
+    fn expired_auth_is_not_rescued_by_logins_and_files_are_never_written() {
         let mock = Mock::start();
         mock.route(
             "/backend-api/codex/responses",
@@ -4042,22 +4844,23 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             SSE_OK,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &expired_token(), "old@example.test");
-        let good = valid_token();
-        write_codex_auth(&w, &good, "new@example.test");
+        // logins.json 里有一份未过期、到期更晚的账号——单登录态下不看它。
+        let live = valid_token();
+        write_logins_planned(&w, &[("acc-old", "old@example.test", &live, "acct-old", "plus")]);
+        write_codex_auth(&w, &expired_token(), "me@example.test");
         let before = std::fs::read(w.dir.join("magpie").join("logins.json")).unwrap();
         let before_auth = std::fs::read(w.dir.join("home").join("auth.json")).unwrap();
-        let (status, _) = reply_json(super::super::routes::route(
+        assert!(synthetic_provider().is_some(), "expired auth still reports 401");
+        let (status, body) = reply_json(super::super::routes::route(
             &post(
                 "/v1/responses",
                 &json!({"model":"codex/gpt-6-luna","stream":true,"input":"x"}),
             ),
             &gateway,
         ));
-        assert_eq!(status, 200);
-        let (headers, _) = mock.last("/backend-api/codex/responses");
-        assert_eq!(headers["authorization"], format!("Bearer {good}"));
-        assert_eq!(discover().unwrap().email, "new@example.test");
+        assert_eq!(status, 401);
+        assert_eq!(body["error"]["message"], EXPIRED_MESSAGE);
+        assert_eq!(mock.hits(), 0, "expired auth never hits network");
         // 只读：两份文件逐字节未动
         assert_eq!(
             before,
@@ -4070,22 +4873,23 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     }
 
     #[test]
-    fn apikey_mode_and_other_agents_are_ignored() {
+    fn apikey_auth_and_logins_json_are_ignored() {
         let mock = Mock::start();
         let (_gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let mut auth = auth_json(&valid_token(), "k@example.test");
-        auth["auth_mode"] = json!("apikey");
-        let logins = json!([
-            { "agent": "codex", "user": "k@example.test", "auth": auth },
-            { "agent": "claude", "user": "c@example.test", "auth": auth_json(&valid_token(), "c@example.test") },
-            { "agent": "codex", "user": "n", "auth": null }
-        ]);
+        // logins.json 里的 codex 条目（即使合法）不算登录。
+        let good = valid_token();
+        write_logins_planned(&w, &[("acc-k", "k@example.test", &good, "acct-k", "pro")]);
+        assert!(discover().is_none(), "logins.json alone is not a login");
+        // auth.json 是 apikey 形态：不是订阅登录。
+        let auth = json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-fixture" });
         std::fs::write(
-            w.dir.join("magpie").join("logins.json"),
-            serde_json::to_vec(&logins).unwrap(),
+            w.dir.join("home").join("auth.json"),
+            serde_json::to_vec(&auth).unwrap(),
         )
         .unwrap();
         assert!(discover().is_none());
+        assert!(discover_all().is_empty());
+        assert!(synthetic_provider().is_none());
     }
 
     #[test]
@@ -4115,7 +4919,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             r#"{{"providers":[{{"id":"codex","name":"Mine","key":"k","chat":"{root}/v1","responses":"{root}/v1"}}]}}"#
         );
         let (gateway, w) = world(&providers, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let body = reply_json(super::super::routes::route(&get("/v1/models"), &gateway)).1;
         let ids: Vec<&str> = body["data"]
             .as_array()
@@ -4153,7 +4957,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         let token = valid_token();
-        write_logins(&w, &token, "me@example.test");
+        write_codex_auth(&w, &token, "me@example.test");
         let rows = super::super::quotas::quota_entries(&gateway, true);
         let row = rows
             .iter()
@@ -4219,10 +5023,16 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert_eq!(v["store"], false);
         assert_eq!(v["instructions"], FALLBACK_INSTRUCTIONS);
         let input = v["input"].as_array().unwrap();
-        assert_eq!(input.len(), 3); // item_reference 被丢
+        // item_reference 被丢；未答的 function_call 被补一条 interrupted 的
+        // function_call_output（Go pairToolItems，7ae9f269c）。
+        assert_eq!(input.len(), 4);
         assert_eq!(input[0]["role"], "developer");
         assert!(input[0].get("id").is_none() && input[0].get("status").is_none());
+        assert_eq!(input[1]["type"], "function_call");
         assert_eq!(input[1]["call_id"].as_str().unwrap().len(), 64);
+        assert_eq!(input[2]["type"], "function_call_output");
+        assert_eq!(input[2]["output"], INTERRUPTED_TOOL);
+        assert_eq!(input[3]["role"], "user");
         // effort none：不要 include
         assert!(v.get("include").is_none());
         assert!(v["prompt_cache_key"].as_str().unwrap().len() == 36);
@@ -4311,7 +5121,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&text_events()),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, text) = reply_json(super::super::routes::route(
             &post(
                 "/v1/chat/completions",
@@ -4368,7 +5178,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&text_events()),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (_, text) = reply_json(super::super::routes::route(
             &post(
                 "/v1/chat/completions",
@@ -4390,7 +5200,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&text_events()),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, v) = reply_json(super::super::routes::route(
             &post(
                 "/v1/chat/completions",
@@ -4437,7 +5247,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&tool_events(&wire)),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, text) = reply_json(super::super::routes::route(
             &post("/v1/chat/completions", &tool_chat_request(true)),
             &gateway,
@@ -4495,7 +5305,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&tool_events(&wire)),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, v) = reply_json(super::super::routes::route(
             &post("/v1/chat/completions", &tool_chat_request(false)),
             &gateway,
@@ -4519,7 +5329,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&text_events()),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, text) = reply_json(super::super::routes::route(
             &post(
                 "/v1/messages",
@@ -4561,7 +5371,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&tool_events(&wire)),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let req = |stream: bool| {
             json!({"model":"codex/gpt-6-luna","max_tokens":100,"stream":stream,
                    "tools":[{"name":"my tool","description":"d","input_schema":{"type":"object"}}],
@@ -4612,7 +5422,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&text_events()),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, v) = reply_json(super::super::routes::route(
             &post(
                 "/v1/messages",
@@ -4642,7 +5452,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&events),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (_, v) = reply_json(super::super::routes::route(
             &post(
                 "/v1/chat/completions",
@@ -4667,7 +5477,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&events),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (_, text) = reply_json(super::super::routes::route(
             &post(
                 "/v1/chat/completions",
@@ -4726,7 +5536,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&events),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (_, text) = reply_json(super::super::routes::route(
             &post(
                 "/v1/chat/completions",
@@ -4751,7 +5561,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             r#"{"detail":"Token expired"}"#,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let (status, body) = reply_json(super::super::routes::route(
             &post(
                 "/v1/chat/completions",
@@ -4784,7 +5594,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&text_events()),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &expired_token(), "me@example.test");
+        write_codex_auth(&w, &expired_token(), "me@example.test");
         for (path, body) in [
             (
                 "/v1/responses",
@@ -4852,15 +5662,11 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert!(!w.dir.join("magpie").join("logins.json").exists());
     }
 
-    fn write_logins_multi(world: &World, rows: &[(&str, &str, &str, &str)]) {
-        let rows: Vec<(&str, &str, &str, &str, &str)> = rows
-            .iter()
-            .map(|(id, email, token, account_id)| (*id, *email, *token, *account_id, "pro"))
-            .collect();
-        write_logins_planned(world, &rows);
-    }
-
+    /// 写引擎数据目录里的旧 `logins.json`（多保存账号的遗留文件）。单登录态
+    /// 下它必须被完全忽略：只读 Codex CLI 自己的 auth.json。
     fn write_logins_planned(world: &World, rows: &[(&str, &str, &str, &str, &str)]) {
+        let dir = super::seam().expect("seam").data_dir;
+        assert_eq!(dir, world.dir.join("magpie"));
         let list: Vec<Value> = rows
             .iter()
             .map(|(id, email, token, account_id, plan)| {
@@ -4869,15 +5675,110 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
                 json!({ "id": id, "agent": "codex", "user": email, "plan": plan, "auth": auth })
             })
             .collect();
+        std::fs::write(dir.join("logins.json"), serde_json::to_vec(&list).unwrap()).unwrap();
+    }
+
+    /// 写 Codex CLI 自己的 auth.json（单登录态唯一凭据来源），可指定 plan 与
+    /// account_id。
+    fn write_codex_auth_full(
+        world: &World,
+        access: &str,
+        email: &str,
+        plan: &str,
+        account_id: &str,
+    ) {
+        let mut auth = auth_json_plan(access, email, plan);
+        auth["tokens"]["account_id"] = json!(account_id);
         std::fs::write(
-            world.dir.join("magpie").join("logins.json"),
-            serde_json::to_vec(&list).unwrap(),
+            world.dir.join("home").join("auth.json"),
+            serde_json::to_vec(&auth).unwrap(),
         )
         .unwrap();
     }
 
     #[test]
-    fn plus_account_is_the_default_even_with_an_earlier_expiry() {
+    fn logins_json_multi_accounts_are_ignored_and_only_auth_json_counts() {
+        let mock = Mock::start();
+        mock.route(
+            "/backend-api/codex/models",
+            200,
+            "application/json",
+            MODELS_BODY,
+        );
+        mock.route(
+            "/backend-api/codex/responses",
+            200,
+            "text/event-stream",
+            &sse(&text_events()),
+        );
+        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
+        let a = fake_jwt(json!({ "exp": now_secs() + 9000, "who": "a" }));
+        let b = fake_jwt(json!({ "exp": now_secs() + 8000, "who": "b" }));
+        write_logins_planned(
+            &w,
+            &[
+                ("acc-a", "a@example.test", &a, "acct-a", "plus"),
+                ("acc-b", "b@example.test", &b, "acct-b", "pro"),
+            ],
+        );
+        // 只有 logins.json：一份登录都没有（不再从它兜底）。
+        assert!(discover().is_none());
+        assert!(discover_all().is_empty());
+        assert!(synthetic_provider().is_none());
+        assert!(listed_rows(&[]).is_empty());
+        assert!(quota_row(&[]).is_none());
+        assert!(subscription_accounts().is_empty());
+        let before = std::fs::read(w.dir.join("magpie").join("logins.json")).unwrap();
+
+        // auth.json 才被认；模型表只有单表，没有每账号 # 行。
+        let cli = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "cli" }));
+        write_codex_auth_full(&w, &cli, "cli@example.test", "pro", "acct-cli");
+        let all = discover_all();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].token, cli);
+        assert_eq!(all[0].email, "cli@example.test");
+        assert_eq!(all[0].account_id, "acct-cli");
+        let body = reply_json(super::super::routes::route(&get("/v1/models"), &gateway)).1;
+        let ids: Vec<&str> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["codex/gpt-6-luna", "codex/gpt-6-sol"]);
+        assert!(ids.iter().all(|id| !id.contains('#')));
+        let inspect = listed_rows_for_inspection(&[]);
+        assert!(inspect.iter().all(|row| !row.id.contains('#')));
+        assert_eq!(inspect.len(), 2);
+        // 额度与订阅身份也只出来自 auth.json 的一份。
+        let subs = subscription_accounts();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].email, "cli@example.test");
+        assert_eq!(subs[0].plan, "pro");
+        assert!(subs[0].is_default);
+        assert!(subs[0].account_ref.is_empty());
+        assert!(!subs[0].expired);
+        // 出站请求带的是 auth.json 的令牌 + account id。
+        let reply = super::super::routes::route(
+            &post(
+                "/v1/chat/completions",
+                &json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]}),
+            ),
+            &gateway,
+        );
+        assert_eq!(reply_json(reply).0, 200);
+        let headers = mock.last("/backend-api/codex/responses").0;
+        assert_eq!(headers["authorization"], format!("Bearer {cli}"));
+        assert_eq!(headers["chatgpt-account-id"], "acct-cli");
+        // 只读：logins.json 一字未动。
+        assert_eq!(
+            before,
+            std::fs::read(w.dir.join("magpie").join("logins.json")).unwrap()
+        );
+    }
+
+    #[test]
+    fn auth_json_rewrite_switches_the_single_login() {
         let mock = Mock::start();
         mock.route(
             "/backend-api/codex/responses",
@@ -4886,112 +5787,35 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             &sse(&text_events()),
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let plus = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "plus" }));
-        let pro = fake_jwt(json!({ "exp": now_secs() + 9000, "who": "pro" }));
-        write_logins_planned(
-            &w,
-            &[
-                (
-                    "acc-pro",
-                    "pro@example.test",
-                    &pro,
-                    "acct-pro",
-                    "pro",
-                ),
-                (
-                    "acc-plus",
-                    "plus@example.test",
-                    &plus,
-                    "acct-plus",
-                    "plus",
-                ),
-            ],
-        );
+        let stale = fake_jwt(json!({ "exp": now_secs() + 9000, "who": "stale" }));
+        write_logins_planned(&w, &[("acc-old", "old@example.test", &stale, "acct-old", "plus")]);
+        let a = fake_jwt(json!({ "exp": now_secs() + 3600, "who": "a" }));
+        write_codex_auth_full(&w, &a, "a@example.test", "plus", "acct-a");
         let chat =
-            |model: &str| json!({"model": model, "messages":[{"role":"user","content":"x"}]});
-        // 默认：Plus 优先，即使另一账号的令牌到期更晚
-        let _ = super::super::routes::route(
-            &post("/v1/chat/completions", &chat("codex/gpt-6-luna")),
-            &gateway,
-        );
-        let h = mock.last("/backend-api/codex/responses").0;
-        assert_eq!(h["authorization"], format!("Bearer {plus}"));
-        assert_eq!(h["chatgpt-account-id"], "acct-plus");
-        // 显式钉 Pro 账号仍然照钉
-        let _ = super::super::routes::route(
-            &post("/v1/chat/completions", &chat("codex/gpt-6-luna#acc-pro")),
-            &gateway,
-        );
-        let h = mock.last("/backend-api/codex/responses").0;
-        assert_eq!(h["authorization"], format!("Bearer {pro}"));
-        assert_eq!(h["chatgpt-account-id"], "acct-pro");
+            json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]});
+        let _ = super::super::routes::route(&post("/v1/chat/completions", &chat), &gateway);
+        let headers = mock.last("/backend-api/codex/responses").0;
+        assert_eq!(headers["authorization"], format!("Bearer {a}"));
+        assert_eq!(headers["chatgpt-account-id"], "acct-a");
+        assert_eq!(discover().unwrap().email, "a@example.test");
+
+        // 「切换账号」由 Codex CLI 自己的 logout/login 改写 auth.json；引擎下一次
+        // 请求现读就跟着换，且旧 logins.json 里的账号不会抢回来。
+        let b = fake_jwt(json!({ "exp": now_secs() + 7200, "who": "b" }));
+        write_codex_auth_full(&w, &b, "b@example.test", "business", "acct-b");
+        let _ = super::super::routes::route(&post("/v1/chat/completions", &chat), &gateway);
+        let headers = mock.last("/backend-api/codex/responses").0;
+        assert_eq!(headers["authorization"], format!("Bearer {b}"));
+        assert_eq!(headers["chatgpt-account-id"], "acct-b");
+        assert_eq!(discover().unwrap().email, "b@example.test");
+        let subs = subscription_accounts();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].email, "b@example.test");
+        assert_eq!(subs[0].plan, "business");
     }
 
     #[test]
-    fn switch_toggles_between_two_codex_accounts() {
-        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
-        let plus = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "plus" }));
-        let business = fake_jwt(json!({ "exp": now_secs() + 2000, "who": "business" }));
-        write_logins_planned(
-            &w,
-            &[
-                (
-                    "acc-plus",
-                    "plus@example.test",
-                    &plus,
-                    "acct-plus",
-                    "plus",
-                ),
-                (
-                    "acc-bus",
-                    "bus@example.test",
-                    &business,
-                    "acct-bus",
-                    "business",
-                ),
-            ],
-        );
-        // 没切换过：仍是 Plus 优先
-        assert_eq!(super::discover().unwrap().email, "plus@example.test");
-        // 第一次切换 → Business，第二次又切回 Plus
-        let first = super::switch_active().unwrap();
-        assert!(!first.needs_login);
-        assert_eq!(super::discover().unwrap().email, "bus@example.test");
-        let second = super::switch_active().unwrap();
-        assert!(!second.needs_login);
-        assert_eq!(super::discover().unwrap().email, "plus@example.test");
-    }
-
-    #[test]
-    fn switch_with_one_account_arms_the_next_cli_login() {
-        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
-        let plus = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "plus" }));
-        write_logins_planned(
-            &w,
-            &[("acc-plus", "plus@example.test", &plus, "acct-plus", "plus")],
-        );
-        // 只有一个账号：切换 = 打开登录去加另一个
-        let outcome = super::switch_active().unwrap();
-        assert!(outcome.needs_login);
-        // 用户在登录窗口里换成 Business（Codex CLI 写 auth.json）
-        let business = fake_jwt(json!({ "exp": now_secs() + 2000, "who": "business" }));
-        let mut auth = auth_json_plan(&business, "bus@example.test", "business");
-        auth["tokens"]["account_id"] = json!("acct-bus");
-        std::fs::write(
-            w.dir.join("home").join("auth.json"),
-            serde_json::to_vec(&auth).unwrap(),
-        )
-        .unwrap();
-        // 刚登录的账号接管，不会被 Plus 优先挡回去
-        assert_eq!(super::discover().unwrap().email, "bus@example.test");
-        // 再点一次切回 Plus
-        let back = super::switch_active().unwrap();
-        assert!(!back.needs_login);
-        assert_eq!(super::discover().unwrap().email, "plus@example.test");
-    }
-
-    #[test]
-    fn multi_account_pin_and_default_pick() {
+    fn account_suffix_is_not_parsed_as_a_pin() {
         let mock = Mock::start();
         mock.route(
             "/backend-api/codex/responses",
@@ -5002,167 +5826,117 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let providers = r#"{"providers":[],"groups":[
             {"id":"pinned","name":"pinned","members":["codex/gpt-6-luna:xhigh#acc-a"],"pick":"codex/gpt-6-luna:xhigh#acc-a"}]}"#;
         let (gateway, w) = world(providers, &mock.base);
-        let a = fake_jwt(json!({ "exp": now_secs() + 1000, "who": "a" }));
-        let b = fake_jwt(json!({ "exp": now_secs() + 9000, "who": "b" }));
-        write_logins_multi(
-            &w,
-            &[
-                ("acc-a", "a@example.test", &a, "acct-a"),
-                ("acc-b", "b@example.test", &b, "acct-b"),
-            ],
-        );
+        let tok = fake_jwt(json!({ "exp": now_secs() + 3600, "who": "cli" }));
+        write_codex_auth_full(&w, &tok, "cli@example.test", "pro", "acct-cli");
         let chat =
             |model: &str| json!({"model": model, "messages":[{"role":"user","content":"x"}]});
-        let seen = |mock: &Mock| mock.last("/backend-api/codex/responses").0;
-        // 默认：到期最晚的 b
-        let _ = super::super::routes::route(
-            &post("/v1/chat/completions", &chat("codex/gpt-6-luna")),
+        // 直写 `#acc-pro` 不再当账号钉死：模型名原样处理、照样用唯一登录，不 404。
+        let (status, _) = reply_json(super::super::routes::route(
+            &post("/v1/chat/completions", &chat("codex/gpt-6-luna#acc-pro")),
             &gateway,
-        );
-        let h = seen(&mock);
-        assert_eq!(h["authorization"], format!("Bearer {b}"));
-        assert_eq!(h["chatgpt-account-id"], "acct-b");
-        // 直写 #邮箱 钉 a
-        let _ = super::super::routes::route(
-            &post(
-                "/v1/chat/completions",
-                &chat("codex/gpt-6-luna#a@example.test"),
-            ),
-            &gateway,
-        );
-        let h = seen(&mock);
-        assert_eq!(h["authorization"], format!("Bearer {a}"));
-        assert_eq!(h["chatgpt-account-id"], "acct-a");
-        assert_eq!(sent_body(&mock)["model"], "gpt-6-luna");
-        // 组成员 #条目id 钉 a，且强度后缀仍生效
-        let _ = super::super::routes::route(
+        ));
+        assert_eq!(status, 200);
+        let headers = mock.last("/backend-api/codex/responses").0;
+        assert_eq!(headers["authorization"], format!("Bearer {tok}"));
+        assert_eq!(headers["chatgpt-account-id"], "acct-cli");
+        assert_eq!(sent_body(&mock)["model"], "gpt-6-luna#acc-pro");
+        // 组成员写法里的 `:xhigh#acc-a` 由 groups.rs 拆掉，强度仍生效，账号部分忽略。
+        let (status, _) = reply_json(super::super::routes::route(
             &post(
                 "/v1/responses",
                 &json!({"model":"pinned","input":"x","stream":true,"reasoning":{"effort":"low"}}),
             ),
             &gateway,
-        );
-        assert_eq!(seen(&mock)["chatgpt-account-id"], "acct-a");
+        ));
+        assert_eq!(status, 200);
+        assert_eq!(sent_body(&mock)["model"], "gpt-6-luna");
         assert_eq!(sent_body(&mock)["reasoning"]["effort"], "xhigh");
-        // 钉了不存在的账号：明确报错，不落到别的账号
-        let hits = mock.hits();
-        let (status, body) = reply_json(super::super::routes::route(
+        assert_eq!(
+            mock.last("/backend-api/codex/responses").0["chatgpt-account-id"],
+            "acct-cli"
+        );
+        // 不存在的账号后缀也不再是 404：没有账号池可查。
+        let (status, _) = reply_json(super::super::routes::route(
             &post("/v1/chat/completions", &chat("codex/gpt-6-luna#nobody")),
             &gateway,
         ));
-        assert_eq!(status, 404);
-        assert!(body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("nobody"));
-        assert_eq!(mock.hits(), hits);
-        let (status, body) = reply_json(super::super::routes::route(
-            &post(
-                "/v1/messages",
-                &json!({"model":"codex/gpt-6-luna#nobody","max_tokens":9,
-                                          "messages":[{"role":"user","content":"x"}]}),
-            ),
-            &gateway,
-        ));
-        assert_eq!(
-            (status, body["error"]["type"].as_str()),
-            (404, Some("not_found_error"))
-        );
+        assert_eq!(status, 200);
     }
 
     #[test]
-    fn multi_account_expired_pin_is_401_and_default_skips_expired() {
-        let mock = Mock::start();
-        mock.route(
-            "/backend-api/codex/responses",
-            200,
-            "text/event-stream",
-            &sse(&text_events()),
-        );
-        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let old = expired_token();
-        let live = fake_jwt(json!({ "exp": now_secs() + 100, "who": "live" }));
-        write_logins_multi(
+    fn subscription_accounts_is_one_entry_from_auth_json() {
+        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
+        assert!(subscription_accounts().is_empty());
+        let tok = valid_token();
+        write_codex_auth_full(&w, &tok, "me@example.test", "plus", "acct-me");
+        write_logins_planned(
             &w,
             &[
-                ("acc-old", "old@example.test", &old, "acct-old"),
-                ("acc-live", "live@example.test", &live, "acct-live"),
+                ("acc-a", "a@example.test", &tok, "acct-a", "pro"),
+                ("acc-b", "b@example.test", &tok, "acct-b", "pro"),
             ],
         );
-        let chat =
-            |model: &str| json!({"model": model, "messages":[{"role":"user","content":"x"}]});
-        let (status, _) = reply_json(super::super::routes::route(
-            &post("/v1/chat/completions", &chat("codex/gpt-6-luna#acc-old")),
-            &gateway,
-        ));
-        assert_eq!(status, 401);
-        assert_eq!(mock.hits(), 0);
-        let (status, _) = reply_json(super::super::routes::route(
-            &post("/v1/chat/completions", &chat("codex/gpt-6-luna")),
-            &gateway,
-        ));
-        assert_eq!(status, 200);
-        assert_eq!(
-            mock.last("/backend-api/codex/responses").0["chatgpt-account-id"],
-            "acct-live"
-        );
+        let subs = subscription_accounts();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].email, "me@example.test");
+        assert_eq!(subs[0].plan, "plus");
+        assert!(subs[0].is_default);
+        assert!(subs[0].account_ref.is_empty());
+        assert!(!subs[0].expired);
+        // 过期仍出一项（展示面标 expired），不报「没登录」。
+        write_codex_auth_full(&w, &expired_token(), "me@example.test", "plus", "acct-me");
+        let subs = subscription_accounts();
+        assert_eq!(subs.len(), 1);
+        assert!(subs[0].expired);
+        assert!(discover().is_some(), "expired still discovered for 401 message");
     }
 
     #[test]
-    fn same_account_in_logins_and_auth_json_is_one_account() {
-        let mock = Mock::start();
-        let (_gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let older = fake_jwt(json!({ "exp": now_secs() + 100, "v": "old" }));
-        let newer = fake_jwt(json!({ "exp": now_secs() + 5000, "v": "new" }));
-        write_logins_multi(&w, &[("acc-x", "x@example.test", &older, "acct-x")]);
-        let mut auth = auth_json(&newer, "x@example.test");
-        auth["tokens"]["account_id"] = json!("acct-x");
-        std::fs::write(
-            w.dir.join("home").join("auth.json"),
-            serde_json::to_vec(&auth).unwrap(),
-        )
-        .unwrap();
-        let all = discover_all();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].token, newer); // 取更新的令牌
-        assert_eq!(all[0].id, "acc-x"); // 但保留 logins 条目的 id（钉死用）
-    }
-
-    #[test]
-    fn quota_rows_one_per_account() {
+    fn quota_rows_single_login_and_no_pool_fields() {
         let mock = Mock::start();
         mock.route(
             "/backend-api/wham/usage",
             200,
             "application/json",
-            r#"{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}}}"#,
+            r#"{"plan_type":"pro",
+                "rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}},
+                "rate_limit_reset_credits":{"available_count":2}}"#,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let a = valid_token();
-        let b = fake_jwt(json!({ "exp": now_secs() + 4000 }));
-        write_logins_multi(
+        let tok = fake_jwt(json!({ "exp": now_secs() + 3600, "who": "cli" }));
+        write_codex_auth_full(&w, &tok, "me@example.test", "pro", "acct-test");
+        // logins.json 里的多个账号不得多出额度行。
+        let other = fake_jwt(json!({ "exp": now_secs() + 9000 }));
+        write_logins_planned(
             &w,
             &[
-                ("acc-a", "a@example.test", &a, "acct-a"),
-                ("acc-b", "b@example.test", &b, "acct-b"),
+                ("acc-a", "a@example.test", &other, "acct-a", "pro"),
+                ("acc-b", "b@example.test", &other, "acct-b", "pro"),
             ],
         );
         let rows = super::super::quotas::quota_entries(&gateway, true);
-        let mut users: Vec<&str> = rows
-            .iter()
-            .filter(|r| r["provider"] == "codex")
-            .map(|r| r["user"].as_str().unwrap())
-            .collect();
-        users.sort();
-        assert_eq!(users, vec!["a@example.test", "b@example.test"]);
-        // 每个账号用自己的令牌问
+        let codex_rows: Vec<&Value> = rows.iter().filter(|r| r["provider"] == "codex").collect();
+        assert_eq!(codex_rows.len(), 1);
+        let row = codex_rows[0];
+        assert_eq!(row["user"], "me@example.test");
+        assert_eq!(row["plan"], "pro");
+        assert_eq!(row["resets"]["count"], 2);
+        for pool_field in ["isDefault", "accountRef", "resting", "restUntil", "restReason"] {
+            assert!(row.get(pool_field).is_none(), "pool field {pool_field} must be gone");
+        }
         let seen = mock.seen.lock().unwrap();
         let tokens: Vec<String> = seen
             .iter()
             .filter(|r| r.path.starts_with("/backend-api/wham/usage"))
             .map(|r| r.headers["authorization"].clone())
             .collect();
-        assert!(tokens.contains(&format!("Bearer {a}")) && tokens.contains(&format!("Bearer {b}")));
+        assert_eq!(tokens, vec![format!("Bearer {tok}")]);
+        drop(seen);
+        // 单行入口同一份；过期不出行。
+        assert!(quota_row(&[]).is_some());
+        write_codex_auth_full(&w, &expired_token(), "me@example.test", "pro", "acct-test");
+        assert!(quota_row(&[]).is_none());
+        assert!(quota_rows(&[]).is_empty());
     }
 
     #[test]
@@ -5177,7 +5951,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let providers = r#"{"providers":[],"groups":[
             {"id":"quick","name":"quick","members":["codex/gpt-6-luna:fast"],"pick":"codex/gpt-6-luna:fast"}]}"#;
         let (gateway, w) = world(providers, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let _ = super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -5322,7 +6096,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             SSE_OK,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let big = "x".repeat(COMPRESS_MIN + 10);
         let (status, _) = reply_json(super::super::routes::route(
             &post(
@@ -5356,7 +6130,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             SSE_OK,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let _ = super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -5368,7 +6142,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert!(!headers.contains_key("content-encoding"));
     }
 
-    // ---- 出站 WebSocket（开关默认关；失败当轮回退 HTTP）----
+    // ---- 出站 WebSocket（默认开；失败当轮回退 HTTP；=0 关）----
 
     /// MARIONETTE_CODEX_WS 的测试态：进程 env 全局——设置期间必须已持有
     /// 沙箱锁（world() 自带；不再另拿防自锁），所有出站测试都串行在同一把
@@ -5376,11 +6150,11 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     struct WsEnv;
     impl WsEnv {
         fn on() -> WsEnv {
-            std::env::set_var("MARIONETTE_CODEX_WS", "1");
+            std::env::remove_var("MARIONETTE_CODEX_WS");
             WsEnv
         }
         fn off() -> WsEnv {
-            std::env::remove_var("MARIONETTE_CODEX_WS");
+            std::env::set_var("MARIONETTE_CODEX_WS", "0");
             WsEnv
         }
     }
@@ -5469,13 +6243,11 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         // base_url() 读测试缝——world() 串行持有沙箱锁。
         let (_gateway, _w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
         let account = Account {
-            id: String::new(),
             token: "tok".into(),
             account_id: "acct-1".into(),
             email: "e@t.test".into(),
             plan: "pro".into(),
             exp: Some(now_secs() + 3600),
-            from_cli: false,
         };
         let body =
             json!({"model":"gpt-6-luna","stream":true,"input":"hi","prompt_cache_key":"thread-1"});
@@ -5516,13 +6288,11 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     #[test]
     fn ws_plan_refuses_unshaped_bodies() {
         let account = Account {
-            id: String::new(),
             token: "t".into(),
             account_id: String::new(),
             email: String::new(),
             plan: String::new(),
             exp: None,
-            from_cli: false,
         };
         // 非流式 / 顶层带 type：不合 WS 形状（Go codexSocketMessage :247）。
         assert!(super::ws_plan(&account, "v", &json!({"model":"m","stream":false})).is_none());
@@ -5688,7 +6458,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     }
 
     #[test]
-    fn ws_switch_default_off_and_failure_falls_back_to_http() {
+    fn ws_switch_default_on_falls_back_to_http_and_escape_off() {
         let mock = Mock::start();
         mock.route(
             "/backend-api/codex/responses",
@@ -5698,27 +6468,9 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         let token = valid_token();
-        write_logins(&w, &token, "me@example.test");
+        write_codex_auth(&w, &token, "me@example.test");
 
-        // 默认（无 MARIONETTE_CODEX_WS）：纯 HTTP，一次 POST。
-        {
-            let _off = WsEnv::off();
-            let reply = super::super::routes::route(
-                &post(
-                    "/v1/responses",
-                    &json!({"model":"codex/gpt-6-luna","stream":true,"input":"hi"}),
-                ),
-                &gateway,
-            );
-            assert_eq!(reply_json(reply).0, 200);
-        }
-        {
-            let seen = mock.seen.lock().unwrap();
-            assert_eq!(seen.len(), 1, "default must be plain HTTP");
-            assert_eq!(seen[0].method, "POST");
-        }
-
-        // 开关开：先 WS 升级（Mock 回的是 200 不是 101 → 握手失败）→ 当轮
+        // 默认开：先 WS 升级（Mock 回的是 200 不是 101 → 握手失败）→ 当轮
         // 回退 HTTP POST。同一回合两次请求，应答不丢。
         {
             let _on = WsEnv::on();
@@ -5733,8 +6485,8 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         }
         {
             let seen = mock.seen.lock().unwrap();
-            assert_eq!(seen.len(), 3, "GET upgrade + fallback POST");
-            let upgrade = &seen[1];
+            assert_eq!(seen.len(), 2, "default: GET upgrade + fallback POST");
+            let upgrade = &seen[0];
             assert_eq!(upgrade.method, "GET");
             assert_eq!(upgrade.path, "/backend-api/codex/responses");
             assert_eq!(upgrade.headers["upgrade"], "websocket");
@@ -5745,7 +6497,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             assert_eq!(upgrade.headers["openai-beta"], super::WS_BETA);
             assert_eq!(upgrade.headers["originator"], "codex_cli_rs");
             // 回退的 POST 走原路径（明文体、SSE 应答）。
-            let post = &seen[2];
+            let post = &seen[1];
             assert_eq!(post.method, "POST");
             let sent: Value = serde_json::from_slice(&post.body).unwrap();
             assert_eq!(sent["model"], "gpt-6-luna");
@@ -5753,6 +6505,24 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
                 sent.get("type").is_none(),
                 "HTTP body must not carry the ws response.create prefix"
             );
+        }
+
+        // 逃生门 MARIONETTE_CODEX_WS=0：纯 HTTP，一次 POST。
+        {
+            let _off = WsEnv::off();
+            let reply = super::super::routes::route(
+                &post(
+                    "/v1/responses",
+                    &json!({"model":"codex/gpt-6-luna","stream":true,"input":"hi"}),
+                ),
+                &gateway,
+            );
+            assert_eq!(reply_json(reply).0, 200);
+        }
+        {
+            let seen = mock.seen.lock().unwrap();
+            assert_eq!(seen.len(), 3, "escape off must be plain HTTP");
+            assert_eq!(seen[2].method, "POST");
         }
     }
 
@@ -5784,6 +6554,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             output: vec![super::item_digest(&json!({ "type": "message", "role": "assistant", "id": "msg_a",
                 "status": "completed", "content": [{ "type": "output_text", "annotations": [], "logprobs": null, "text": "pong" }] }))
                 .unwrap()],
+            sealed: Vec::new(),
             reply_id: "resp-1".into(),
         };
         // 续跑回合：前缀 = 上轮 input + 上轮 output（output 的 id/status/
@@ -5791,7 +6562,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let body2 = json!({ "model": "m", "stream": true, "store": false, "prompt_cache_key": "c1",
             "input": [user("ping"), asst("pong"), user("again")] });
         let shape2 = super::turn_shape(&body2).expect("shape 2");
-        let delta = super::delta_message(&kept, &body2, &shape2).expect("delta");
+        let delta = super::delta_message(&kept, &body2, &shape2, false).expect("delta");
         let msg: Value = serde_json::from_slice(&delta).unwrap();
         assert_eq!(msg["previous_response_id"], "resp-1");
         assert_eq!(msg["input"].as_array().map(|a| a.len()), Some(1));
@@ -5804,7 +6575,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             "input": [user("PING"), asst("pong"), user("again")] });
         let s = super::turn_shape(&edited).unwrap();
         assert!(
-            super::delta_message(&kept, &edited, &s).is_none(),
+            super::delta_message(&kept, &edited, &s, false).is_none(),
             "edited history goes whole"
         );
 
@@ -5814,11 +6585,12 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert!(super::delta_message(
             &kept,
             &other_model,
-            &super::turn_shape(&other_model).unwrap()
+            &super::turn_shape(&other_model).unwrap(),
+            false
         )
         .is_none());
         let short = json!({ "model": "m", "stream": true, "store": false, "prompt_cache_key": "c1", "input": [user("ping")] });
-        assert!(super::delta_message(&kept, &short, &super::turn_shape(&short).unwrap()).is_none());
+        assert!(super::delta_message(&kept, &short, &super::turn_shape(&short).unwrap(), false).is_none());
 
         // 上轮无 reply id → 整段；body 自带 previous_response_id → 不参与形状。
         let no_id = super::KeptConn {
@@ -5829,9 +6601,10 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             fields: shape1.fields.clone(),
             input: shape1.sums.clone(),
             output: kept.output.clone(),
+            sealed: Vec::new(),
             reply_id: String::new(),
         };
-        assert!(super::delta_message(&no_id, &body2, &shape2).is_none());
+        assert!(super::delta_message(&no_id, &body2, &shape2, false).is_none());
         let named = json!({ "model": "m", "stream": true, "previous_response_id": "x", "input": [user("ping")] });
         assert!(
             super::turn_shape(&named).is_none(),
@@ -5864,19 +6637,18 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         ));
     }
 
-    /// 纯逻辑：会话键把账号/会话分开（Go codexKeepKey :102）。
+    /// 纯逻辑：会话键把凭据/会话分开（Go codexKeepKey :102；单登录态下凭据
+    /// 换人仍不该复用旧连接）。
     #[test]
-    fn keep_key_separates_accounts_and_conversations() {
+    fn keep_key_separates_credentials_and_conversations() {
         let (_gateway, _w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
         let mk = |token: &str, acct: &str, conv: &str| {
             let account = Account {
-                id: String::new(),
                 token: token.into(),
                 account_id: acct.into(),
                 email: String::new(),
                 plan: String::new(),
                 exp: Some(now_secs() + 3600),
-                from_cli: false,
             };
             let body = json!({"model":"m","stream":true,"input":"hi","prompt_cache_key":conv});
             super::ws_plan(&account, "v", &body).unwrap()
@@ -5885,18 +6657,16 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let a1b = super::keep_key(&mk("t1", "acct-1", "conv-1")).unwrap();
         let a2 = super::keep_key(&mk("t2", "acct-2", "conv-1")).unwrap();
         let c2 = super::keep_key(&mk("t1", "acct-1", "conv-2")).unwrap();
-        assert_eq!(a1, a1b, "same account+conversation → same key");
-        assert_ne!(a1, a2, "another account never finds it");
+        assert_eq!(a1, a1b, "same credentials+conversation → same key");
+        assert_ne!(a1, a2, "different credentials never find it");
         assert_ne!(a1, c2, "another conversation never finds it");
         // 没有会话标识（prompt_cache_key 缺席 → 头里没有 session-id）→ None。
         let account = Account {
-            id: String::new(),
             token: "t".into(),
             account_id: String::new(),
             email: String::new(),
             plan: String::new(),
             exp: None,
-            from_cli: false,
         };
         let plan = super::ws_plan(
             &account,
@@ -5929,6 +6699,16 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     impl WsFake {
         fn start(
             refuse: Option<u16>,
+            frames: impl Fn(usize, &[u8]) -> (Vec<String>, Option<u16>) + Send + Sync + 'static,
+        ) -> WsFake {
+            Self::start_opts(refuse, true, frames)
+        }
+
+        /// `pong = false`：假服务端不回客户端 Ping（「静默死连接」测试用：
+        /// keep 复用前判活超时 → 弃池新建连接）。
+        fn start_opts(
+            refuse: Option<u16>,
+            pong: bool,
             frames: impl Fn(usize, &[u8]) -> (Vec<String>, Option<u16>) + Send + Sync + 'static,
         ) -> WsFake {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -6009,6 +6789,20 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
                             if op == super::super::ws::OP_CLOSE {
                                 break;
                             }
+                            if op == super::super::ws::OP_PING {
+                                // keep 复用前判活：正常服务端回 Pong（同载荷）；
+                                // pong=false 的假服务端故意不回（测试判死换新连接）。
+                                if pong {
+                                    let _ = stream.write_all(
+                                        &super::super::ws::encode_server_frame(
+                                            super::super::ws::OP_PONG,
+                                            &payload,
+                                        ),
+                                    );
+                                    let _ = stream.flush();
+                                }
+                                continue;
+                            }
                             if op != super::super::ws::OP_TEXT {
                                 continue;
                             }
@@ -6029,6 +6823,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
                                     return;
                                 }
                             }
+                            let _ = stream.flush();
                             if let Some(code) = close {
                                 let _ = stream.write_all(&super::super::ws::encode_server_frame(
                                     super::super::ws::OP_CLOSE,
@@ -6130,7 +6925,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             (kept_reply(&format!("resp-{socket}")), None)
         });
         let (gateway, w) = world(r#"{"providers":[]}"#, &fake.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let _on = WsEnv::on();
 
         // 第一回合：整段（input 只有 user ping）。
@@ -6199,7 +6994,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             }
         });
         let (gateway, w) = world(r#"{"providers":[]}"#, &fake.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let _on = WsEnv::on();
 
         let (status, body) = run_turn(&gateway, &kept_turn_body("conv-1", USER_PING));
@@ -6229,7 +7024,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             (kept_reply(&format!("resp-{socket}")), Some(1000))
         });
         let (gateway, w) = world(r#"{"providers":[]}"#, &fake.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let _on = WsEnv::on();
 
         let (status, body) = run_turn(&gateway, &kept_turn_body("conv-1", USER_PING));
@@ -6249,38 +7044,31 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
     }
 
-    /// 别的账号绝不复用第一家的连接，也不点名它家的 response（Go
-    /// TestCodexKeptSocketIsTheAccounts）。
+    /// 凭据换了（Codex CLI logout/login 改写 auth.json）就不复用旧连接、也不
+    /// 点名旧 response（Go TestCodexKeptSocketIsTheAccounts 的单登录态形式）。
     #[test]
-    fn ws_keep_is_the_accounts() {
+    fn ws_keep_is_not_reused_across_a_new_cli_login() {
         let fake = WsFake::start(None, |socket, _| {
             (kept_reply(&format!("resp-{socket}")), None)
         });
         let (gateway, w) = world(r#"{"providers":[]}"#, &fake.base);
         let a = fake_jwt(json!({ "exp": now_secs() + 9000 }));
-        let b = fake_jwt(json!({ "exp": now_secs() + 1000 }));
-        write_logins_multi(
-            &w,
-            &[
-                ("acc-a", "a@example.test", &a, "acct-a"),
-                ("acc-b", "b@example.test", &b, "acct-b"),
-            ],
-        );
+        let b = fake_jwt(json!({ "exp": now_secs() + 8000 }));
+        write_codex_auth_full(&w, &a, "a@example.test", "pro", "acct-a");
         let _on = WsEnv::on();
 
         let first = kept_turn_body("conv-1", USER_PING);
-        let mut pinned = first.clone();
-        pinned["model"] = Value::String("codex/gpt-6-luna#acc-a".into());
-        assert_eq!(run_turn(&gateway, &pinned).0, 200);
-        let mut second =
+        assert_eq!(run_turn(&gateway, &first).0, 200);
+        // 用户在 Codex CLI 里换了账号（auth.json 改写）。
+        write_codex_auth_full(&w, &b, "b@example.test", "pro", "acct-b");
+        let second =
             kept_turn_body("conv-1", &format!("{USER_PING}, {ASST_PONG}, {USER_AGAIN}"));
-        second["model"] = Value::String("codex/gpt-6-luna#acc-b".into());
         assert_eq!(run_turn(&gateway, &second).0, 200);
 
         assert_eq!(
             (fake.posts(), fake.opened()),
             (0, 2),
-            "each account its own socket"
+            "a new login never reuses the old socket"
         );
         let (sock, auth, msg) = fake.turn(1);
         assert_eq!(sock, 2);
@@ -6288,7 +7076,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let m: Value = serde_json::from_slice(&msg).unwrap();
         assert!(
             m.get("previous_response_id").is_none(),
-            "acct-2 never names acct-1's response"
+            "the new login never names the old response"
         );
     }
 
@@ -6298,7 +7086,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     fn ws_shun_refused_handshake_goes_http_and_stays_http() {
         let fake = WsFake::start(Some(403), |_, _| (Vec::new(), None));
         let (gateway, w) = world(r#"{"providers":[]}"#, &fake.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let _on = WsEnv::on();
 
         for _ in 0..2 {
@@ -6325,7 +7113,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             }
         });
         let (gateway, w) = world(r#"{"providers":[]}"#, &fake.base);
-        write_logins(&w, &valid_token(), "me@example.test");
+        write_codex_auth(&w, &valid_token(), "me@example.test");
         let _on = WsEnv::on();
 
         let big_text = format!("long conversation {}", "x".repeat(4000));
@@ -6407,71 +7195,23 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     }
 
     #[test]
-    fn account_out_rotates_to_the_next_account() {
+    fn account_out_refusal_is_exhausted_then_held_in_memory() {
         let mock = Mock::start();
+        let refusal = r#"{"error":{"code":"usage_limit_reached","message":"You've reached your usage limit"}}"#;
         mock.route_seq(
             "/backend-api/codex/responses",
             &[
-                (
-                    429,
-                    "application/json",
-                    r#"{"error":{"code":"usage_limit_reached","message":"usage limit reached"}}"#,
-                ),
+                (429, "application/json", refusal),
                 (200, "text/event-stream", SSE_OK),
             ],
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        // a 到期更晚 → 默认先试 a；a 被额度拒 → 换 b
-        let a = fake_jwt(json!({ "exp": now_secs() + 9000 }));
-        let b = fake_jwt(json!({ "exp": now_secs() + 1000 }));
-        write_logins_multi(
-            &w,
-            &[
-                ("acc-a", "a@example.test", &a, "acct-a"),
-                ("acc-b", "b@example.test", &b, "acct-b"),
-            ],
-        );
-        let (status, resp) = reply_json(super::super::routes::route(
-            &post(
-                "/v1/chat/completions",
-                &json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]}),
-            ),
-            &gateway,
-        ));
-        assert_eq!(status, 200);
-        assert_eq!(resp["choices"][0]["message"]["content"], "hi");
-        assert_eq!(mock.hits(), 2);
-        let seen = mock.seen.lock().unwrap();
-        assert_eq!(seen[0].headers["authorization"], format!("Bearer {a}"));
-        assert_eq!(seen[1].headers["authorization"], format!("Bearer {b}"));
-        assert_eq!(seen[1].headers["chatgpt-account-id"], "acct-b");
-    }
-
-    #[test]
-    fn all_accounts_exhausted_is_a_determinable_429() {
-        let mock = Mock::start();
-        mock.route(
-            "/backend-api/codex/responses",
-            429,
-            "application/json",
-            r#"{"error":{"code":"usage_limit_reached","message":"You've reached your usage limit"}}"#,
-        );
-        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let a = fake_jwt(json!({ "exp": now_secs() + 9000 }));
-        let b = fake_jwt(json!({ "exp": now_secs() + 1000 }));
-        write_logins_multi(
-            &w,
-            &[
-                ("acc-a", "a@example.test", &a, "acct-a"),
-                ("acc-b", "b@example.test", &b, "acct-b"),
-            ],
-        );
-        // chat 入站：429 + 「订阅耗尽」文案 + 代码（groups::retryable 对 429 恒真）
+        let tok = valid_token();
+        write_codex_auth_full(&w, &tok, "me@example.test", "pro", "acct-test");
+        let chat = json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]});
+        // 第一次：单账号额度拒答 → 「订阅耗尽」429 映射。
         let (status, body) = reply_json(super::super::routes::route(
-            &post(
-                "/v1/chat/completions",
-                &json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]}),
-            ),
+            &post("/v1/chat/completions", &chat),
             &gateway,
         ));
         assert_eq!(status, 429);
@@ -6479,22 +7219,24 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert!(msg.contains("exhausted"), "{msg}");
         assert!(msg.contains("usage limit"), "{msg}");
         assert_eq!(body["error"]["code"], "usage_limit_reached");
-        assert_eq!(mock.hits(), 2); // 两个账号都试过了
-                                    // anthropic 入站：rate_limit_error 信封
+        assert_eq!(mock.hits(), 1);
+        assert_eq!(
+            mock.last("/backend-api/codex/responses").0["authorization"],
+            format!("Bearer {tok}")
+        );
+        assert!(rate_held().is_some(), "quota refusal holds the single login");
+        // 进程内 hold 生效：第二次不打上游，回原拒绝体（不再造 exhausted 文案）。
         let (status, body) = reply_json(super::super::routes::route(
-            &post(
-                "/v1/messages",
-                &json!({"model":"codex/gpt-6-luna","max_tokens":9,"messages":[{"role":"user","content":"x"}]}),
-            ),
+            &post("/v1/chat/completions", &chat),
             &gateway,
         ));
         assert_eq!(status, 429);
-        assert_eq!(body["error"]["type"], "rate_limit_error");
-        assert!(body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("exhausted"));
-        // Responses 入站（流式/非流式同错）
+        assert_eq!(
+            body["error"]["message"],
+            "You've reached your usage limit"
+        );
+        assert_eq!(mock.hits(), 1, "held login must not hit upstream");
+        // Responses 入站同样回原拒绝体。
         let (status, body) = reply_json(super::super::routes::route(
             &post(
                 "/v1/responses",
@@ -6504,72 +7246,337 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         ));
         assert_eq!(status, 429);
         assert_eq!(body["error"]["code"], "usage_limit_reached");
+        assert_eq!(body["error"]["message"], "You've reached your usage limit");
+        assert_eq!(mock.hits(), 1, "held login must not hit upstream");
+        // 不落盘：没有 codex-account-rests.json；auth.json 也没被碰。
+        assert!(!w.dir.join("magpie").join("codex-account-rests.json").exists());
+        // hold 清了（进程重启/窗口过去）之后下一次请求重新打上游并成功。
+        reset_for_tests();
+        let (status, _) = reply_json(super::super::routes::route(
+            &post("/v1/chat/completions", &chat),
+            &gateway,
+        ));
+        assert_eq!(status, 200);
+        assert_eq!(mock.hits(), 2);
+        assert!(rate_held().is_none(), "success clears the in-memory rest");
     }
 
     #[test]
-    fn pinned_account_exhausted_does_not_leak_to_other_accounts() {
+    fn overload_529_holds_the_model_and_plain_500_is_passed_through() {
+        let mock = Mock::start();
+        let overload = r#"{"error":{"message":"server overloaded"}}"#;
+        mock.route_seq(
+            "/backend-api/codex/responses",
+            &[
+                (529, "application/json", overload),
+                (200, "text/event-stream", SSE_OK),
+            ],
+        );
+        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
+        write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        let luna = json!({"model":"codex/gpt-6-luna","stream":true,"input":"x"});
+        let (status, body) = reply_json(super::super::routes::route(
+            &post("/v1/responses", &luna),
+            &gateway,
+        ));
+        assert_eq!(status, 529);
+        assert_eq!(body["error"]["message"], "server overloaded");
+        assert_eq!(mock.hits(), 1);
+        assert!(overload_held("gpt-6-luna").is_some());
+        assert!(rate_held().is_none(), "overload is a model hold, not a quota rest");
+        // 同模型第二次：被模型级 hold 挡住，不打上游，回原 529 体。
+        let (status, body) = reply_json(super::super::routes::route(
+            &post("/v1/responses", &luna),
+            &gateway,
+        ));
+        assert_eq!(status, 529);
+        assert_eq!(body["error"]["message"], "server overloaded");
+        assert_eq!(mock.hits(), 1, "held model must not hit upstream");
+        // 别的模型不受这个模型 hold 影响，照常成功。
+        let (status, _) = reply_json(super::super::routes::route(
+            &post(
+                "/v1/responses",
+                &json!({"model":"codex/gpt-6-sol","stream":true,"input":"x"}),
+            ),
+            &gateway,
+        ));
+        assert_eq!(status, 200);
+        assert_eq!(mock.hits(), 2);
+        drop(w);
+
+        // 普通 500（不是过载）：原样返回、不 hold、不换号；下一次照常重试。
+        let mock = Mock::start();
+        mock.route_seq(
+            "/backend-api/codex/responses",
+            &[
+                (500, "text/plain", "busy"),
+                (200, "text/event-stream", SSE_OK),
+            ],
+        );
+        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
+        write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        let (status, _) = reply_json(super::super::routes::route(
+            &post("/v1/responses", &luna),
+            &gateway,
+        ));
+        assert_eq!(status, 500);
+        assert_eq!(mock.hits(), 1);
+        assert!(overload_held("gpt-6-luna").is_none());
+        assert!(rate_held().is_none());
+        let (status, _) = reply_json(super::super::routes::route(
+            &post("/v1/responses", &luna),
+            &gateway,
+        ));
+        assert_eq!(status, 200);
+        assert_eq!(mock.hits(), 2, "plain 500 is not held");
+        assert!(
+            w.dir
+                .join("magpie")
+                .join("codex-account-rests.json")
+                .exists()
+                == false
+        );
+    }
+
+    #[test]
+    fn non_retryable_client_error_passes_through_without_hold() {
+        let mock = Mock::start();
+        let bad = r#"{"error":{"message":"invalid request"}}"#;
+        mock.route("/backend-api/codex/responses", 400, "application/json", bad);
+        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
+        write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        let req = json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]});
+        let (status, body) = reply_json(super::super::routes::route(
+            &post("/v1/chat/completions", &req),
+            &gateway,
+        ));
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["message"], "invalid request");
+        assert_eq!(mock.hits(), 1);
+        assert!(rate_held().is_none());
+        assert!(overload_held("gpt-6-luna").is_none());
+        // 请求本身不对：不 hold，下一次照样打上游。
+        let (status, _) = reply_json(super::super::routes::route(
+            &post("/v1/chat/completions", &req),
+            &gateway,
+        ));
+        assert_eq!(status, 400);
+        assert_eq!(mock.hits(), 2);
+    }
+
+    #[test]
+    fn single_scope_cookie_jar_and_process_holds() {
+        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
+        write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        // 负载均衡 cookie：只收 Codex 留的那批名字，拼 Cookie 头。
+        heard_codex_cookies(vec![
+            "__oailb=abc; Max-Age=3600",
+            "__cf_bm=zzz; Max-Age=3600",
+            "not_kept=skip; Max-Age=3600",
+        ]);
+        let cookies = cookie_header_for().expect("cookie jar keeps Codex cookies");
+        assert!(cookies.contains("__oailb=abc"), "{cookies}");
+        assert!(cookies.contains("__cf_bm=zzz"), "{cookies}");
+        assert!(!cookies.contains("not_kept"), "{cookies}");
+
+        // 过载 hold 是模型级：一个模型被 hold 不挡另一个模型。
+        note_overload_hold("gpt-6-luna", 529, b"overloaded");
+        assert!(overload_held("gpt-6-luna").is_some());
+        assert!(overload_held("gpt-6-sol").is_none());
+        overload_answered("gpt-6-luna");
+        assert!(overload_held("gpt-6-luna").is_none());
+
+        // 额度 rest 是登录级（单账号进程内）：留存原拒绝体，成功清掉。
+        let refusal = br#"{"error":{"code":"usage_limit_reached","message":"limit"}}"#;
+        note_account_rest(429, refusal);
+        let held = rate_held().expect("quota rest");
+        assert_eq!(held.status, 429);
+        assert_eq!(held.body, refusal);
+        clear_account_rest();
+        assert!(rate_held().is_none());
+
+        // 401 永不 rest。
+        note_account_rest(401, refusal);
+        assert!(rate_held().is_none());
+        // 进程内 hold 不落任何文件。
+        assert!(!w.dir.join("magpie").join("codex-account-rests.json").exists());
+    }
+
+    #[test]
+    fn quota_rest_honours_resets_in_memory_only() {
+        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
+        write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        note_account_rest(429, br#"{"error":{"resets_in_seconds":120}}"#);
+        let held = rate_held().expect("rest");
+        let secs = held.retry_after_secs.expect("retry-after");
+        assert!(
+            (100..=125).contains(&secs),
+            "resets_in_seconds honoured: {secs}"
+        );
+        // 模拟进程重启：进程内表清空后就没有 hold 了（不写持久文件）。
+        reset_for_tests();
+        assert!(rate_held().is_none(), "rest is in-memory only");
+        // 没说何时恢复 → 默认 quotaRest 15 分钟。
+        let refusal = br#"{"error":{"code":"usage_limit_reached","message":"You've reached your usage limit"}}"#;
+        note_account_rest(429, refusal);
+        let secs = rate_held().unwrap().retry_after_secs.unwrap();
+        assert!((800..=920).contains(&secs), "quotaRest ~ 15min, got {secs}");
+        // 不落盘、不留临时文件。
+        for ent in std::fs::read_dir(w.dir.join("magpie")).unwrap() {
+            let name = ent.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains("rests"), "unexpected rest file {name}");
+            assert!(!name.contains(".tmp-"), "leftover temp file {name}");
+        }
+    }
+
+    #[test]
+    fn unauthorized_401_never_holds_or_writes_rest() {
         let mock = Mock::start();
         mock.route(
             "/backend-api/codex/responses",
-            429,
+            401,
             "application/json",
-            r#"{"error":{"code":"usage_limit_reached","message":"usage limit reached"}}"#,
+            r#"{"error":{"message":"token expired"}}"#,
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let a = fake_jwt(json!({ "exp": now_secs() + 9000 }));
-        let b = fake_jwt(json!({ "exp": now_secs() + 1000 }));
-        write_logins_multi(
-            &w,
-            &[
-                ("acc-a", "a@example.test", &a, "acct-a"),
-                ("acc-b", "b@example.test", &b, "acct-b"),
-            ],
-        );
-        // 钉死 = 只有它：耗尽就是耗尽，不落到别的账号（Go memberAccountKept 同款）
+        write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        let req = json!({"model":"codex/gpt-6-luna","stream":true,"input":"x"});
         let (status, body) = reply_json(super::super::routes::route(
-            &post(
-                "/v1/chat/completions",
-                &json!({"model":"codex/gpt-6-luna#acc-a","messages":[{"role":"user","content":"x"}]}),
-            ),
+            &post("/v1/responses", &req),
             &gateway,
         ));
-        assert_eq!(status, 429);
-        assert!(body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("exhausted"));
+        assert_eq!(status, 401);
+        assert_eq!(body["error"]["message"], "token expired");
         assert_eq!(mock.hits(), 1);
-        assert_eq!(
-            mock.last("/backend-api/codex/responses").0["authorization"],
-            format!("Bearer {a}")
-        );
+        assert!(rate_held().is_none(), "401 never rests");
+        assert!(overload_held("gpt-6-luna").is_none(), "401 never holds");
+        assert!(!w.dir.join("magpie").join("codex-account-rests.json").exists());
+        // 401 不 hold：下一次照样打上游（不静默吞成别的错误）。
+        let (status, _) = reply_json(super::super::routes::route(
+            &post("/v1/responses", &req),
+            &gateway,
+        ));
+        assert_eq!(status, 401);
+        assert_eq!(mock.hits(), 2);
     }
 
     #[test]
-    fn non_account_errors_do_not_rotate() {
-        let mock = Mock::start();
-        mock.route("/backend-api/codex/responses", 500, "text/plain", "busy");
-        let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
-        let a = fake_jwt(json!({ "exp": now_secs() + 9000 }));
-        let b = fake_jwt(json!({ "exp": now_secs() + 1000 }));
-        write_logins_multi(
-            &w,
-            &[
-                ("acc-a", "a@example.test", &a, "acct-a"),
-                ("acc-b", "b@example.test", &b, "acct-b"),
+    fn ws_delta_translated_skips_reasoning() {
+        let user = |t: &str| json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": t }] });
+        let asst = |t: &str| json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": t }] });
+        let reasoning = |t: &str| json!({
+            "type": "reasoning",
+            "summary": [{ "type": "summary_text", "text": t }],
+            "encrypted_content": "sealed-abc"
+        });
+        let body1 = json!({ "model": "m", "stream": true, "store": false, "prompt_cache_key": "c1", "input": [user("ping")] });
+        let shape1 = super::turn_shape(&body1).expect("shape1");
+        let kept = super::KeptConn {
+            conn: super::super::ws::WsConn::over(Box::new(FrameFeed::default())),
+            key: String::new(),
+            opened: Instant::now(),
+            used: Instant::now(),
+            fields: shape1.fields.clone(),
+            input: shape1.sums.clone(),
+            output: vec![
+                super::item_digest(&reasoning("think")).unwrap(),
+                super::item_digest(&asst("pong")).unwrap(),
             ],
+            sealed: vec![true, false],
+            reply_id: "resp-1".into(),
+        };
+        // chat/messages 翻译客户端下一轮不带 reasoning item：translated 允许缺。
+        let omitted = json!({ "model": "m", "stream": true, "store": false, "prompt_cache_key": "c1",
+            "input": [user("ping"), asst("pong"), user("again")] });
+        let s_omitted = super::turn_shape(&omitted).unwrap();
+        let delta = super::delta_message(&kept, &omitted, &s_omitted, true)
+            .expect("translated delta without sealed reasoning");
+        let msg: Value = serde_json::from_slice(&delta).unwrap();
+        assert_eq!(msg["previous_response_id"], "resp-1");
+        let input = msg["input"].as_array().unwrap();
+        assert_eq!(input.len(), 1, "delta input is only the new item");
+        assert_eq!(input[0]["content"][0]["text"], "again");
+        // 非 translated 客户端维持严格：缺 reasoning → 不命中增量。
+        assert!(
+            super::delta_message(&kept, &omitted, &s_omitted, false).is_none(),
+            "direct Responses clients stay strict"
         );
-        let (status, body) = reply_json(super::super::routes::route(
-            &post(
-                "/v1/chat/completions",
-                &json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]}),
-            ),
+        // translated 客户端带了（逐项相等的）reasoning：照常命中。
+        let with = json!({ "model": "m", "stream": true, "store": false, "prompt_cache_key": "c1",
+            "input": [user("ping"), reasoning("think"), asst("pong"), user("again")] });
+        let s_with = super::turn_shape(&with).unwrap();
+        let delta_w = super::delta_message(&kept, &with, &s_with, true).expect("with reasoning");
+        let mw: Value = serde_json::from_slice(&delta_w).unwrap();
+        assert_eq!(mw["input"].as_array().unwrap().len(), 1);
+        assert_eq!(mw["input"][0]["content"][0]["text"], "again");
+        // 带了被改过的 reasoning：translated 也必须拒收（不把改过的当新输入）。
+        let changed = json!({ "model": "m", "stream": true, "store": false, "prompt_cache_key": "c1",
+            "input": [user("ping"), reasoning("changed"), asst("pong"), user("again")] });
+        let s_changed = super::turn_shape(&changed).unwrap();
+        assert!(
+            super::delta_message(&kept, &changed, &s_changed, true).is_none(),
+            "a changed reasoning item is not skipped silently"
+        );
+        // 帧侧记账：output_item.done 的 reasoning 被标 sealed，message 不标。
+        let mut keep = Some(super::KeepTurn {
+            key: "k".into(),
+            opened: Instant::now(),
+            fields: shape1.fields.clone(),
+            input: shape1.sums.clone(),
+            output: Vec::new(),
+            sealed: Vec::new(),
+        });
+        let mut conn = None;
+        let mut done = false;
+        let f_reason = json!({"type":"response.output_item.done","item": reasoning("think")});
+        let f_msg = json!({"type":"response.output_item.done","item": asst("pong")});
+        super::frame_keep_step(
+            "response.output_item.done",
+            serde_json::to_vec(&f_reason).unwrap().as_slice(),
+            &mut keep,
+            &mut conn,
+            &mut done,
+        );
+        super::frame_keep_step(
+            "response.output_item.done",
+            serde_json::to_vec(&f_msg).unwrap().as_slice(),
+            &mut keep,
+            &mut conn,
+            &mut done,
+        );
+        assert_eq!(keep.as_ref().unwrap().sealed, vec![true, false]);
+    }
+
+    #[test]
+    fn ws_keep_silent_peer_fails_ping_probe_and_dials_new_socket() {
+        // 假服务端不回 PONG（静默死连接）：第二回合复用前 Ping 探活超时 →
+        // 弃池新建连接整段重发。
+        let fake = WsFake::start_opts(None, false, |socket, _| {
+            (kept_reply(&format!("resp-{socket}")), None)
+        });
+        let (gateway, w) = world(r#"{"providers":[]}"#, &fake.base);
+        write_codex_auth(&w, &valid_token(), "me@example.test");
+        let _on = WsEnv::on();
+
+        let (status, body) = run_turn(&gateway, &kept_turn_body("conv-1", USER_PING));
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = run_turn(
             &gateway,
-        ));
-        // 5xx 过载不是「这个账号不行」：原样取回（Go codexBusy 另有重试，这里
-        // 交给上层），不换账号
-        assert_eq!(status, 500);
-        assert_eq!(mock.hits(), 1);
-        assert_eq!(body["error"]["message"], "busy");
+            &kept_turn_body("conv-1", &format!("{USER_PING}, {ASST_PONG}, {USER_AGAIN}")),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            (fake.posts(), fake.opened()),
+            (0, 2),
+            "silent kept socket is discarded and a new one dialed"
+        );
+        let (sock, _, msg) = fake.turn(1);
+        assert_eq!(sock, 2, "second turn on the new socket");
+        let m: Value = serde_json::from_slice(&msg).unwrap();
+        assert!(
+            m.get("previous_response_id").is_none(),
+            "a new socket is sent the turn whole"
+        );
+        assert_eq!(m["input"].as_array().unwrap().len(), 3);
     }
 }

@@ -890,6 +890,35 @@ fn object_root_in(root: &Value, ps: &mut Map<String, Value>, depth: usize) -> bo
     true
 }
 
+/// 插件 0.2.16（commit fcbd122aa）：Grok Responses 要求回放的
+/// `custom_tool_call` / `tool_search_call` / `tool_search_output` 带 `id`。
+/// 缺 id（或 id 为 null/空串）时用 `call_id` 铸：`call_X` → `<前缀>X`，
+/// 无 `call_` 前缀则直接接在 `<前缀>` 后；`call_id` 原样保留。
+/// 已有非空 id 不动（幂等）。前缀：ctc_ / tsc_ / tso_。
+fn fill_replay_item_id(it: &mut Map<String, Value>) {
+    let prefix = match it.get("type").and_then(|t| t.as_str()) {
+        Some("custom_tool_call") => "ctc_",
+        Some("tool_search_call") => "tsc_",
+        Some("tool_search_output") => "tso_",
+        _ => return,
+    };
+    // 已有非空字符串 id → 不动；非字符串的奇异 id 也不碰（留原样）。
+    match it.get("id") {
+        Some(Value::String(s)) if !s.is_empty() => return,
+        None | Some(Value::Null) | Some(Value::String(_)) => {}
+        Some(_) => return,
+    }
+    let Some(call_id) = it
+        .get("call_id")
+        .and_then(|c| c.as_str())
+        .filter(|c| !c.is_empty())
+    else {
+        return;
+    };
+    let suffix = call_id.strip_prefix("call_").unwrap_or(call_id);
+    it.insert("id".into(), Value::String(format!("{prefix}{suffix}")));
+}
+
 /// Go `grokAgentMessage`：Codex 的纯 agent_message 改成 user 消息（发件人/收件人
 /// 写在前头）；加密的、空的、含别种分片的原样留着。
 fn grok_agent_message(it: &Value) -> Option<Value> {
@@ -993,6 +1022,12 @@ fn shape_body(mut v: Value) -> Value {
             }
             if let Some(im) = it.as_object_mut() {
                 flat_call(im);
+                // 插件 0.2.16（commit fcbd122aa；Go provider/migrate_side.go:100
+                // 把最低版本抬到 0.2.16 / plugins#2150）：Codex 回放
+                // 无 id 的 custom_tool_call / tool_search_call / tool_search_output
+                // 时补一个由 call_id 铸的 id（call_X -> ctc_X/tsc_X/tso_X），
+                // Grok 的 Responses 要求这些 item 必须有 id；已有 id 不动。
+                fill_replay_item_id(im);
                 if im.get("type").and_then(|t| t.as_str()) == Some("reasoning")
                     && im.get("content").is_some_and(|c| c.is_null())
                 {
@@ -1334,114 +1369,18 @@ fn tidy(
 // schema pattern 转写（Go grok_schema.go + deepseek_schema.go toolPatterns）
 // =====================================================================
 
-/// Go `ecmaClassForRust`（grok_schema.go :41）——1:1 字符串改写：ECMA 正则
-/// 字符类里的 `[`（Rust regex 当嵌套类）和 `&&`/`--`/`~~` 的第二个字符（Rust
-/// regex 当集合运算）转义；转义对原样放行，类外的字符不动。xAI 的校验器用
-/// Rust regex 语法读 pattern，ECMA 语义里这些就是普通字符，转义后对 ECMA
-/// 也是同一个字符（#2317：Claude Code 的 `^[^\s[\]]+$` 让 Grok 整单被拒）。
+/// Go `ecmaClassForRust`（grok_schema.go :41）——共享实现在 `crate::xai_body`
+/// （订阅桥、gateway 直通/翻译、grok_dialect 共用一套转写）。仅测试直接引用。
+#[cfg(test)]
 fn ecma_class_for_rust(pat: &str) -> String {
-    let src = pat.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(src.len() + 8);
-    let mut class = false;
-    let mut i = 0;
-    while i < src.len() {
-        let c = src[i];
-        if c == b'\\' && i + 1 < src.len() {
-            out.push(c);
-            out.push(src[i + 1]);
-            i += 2;
-            continue;
-        }
-        if !class && c == b'[' {
-            class = true;
-        } else if class && c == b']' {
-            class = false;
-        } else if class && c == b'[' {
-            out.extend_from_slice(b"\\[");
-            i += 1;
-            continue;
-        } else if class
-            && (c == b'&' || c == b'-' || c == b'~')
-            && i + 1 < src.len()
-            && src[i + 1] == c
-        {
-            out.push(c);
-            out.push(b'\\');
-            out.push(c);
-            i += 2;
-            continue;
-        }
-        out.push(c);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    crate::xai_body::ecma_class_for_rust(pat)
 }
 
-/// Go `collectPatterns`（deepseek_schema.go :83）的遍历形状：只在 schema 语境
-/// 里改 `"pattern"` 字符串；`properties`/`$defs`/… 的每个值、`items`/`anyOf`/…
-/// 整值递归；非 schema 语境里 `parameters`/`input_schema` 进 schema、`function`
-/// 保持非 schema（chat 形状的嵌套）。Go 为保字节做了原位拼接，这里本来就要
-/// 重新序列化 Value，改值即可。
+/// Go `collectPatterns`（deepseek_schema.go :72）的遍历形状；共享实现在
+/// `crate::xai_body::fix_tool_patterns`。Go 为保字节做了原位拼接，这里本来
+/// 就要重新序列化 Value，改值即可。
 fn fix_tool_patterns(node: &mut Value) {
-    fn walk(node: &mut Value, in_schema: bool) {
-        match node {
-            Value::Object(m) => {
-                for (k, val) in m.iter_mut() {
-                    if in_schema {
-                        if k == "pattern" {
-                            if let Value::String(s) = val {
-                                let fixed = ecma_class_for_rust(s);
-                                if fixed != *s {
-                                    *val = Value::String(fixed);
-                                }
-                            }
-                        }
-                        match k.as_str() {
-                            "properties" | "$defs" | "definitions" | "dependentSchemas"
-                            | "patternProperties" => {
-                                if let Value::Object(pm) = val {
-                                    for (_, sv) in pm.iter_mut() {
-                                        walk(sv, true);
-                                    }
-                                }
-                            }
-                            "items"
-                            | "additionalProperties"
-                            | "contains"
-                            | "propertyNames"
-                            | "not"
-                            | "if"
-                            | "then"
-                            | "else"
-                            | "allOf"
-                            | "anyOf"
-                            | "oneOf"
-                            | "prefixItems"
-                            | "unevaluatedProperties"
-                            | "unevaluatedItems"
-                            | "contentSchema" => {
-                                walk(val, true);
-                            }
-                            _ => {}
-                        }
-                    } else {
-                        match k.as_str() {
-                            "input_schema" | "parameters" => walk(val, true),
-                            "function" => walk(val, false),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            Value::Array(a) => {
-                for it in a.iter_mut() {
-                    walk(it, in_schema);
-                }
-            }
-            _ => {}
-        }
-    }
-    walk(node, false);
+    let _ = crate::xai_body::fix_tool_patterns(node);
 }
 
 /// 强度夹进模型自报的档位（Grok 的表外值整单 400）：`max`→`xhigh`，其余取最近
@@ -2823,5 +2762,37 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             sent["tools"][0]["parameters"]["properties"]["cls"]["pattern"],
             "^[^\\s\\[\\]]+$"
         );
+    }
+
+    /// 插件 0.2.16（commit fcbd122aa / plugins#2150）：回放的 custom_tool_call /
+    /// tool_search_call / tool_search_output 缺 id 时按 call_id 铸 id；
+    /// 已有 id 不动、call_id 保留、重复整形幂等。
+    #[test]
+    fn shape_body_fills_replay_item_ids_for_custom_and_tool_search() {
+        let v = shape_body(json!({
+            "input": [
+                {"type": "custom_tool_call", "call_id": "call_X", "name": "apply_patch", "input": "x"},
+                {"type": "custom_tool_call", "id": "ctc_keep", "call_id": "call_Y", "name": "apply_patch", "input": "y"},
+                {"type": "custom_tool_call", "id": "", "call_id": "call_empty_id", "name": "apply_patch", "input": "z"},
+                {"type": "tool_search_call", "call_id": "call_s1", "execution": "client", "arguments": {}},
+                {"type": "tool_search_output", "call_id": "call_s1", "status": "completed", "tools": []},
+                {"type": "tool_search_call", "id": "tsc_keep", "call_id": "s2", "execution": "client", "arguments": {}},
+                {"type": "tool_search_output", "call_id": "plain_call_id", "output": "ok"}
+            ]
+        }));
+        let items = v["input"].as_array().unwrap();
+        assert_eq!(items[0]["id"], "ctc_X");
+        assert_eq!(items[0]["call_id"], "call_X");
+        assert_eq!(items[1]["id"], "ctc_keep");
+        assert_eq!(items[2]["id"], "ctc_empty_id");
+        assert_eq!(items[3]["id"], "tsc_s1");
+        assert_eq!(items[3]["call_id"], "call_s1");
+        assert_eq!(items[4]["id"], "tso_s1");
+        assert_eq!(items[4]["call_id"], "call_s1");
+        assert_eq!(items[5]["id"], "tsc_keep");
+        assert_eq!(items[6]["id"], "tso_plain_call_id");
+        // 幂等：第二次整形一个字段都不动。
+        let again = shape_body(v.clone());
+        assert_eq!(again, v);
     }
 }

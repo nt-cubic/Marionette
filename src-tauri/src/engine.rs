@@ -1983,6 +1983,11 @@ fn sync_sources_at(exe: &Path, force_refresh: bool) -> Vec<String> {
             pairs.push(format!("header.{k}={v}"));
         }
         pairs.extend(pinned_models_pair(manual, &model_ids));
+        // 手动自定义来源始终带 imageSide（0 = 清掉）：用户从 1024 改回关闭时
+        // 指纹必须变化，才会让引擎里残留的旧值被 `provider set` 清掉。
+        if manual {
+            pairs.push(format!("imageSide={}", source.view.image_side.unwrap_or(0)));
+        }
         let fingerprint = Sha256::digest(pairs.join("\n")).to_vec();
         if fingerprints.get(&id) == Some(&fingerprint) && ledger.contains(&id) {
             // 钉死清单不走 live 刷新：refresh→models all 会把清单解钉。
@@ -2096,23 +2101,6 @@ pub fn subscription_family_accounts() -> serde_json::Value {
         "grok": crate::engine_gateway::grok_account::subscription_accounts(),
         "gemini": crate::engine_gateway::antigravity_account::subscription_accounts(),
     })
-}
-
-/// Cycle the shared engine's active Codex account (Plus ↔ Business with two
-/// signed-in accounts). Persists the choice next to the engine's logins file,
-/// so subsequent default requests and the quota row follow it.
-#[cfg(engine_rust_active)]
-pub fn codex_switch_account() -> Result<serde_json::Value, String> {
-    let outcome = crate::engine_gateway::codex_account::switch_active()?;
-    Ok(serde_json::json!({
-        "needsLogin": outcome.needs_login,
-        "active": outcome.active,
-    }))
-}
-
-#[cfg(not(engine_rust_active))]
-pub fn codex_switch_account() -> Result<serde_json::Value, String> {
-    Err("Switching shared accounts needs the built-in engine".to_string())
 }
 
 /// 引擎数据目录里的 providers.json（读不到 = None）。
@@ -2567,40 +2555,46 @@ pub fn quota(force: bool) -> (Vec<EngineQuotaEntry>, bool) {
     }
     let EngineStatus::Running { port, .. } = status() else {
         // 懒启动休眠中（网关没跑）：Rust 内置引擎直接进程内拉取所有已登录
-        // 订阅与供应商额度，无需唤醒 HTTP 网关（2026-12-15）。
-        if preferred_engine() != EngineChoice::Rust {
-            return (Vec::new(), false);
-        }
-        let rows = crate::engine_gateway::quotas::quota_entries_direct(force);
-        let text = serde_json::json!({ "object": "list", "data": rows }).to_string();
-        let entries = parse_quota_json(&text);
-        if entries.is_empty() {
-            if let Ok(guard) = quota_cache().lock() {
-                if let Some((_, cached)) = guard.as_ref() {
-                    if !cached.is_empty() {
-                        return (cached.clone(), true);
+        // 订阅与供应商额度，无需唤醒 HTTP 网关（2026-12-15）。magpie 回退
+        // SKU 没有 engine_gateway（quota_entries_direct）→ 旧行为空表。
+        #[cfg(not(engine_rust_active))]
+        return (Vec::new(), false);
+        #[cfg(engine_rust_active)]
+        {
+            if preferred_engine() != EngineChoice::Rust {
+                return (Vec::new(), false);
+            }
+            let rows = crate::engine_gateway::quotas::quota_entries_direct(force);
+            let text = serde_json::json!({ "object": "list", "data": rows }).to_string();
+            let entries = parse_quota_json(&text);
+            if entries.is_empty() {
+                if let Ok(guard) = quota_cache().lock() {
+                    if let Some((_, cached)) = guard.as_ref() {
+                        if !cached.is_empty() {
+                            return (cached.clone(), true);
+                        }
                     }
                 }
+                return (Vec::new(), false);
             }
-            return (Vec::new(), false);
+            crate::debug_log::append(
+                "engine",
+                "info",
+                "",
+                &format!("engine quota direct n={}", entries.len()),
+                Some(
+                    &entries
+                        .iter()
+                        .map(|e| e.provider.as_str())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+            );
+            if let Ok(mut guard) = quota_cache().lock() {
+                *guard = Some((Instant::now(), entries.clone()));
+            }
+            return (entries, false);
         }
-        crate::debug_log::append(
-            "engine",
-            "info",
-            "",
-            &format!("engine quota direct n={}", entries.len()),
-            Some(
-                &entries
-                    .iter()
-                    .map(|e| e.provider.as_str())
-                    .collect::<Vec<_>>()
-                    .join(","),
-            ),
-        );
-        if let Ok(mut guard) = quota_cache().lock() {
-            *guard = Some((Instant::now(), entries.clone()));
-        }
-        return (entries, false);
     };
     let (source, text) = match fetch_quota_http(port, force) {
         Ok(text) => ("http", text),

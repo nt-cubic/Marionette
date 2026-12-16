@@ -2506,3 +2506,57 @@ SHA256SUMS 校验，engine.rs default 构建本来就不含载荷）。用户定
 - 回归：`cargo test --bin marionette enhance`（14 项，含回环假厂商的真实 HTTP
   往返与「锚点丢了必回填」）+ `npx tsx scripts/verify-prompt-enhance.mts`（9 项）
   + `npx tsc --noEmit`。
+
+## 上游跟进批（2026-12-16：v0.1.4824 → v0.1.6551）
+
+引擎侧一次性移植约 60 项；明细与剩余队列在 `docs/manual/engine-gateway.md`「已知差距与源流」。
+改这块先记五条红线：
+
+- **magpie 回退 SKU 导入**：上游 v0.1.6463 重写 `body_cap.go` 合身判定（旧锚
+  `page := !byteCapRefusal(res.StatusCode, b)` 没了）；`tools\import-magpie.ps1` 双锚点
+  钉 `explicit := byteCapRefusal(...)`（`len(cur)`），旧锚兼容 ≤ v0.1.6462 钉版；目录复制
+  用 robocopy `/XD testdata`（275 字符 fixture 路径打死 PS 5.1 Copy-Item）。vendored 仍
+  v0.1.4999，未升。沙箱实测 v0.1.6552 导入 + 种子 `go build` 通过。
+- **回退 SKU 编译**：主程序调 `engine_gateway` 的新点一律配 `#[cfg(engine_rust_active)]`
+  （本批修了 `src/cheap_text.rs` / `src/engine.rs` 两处既有红）。
+  `check.bat check --no-default-features` 必须绿。
+- **Claude 桥**：首帧持有 `hold_for_first_frame` 必须用 `SegmentReader::step_live`（不弹
+  `pre`），用 `step_until` 会 `pre` 自旋挂死；`mcp__marionette__` 前缀是 17 字符，净化名
+  上限 47（不是 16/48）。
+- **测试沙箱**：`sandbox()`/`world()` 持全局 `TEST_SANDBOX_LOCK`（非重入），同测试取第二次
+  前先 `drop`；挂起用 `--test-threads=1` 定位第一个用例。
+- **回归**：`check.bat check`（warning 清零）+ `check.bat check --no-default-features` +
+  `check.bat test --features engine-rust --bin marionette`（全绿）+ 合同套件
+  `node scripts/verify-engine-contract.mts <marionette-engine.exe>`。
+
+## 上游跟进二批（2026-12-16 晚：单账号切换 / 循环防护 / 图片缩放）
+
+「全部检查、需要就做」定案后的二批（明细在 `docs/manual/engine-gateway.md`「已知差距与源流」）。
+
+- **订阅账号 = 一个登录态**（用户定案：不要多个同时登录，所有订阅方法对齐，换号点切换账号）：
+  Claude / Codex / Grok / Gemini（Antigravity）同时间只保留一个活动登录。前端统一按钮走
+  `agent_switch_account(agentId)`（commands.rs）：Claude/Codex/Grok 先跑官方 CLI logout 再开
+  login 控制台（取消登录则保持已登出）；Antigravity 无 CLI，走 `antigravity_login::start_switch`
+  隔离 GEMINI_HOME 浏览器重授权，新号成功才原子替换 live token（取消不碰旧号）。
+  Codex 只认 `auth.json`（忽略 `logins.json`），
+  `#account` 池 / 持久 rest / 粘性 / 多号轮换已删；Antigravity 自建账号库/`#ref` 池已撤，
+  仅留思考签名最小版（signed call id、400 全 skip 重试一次、est 0）。绝不回写 `~/.gemini`
+  或 CLI 凭据文件；401 不换号。
+- **上游风险**：magpie 11-15 已退役内置原生 Antigravity 直连（Google 封禁在 Code Assist
+  上用 Antigravity 客户端的账号，`provider/migrate.go:320-342`）——我们原生桥仍在用。
+- **循环防护**：`tool_loop.rs`（请求侧 8 轮附注 / 9 轮本地代答，挂 routes.rs 三臂 bodyprep 后）
+  + `loop_guard.rs`（流侧 256 单元 / ≤24 种截断，包 httpd.rs 写层前），默认开，逃生
+  `MARIONETTE_NO_LOOP_GUARD=1`。
+- **图片缩放**：`image_shrink.rs` + Provider `imageSide`（256–8192，默认 0 关，关态字节不变；
+  GIF 无编码原样放行；64MiB LRU）。自定义来源对话框可设「图片长边上限」→ 存
+  `credentials.json` 的 `customProvider.imageSide` → 来源发现带出 → 引擎同步 `imageSide=`
+  （`cli.rs` `apply_pairs` 夹范围，0 清空）→ `Provider.image_side` 生效。
+- **Codex WS 默认开**：出站先试 ChatGPT 后端 WebSocket（keep 复用 / shun / 1009 记忆同上游），
+  未交付当轮回退 HTTP；逃生 `MARIONETTE_CODEX_WS=0`（或 `off`）。测试 `world()` 默认钉 0，
+  WS 用例显式 `WsEnv::on()`。
+- **xAI / Grok**：`src-tauri/src/xai_body.rs`（crate 根，双 SKU）只在 host==`api.x.ai` 整形
+  （required:[] / stop / stop_sequences / system 折入 / reasoning null）；pattern 转写扩到
+  xai key 与中转 grok* 模型；custom tool 参数不做整数化；Grok config.toml BOM 读写保形；
+  Grok 自定义 tool 回放 item id；本地来源模板预填（CustomSourceDialog）。
+- **回归（全绿）**：check（无 warning）+ check --no-default-features + 全量 test
+  （1717 passed / 0 failed / 15 ignored）+ 合同套件 C1–C6 + `npx tsc --noEmit` + locale 检查。

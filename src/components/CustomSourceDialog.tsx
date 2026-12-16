@@ -16,6 +16,18 @@ const PROTOCOLS = [
 type Protocol = (typeof PROTOCOLS)[number]["id"];
 
 /**
+ * Local model servers that speak an OpenAI-compatible Chat API without auth.
+ * Picking one only pre-fills endpoint / protocol / name — everything stays
+ * editable and still goes through "Fetch models" and the normal save path.
+ * The `/v1` suffix matters: the custom-source probe reads `{endpoint}/models`.
+ */
+const LOCAL_TEMPLATES = [
+  { id: "llamacpp", name: "llama.cpp", endpoint: "http://127.0.0.1:9931/v1" },
+  { id: "ollama", name: "Ollama", endpoint: "http://127.0.0.1:11434/v1" },
+  { id: "lmstudio", name: "LM Studio", endpoint: "http://127.0.0.1:1234/v1" },
+] as const;
+
+/**
  * A saved custom source as the edit entry point hands it over. The key is not
  * part of it: plaintext never leaves the store, so an edit keeps it unless the
  * user types a new one.
@@ -27,6 +39,8 @@ export type CustomSourceDraft = {
   protocol: Protocol;
   /** The fixed model list; empty means the source follows the service's live catalogue. */
   models: string[];
+  /** Long-edge limit for inline images, in pixels; null = off. */
+  imageSide?: number | null;
 };
 
 /** `label` is the service's own display name; empty when it gave none. */
@@ -66,6 +80,7 @@ export function CustomSourceDialog({
   const editing = initial !== null;
   const [endpoint, setEndpoint] = useState(initial?.endpoint ?? "");
   const [protocol, setProtocol] = useState<Protocol>(initial?.protocol ?? "chat");
+  const [imageSide, setImageSide] = useState(initial?.imageSide ? String(initial.imageSide) : "");
   const [apiKey, setApiKey] = useState("");
   const [label, setLabel] = useState(initial?.label ?? "");
   /** null = live (follow the service's catalogue); a list = exactly these models. */
@@ -103,6 +118,15 @@ export function CustomSourceDialog({
     setFetched(null);
     setFailure("");
   };
+
+  /** Fill the form from a local-server template; the key and model list stay as they are. */
+  function applyLocalTemplate(template: (typeof LOCAL_TEMPLATES)[number]) {
+    setEndpoint(template.endpoint);
+    setProtocol("chat");
+    setLabel(template.name);
+    setError("");
+    forgetPull();
+  }
 
   async function pull() {
     const url = endpoint.trim();
@@ -168,14 +192,24 @@ export function CustomSourceDialog({
       setError(t("creds.csNeedModels"));
       return;
     }
+    const sideText = imageSide.trim();
+    let side: number | null = null;
+    if (sideText) {
+      const n = Number(sideText);
+      if (!Number.isInteger(n) || (n !== 0 && (n < 256 || n > 8192))) {
+        setError(t("creds.csImageSideInvalid"));
+        return;
+      }
+      side = n === 0 ? null : n;
+    }
     const models = rows?.map(row => row.id) ?? [];
     const name = label.trim() || hostOf(url);
     setSaving(true);
     try {
       if (initial) {
-        await bridgeUpdateCustomProvider(initial.entryId, name, apiKey.trim() || null, { endpoint: url, protocol, models });
+        await bridgeUpdateCustomProvider(initial.entryId, name, apiKey.trim() || null, { endpoint: url, protocol, models, imageSide: side });
       } else {
-        await bridgeAddCustomProvider(name, apiKey.trim(), url, protocol, models);
+        await bridgeAddCustomProvider(name, apiKey.trim(), url, protocol, models, side);
       }
       invalidateBridgeModels();
       await refreshModelSources().catch(() => undefined);
@@ -209,6 +243,22 @@ export function CustomSourceDialog({
         </button>
       </div>
 
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, padding: "2px 0 10px" }}>
+        <span style={{ color: "var(--text-faint)", fontSize: 11.5 }}>{t("creds.csTemplates")}</span>
+        {LOCAL_TEMPLATES.map(template => (
+          <button
+            key={template.id}
+            type="button"
+            className="custom-source-dialog__fetch"
+            disabled={busy}
+            title={template.endpoint}
+            onClick={() => applyLocalTemplate(template)}
+          >
+            {template.name}
+          </button>
+        ))}
+      </div>
+
       <label className="project-dialog__field">
         <span>{t("creds.endpoint")}</span>
         <input
@@ -236,6 +286,21 @@ export function CustomSourceDialog({
         }}>
           {PROTOCOLS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
         </select>
+      </label>
+      <label className="project-dialog__field">
+        <span>{t("creds.csImageSide")}</span>
+        <input
+          type="number"
+          min={0}
+          max={8192}
+          step={1}
+          inputMode="numeric"
+          placeholder={t("creds.csImageSidePlaceholder")}
+          value={imageSide}
+          disabled={busy}
+          onChange={event => setImageSide(event.target.value)}
+        />
+        <small style={{ color: "var(--text-faint)", fontSize: 11.5 }}>{t("creds.csImageSideHint")}</small>
       </label>
       <label className="project-dialog__field">
         <span>{t("v2dialogs.apiKey")}</span>

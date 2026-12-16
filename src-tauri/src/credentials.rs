@@ -72,6 +72,9 @@ pub struct CustomProviderConfig {
     pub endpoint: String,
     pub protocol: String,
     pub models: Vec<String>,
+    /// 出站内联图长边上限（像素；None/0 = 不缩放，256..=8192）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_side: Option<u32>,
 }
 
 /// 存储文件 `~/.marionette/credentials.json` 的整体结构。
@@ -506,6 +509,18 @@ pub(crate) fn clean_custom_endpoint(endpoint: &str) -> Result<String, String> {
     Ok(endpoint.to_string())
 }
 
+/// 自定义来源的图片长边上限校验 + 归一：None/0 = 关，其余须 256..=8192。
+pub(crate) fn clean_custom_image_side(side: Option<u32>) -> Result<Option<u32>, String> {
+    match side {
+        None | Some(0) => Ok(None),
+        Some(n) if (256..=8192).contains(&n) => Ok(Some(n)),
+        Some(_) => Err(crate::ts!(
+            "图片长边上限需在 256–8192 之间（0 或留空为关闭）",
+            "Image long-edge limit must be between 256 and 8192 (0 or blank disables it)"
+        )),
+    }
+}
+
 /// 模型 ID 清单的校验 + 归一：去首尾空白与空行，**全表**去重（保序）；
 /// 不许逗号（注册对里逗号是分隔符）或控制字符。
 pub(crate) fn clean_custom_models(models: &[String]) -> Result<Vec<String>, String> {
@@ -557,6 +572,7 @@ pub(crate) fn add_custom_provider_at(
     }
     let endpoint = clean_custom_endpoint(&config.endpoint)?;
     let models = clean_custom_models(&config.models)?;
+    let image_side = clean_custom_image_side(config.image_side)?;
     let id = custom_provider_id(label, &endpoint, &config.protocol);
     let mut store = load_store_at(&path)?;
     let created_at = store
@@ -586,6 +602,7 @@ pub(crate) fn add_custom_provider_at(
             endpoint: endpoint.into(),
             protocol: config.protocol,
             models,
+            image_side,
         }),
     });
     save_store_at(&path, &store)?;
@@ -621,6 +638,7 @@ fn update_custom_provider_at(
     }
     let endpoint = clean_custom_endpoint(&config.endpoint)?;
     let models = clean_custom_models(&config.models)?;
+    let image_side = clean_custom_image_side(config.image_side)?;
     let mut store = load_store_at(path)?;
     let Some(old) = store.entries.iter().find(|e| e.id == entry_id).cloned() else {
         return Err(crate::ts!(
@@ -660,6 +678,7 @@ fn update_custom_provider_at(
             endpoint,
             protocol: config.protocol,
             models,
+            image_side,
         }),
     });
     save_store_at(path, &store)?;
@@ -1411,6 +1430,7 @@ mod tests {
             endpoint: "https://ollama.com/v1/".into(),
             protocol: "chat".into(),
             models: vec!["deepseek-v4.1-flash:1017".into()],
+            image_side: Some(1024),
         };
         let id =
             super::add_custom_provider_at(&path, "Ollama", "sk-fixture-private", config.clone())
@@ -1420,6 +1440,14 @@ mod tests {
         assert_eq!(
             stored.entries[0].custom_provider.as_ref().unwrap().endpoint,
             "https://ollama.com/v1"
+        );
+        assert_eq!(
+            stored.entries[0]
+                .custom_provider
+                .as_ref()
+                .unwrap()
+                .image_side,
+            Some(1024)
         );
         assert!(!fs::read_to_string(&path)
             .unwrap()
@@ -1444,6 +1472,26 @@ mod tests {
     /// 编辑（2026-11-26）：改模型清单 / 换 key 不必删了重填。名称、地址、协议
     /// 没动 → id 不变、密文原样沿用；动了 → 换 id、旧条目退位、createdAt 保留。
     #[test]
+    fn custom_image_side_is_validated_and_zero_clears() {
+        let root = temp_home("custom_image_side");
+        let path = root.join("credentials.json");
+        let config = |side| super::CustomProviderConfig {
+            endpoint: "https://side.example/v1".into(),
+            protocol: "chat".into(),
+            models: vec!["m".into()],
+            image_side: Some(side),
+        };
+        assert!(super::add_custom_provider_at(&path, "Side", "sk-x", config(255)).is_err());
+        assert!(super::add_custom_provider_at(&path, "Side", "sk-x", config(8193)).is_err());
+        super::add_custom_provider_at(&path, "Side", "sk-x", config(0)).unwrap();
+        let stored = super::load_store_at(&path).unwrap();
+        assert_eq!(
+            stored.entries[0].custom_provider.as_ref().unwrap().image_side,
+            None
+        );
+    }
+
+    #[test]
     fn custom_provider_update_keeps_key_and_swaps_identity_when_needed() {
         let root = temp_home("custom_update");
         let path = root.join("credentials.json");
@@ -1452,6 +1500,7 @@ mod tests {
                 endpoint: endpoint.into(),
                 protocol: protocol.into(),
                 models: models.iter().map(|m| m.to_string()).collect(),
+                image_side: None,
             };
         let id = super::add_custom_provider_at(
             &path,

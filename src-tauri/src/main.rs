@@ -70,6 +70,10 @@ mod usage_backfill;
 mod usage_store;
 mod webview2_gate;
 mod webview_recovery;
+// xAI 自有 API 出站整形 + Grok schema pattern 转写（Go gateway/xai_body.go、
+// gateway/grok_schema.go）：crate 根模块，默认与 --no-default-features 两个
+// SKU 都编译（grok_dialect 与 engine_gateway 共用）。
+mod xai_body;
 mod zcode_mcp_bridge;
 
 use acp::AcpService;
@@ -742,8 +746,7 @@ fn main() {
             commands::memory_import_run,
             commands::memory_distill,
             commands::start_agent_login,
-            commands::antigravity_switch_account,
-            commands::codex_switch_account,
+            commands::agent_switch_account,
             commands::start_grok_update,
             commands::start_acp_session,
             commands::acp_replay_events,

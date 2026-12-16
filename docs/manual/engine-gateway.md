@@ -50,7 +50,7 @@ Rust SKU 约 5.36MB；`MARIONETTE_ENGINE=magpie` 仅保留一个发布周期的�
 | 账号 | 去哪 | 出站形态 |
 |---|---|---|
 | grok | `grok_account.rs` | chat 直通 + cordis.patch |
-| codex | `codex_account.rs` | responses 直通/翻译 + WS（`MARIONETTE_CODEX_WS=1`） |
+| codex | `codex_account.rs` | responses 直通/翻译 + WS（默认开；`MARIONETTE_CODEX_WS=0` 关） |
 | claude | `claude_account.rs` | **CLI 子进程桥**，只挂 anthropic 入站；驻留进程池 + 进程内环回 HTTP MCP helper |
 | antigravity（Gemini 订阅） | `antigravity_account.rs` + `antigravity_codeassist.rs` + `antigravity_stream.rs` | Google Code Assist 的 Antigravity 线协议（`v1internal:streamGenerateContent`），**三个入站协议都接**；目录 `fetchAvailableModels` + 同模型各档位折成一个；额度行在同文件 |
 | zcode | `zcode_account.rs` | 额度只读 + trial 拒答词表（`trial_refused_for` 四道门） |
@@ -148,33 +148,49 @@ node scripts/verify-engine-contract.mts src-tauri/target/debug/marionette-engine
 
 ## 已知差距与源流
 
-- **剩余队列**：continuation 断流续答（chat.rs 尾清单）、Claude 桥 gap 1
-  （savedSession/replay/branch 家族）与 4–14 细项、WS 的 permessage-deflate/
-  分片延续帧（SOCKS 已于 2026-11-26 补上）、redact 的 crypto.go/more.go 附加规则
-  与用户词表、HEIC（红线卡住，见 bodyprep 头注）。
+- **2026-12-16 上游对照批（v0.1.4824 → v0.1.6551，3328 提交）**：8 个子代理按簇
+  走查后一次性移植约 60 项，明细与红线见 AGENTS.md「上游跟进批（2026-12-16）」节。
+  同批把旧欠账里能做的四项补上了：① 空回复判失败+换人、② 无名 tool call 历史
+  清洗对齐、③ responses item id 被拒去 id 重发、⑤ `POST /v1/responses/compact`
+  路由（④ 无 Vertex/Gemini 出站不可达；⑥ 的 chat 直通半边 11-19 已接）。
+- **2026-12-16 二批（「全部检查」定案后）**：已落地——单登录态切换（四族统一
+  `agent_switch_account`：Claude/Codex/Grok 官方 CLI logout→login；Antigravity 隔离
+  `GEMINI_HOME` 重授权后原子替换 live token；Codex 只读 `auth.json`，多账号池/粘性/
+  持久 rest/`#account` 已删；Antigravity 自建池已撤，仅留思考签名最小版：signed call id、
+  400 全 skip 重试、est 0）、Grok/xAI 五修（xai_body 整形、pattern 扩面、回放 custom id、
+  custom 整数豁免、config.toml BOM）、tool-loop guard（请求侧 8/9 轮 + 流侧 256/24 截流，
+  默认开、`MARIONETTE_NO_LOOP_GUARD=1` 关）、image_shrink（`imageSide` 256–8192，
+  默认关；自定义来源可在对话框设置 → credentials → 来源同步 → 引擎 `provider set
+  imageSide=`）、Codex WS 默认开（`MARIONETTE_CODEX_WS=0` 关，失败回退 HTTP）与本地
+  来源模板预填。红线与边界见 AGENTS.md「上游跟进二批」节。
+- **剩余队列**：continuation 的 anthropic prefill 半边与 messages/responses 翻译
+  路径续答、Claude 桥 gap 1（savedSession/replay/branch 家族）、Claude 思考签名、
+  WS permessage-deflate/分片延续帧、Codex 自动花周 reset（不做）、redact 的
+  crypto.go/more.go 附加规则与用户词表、HEIC（红线）、Antigravity 文本签名/多
+  signer/大签名文件存储（最小版只内嵌 tool-call 签名）、新厂商预设（vendor_presets
+  仍 7 家；本地来源走模板预填）、`/v1/embeddings`、`/v1beta/interactions`、
+  imgmask/PP-OCR、System One / Decisions 智能路由组（不做）；结构性：订阅账号
+  作为组成员不参与失败转移。多账号池不做（单登录态产品定案）。
+- **magpie 回退 SKU 导入（2026-12-16 修）**：上游 v0.1.6463 重写 `body_cap.go` 的
+  合身判定（旧锚 `page := !byteCapRefusal(res.StatusCode, b)` 没了），
+  `tools\import-magpie.ps1` 改钉新行 `explicit := byteCapRefusal(...)`（旧锚仍兼容
+  ≤ v0.1.6462 的钉版）；同时把目录复制改 robocopy 并 `/XD testdata`（上游 275
+  字符 fixture 路径会打死 PS 5.1 的 `Copy-Item`）。沙箱实测 v0.1.6552 导入 + 种子
+  `go build` 通过。**vendored 快照仍 v0.1.4999，未升级**；升级前先跑
+  `npx tsx scripts/upstream-watch.mts --verify <tag>` 在隔离 worktree 里量体积、过合同。
 - **T13 真 key 对账**已完成核心来源；剩余边缘组合继续按真实使用补。
 - **T14** 已把 Rust 翻为默认 SKU；magpie 回退保留一个稳定发布周期。
-- **上游 v0.1.4514 → v0.1.4824 对照（2026-11-26，310 个 tag / 395 个提交，只读走查，未跑合同套件）**：
-  无 P1。已补：Codex 客户端版本下限 0.159.0 → 0.169.1（GPT-6.2 Sol/Astra 要
-  0.166.0 才被后端列出）。**仍缺的 P2**：
-  - chat 直通的空回复不判失败、不重问（`d847b7969`、`b099c8306`）；
-  - 无名 tool call 只在部分路线清洗，严格上游每轮 400（`33b04b64e`）；
-  - input item id 被拒不换 plain id 重发（`8bda3d555`）；
-  - Gemini 2.5+ 在 Google 域名上的 `max_tokens` 思考余量（`02d7e79a2`、`8bed54271`）；
-  - `POST /v1/responses/compact` 无路由（`6e6da86c8`、`1f5cd71d9`）；
-  - Claude 桥被限额拒答后不休息到 resetsAt（`c98c3df72`）；
-  - `/v1/models` 返回裸 JSON 数组的来源读不出（Together，`f203b1072`）；
-  - Codex 中继遇 `agent_message` 400 不改写重发（`1bcab610f`）；
-  - 结构性：订阅账号作为组成员不参与失败转移（排头时耗尽直接 429/401，非头时轮不到）。
-  P3（休息表分级、图片张数上限、Ultra 档位、`fit` 路由等）见当日会话与
-  `<clone>/.marionette-watch/digests/`。**vendored 快照没有跟进**：导入器在
-  4824 上锚点齐全，但 `internal/gateway` → `internal/coderun` 会把 goja（JS 解释器）
-  链进种子，并带回 Artifacts 等新端点与后台外联；要升先跑
-  `npx tsx scripts/upstream-watch.mts --verify <tag>` 在隔离 worktree 里量体积、过合同。
+- **历史对照（v0.1.4514 → v0.1.4824，2026-11-26）**：当时的 P2 列表现已全部清账
+  （空回复/无名调用/item id/compact 在 2026-12-16 批补；Gemini 思考余量不可达；
+  Claude 桥 rest 分级随候选循环批补上）。
 - **Antigravity（Gemini 订阅）对话桥**（2026-11-26 从 v0.1.4514 移植，此前 Rust 引擎
   只有这一族的额度行、开关空转）：红线与差距全表见 AGENTS.md「Antigravity（Gemini
-  订阅）对话桥」节。仍缺的：思考签名回传、`dropPseudoCalls`、GIF→PNG、Google 搜索执行 /
-  图片生成工具、多账号池、被拒记忆（agForeseeing）、`catalog.Decorate` 的窗口补全。
-- 各模块差距清单在**各自头注**（最重的是 claude_account.rs 14 条）。
+  订阅）对话桥」节。仍缺的：`dropPseudoCalls`、GIF→PNG、Google 搜索执行 / 图片生成工具、
+  多 signer / 文本签名存储、被拒记忆（agForeseeing）、`catalog.Decorate` 的窗口补全
+  （2026-12-16 已补思考签名最小版；多账号池按单登录态定案不做）。
+- 各模块差距清单在**各自头注**（最重的是 claude_account.rs 14 条；2026-12-16 批
+  补了首帧前状态码、safeguards 分类、缓存 TTL 选择、首轮渲染、服务端工具剔除、
+  工具名 64 上限，savedSession 家族仍缺）。
+- 上游行为参照文档：`../magpie-upstream/docs/subsystems/{gateway-routing,providers-accounts,claude-subscription-bridge}.md`。
 - 本手册蒸馏自：AGENTS.md「上游移植管线/引擎方言与子系统批次/引擎 Rust 化」段 +
   `docs/plans/plan-engine-rust.md` 全账本 + 收尾/收尾2 批（2026-11-18）实作。

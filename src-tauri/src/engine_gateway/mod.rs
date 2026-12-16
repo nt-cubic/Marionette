@@ -12,7 +12,9 @@
 //! 编译；接进 main.rs 的 serve 链是账本里的任务，别提前焊死。
 // Shared between `marionette` (uses `cli::run` / GUI hooks) and the standalone
 // `marionette-engine` contract binary (uses `cli::main`). LTO strips uncalled
-// items per target in release builds.
+// items per target in release builds. Each binary also leaves the other's and
+// test-only helpers unreferenced, so keep the blanket allow; genuinely unused
+// functions are removed in the owning module instead of being hidden here.
 #![allow(dead_code)]
 
 pub mod affinity;
@@ -33,8 +35,10 @@ pub mod effort;
 pub mod grok_account;
 pub mod groups;
 pub mod httpd;
+pub mod image_shrink;
 pub mod integral;
 pub mod key_balances;
+pub mod loop_guard;
 pub mod messages;
 pub mod opencode_client;
 pub mod plan_quotas;
@@ -48,6 +52,7 @@ pub mod responses;
 pub mod routes;
 pub mod store;
 pub mod textcalls;
+pub mod tool_loop;
 pub mod translate;
 pub mod usage_ledger;
 pub mod vendor_presets;
@@ -248,6 +253,9 @@ pub struct Gateway {
     pub store: Mutex<store::Store>,
     pub catalog: catalog::Catalog,
     pub caps: Mutex<std::collections::HashMap<String, usize>>,
+    /// 各来源已成功接受（<400）的最大请求体字节数（Go bodyCaps.accepted，
+    /// 4aa95364d）：同量级的瞬时代理 502/520 网页不被误当固定字节上限。
+    pub accepted: Mutex<std::collections::HashMap<String, usize>>,
     /// 会话粘性（affinity.rs）：同会话粘住曾答账号——厂商缓存命中 =
     /// 速度与成本（Go affinity.go 的最小版）。
     pub affinity: affinity::Affinity,
@@ -265,6 +273,7 @@ impl Gateway {
             store: Mutex::new(store::Store::load()?),
             catalog: catalog::Catalog::default(),
             caps: Mutex::new(std::collections::HashMap::new()),
+            accepted: Mutex::new(std::collections::HashMap::new()),
             affinity: affinity::Affinity::load(),
             usage: usage_ledger::UsageLedger::open(),
             prev: std::sync::Arc::new(prev_response::PrevStore::default()),
@@ -528,7 +537,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(codex_account::Seam {
             base: String::new(),
-            logins_dir: dir.join("engine-data"),
+            data_dir: dir.join("engine-data"),
             codex_home: dir.join("codex"),
         });
         // Claude 重新登录。

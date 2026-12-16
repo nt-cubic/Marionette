@@ -16,8 +16,10 @@
 //! 红线：只读；出站失败安静跳过（不出行）；HTTP 一律在调用方已放 store 锁之后
 //! （本模块拿到的是 provider 快照）；单来源 10s 封顶（quota_kit::FETCH_TIMEOUT）；
 //! 钥匙只进 header，不进任何字符串/日志。
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -331,6 +333,19 @@ fn last_date(s: &str) -> Option<String> {
     found
 }
 
+/// 团队套餐要问的根（Go zhipuTeamRoots）：自己的 host 先，open.bigmodel.cn
+/// 再问 ZCode 问的 bigmodel.cn。
+fn zhipu_roots(host: &str) -> Vec<String> {
+    let own = format!("https://{host}");
+    if host == "open.bigmodel.cn" || host.ends_with("bigmodel.cn") {
+        let biz = "https://bigmodel.cn".to_string();
+        if biz != own {
+            return vec![own, biz];
+        }
+    }
+    vec![own]
+}
+
 /// 智谱团队套餐窗口（Go zhipuKeyTeamWindows）：type=2，团队的 org/project 进
 /// header（用户给了才带——没给是猜，Go 同款）；自己的 host 先、再 ZCode 问的地方。
 fn zhipu_team_windows(
@@ -338,17 +353,7 @@ fn zhipu_team_windows(
     key: &str,
     team: Option<(String, String)>,
 ) -> Option<(String, Vec<Win>)> {
-    let own = format!("https://{host}");
-    let biz = if host == "open.bigmodel.cn" || host.ends_with("bigmodel.cn") {
-        "https://bigmodel.cn".to_string()
-    } else {
-        own.clone()
-    };
-    let mut roots = vec![own.clone()];
-    if biz != own {
-        roots.push(biz.clone());
-    }
-    for root in roots {
+    for root in zhipu_roots(host) {
         let mut headers = vec![
             h("Authorization", key),
             h("Accept", "application/json"),
@@ -359,7 +364,7 @@ fn zhipu_team_windows(
             headers.push(h("Bigmodel-Project", project));
             headers.push(h(
                 "Set-Language",
-                if biz == "https://bigmodel.cn" {
+                if root == "https://bigmodel.cn" {
                     "zh"
                 } else {
                     "en"
@@ -382,6 +387,221 @@ fn zhipu_team_windows(
     None
 }
 
+// ---------------------------------------------------------------------------
+// 团队 key 自己找 project（Go zhipu_team_found.go，1e6573fbd / #10141）
+// ---------------------------------------------------------------------------
+
+/// 找到的团队缓存 30 分钟、没有 15 分钟（Go zhipuFoundFor / zhipuNoneFor）。
+const ZHIPU_FOUND_FOR: Duration = Duration::from_secs(30 * 60);
+const ZHIPU_NONE_FOR: Duration = Duration::from_secs(15 * 60);
+/// 一次读取最多试几个团队项目（Go zhipuTeamProbes：多团队账号不一次问全）。
+const ZHIPU_TEAM_PROBES: usize = 3;
+
+#[derive(Clone)]
+struct ZhipuFoundEntry {
+    /// None = 这个账号列不出团队（缓存「没有」）。
+    team: Option<(String, String)>,
+    until: Instant,
+}
+
+fn zhipu_found_cell() -> &'static Mutex<HashMap<String, ZhipuFoundEntry>> {
+    static FOUND: std::sync::OnceLock<Mutex<HashMap<String, ZhipuFoundEntry>>> =
+        std::sync::OnceLock::new();
+    FOUND.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 钥匙的缓存 id：哈希，不把钥匙明文放进 map 的键。
+fn zhipu_key_id(key: &str) -> String {
+    let digest = Sha256::digest(key.as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Go zhipuHeaderValue：应答里的 id 得是可打印 ASCII 字符串才进 header，
+/// 否则空。
+fn header_id(v: Option<&Value>) -> String {
+    let s = v.and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if !s.is_empty() && s.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        s.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// 钥匙自己账号列出的团队 coding plan 项目（Go zhipuKeyTeamsAt）：
+/// `{root}/api/biz/customer/getCustomerInfo`，裸钥匙（Authorization: key），
+/// `data.organizations[].projects[]` 里 projectType=2（数字或数字串）的是
+/// 团队项目。信封不对 / code 不是 0·200 / 没有 organizations 列表 = 读不
+/// 出（None，安静）——绝不是「没有团队」。
+fn get_customer_info(root: &str, key: &str) -> Option<Vec<(String, String)>> {
+    let url = format!("{root}/api/biz/customer/getCustomerInfo");
+    let headers = vec![
+        h("Authorization", key),
+        h("Accept", "application/json"),
+        h("Accept-Language", "en-US,en"),
+        h("Content-Type", "application/json"),
+    ];
+    let reply = get(&url, &headers)?;
+    if !reply.ok() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(&reply.body).ok()?;
+    let code = match v.get("code") {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        _ => String::new(),
+    };
+    if !matches!(code.as_str(), "" | "0" | "200" | "null") {
+        return None;
+    }
+    let orgs = v.pointer("/data/organizations")?.as_array()?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for org in orgs {
+        let org_id = header_id(org.get("organizationId"));
+        if org_id.is_empty() {
+            continue;
+        }
+        for project in org
+            .get("projects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if num(project.get("projectType")) != Some(2.0) {
+                continue;
+            }
+            let project_id = header_id(project.get("projectId"));
+            if project_id.is_empty() {
+                continue;
+            }
+            let team = (org_id.clone(), project_id);
+            if !out.contains(&team) {
+                out.push(team);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// 只贴了团队 key（org/project 没填全）时的团队窗口（Go
+/// zhipuFoundTeamWindows）：缓存命中就直接用；否则问钥匙自己的账号要团队
+/// 项目，最多试 [`ZHIPU_TEAM_PROBES`] 个（`typed` 非空的一段收窄候选），
+/// 拿到就接进 [`zhipu_team_windows`] 并缓存。getCustomerInfo 读不出 /
+/// 全都问不出窗口 = 安静 None（绝不当「没有套餐」），外层还有裸问兜底。
+fn zhipu_found_team_windows(
+    host: &str,
+    key: &str,
+    typed: &(String, String),
+) -> Option<(String, Vec<Win>)> {
+    let fits = |team: &(String, String)| -> bool {
+        (typed.0.is_empty() || typed.0 == team.0) && (typed.1.is_empty() || typed.1 == team.1)
+    };
+    let id = zhipu_key_id(key);
+    // 缓存：命中的团队直接再问一次额度（30 分钟内不再打 getCustomerInfo）；
+    // 缓存「没有团队」在 15 分钟内也直接认（Go zhipuNoneFor）。
+    let cached = zhipu_found_cell()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&id)
+        .cloned()
+        .filter(|e| Instant::now() < e.until);
+    if let Some(entry) = cached {
+        match entry.team {
+            Some(team) if fits(&team) => {
+                if let Some(found) = zhipu_team_windows(host, key, Some(team.clone())) {
+                    zhipu_found_set(&id, Some(team), ZHIPU_FOUND_FOR);
+                    return Some(found);
+                }
+            }
+            None => return None,
+            _ => {}
+        }
+    }
+    let teams = zhipu_roots(host)
+        .iter()
+        .find_map(|root| get_customer_info(root, key))?;
+    for team in teams.iter().filter(|t| fits(t)).take(ZHIPU_TEAM_PROBES) {
+        if let Some(found) = zhipu_team_windows(host, key, Some(team.clone())) {
+            zhipu_found_set(&id, Some(team.clone()), ZHIPU_FOUND_FOR);
+            return Some(found);
+        }
+    }
+    // 列得出账号、问不出团队窗口：缓存「没有」，15 分钟内不再翻账号。
+    zhipu_found_set(&id, None, ZHIPU_NONE_FOR);
+    None
+}
+
+fn zhipu_found_set(id: &str, team: Option<(String, String)>, for_how_long: Duration) {
+    zhipu_found_cell()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
+            id.to_string(),
+            ZhipuFoundEntry {
+                team,
+                until: Instant::now() + for_how_long,
+            },
+        );
+}
+
+/// 测试缝：团队查找缓存全清（模块级状态，防跨测试渗漏）。
+#[cfg(test)]
+fn reset_zhipu_found_for_tests() {
+    zhipu_found_cell()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+}
+
+/// 智谱加油包剩余量（Go `zhipuBooster`，030666e80）：控制台 BoostPackCard 读
+/// `GET /api/biz/boosterPack/usage/remaining` 的
+/// `{"code":200,"data":{"remainingPercent":85.5,"totalMagnitude":30000,
+/// "totalBalance":25650},"success":true}`。`totalBalance` 缺时
+/// `totalMagnitude × remainingPercent / 100`；没有 `remainingPercent`
+/// （"0个 可使用"）= 没有加油包。返回 None = 没包/读不出（安静，不改任何
+/// 窗口）。
+fn parse_zhipu_booster(body: &str) -> Option<f64> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let data = v.get("data")?;
+    let pct = num(data.get("remainingPercent"))?;
+    let left = match num(data.get("totalBalance")) {
+        Some(left) => left,
+        None => num(data.get("totalMagnitude")).map(|total| (total * pct).round() / 100.0)?,
+    };
+    Some(left.max(0.0))
+}
+
+/// 个人套餐钥匙的加油包行（Go `withZhipuBooster`）：只在 open.bigmodel.cn
+/// 上问（Z.ai 的控制台不卖、团队套餐没有——credits-pack：「团队套餐暂不
+/// 支持购买加油包」）。有剩余就把「Booster pack」一行并进套餐窗口
+/// （aside 语义：钱包读数不是份额）；窗口的 Credits 标记（Go 侧让路由
+/// 不把钥匙按「撑到下周」处理）是路由半边，本引擎的额度面只读展示、
+/// 没有路由消费者，不在此处落。失败安静跳过。
+fn with_zhipu_booster(host: &str, key: &str, read: &mut Read) {
+    if host != "open.bigmodel.cn" {
+        return;
+    }
+    let url = format!("https://{host}/api/biz/boosterPack/usage/remaining");
+    let headers = vec![
+        h("Authorization", key),
+        h("Accept", "application/json"),
+        h("Accept-Language", "en-US,en"),
+    ];
+    let Some(body) = get(&url, &headers) else {
+        return;
+    };
+    if !body.ok() {
+        return;
+    }
+    let Some(left) = parse_zhipu_booster(&body.body) else {
+        return;
+    };
+    let mut w = Win::new("Booster pack", 0.0);
+    w.balance = Some(left);
+    w.unit = "credits".into();
+    w.aside = true;
+    read.windows.push(w);
+}
+
 fn read_zhipu_plan(p: &Provider, host: &str, key: &str) -> Option<Read> {
     let root = format!("https://{host}");
     let url = format!("{root}/api/monitor/usage/quota/limit");
@@ -395,14 +615,27 @@ fn read_zhipu_plan(p: &Provider, host: &str, key: &str) -> Option<Read> {
     let refused = matches!(result, Err(ReadErr::Refused));
     let empty = !matches!(&result, Ok((_, ws)) if !ws.is_empty());
     if empty && !refused {
-        let team = {
+        // 手填团队（org/project 都全）独占：只按它问。只贴了团队 key
+        //（没填 / 只填一半）时先从钥匙自己的账号找团队项目（#10141），
+        // 再退回无团队头裸问（Go zhipuKeyTeamWindows 的形状）。
+        let typed = {
             let t = p.extra.get("zhipuTeam");
-            let org = text(t.and_then(|t| t.get("org"))).trim().to_string();
-            let project = text(t.and_then(|t| t.get("project"))).trim().to_string();
-            (!org.is_empty() && !project.is_empty()).then_some((org, project))
+            (
+                text(t.and_then(|t| t.get("org"))).trim().to_string(),
+                text(t.and_then(|t| t.get("project"))).trim().to_string(),
+            )
         };
-        if let Some((plan, ws)) = zhipu_team_windows(host, key, team) {
-            return Some(Read::new(&plan, ws));
+        if !typed.0.is_empty() && !typed.1.is_empty() {
+            if let Some((plan, ws)) = zhipu_team_windows(host, key, Some(typed)) {
+                return Some(Read::new(&plan, ws));
+            }
+        } else {
+            if let Some((plan, ws)) = zhipu_found_team_windows(host, key, &typed) {
+                return Some(Read::new(&plan, ws));
+            }
+            if let Some((plan, ws)) = zhipu_team_windows(host, key, None) {
+                return Some(Read::new(&plan, ws));
+            }
         }
     }
     let (level, ws) = result.ok()?;
@@ -410,6 +643,8 @@ fn read_zhipu_plan(p: &Provider, host: &str, key: &str) -> Option<Read> {
         return None;
     }
     let mut read = Read::new(&level, ws);
+    // 个人套餐读到了才问加油包（Go：err == nil 且窗口非空的那条边）。
+    with_zhipu_booster(host, key, &mut read);
     // 套餐期（#1191）：订阅列表，同一把钥匙问
     let sub_url = format!("{root}/api/biz/subscription/list");
     let headers = vec![
@@ -1491,6 +1726,185 @@ mod tests {
         let team = requests.iter().find(|r| r.path.contains("type=2")).unwrap();
         assert_eq!(team.header("bigmodel-organization"), "org-1");
         assert_eq!(team.header("bigmodel-project"), "proj-1");
+    }
+
+    /// 智谱加油包（Go 030666e80 / TestZhipuBoosterPack 的形状集）：控制台
+    /// 应答的各种形态、并进个人套餐窗口、Z.ai 不问。
+    #[test]
+    fn zhipu_booster_pack_read_and_merged() {
+        // 纯解析：数值 / 文本数字 / 缺 totalBalance 按比例算 / 用完 / 没包 /
+        // 拒答信封 / 非 JSON。
+        let full = r#"{"code":200,"msg":"操作成功","data":{"remainingPercent":85.5,
+            "totalMagnitude":30000,"totalBalance":25650,"unusedPackCount":0,
+            "nearestExpireTime":"2027-01-31 10:00:00"},"success":true}"#;
+        assert_eq!(parse_zhipu_booster(full), Some(25650.0));
+        let as_text = r#"{"code":200,"data":{"remainingPercent":"85.5","totalMagnitude":"30000",
+            "totalBalance":"25650.000000"},"success":true}"#;
+        assert_eq!(parse_zhipu_booster(as_text), Some(25650.0));
+        let no_balance = r#"{"code":200,"data":{"remainingPercent":85.5,"totalMagnitude":30000},"success":true}"#;
+        assert_eq!(parse_zhipu_booster(no_balance), Some(25650.0));
+        let spent = r#"{"code":200,"data":{"remainingPercent":0,"totalMagnitude":10000,"totalBalance":0},"success":true}"#;
+        assert_eq!(parse_zhipu_booster(spent), Some(0.0));
+        assert_eq!(
+            parse_zhipu_booster(
+                r#"{"code":200,"data":{"remainingPercent":null,"unusedPackCount":0},"success":true}"#
+            ),
+            None,
+            "没有 remainingPercent = 没有加油包"
+        );
+        assert_eq!(
+            parse_zhipu_booster(r#"{"code":200,"data":null,"success":true}"#),
+            None
+        );
+        assert_eq!(
+            parse_zhipu_booster(r#"{"code":1000,"msg":"身份验证失败。","success":false}"#),
+            None
+        );
+        assert_eq!(parse_zhipu_booster("<html>502 Bad Gateway</html>"), None);
+
+        // 端到端：个人套餐 + 加油包并进同一张卡；Z.ai 不问加油包。
+        let _lock = super::super::TEST_SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mock = Mock::start();
+        mock.route(
+            "/api/monitor/usage/quota/limit",
+            200,
+            r#"{"code":200,"msg":"操作成功","success":true,"data":{"level":"pro","limits":[
+                {"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":100,"nextResetTime":4102444800000},
+                {"type":"CREDIT_LIMIT","unit":6,"number":1,"percentage":100,"nextResetTime":4102444800000},
+                {"type":"TIME_LIMIT","unit":5,"number":1,"percentage":3,"nextResetTime":4102444800000}]}}"#,
+        );
+        mock.route(
+            "/api/biz/boosterPack/usage/remaining",
+            200,
+            full,
+        );
+        let _r = Redirects::new(&[
+            redirect("https://open.bigmodel.cn", &mock.base),
+            redirect("https://api.z.ai", &mock.base),
+        ]);
+        let providers = vec![
+            provider(
+                r#"{"id":"glm","name":"GLM","key":"glm-key","chat":"https://open.bigmodel.cn/api/coding/paas/v4"}"#,
+            ),
+            provider(
+                r#"{"id":"zai","name":"Z.ai","key":"zai-key","chat":"https://api.z.ai/api/coding/paas/v4"}"#,
+            ),
+        ];
+        let rows = rows(&providers);
+        assert_eq!(rows.len(), 2);
+        let glm = rows.iter().find(|r| r["provider"] == "glm").unwrap();
+        let windows = glm["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 4, "三个套餐窗口 + 加油包一行");
+        let booster = windows.last().unwrap();
+        assert_eq!(booster["name"], "Booster pack");
+        assert_eq!(booster["balance"], 25650.0);
+        assert_eq!(booster["unit"], "credits");
+        // Z.ai 的控制台不卖加油包：绝不替它问。
+        for request in mock.requests() {
+            if request.path.contains("boosterPack") {
+                assert_eq!(
+                    request.header("authorization"), "glm-key",
+                    "只有 open.bigmodel.cn 的钥匙问加油包"
+                );
+            }
+        }
+    }
+
+    /// 团队 key 自动找 project（Go 1e6573fbd / #10141）：只贴 key 时
+    /// getCustomerInfo 列账号组织，projectType=2（数字或数字串）的进
+    /// Bigmodel-Organization/Project 头；找到的缓存 30 分钟；读不出时
+    /// 安静退回无头裸问。
+    #[test]
+    fn zhipu_team_key_finds_its_project() {
+        let _lock = super::super::TEST_SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reset_zhipu_found_for_tests();
+        let mock = Mock::start();
+        // 个人套餐：没有（空 limits）→ 走团队链路。
+        mock.route(
+            "/api/monitor/usage/quota/limit",
+            200,
+            r#"{"success":true,"data":{"level":"","limits":[]}}"#,
+        );
+        // 账号组织：o1 的 p1 是普通项目（type 1）、p2 是团队 coding plan
+        //（type 2 数字串）；o2 的 p3 也是团队项目（type 2 数字）。
+        mock.route(
+            "/api/biz/customer/getCustomerInfo",
+            200,
+            r#"{"code":200,"msg":"ok","success":true,"data":{"organizations":[
+                {"organizationId":"o1","projects":[{"projectId":"p1","projectType":1},{"projectId":"p2","projectType":"2"}]},
+                {"organizationId":"o2","projects":[{"projectId":"p3","projectType":2}]}]}}"#,
+        );
+        mock.route("/api/monitor/usage/quota/limit?type=2", 200,
+            r#"{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":9}]}}"#);
+        let _r = Redirects::new(&[redirect("https://open.bigmodel.cn", &mock.base)]);
+        let providers = vec![provider(
+            r#"{"id":"team","name":"Team","key":"team-key","chat":"https://open.bigmodel.cn/api/coding/paas/v4"}"#,
+        )];
+        let rows = rows(&providers);
+        assert_eq!(rows.len(), 1, "团队窗口接进现有 zhipu_team_windows 链路");
+        assert_eq!(rows[0]["plan"], "GLM Coding Team");
+        let requests = mock.requests();
+        let asked = requests
+            .iter()
+            .filter(|r| r.path.contains("type=2"))
+            .collect::<Vec<_>>();
+        assert!(!asked.is_empty());
+        for r in &asked {
+            assert_eq!(r.header("bigmodel-organization"), "o1");
+            assert_eq!(r.header("bigmodel-project"), "p2");
+        }
+        // 30 分钟缓存：再读一次只问额度，不再问 getCustomerInfo。
+        let info_before = mock
+            .requests()
+            .iter()
+            .filter(|r| r.path.contains("getCustomerInfo"))
+            .count();
+        assert_eq!(info_before, 1, "roots 各问一次即中");
+        drop(requests);
+        let second = super::rows(&providers);
+        assert_eq!(second.len(), 1);
+        let info_after = mock
+            .requests()
+            .iter()
+            .filter(|r| r.path.contains("getCustomerInfo"))
+            .count();
+        assert_eq!(info_after, info_before, "缓存期内不再翻账号");
+    }
+
+    /// getCustomerInfo 读不出（这里 404）→ 安静跳过，退回无团队头裸问
+    ///（Go：unknown 绝不是「没有套餐」；裸问是原有兜底）。
+    #[test]
+    fn zhipu_team_lookup_failure_falls_back_to_bare_ask() {
+        let _lock = super::super::TEST_SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reset_zhipu_found_for_tests();
+        let mock = Mock::start();
+        mock.route(
+            "/api/monitor/usage/quota/limit",
+            200,
+            r#"{"success":true,"data":{"level":"","limits":[]}}"#,
+        );
+        // 没有 getCustomerInfo 路由 → 404 → 读不出。
+        mock.route("/api/monitor/usage/quota/limit?type=2", 200,
+            r#"{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":9}]}}"#);
+        let _r = Redirects::new(&[redirect("https://open.bigmodel.cn", &mock.base)]);
+        let providers = vec![provider(
+            r#"{"id":"team","name":"Team","key":"bare-key","chat":"https://open.bigmodel.cn/api/coding/paas/v4"}"#,
+        )];
+        let rows = rows(&providers);
+        assert_eq!(rows.len(), 1, "裸问兜底照常出窗");
+        let requests = mock.requests();
+        let team = requests
+            .iter()
+            .find(|r| r.path.contains("type=2"))
+            .unwrap();
+        assert!(team.header("bigmodel-organization").is_empty());
+        assert!(team.header("bigmodel-project").is_empty());
     }
 
     #[test]

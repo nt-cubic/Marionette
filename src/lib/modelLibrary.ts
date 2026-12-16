@@ -11,7 +11,7 @@ import type { ModelDef } from "./types";
 export type SourceModel = { id: string; label: string; nativeIds: Record<string, string[]> };
 /** A provider the agent already lists itself that is the same account as a source. */
 export type NativeAccountRef = { provider: string; label: string };
-export type ModelSource = { id: string; label: string; endpoint: string; protocol: string; origins: string[]; models: SourceModel[]; issue: string | null; missingEnv?: string[]; nativeAccounts?: Record<string, NativeAccountRef[]> };
+export type ModelSource = { id: string; label: string; endpoint: string; protocol: string; origins: string[]; models: SourceModel[]; issue: string | null; missingEnv?: string[]; nativeAccounts?: Record<string, NativeAccountRef[]>; imageSide?: number | null };
 /**
  * One subscription sign-in. `owner` names the agent whose catalogue serves the
  * account and the native provider it lists the account under (`""` when that

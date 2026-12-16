@@ -43,34 +43,95 @@ fn positive(item: &serde_json::Value, keys: &[&str]) -> u64 {
         .unwrap_or(0)
 }
 
-fn takes_images(item: &serde_json::Value) -> bool {
-    // 两种形状都认（magpie live.go 同款）：modalities.input 数组，
-    // 或 input_modalities 数组。
-    let lists = [
-        item.get("modalities")
-            .and_then(|m| m.get("input"))
-            .and_then(|v| v.as_array()),
-        item.get("input_modalities").and_then(|v| v.as_array()),
-    ];
-    for list in lists.into_iter().flatten() {
-        if list.iter().any(|v| v.as_str() == Some("image")) {
-            return true;
+/// 字符串清单归一成 kinds（Go catalog.Kinds 同口径）：小写去空格、媒体类型
+/// 归到大类（`image/jpeg` → `image`、`application/pdf` → `pdf`）、未知词原样
+/// 保留、去重。厂商把模态写成媒体类型清单时按字面读会错杀一整批能看图的
+/// 模型（OpenCode Go 实锤，见 Go 注释）。
+fn kinds_of(list: &[serde_json::Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for v in list {
+        let Some(s) = v.as_str() else { continue };
+        let k = s.trim().to_ascii_lowercase();
+        let k = match k.split_once('/') {
+            Some(("image" | "video" | "audio" | "text", _)) => {
+                k.split('/').next().unwrap_or("").to_string()
+            }
+            _ if k == "application/pdf" => "pdf".to_string(),
+            _ => k,
+        };
+        if !k.is_empty() && !out.contains(&k) {
+            out.push(k);
         }
     }
-    false
+    out
 }
 
-/// 厂商行有没有自己声明过 input 模态（takes_images 同款两种形状）。
-/// 兜底用它区分「厂商说了 text-only」与「厂商什么都没说」——Go Decorate
-/// 只在厂商没说（ImageInput == nil）时认目录的图片信息。
+/// 厂商行声明过的 input 模态（Go liveModalities / fetchPage 同口径）：
+/// ① `modalities.input`；② 同一对象里 Ark 的 `input_modalities`；③ 行顶层
+/// `input_modalities`（OpenRouter 要求 provider 清单用的形状）——三步按 Go
+/// 的顺序互斥推进（上一步说了 output 也不换形状）；④ 扁平
+/// `modalities: ["text","image"]` 字符串数组，只在没点名 input 清单时当
+/// input 用。None = 没声明（未知）；Some（含空表）= 声明了（空表 = 明确
+/// 不吃图）。怪值（数字/布尔/字符串/混合数组/畸形对象）一律当没说——
+/// 不炸列表（#7901）。
+fn input_kinds(item: &serde_json::Value) -> Option<Vec<String>> {
+    fn arr(v: Option<&serde_json::Value>) -> Option<&Vec<serde_json::Value>> {
+        v.and_then(|v| v.as_array())
+    }
+    let modalities = item.get("modalities");
+    // 形状①：modalities 对象的 input / output。output 说了话（哪怕没给
+    // input）也算这个形状在用，不再退到别的形状（Go：ins、outs 都为 nil
+    // 才走下一步）。
+    let mut ins = arr(modalities.and_then(|m| m.get("input")));
+    let mut spoke = arr(modalities.and_then(|m| m.get("output"))).is_some();
+    if ins.is_none() && !spoke {
+        // 形状②：同一对象里 Ark 的 input_modalities / output_modalities。
+        let ark = arr(modalities.and_then(|m| m.get("input_modalities")));
+        spoke = arr(modalities.and_then(|m| m.get("output_modalities"))).is_some();
+        if ark.is_some() || spoke {
+            ins = ark;
+        }
+    }
+    if ins.is_none() && !spoke {
+        // 形状③：行顶层的 input_modalities / output_modalities（OpenRouter
+        // 要求 provider 清单用的形状）。
+        let top = arr(item.get("input_modalities"));
+        if top.is_some() || arr(item.get("output_modalities")).is_some() {
+            ins = top;
+        }
+    }
+    // 形状④：扁平字符串数组（全为字符串才算；`["text",42]` 当没说）。
+    if ins.is_none() {
+        if let Some(list) = modalities.and_then(|m| m.as_array()) {
+            if list.iter().all(|v| v.as_str().is_some()) {
+                ins = Some(list);
+            }
+        }
+    }
+    ins.map(|list| kinds_of(list))
+}
+
+fn takes_images(item: &serde_json::Value) -> bool {
+    if let Some(kinds) = input_kinds(item) {
+        return kinds.iter().any(|k| k == "image");
+    }
+    // 没声明过 input 模态时，布尔 `supports_images` 供给图片答案
+    // （WorkBuddy2API Panel 的清单形状，#8835 / Go d749c942c：
+    // `m.ImageInput == nil` 才认；非布尔值当没说，不动邻居行）。
+    item.get("supports_images")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// 厂商行有没有自己回答过图片问题（input 模态声明——空表也算——或布尔
+/// `supports_images`）。兜底用它区分「厂商说了 text-only / 说了布尔」与
+/// 「厂商什么都没说」——Go Decorate 只在厂商没答（ImageInput == nil）时
+/// 认目录的图片信息，目录不得翻案。
 fn said_input_modalities(item: &serde_json::Value) -> bool {
-    item.get("modalities")
-        .and_then(|m| m.get("input"))
-        .and_then(|v| v.as_array())
-        .is_some()
+    input_kinds(item).is_some()
         || item
-            .get("input_modalities")
-            .and_then(|v| v.as_array())
+            .get("supports_images")
+            .and_then(|v| v.as_bool())
             .is_some()
 }
 
@@ -683,5 +744,138 @@ mod tests {
         });
         assert_eq!(exact.context_window, 1_048_576);
         assert!(exact.images);
+    }
+
+    /// 厂商行的 `supports_images` 布尔（WorkBuddy2API Panel 的清单形状，
+    /// Go d749c942c）：只在没声明过 input 模态时采纳；非布尔当没说；
+    /// 声明过（哪怕空表）就以声明为准，目录（preset）不得翻案。
+    #[test]
+    fn supports_images_flag_read_like_go() {
+        let _s = sandbox();
+        crate::engine_gateway::presets::install_test_catalog(CATALOG).expect("install catalog");
+        let row = |extra: &str| {
+            let raw: serde_json::Value =
+                serde_json::from_str(&format!(r#"{{"id":"cn:deepseek-v4-pro"{extra}}}"#)).unwrap();
+            VendorRow {
+                id: "cn:deepseek-v4-pro".into(),
+                context_window: 0,
+                max_output: 0,
+                images: takes_images(&raw),
+                raw,
+            }
+        };
+        // true：真看图；false：明确不吃图（都不再吃目录的兜底）。
+        assert!(takes_images(&row(",\"supports_images\":true").raw));
+        assert!(!takes_images(&row(",\"supports_images\":false").raw));
+        // 非布尔（"true" 字符串）当没说 → 图片答案交给 preset 兜底
+        //（glm-4.5v 在目录里是视觉模型，厂商没答就该兜上）。
+        let malformed = Catalog::with_preset_fallback(VendorRow {
+            id: "glm-4.5v".into(),
+            context_window: 0,
+            max_output: 0,
+            images: false,
+            raw: serde_json::json!({ "id": "glm-4.5v", "supports_images": "true" }),
+        });
+        assert!(malformed.images, "厂商没回答过 → 目录的 image 兜底生效");
+        assert!(
+            !said_input_modalities(&malformed.raw),
+            "非布尔不算厂商回答过"
+        );
+        // 声明过 input 模态：声明赢——text-only 声明压过 supports_images:true
+        //（Go「input kinds exclude images」）；含 image 的声明压过 false；
+        // 空表声明也压过 true（Go「empty input beats images」）。
+        assert!(!takes_images(
+            &row(",\"modalities\":{\"input\":[\"text\"]},\"supports_images\":true").raw
+        ));
+        assert!(takes_images(&row(",\"input_modalities\":[\"text\",\"image\"],\"supports_images\":false").raw));
+        assert!(!takes_images(&row(",\"input_modalities\":[],\"supports_images\":true").raw));
+        // 布尔回答也算「厂商说过」：preset 不得翻案（Go Decorate 的
+        // ImageInput != nil 闸门）。
+        assert!(said_input_modalities(&row(",\"supports_images\":false").raw));
+        assert!(said_input_modalities(&row(",\"input_modalities\":[]").raw));
+        let said_no = Catalog::with_preset_fallback(row(",\"supports_images\":false"));
+        assert!(!said_no.images, "厂商说 false，目录说 image 也不翻案");
+        // glm-4.5v 是目录里的视觉模型：厂商 false 依然不翻案。
+        let vision_override = Catalog::with_preset_fallback(VendorRow {
+            id: "glm-4.5v".into(),
+            context_window: 0,
+            max_output: 0,
+            images: false,
+            raw: serde_json::json!({ "id": "glm-4.5v", "supports_images": false }),
+        });
+        assert!(!vision_override.images);
+        assert_eq!(vision_override.context_window, 64000, "窗口兜底不受影响");
+    }
+
+    /// 扁平 `modalities: ["text","image"]` 数组（Go 5099be8b0 / #7901）也算
+    /// input 模态声明；怪值（数字/布尔/混合数组/畸形对象）不炸列表也不算
+    /// 声明；行顶层 input_modalities 优先于扁平数组；媒体类型（image/jpeg）
+    /// 按 Go Kinds 归到 image。
+    #[test]
+    fn flat_modalities_read_like_go() {
+        let row = |modalities: &str| {
+            let raw: serde_json::Value = serde_json::from_str(&format!(
+                r#"{{"id":"reported-model","modalities":{modalities}}}"#
+            ))
+            .unwrap();
+            (
+                takes_images(&raw),
+                said_input_modalities(&raw),
+                input_kinds(&raw),
+            )
+        };
+        // 扁平字符串数组：声明了，含 image。
+        let (images, said, kinds) = row(r#"["text","image"]"#);
+        assert!(images && said);
+        assert_eq!(kinds, Some(vec!["text".to_string(), "image".to_string()]));
+        // 空数组：声明了（明确不吃图）。
+        let (images, said, kinds) = row("[]");
+        assert!(!images && said);
+        assert_eq!(kinds, Some(Vec::new()));
+        // 怪值：不炸、不算声明（null / 数字 / 布尔 / 字符串 / 混合数组 /
+        // 畸形对象——input 不是数组）。
+        for odd in ["null", "42", "true", "\"text->text\"", r#"["text",42]"#, r#"{"input":"text"}"#] {
+            let (images, said, kinds) = row(odd);
+            assert!(!images && !said && kinds.is_none(), "怪值 {odd} 必须安静当没说");
+        }
+        // 媒体类型归大类（Go Kinds）。
+        let (_, _, kinds) = row(r#"["text","image/jpeg","application/pdf"]"#);
+        assert_eq!(
+            kinds,
+            Some(vec![
+                "text".to_string(),
+                "image".to_string(),
+                "pdf".to_string()
+            ])
+        );
+        assert!(row(r#"["text","image/jpeg"]"#).0, "媒体类型算 image");
+        // 行顶层 input_modalities 赢过扁平数组（含空表）。
+        let item: serde_json::Value = serde_json::from_str(
+            r#"{"id":"m","modalities":["text","image"],"input_modalities":["text"]}"#,
+        )
+        .unwrap();
+        assert!(!takes_images(&item));
+        let item: serde_json::Value = serde_json::from_str(
+            r#"{"id":"m","modalities":["image"],"input_modalities":[]}"#,
+        )
+        .unwrap();
+        assert!(!takes_images(&item));
+        // Ark 的 input_modalities 在 modalities 对象里。
+        let item: serde_json::Value = serde_json::from_str(
+            r#"{"id":"m","modalities":{"input_modalities":["text","image"],"output_modalities":["text"]}}"#,
+        )
+        .unwrap();
+        assert!(takes_images(&item));
+        // parse_rows 全链：怪值行不拖累邻居行。
+        let body = r#"{"data":[
+            {"id":"flat-only","modalities":["text","image"]},
+            {"id":"odd-string","modalities":"text->text"},
+            {"id":"obj-standard","modalities":{"input":["text","image"],"output":["text"]}}
+        ]}"#;
+        let rows = parse_rows(body);
+        assert_eq!(rows.len(), 3, "怪值不得丢行");
+        assert!(rows[0].images);
+        assert!(!rows[1].images);
+        assert!(rows[2].images);
     }
 }

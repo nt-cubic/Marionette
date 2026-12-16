@@ -13,9 +13,11 @@
 //!   （「prompt too long / context length」类 = 窗口满）绝不算是字节上限**——
 //!   那是 Go 版 tooLong() 的职责（走压缩提示，不走丢图重发），连 413 都会被
 //!   它排除；401/403/429（鉴权/限流）同样不算。
-//! - [`page_over_size`]：代理页判定——空体或 HTML 起头的体 + 413/500/502/
-//!   503/504/520-524 + 本次体 ≥ 4 MiB（Go pageCapLeast；小请求的页是代理
-//!   自己的毛病，维持原样）。代理页猜出的 cap 不进长期学习表（Go 同款）。
+//! - [`page_over_size`]：代理页判定——HTML 起头的体 + 413/500/502/503/504/
+//!   520-524 + 本次体 ≥ 4 MiB（Go pageCapLeast；小请求的页是代理自己的毛病，
+//!   维持原样）。**空体不再算页**（809117bd0：上游断了会回空体，说成 413 会
+//!   让 Codex 压缩一场并不大的会话）；已成功接受过同量级请求的来源也不把
+//!   HTML 页当 cap（4aa95364d）。代理页猜出的 cap 不进长期学习表（Go 同款）。
 //! - [`unread_body_over_cap`]：marionette 补丁语义——400 + "failed to read
 //!   request body" 且体 ≥ 8 MiB 才算（小请求上这句话更可能是连接被掐）。
 use serde_json::Value;
@@ -64,10 +66,11 @@ fn unread_body_over_cap(status: u16, err_body: &[u8], sent: usize) -> bool {
     status == 400 && sent >= UNREAD_FLOOR && err_body.windows(NEEDLE.len()).any(|w| w == NEEDLE)
 }
 
-/// Go pageOverSize：代理（nginx/CDN/中转）拿自己的页顶替 API 应答——
-/// 413/500/502/503/504/520-524 或空体，来应一个 ≥ 4 MiB 的大请求
+/// Go pageOverSize：代理（nginx/CDN/中转）拿自己的网页顶替 API 应答——
+/// 413/500/502/503/504/520-524 + HTML 起头的体，来应一个 ≥ 4 MiB 的大请求
 /// （chenxiang0010 中转 502 九连发的死循环回归）。小请求的页是代理自己的
-/// 毛病，维持原样透传。
+/// 毛病，维持原样透传。**空体不算页**（809117bd0：上游断了会回空体，与
+/// 请求大小无关）。
 fn page_over_size(status: u16, err_body: &[u8], sent: usize) -> bool {
     if sent < PAGE_CAP_LEAST {
         return false;
@@ -77,16 +80,16 @@ fn page_over_size(status: u16, err_body: &[u8], sent: usize) -> bool {
     if !page_status {
         return false;
     }
-    unsaid(err_body)
+    web_page(err_body)
 }
 
-/// Go provider.Unsaid：错误体里没有厂商自己的话——空体，或一张网页
-/// （pageStart：`^<(!doctype\s+html|html[\s>]|head[\s>]|…)`）。
-fn unsaid(body: &[u8]) -> bool {
+/// Go provider.WebPage：错误体是一张网页（pageStart：`^<(!doctype\s+html|
+/// html[\s>]|head[\s>]|…)`）——空体不是。
+fn web_page(body: &[u8]) -> bool {
     let t = String::from_utf8_lossy(body);
     let t = t.trim();
     if t.is_empty() {
-        return true;
+        return false;
     }
     let t = t.trim_start_matches('\u{feff}');
     let lower = t.to_ascii_lowercase();
@@ -112,7 +115,9 @@ fn unsaid(body: &[u8]) -> bool {
 /// Go wordsOf：JSON 体把非 ASCII 转义成 `\uXXXX`（Python json.dumps 默认）时，
 /// 解码出的字符串逐行追加在原文之后再统一小写（#1669：转义后的中文限流/
 /// 窗口词也要读得到）。三张词表全是 `(?i)`，这里一次小写后全用小写词表。
-fn error_words(body: &[u8]) -> String {
+/// `pub(super)`：groups.rs 的 retryable 词表（Go fallback.go:2665 家族）与
+/// chat.rs 的休息分级词表共用同一份取词口径。
+pub(super) fn error_words(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body).into_owned();
     if !text.contains("\\u") {
         return text.to_ascii_lowercase();
@@ -718,6 +723,12 @@ fn stated_cap(err_body: &[u8], sent: usize) -> Option<usize> {
             i += 1;
             continue;
         }
+        // 前导词边界（Go 4aa95364d 的 `\b`）：Cloudflare Ray ID 这种十六进制
+        // 串里的数字段（"9f8a1363148b"）不算字节数。
+        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+            i += 1;
+            continue;
+        }
         // (\d+(?:\.\d+)?)
         let num_start = i;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -790,6 +801,32 @@ fn cap_room(n: usize) -> usize {
 
 /// cap 学习表（Gateway.caps 的类型；单收此表让测试不必构造 Store/碰盘）。
 type Caps = std::sync::Mutex<std::collections::HashMap<String, usize>>;
+
+/// Go noteAccepted（4aa95364d）：记住 id 已成功接受的最大请求体（<400）。
+pub fn note_accepted(gw: &super::Gateway, provider_id: &str, n: usize) {
+    if provider_id.is_empty() || n == 0 {
+        return;
+    }
+    if let Ok(mut m) = gw.accepted.lock() {
+        let e = m.entry(provider_id.to_string()).or_insert(0);
+        if n > *e {
+            *e = n;
+        }
+    }
+}
+
+fn accepted_of(gw: &super::Gateway, provider_id: &str) -> usize {
+    gw.accepted
+        .lock()
+        .ok()
+        .and_then(|m| m.get(provider_id).copied())
+        .unwrap_or(0)
+}
+
+/// Go acceptedPageSize：在已接受的最大尺寸（含 5% 轮间余量）之内。
+fn accepted_page_size(accepted: usize, sent: usize) -> bool {
+    accepted > 0 && sent <= accepted + accepted / 20
+}
 
 /// Go bodyCaps.learn：只收更小的 cap（厂商后来才说真话时别把学紧的放宽），
 /// 返回生效值。
@@ -1028,13 +1065,19 @@ pub fn maybe_refit_with(
     send: &dyn Fn(&[u8]) -> Result<ureq::Response, String>,
 ) -> Option<Reply> {
     let sent_len = sent.len();
-    let page = page_over_size(status, err_body, sent_len);
+    let explicit = byte_cap_refusal(status, err_body, sent_len);
+    let page = !explicit && page_over_size(status, err_body, sent_len);
     if !is_cap_refusal(status, err_body, sent_len) {
         return None;
     }
-    let mut cap = stated_cap(err_body, sent_len)
-        .unwrap_or_else(|| cap_room(sent_len))
-        .max(1);
+    // Go 4aa95364d：该来源已成功接受过同量级（含 5% 余量）的请求 → 代理网页
+    // 不是固定字节上限，原样透传（413 是明确拒绝，仍按 cap 走）。
+    if page && status != 413 && accepted_page_size(accepted_of(gw, provider_id), sent_len) {
+        return None;
+    }
+    // 4aa95364d 同款：代理页路径不刮 HTML 里的数字（假 cap 多半来自页面）。
+    let stated = if page { None } else { stated_cap(err_body, sent_len) };
+    let mut cap = stated.unwrap_or_else(|| cap_room(sent_len)).max(1);
     if page {
         cap = page_cap(&gw.caps, provider_id, cap);
     } else {
@@ -1053,6 +1096,9 @@ pub fn maybe_refit_with(
             Err(e) => return Some(Reply::error(502, &format!("{provider_id}: {e}"))),
             Ok(response) => {
                 let restatus = response.status();
+                if restatus < 400 {
+                    note_accepted(gw, provider_id, fitted.len());
+                }
                 let wants_stream = serde_json::from_slice::<Value>(&fitted)
                     .ok()
                     .and_then(|v| v.get("stream").and_then(|s| s.as_bool()))
@@ -1072,8 +1118,25 @@ pub fn maybe_refit_with(
                 use std::io::Read;
                 let _ = reader.read_to_end(&mut vendor_body);
                 if restatus >= 400 && is_cap_refusal(restatus, &vendor_body, fitted.len()) {
-                    let again_page = page_over_size(restatus, &vendor_body, fitted.len());
-                    cap = stated_cap(&vendor_body, fitted.len())
+                    let again_explicit = byte_cap_refusal(restatus, &vendor_body, fitted.len());
+                    let again_page =
+                        !again_explicit && page_over_size(restatus, &vendor_body, fitted.len());
+                    // 同量级已被接受：代理网页原样透传，不学 cap 也不再丢图。
+                    if again_page
+                        && restatus != 413
+                        && accepted_page_size(accepted_of(gw, provider_id), fitted.len())
+                    {
+                        return Some(Reply::Json {
+                            status: restatus,
+                            body: vendor_body,
+                        });
+                    }
+                    let stated = if again_page {
+                        None
+                    } else {
+                        stated_cap(&vendor_body, fitted.len())
+                    };
+                    cap = stated
                         .unwrap_or_else(|| cap_room(fitted.len()))
                         .max(1);
                     if again_page {
@@ -1187,7 +1250,10 @@ mod tests {
             b"<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>nginx</body></html>";
         // 大请求 + 代理页（chenxiang0010 中转回归：502 九连发）
         assert!(is_cap_refusal(502, page, 8 << 20));
-        assert!(is_cap_refusal(504, b"", 8 << 20));
+        // 809117bd0：空体不再算代理页（上游断了回空体，与请求大小无关）；
+        // 只有空白也不是网页。
+        assert!(!is_cap_refusal(504, b"", 8 << 20));
+        assert!(!is_cap_refusal(503, b" \r\n\t", 8 << 20));
         assert!(is_cap_refusal(
             521,
             b"<!doctype html><html>error</html>",
@@ -1203,6 +1269,29 @@ mod tests {
         ));
         // 页判定的状态面外（501/505）不算
         assert!(!is_cap_refusal(501, b"", 8 << 20));
+    }
+
+    #[test]
+    fn accepted_page_size_exempts_same_scale_pages() {
+        // 4aa95364d：已接受过同量级（含 5% 余量）的请求，代理网页不当作 cap。
+        let eight = 8usize << 20;
+        assert!(accepted_page_size(eight, eight));
+        assert!(accepted_page_size(eight, eight + eight / 20));
+        assert!(!accepted_page_size(eight, eight + eight / 20 + 1));
+        assert!(accepted_page_size(1000, 1050));
+        assert!(!accepted_page_size(1000, 1051));
+        assert!(!accepted_page_size(0, 1));
+    }
+
+    #[test]
+    fn stated_cap_ignores_hex_ray_ids() {
+        // 4aa95364d 的前导词边界：十六进制串里的数字段不是字节数。
+        assert!(stated_cap(b"ray 9f8a1363148b", 40 << 20).is_none());
+        // 旁边有真 cap 时仍认它。
+        assert_eq!(
+            stated_cap(b"ray 9f8a1363148b over the 10 MB limit", 40 << 20),
+            Some(10 << 20)
+        );
     }
 
     #[test]

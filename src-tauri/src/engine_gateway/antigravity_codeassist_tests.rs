@@ -1097,6 +1097,105 @@ fn envelope_carries_what_the_account_knows() {
     assert_ne!(other["request"]["sessionId"].as_str().unwrap(), session);
 }
 
+// ── 思考签名（B）────────────────────────────────────────────────────────
+
+#[test]
+fn signed_id_round_trips_and_shortened_ids_lose_the_signature() {
+    // 规范 base64：解成字节再编码回去，round-trip 还原原来的标准 base64
+    let sig = "YWJjZA==";
+    let id = signed_id("call_1", sig);
+    assert!(id.starts_with("call_1__ts"), "{id}");
+    assert_eq!(unsigned_id(&id), ("call_1".to_string(), sig.to_string()));
+
+    // 非规范 base64 原文：用 __tsr<n>__ 原样带
+    let raw = "not base64!!";
+    let rid = signed_id("call_2", raw);
+    assert!(rid.starts_with("call_2__tsr"), "{rid}");
+    assert_eq!(unsigned_id(&rid), ("call_2".to_string(), raw.to_string()));
+
+    // 客户端截短 id：长度对不上 → 整条当无签名（Go unsignedID）
+    let short = &id[..id.len() - 2];
+    assert_eq!(unsigned_id(short), (short.to_string(), String::new()));
+
+    // 空签名 / 普通 id 原样
+    assert_eq!(signed_id("call_3", ""), "call_3");
+    assert_eq!(
+        unsigned_id("call_3"),
+        ("call_3".to_string(), String::new())
+    );
+    assert_eq!(
+        unsigned_id("call__tsx__abc"),
+        ("call__tsx__abc".to_string(), String::new())
+    );
+    // 空 id 自己起一个
+    let generated = signed_id("", sig);
+    assert!(generated.starts_with("call_"));
+    let (plain, got) = unsigned_id(&generated);
+    assert!(plain.starts_with("call_"));
+    assert_eq!(got, sig);
+}
+
+fn call_part(req: &Value, name: &str) -> Value {
+    req["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default())
+        .find(|p| p["functionCall"]["name"] == name)
+        .unwrap_or_else(|| panic!("no functionCall {name} in {req}"))
+}
+
+#[test]
+fn thought_signatures_follow_the_signed_step_rules() {
+    let sig = "YWJjZA==";
+    let signed = signed_id("call_a", sig);
+    let body = json!({
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": null, "tool_calls": [
+                call(&signed, "read_file", "{}"),
+                call("call_b", "bash", "{}")
+            ]},
+            tool(&signed, "r1"),
+            tool("call_b", "r2"),
+            {"role": "assistant", "content": null, "tool_calls": [call("call_c", "list", "{}")]},
+            tool("call_c", "r3")
+        ]
+    });
+    // 有签名 step：首个带签名的调用回原签名，其余省略；无签名 step 全部 skip
+    let gemini = build(&body, "gemini-3.7-flash");
+    let a = call_part(&gemini, "read_file");
+    assert_eq!(a["functionCall"]["id"], "call_a");
+    assert_eq!(a["thoughtSignature"], sig);
+    let b = call_part(&gemini, "bash");
+    assert_eq!(b["functionCall"]["id"], "call_b");
+    assert!(
+        b.get("thoughtSignature").is_none(),
+        "later call in a signed step omits the signature: {b}"
+    );
+    let c = call_part(&gemini, "list");
+    assert_eq!(c["functionCall"]["id"], "call_c");
+    assert_eq!(c["thoughtSignature"], SKIP);
+    // 机器上的任何 id（调用与应答）都不带签名标记
+    assert!(!gemini.to_string().contains("__ts"), "{gemini}");
+
+    // Claude 模型：即使带了签名也恒发 skip
+    let claude = build(&body, "claude-sonnet-4-6");
+    assert_eq!(call_part(&claude, "read_file")["thoughtSignature"], SKIP);
+    assert_eq!(call_part(&claude, "bash")["thoughtSignature"], SKIP);
+    assert_eq!(call_part(&claude, "list")["thoughtSignature"], SKIP);
+    assert_eq!(
+        call_part(&claude, "read_file")["functionCall"]["id"],
+        "call_a"
+    );
+
+    // 400 重试的「全部改 skip」开关：有签名调用也 skip
+    let ir = read_chat(&body);
+    let forced = build_request_with(&ir, "gemini-3.7-flash", true);
+    assert_eq!(call_part(&forced, "read_file")["thoughtSignature"], SKIP);
+    assert_eq!(call_part(&forced, "bash")["thoughtSignature"], SKIP);
+}
+
 #[test]
 fn names_follow_googles_rules() {
     assert_eq!(gemini_func_name("bash"), "bash");

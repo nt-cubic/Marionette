@@ -23,7 +23,9 @@
 //!
 //! - **图片模型画的图**（KImage）与 **Google 搜索的引用**（KSearch）不发：
 //!   chat 流里没有它们的标准位置，客户端也用不上。
-//! - **思考签名 / 正文签名**（KSig / KTextSig）不发：请求侧不回传签名。
+//! - **正文/思考签名**（KSig / KTextSig）不发：只做工具调用签名——函数调用的
+//!   `thoughtSignature` 藏进给客户端的 call id（`signed_id`），下一轮请求
+//!   剥出来回传；文本签名载体未做（见 antigravity_codeassist 头注）。
 //! - **开头的 prompt 计数**（KStart 带的 Usage）不发：chat 流没有「开头报
 //!   预算」的帧；anthropic 的 message_start 是翻译器出的静态帧，所有 chat 厂商
 //!   都一样是 0——引擎既有口径，不在这里单独立例。
@@ -465,12 +467,24 @@ impl Decoder {
             if let Some(fc) = p.get("functionCall").filter(|f| f.is_object()) {
                 self.flush();
                 // 模型没给 id 的调用自己起一个
-                let id = fc
+                let base_id = fc
                     .get("id")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(String::from)
                     .unwrap_or_else(|| format!("call_{}", fresh_id("")));
+                // 工具调用的 thoughtSignature 藏进给客户端的 call id（Go
+                // gemini_signature.go signedID；下一轮从 id 里剥出来回传）。
+                let id = match p
+                    .get("thoughtSignature")
+                    .and_then(Value::as_str)
+                    .filter(|s| {
+                        !s.is_empty() && *s != super::antigravity_codeassist::SKIP_SIGNATURE
+                    })
+                {
+                    Some(sig) => super::antigravity_codeassist::signed_id(&base_id, sig),
+                    None => base_id,
+                };
                 let name = tool_of_call(fc.get("name").and_then(Value::as_str).unwrap_or(""));
                 // 没有参数、或就是 null，按 `{}` 发
                 let args = fc
@@ -909,6 +923,36 @@ mod tests {
             "t"
         );
         assert_eq!(completion["usage"]["completion_tokens"], 4);
+    }
+
+    /// 工具调用的 thoughtSignature 藏进给客户端的 call id（下一轮请求剥出来
+    /// 回传）；同一 part 上的其它字段不动。
+    #[test]
+    fn a_tool_calls_thought_signature_rides_in_its_id() {
+        let sse = wrapped(
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"id":"c1","name":"t","args":{}},"thoughtSignature":"YWJjZA=="}]},"finishReason":"STOP"}]}"#,
+        );
+        let (lines, stream) = run("m", &sse);
+        let data = json_lines(&lines);
+        let call = data
+            .iter()
+            .find_map(|d| {
+                d["choices"][0]["delta"]["tool_calls"]
+                    .as_array()
+                    .and_then(|a| a.first())
+            })
+            .expect("a tool call frame");
+        let id = call["id"].as_str().unwrap();
+        let (plain, sig) = super::super::antigravity_codeassist::unsigned_id(id);
+        assert_eq!(plain, "c1");
+        assert_eq!(sig, "YWJjZA==");
+        assert_eq!(stream.decoder.total.calls[0]["id"], id);
+        // 没有签名的调用 id 保持原样
+        let plain_sse = wrapped(
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"id":"c2","name":"t","args":{}}}]},"finishReason":"STOP"}]}"#,
+        );
+        let (_, stream) = run("m", &plain_sse);
+        assert_eq!(stream.decoder.total.calls[0]["id"], "c2");
     }
 
     #[test]

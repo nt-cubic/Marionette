@@ -52,6 +52,12 @@ pub struct Provider {
     /// models.dev 目录 id（名字/窗口兜底用）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub catalog: String,
+    /// 出站内联图长边上限（magpie `Provider.ImageSide`，
+    /// `internal/provider/provider.go:312-319`；json tag `imageSide,omitempty`）。
+    /// 缺省/0 = 不缩放；>0 时由 `image_shrink` 夹到 256..=8192 后生效
+    /// （`concurrency.go:272-287`）。与 providers.json 互通字段。
+    #[serde(default, rename = "imageSide", skip_serializing_if = "Option::is_none")]
+    pub image_side: Option<u32>,
     #[serde(flatten)]
     pub extra: Map<String, serde_json::Value>,
 }
@@ -504,5 +510,31 @@ mod tests {
         store.upsert(provider("new", "secret"));
         assert!(store.save().is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"not json");
+    }
+
+    /// Provider.image_side 对应 magpie `ImageSide` 的 json tag `imageSide`
+    /// （`provider/provider.go:312-319`）：读回、写回、缺省省略，未知字段仍留 extra。
+    #[test]
+    fn provider_image_side_roundtrips_and_keeps_unknown_fields() {
+        let raw = br#"{"providers":[{"id":"local","name":"Local","imageSide":1024,"futureField":{"keep":true}}],"topLevelFuture":7}"#;
+        let file = decode(raw).unwrap();
+        assert_eq!(file.providers.len(), 1);
+        assert_eq!(file.providers[0].image_side, Some(1024));
+        assert!(file.extra.contains_key("topLevelFuture"));
+        assert!(file.providers[0].extra.contains_key("futureField"));
+        assert!(!file.providers[0].extra.contains_key("imageSide"));
+
+        let saved = serde_json::to_value(&file).unwrap();
+        assert_eq!(saved["providers"][0]["imageSide"], 1024);
+        assert_eq!(saved["providers"][0]["futureField"]["keep"], true);
+        let back = decode(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(back.providers[0].image_side, Some(1024));
+        assert_eq!(back.providers[0].extra["futureField"]["keep"], true);
+
+        // 缺省 / None 不写 imageSide（omitempty 同款）。
+        let none = decode(br#"{"providers":[{"id":"plain","name":"Plain"}]}"#).unwrap();
+        assert_eq!(none.providers[0].image_side, None);
+        let saved_none = serde_json::to_value(&none).unwrap();
+        assert!(saved_none["providers"][0].get("imageSide").is_none());
     }
 }

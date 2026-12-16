@@ -46,8 +46,14 @@
 //!   RFC 1928/1929；HTTP 路径同日给 ureq 开了 `socks-proxy`，两路一致）。
 //!   不支持：https 代理、socks4——如实报错，调用方回退 HTTP 路径。
 //! - **断线重连退避 / 并发连接数上限**：Go 也没有，如实不移植。
-//! - **读超时**：握手 30s（Go :68 `codexSocketDial` 同值）；握手完成后不设
-//!   限——长回合帧间隔可以分钟级，HTTP 路径（ureq 无读超时）同款暴露。
+//! - **静默死判活（0af65d02a / Go codex_socket_alive.go 的最小版）**：握手
+//!   仍限时 30s（Go :68 `codexSocketDial` 同值）；握手完成后不再撤掉全部
+//!   超时——`WsConn` 保留底层 `TcpStream` 克隆句柄，读写超时 2 分钟
+//!   （[`WS_READ_IDLE`]/[`WS_WRITE_STALL`]：2 分钟无任何字节含 pong 判死，
+//!   防 NAT/TUN 静默掐断的 keep 连接挂死）；keep 复用前 [`WsConn::probe_alive`]
+//!   发 WebSocket Ping、等 Pong（[`WS_KEEP_PING_TIMEOUT`] 2s），超时/出错
+//!   就弃池新建连接。Go 的常驻 reader+watch 线程 / 30s 静默 ping / 20s
+//!   pong 仍在最小版里简化为复用前探测 + 读空闲超时。
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -61,8 +67,20 @@ const OP_CONTINUATION: u8 = 0x0;
 pub(crate) const OP_TEXT: u8 = 0x1;
 pub(crate) const OP_BINARY: u8 = 0x2;
 pub(crate) const OP_CLOSE: u8 = 0x8;
-const OP_PING: u8 = 0x9;
-const OP_PONG: u8 = 0xA;
+pub(crate) const OP_PING: u8 = 0x9;
+pub(crate) const OP_PONG: u8 = 0xA;
+
+/// keep 复用前 Ping→Pong 的超时（Go codex_socket_alive.go :45 的
+/// codexSocketPong 20s 在最小版收紧为 2s：复用发生在下一个回合开始前，
+/// 本地代理/NAT 静默断链的 pong 永远不来，没必要等 20s）。
+pub(crate) const WS_KEEP_PING_TIMEOUT: Duration = Duration::from_secs(2);
+/// 握手完成后读路径的静默上限：2 分钟没有任何字节（含 pong 控制帧）判死。
+/// 对应 Go codex_socket_alive.go :47 codexSocketStall=2min 的「一动不动即死」；Go 另在 :42 30s 静默时
+/// 主动 ping 保活，最小版不搬常驻定时器。
+pub(crate) const WS_READ_IDLE: Duration = Duration::from_secs(2 * 60);
+/// 写路径静默上限（Go codex_socket_alive.go :47 codexSocketStall 2min）：写到本地缓冲区卡死的连接
+/// 不会无限占住回合。
+pub(crate) const WS_WRITE_STALL: Duration = Duration::from_secs(2 * 60);
 
 /// 单帧载荷上限（防御性；Go `SetReadLimit(-1)` 不设限，256MiB 覆盖任何回合）。
 const MAX_FRAME: u64 = 256 << 20;
@@ -219,50 +237,68 @@ pub(crate) enum Incoming {
     Close(Option<u16>),
 }
 
+/// 一帧原始 WebSocket 帧（已通过 RSV / 长度 / 互掩码校验）。
+struct RawFrame {
+    fin: bool,
+    opcode: u8,
+    payload: Vec<u8>,
+}
+
+/// 读一帧原始帧（不处理 ping/pong 语义）——[`read_message`] 与 keep 复用前
+/// 的 pong 探针共用，帧校验口径只有一份。
+fn read_raw_frame<S: Read>(stream: &mut S) -> Result<RawFrame, String> {
+    let header = read_exact_vec(stream, 2).map_err(|e| format!("ws read: {e}"))?;
+    let fin = header[0] & 0x80 != 0;
+    let rsv = header[0] & 0x70;
+    let opcode = header[0] & 0x0F;
+    let masked = header[1] & 0x80 != 0;
+    let len7 = header[1] & 0x7F;
+    if rsv != 0 {
+        return Err("ws protocol: RSV bits set (extension not negotiated)".into());
+    }
+    let len: u64 = match len7 {
+        126 => {
+            let b = read_exact_vec(stream, 2).map_err(|e| format!("ws read: {e}"))?;
+            u16::from_be_bytes([b[0], b[1]]) as u64
+        }
+        127 => {
+            let b = read_exact_vec(stream, 8).map_err(|e| format!("ws read: {e}"))?;
+            u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+        }
+        n => n as u64,
+    };
+    if len > MAX_FRAME {
+        return Err(format!("ws protocol: frame of {len} bytes over limit"));
+    }
+    // RFC 6455 §5.1：服务端→客户端的帧不得掩码。
+    if masked {
+        return Err("ws protocol: server frame must not be masked".into());
+    }
+    let mut payload = vec![0u8; len as usize];
+    stream
+        .read_exact(&mut payload)
+        .map_err(|e| format!("ws read: {e}"))?;
+    Ok(RawFrame {
+        fin,
+        opcode,
+        payload,
+    })
+}
+
 /// 从流里读下一条消息：ping 自动回 pong（同载荷）、pong 忽略；close /
 /// text / binary 返回。分片延续帧（FIN=0）、扩展协商位、服务端掩码都是
 /// 协议错误（我们从不协商扩展、ChatGPT 不分片）。
 pub(crate) fn read_message<S: Read + Write>(stream: &mut S) -> Result<Incoming, String> {
     loop {
-        let header = read_exact_vec(stream, 2).map_err(|e| format!("ws read: {e}"))?;
-        let fin = header[0] & 0x80 != 0;
-        let rsv = header[0] & 0x70;
-        let opcode = header[0] & 0x0F;
-        let masked = header[1] & 0x80 != 0;
-        let len7 = header[1] & 0x7F;
-        if rsv != 0 {
-            return Err("ws protocol: RSV bits set (extension not negotiated)".into());
-        }
-        let len: u64 = match len7 {
-            126 => {
-                let b = read_exact_vec(stream, 2).map_err(|e| format!("ws read: {e}"))?;
-                u16::from_be_bytes([b[0], b[1]]) as u64
-            }
-            127 => {
-                let b = read_exact_vec(stream, 8).map_err(|e| format!("ws read: {e}"))?;
-                u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
-            }
-            n => n as u64,
-        };
-        if len > MAX_FRAME {
-            return Err(format!("ws protocol: frame of {len} bytes over limit"));
-        }
-        // RFC 6455 §5.1：服务端→客户端的帧不得掩码。
-        if masked {
-            return Err("ws protocol: server frame must not be masked".into());
-        }
-        let mut payload = vec![0u8; len as usize];
-        stream
-            .read_exact(&mut payload)
-            .map_err(|e| format!("ws read: {e}"))?;
-        match opcode {
+        let frame = read_raw_frame(stream)?;
+        match frame.opcode {
             OP_PING => {
                 // §5.5.2：控制帧 FIN=1 且 ≤125 字节；回 pong 带同载荷。
-                if !fin || len > 125 {
+                if !frame.fin || frame.payload.len() > 125 {
                     return Err("ws protocol: malformed ping".into());
                 }
                 let mask: [u8; 4] = entropy(4).try_into().unwrap();
-                let pong = encode_client_frame(OP_PONG, &payload, mask);
+                let pong = encode_client_frame(OP_PONG, &frame.payload, mask);
                 stream
                     .write_all(&pong)
                     .map_err(|e| format!("ws pong: {e}"))?;
@@ -270,24 +306,24 @@ pub(crate) fn read_message<S: Read + Write>(stream: &mut S) -> Result<Incoming, 
             }
             OP_PONG => continue,
             OP_CLOSE => {
-                if !fin || len > 125 {
+                if !frame.fin || frame.payload.len() > 125 {
                     return Err("ws protocol: malformed close".into());
                 }
-                let code = if payload.len() >= 2 {
-                    Some(u16::from_be_bytes([payload[0], payload[1]]))
+                let code = if frame.payload.len() >= 2 {
+                    Some(u16::from_be_bytes([frame.payload[0], frame.payload[1]]))
                 } else {
                     None
                 };
                 return Ok(Incoming::Close(code));
             }
             OP_TEXT | OP_BINARY => {
-                if !fin {
+                if !frame.fin {
                     return Err("ws protocol: fragmented frame not supported".into());
                 }
-                return Ok(if opcode == OP_TEXT {
-                    Incoming::Text(payload)
+                return Ok(if frame.opcode == OP_TEXT {
+                    Incoming::Text(frame.payload)
                 } else {
-                    Incoming::Binary(payload)
+                    Incoming::Binary(frame.payload)
                 });
             }
             OP_CONTINUATION => {
@@ -389,12 +425,30 @@ impl<T: Read + Write> ReadWrite for T {}
 /// 已完成握手的 WebSocket 连接。`Send`：TcpStream/TlsStream 均满足。
 pub(crate) struct WsConn {
     stream: Box<dyn ReadWrite + Send>,
+    /// 底层 TCP 的克隆句柄（`try_clone` 共享同一 socket，读写超时设置对
+    /// 经 TLS 包裹的原流也生效）。内存双工 / `over()` 构造没有它。
+    tcp: Option<TcpStream>,
 }
 
 impl WsConn {
     /// 包一个现成的流（dial 用；测试用内存双工构造假对端）。**不**做握手。
     pub(crate) fn over(stream: Box<dyn ReadWrite + Send>) -> WsConn {
-        WsConn { stream }
+        WsConn { stream, tcp: None }
+    }
+
+    /// dial 用：流 + 底层 TCP 克隆句柄（复用前 Ping/Pong 判活与读写超时
+    /// 需要它；0af65d02a 核心）。
+    fn with_tcp(stream: Box<dyn ReadWrite + Send>, tcp: TcpStream) -> WsConn {
+        WsConn {
+            stream,
+            tcp: Some(tcp),
+        }
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) {
+        if let Some(tcp) = &self.tcp {
+            let _ = tcp.set_read_timeout(timeout);
+        }
     }
 
     /// 一帧 text 发出（回合请求体；Go codex_socket.go :427
@@ -407,6 +461,60 @@ impl WsConn {
             .write_all(&frame)
             .map_err(|e| format!("ws write: {e}"))?;
         self.stream.flush().map_err(|e| format!("ws write: {e}"))
+    }
+
+    /// 发一帧 Ping（keep 复用前判活；Go codexKept.check 的 `k.c.Ping` 对应
+    /// 物）。载荷仅标记用。
+    pub(crate) fn send_ping(&mut self, payload: &[u8]) -> Result<(), String> {
+        if payload.len() > 125 {
+            return Err("ws protocol: ping payload over 125 bytes".into());
+        }
+        let mask: [u8; 4] = entropy(4).try_into().unwrap();
+        let frame = encode_client_frame(OP_PING, payload, mask);
+        self.stream
+            .write_all(&frame)
+            .map_err(|e| format!("ws ping write: {e}"))?;
+        self.stream.flush().map_err(|e| format!("ws ping write: {e}"))
+    }
+
+    /// keep 复用前判活（0af65d02a / Go codex_socket_alive.go :219 check 的最小版）：
+    /// 发 Ping，在 `timeout` 内等 Pong（[`read_raw_frame`] 直接读帧，不把
+    /// pong 吞掉）。期间临时把读超时设为 `timeout`，结束后恢复
+    /// [`WS_READ_IDLE`]。超时 / 出错 / 对端 close 都返回 Err，调用方弃池
+    /// 新建连接。
+    pub(crate) fn probe_alive(&mut self, timeout: Duration) -> Result<(), String> {
+        self.send_ping(b"keep")?;
+        self.set_read_timeout(Some(timeout));
+        let result = self.wait_for_pong();
+        self.set_read_timeout(Some(WS_READ_IDLE));
+        result
+    }
+
+    fn wait_for_pong(&mut self) -> Result<(), String> {
+        loop {
+            let frame = read_raw_frame(&mut self.stream)?;
+            match frame.opcode {
+                OP_PONG => return Ok(()),
+                OP_PING => {
+                    // 探活期间对端也来 ping：回 pong 后继续等自己的 pong。
+                    if !frame.fin || frame.payload.len() > 125 {
+                        return Err("ws protocol: malformed ping".into());
+                    }
+                    let mask: [u8; 4] = entropy(4).try_into().unwrap();
+                    let pong = encode_client_frame(OP_PONG, &frame.payload, mask);
+                    self.stream
+                        .write_all(&pong)
+                        .map_err(|e| format!("ws pong: {e}"))?;
+                    self.stream.flush().map_err(|e| format!("ws pong: {e}"))?;
+                }
+                OP_CLOSE => return Err("ws: peer closed while probing keep-alive".into()),
+                other => {
+                    return Err(format!(
+                        "ws: unexpected frame opcode {other:#x} while probing keep-alive"
+                    ))
+                }
+            }
+        }
     }
 
     /// 正常收尾（1000；Go codexKept.closeNormally :91）。尽力而为。
@@ -821,11 +929,17 @@ pub(crate) fn dial(
     };
     let mut wire = wire;
     handshake_over(&mut wire, &host_port, &t.path, headers)?;
-    if let Some(tcp) = wire.tcp() {
-        let _ = tcp.set_read_timeout(None);
-        let _ = tcp.set_write_timeout(None);
-    }
-    Ok(WsConn::over(Box::new(wire)))
+    // 握手后不再撤掉全部超时（0af65d02a 修）：保留底层 TCP 克隆句柄，读写
+    // 都设 2 分钟静默上限（Go codex_socket_alive.go 的最小版）。静默被
+    // NAT/TUN 掐死的连接不会在 keep 复用或长读里无限挂住。
+    let tcp = wire
+        .tcp()
+        .ok_or_else(|| "ws: no tcp handle after handshake".to_string())?
+        .try_clone()
+        .map_err(|e| format!("ws: tcp handle: {e}"))?;
+    let _ = tcp.set_read_timeout(Some(WS_READ_IDLE));
+    let _ = tcp.set_write_timeout(Some(WS_WRITE_STALL));
+    Ok(WsConn::with_tcp(Box::new(wire), tcp))
 }
 
 // =====================================================================
@@ -1241,10 +1355,15 @@ mod tests {
                 let Ok(mut stream) = stream else { continue };
                 acc_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 serve_upgrade(&mut stream);
-                // 每条 text 帧按内容回一条；close/断线即收工。
+                // 每条 text 帧按内容回一条；close/断线即收工。客户端 Ping 回 Pong。
                 while let Some((op, payload)) = read_client_frame(&mut stream) {
                     if op == OP_CLOSE {
                         break;
+                    }
+                    if op == OP_PING {
+                        let _ = stream.write_all(&encode_server_frame(OP_PONG, &payload));
+                        let _ = stream.flush();
+                        continue;
                     }
                     if op == OP_TEXT {
                         seen_c.lock().unwrap().push(payload.clone());
@@ -1266,6 +1385,9 @@ mod tests {
         // 第一回合。
         conn.send_text(b"turn-1").expect("send 1");
         assert!(matches!(conn.read_message(), Ok(Incoming::Text(ref t)) if t == b"reply-1"));
+        // keep 复用前判活：Ping 对上 Pong（Go codex_socket_alive.go 的探针）。
+        conn.probe_alive(Duration::from_millis(500))
+            .expect("live socket answers ping with pong");
         // 第二回合：同一连接、不重新握手（keep 复用的形态）。
         conn.send_text(b"turn-2").expect("send 2");
         assert!(matches!(conn.read_message(), Ok(Incoming::Text(ref t)) if t == b"reply-2"));
@@ -1279,6 +1401,41 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             vec![b"turn-1".to_vec(), b"turn-2".to_vec()]
+        );
+    }
+
+    /// keep 判活失败的最小形态：对端收到 Ping 却不回 Pong（NAT/TUN 静默死
+    /// 连接）→ 探针在超时内返回 Err，调用方弃池新建连接。
+    #[test]
+    fn probe_alive_times_out_when_peer_ignores_ping() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let got_ping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let g = got_ping.clone();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            serve_upgrade(&mut stream);
+            while let Some((op, _payload)) = read_client_frame(&mut stream) {
+                if op == OP_PING {
+                    g.store(true, std::sync::atomic::Ordering::SeqCst);
+                    // 故意不回 PONG：客户端探针必须超时判死。
+                    std::thread::sleep(Duration::from_millis(500));
+                    break;
+                }
+            }
+        });
+        let url = format!("ws://127.0.0.1:{port}/keep");
+        let mut conn =
+            dial(&url, &[], Duration::from_secs(5), Duration::from_secs(5)).expect("dial");
+        let err = conn
+            .probe_alive(Duration::from_millis(200))
+            .expect_err("silent peer must fail the probe");
+        assert!(err.starts_with("ws read"), "{err}");
+        assert!(
+            got_ping.load(std::sync::atomic::Ordering::SeqCst),
+            "client must send Ping before reusing a kept socket"
         );
     }
 

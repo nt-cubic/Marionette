@@ -623,7 +623,7 @@ fn forward_post_with_recovery(
     let body_is_json =
         chat_shaped && serde_json::from_slice::<serde_json::Value>(&raw_body).is_ok();
     let http = agent();
-    let mut body = adapt_body(preset_id, rest, raw_body.clone());
+    let mut body = outgoing_body(preset_id, rest, url, &raw_body);
     let mut attempts = 0usize;
     let mut last_learned: Option<String> = None;
     loop {
@@ -668,7 +668,7 @@ fn forward_post_with_recovery(
                 }
                 attempts += 1;
                 last_learned = Some(field);
-                body = adapt_body(preset_id, rest, raw_body.clone());
+                body = outgoing_body(preset_id, rest, url, &raw_body);
             }
             other => {
                 // 传输层错误（拿到 `Err(Transport)`）不算恢复——没有应答可谈。
@@ -688,6 +688,21 @@ fn forward_post_with_recovery(
             }
         }
     }
+}
+
+/// 出站前的全套 body 整形：先硬编码/学习态的方言剥除（[`adapt_body`]），
+/// 再过共享的 xAI/Grok 整形（`crate::xai_body::shape_outbound`，Go
+/// gateway/xai_body.go:44 + grok_schema.go:24）：`api.x.ai` 的 stop/system/
+/// required/null reasoning + Grok 模型任意主机的 schema pattern 转写。
+/// 非 xAI 且有 Grok 模型名/pattern 时也照 Go grokToolPatterns 转写。
+fn outgoing_body(preset_id: &str, rest: &str, url: &str, raw_body: &[u8]) -> Vec<u8> {
+    let adapted = adapt_body(preset_id, rest, raw_body.to_vec());
+    let proto = if rest.starts_with("v1/messages") || rest.starts_with("v1/count_tokens") {
+        crate::xai_body::XaiProto::Anthropic
+    } else {
+        crate::xai_body::XaiProto::Chat
+    };
+    crate::xai_body::shape_outbound(proto, url, &adapted).into_owned()
 }
 
 /// 把上游 400 的头与体读成缓冲（错误体是小 JSON；请求侧本就整读，对称）。
@@ -1483,5 +1498,75 @@ mod tests {
             b[0].contains("shared_field"),
             "iso-b 没学过：字段必须在场透传"
         );
+    }
+
+    /// xAI 自有 API 的 Chat/Anthropic 整形经 grok_dialect 出站同样生效
+    /// （Go gateway/xai_body.go:44 + grok_schema.go:24）：stop / stop_sequences
+    /// 剥离、system turn 折入顶层 system、工具 schema required 补齐、Grok 模型
+    /// 的 pattern 转写；非 xAI 主机仍只回族内方言规则。
+    #[test]
+    fn outgoing_body_shapes_xai_and_grok_patterns() {
+        // Anthropic：stop_sequences 删、system turn 折进顶层 system、required 补 []
+        let anthropic = br#"{"model":"grok-4.7","max_tokens":10,"system":"top","stop_sequences":["</block>"],"messages":[{"role":"user","content":"hi"},{"role":"system","content":"mid"}],"tools":[{"name":"Bash","input_schema":{"type":"object","properties":{}}}]}"#;
+        let out = outgoing_body(
+            "xai",
+            "v1/messages",
+            "https://api.x.ai/v1/messages",
+            anthropic,
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert!(v.get("stop_sequences").is_none());
+        assert_eq!(
+            v["system"],
+            serde_json::json!([
+                {"type": "text", "text": "top"},
+                {"type": "text", "text": "mid"}
+            ])
+        );
+        assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(v["tools"][0]["input_schema"]["required"], serde_json::json!([]));
+
+        // Chat：model_id 方言剥除 + stop 删 + required 补 [] + pattern 转写
+        let chat = br#"{"model":"grok-4.7","stop":["</block>"],"messages":[{"role":"assistant","content":"a","model_id":"m"},{"role":"user","content":"u"}],"tools":[{"type":"function","function":{"name":"brk","parameters":{"type":"object","properties":{"cls":{"type":"string","pattern":"^[^\\s[\\]]+$"}}}}}]}"#;
+        let out = outgoing_body(
+            "xai",
+            "chat/completions",
+            "https://api.x.ai/v1/chat/completions",
+            chat,
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert!(v.get("stop").is_none());
+        assert!(v["messages"][0].get("model_id").is_none());
+        let params = &v["tools"][0]["function"]["parameters"];
+        assert_eq!(params["required"], serde_json::json!([]));
+        assert_eq!(
+            params["properties"]["cls"]["pattern"],
+            "^[^\\s\\[\\]]+$"
+        );
+
+        // 非 xAI 主机但 Grok 模型：只转写 pattern，不动 stop
+        let relay = br#"{"model":"xai/grok-4.6","stop":["x"],"messages":[],"tools":[{"type":"function","function":{"name":"brk","parameters":{"type":"object","properties":{"cls":{"type":"string","pattern":"[a&&b]"}}}}}]}"#;
+        let out = outgoing_body(
+            "openrouter",
+            "chat/completions",
+            "https://relay.example/v1/chat/completions",
+            relay,
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["stop"], serde_json::json!(["x"]));
+        assert_eq!(
+            v["tools"][0]["function"]["parameters"]["properties"]["cls"]["pattern"],
+            "[a&\\&b]"
+        );
+
+        // 非 xAI 主机、非 Grok 模型：原字节不变
+        let other = br#"{"model":"m","stop":["x"],"messages":[],"tools":[]}"#;
+        let out = outgoing_body(
+            "openrouter",
+            "chat/completions",
+            "https://relay.example/v1/chat/completions",
+            other,
+        );
+        assert_eq!(out, other);
     }
 }

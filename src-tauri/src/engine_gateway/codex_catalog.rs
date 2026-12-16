@@ -45,6 +45,50 @@ pub fn reads_whole_catalog(client_version: &str) -> bool {
     }
 }
 
+/// 厂商 `/models` 行的 `service_tiers` → tier id 列表（Go `tiersOf` 同款
+/// 容错读：字符串或 `{id}` 对象都认，去重、丢弃空 id；怪值整段忽略）。
+/// 这是 service_tiers 的唯一来源——models.dev 目录数据（presets.rs）没有
+/// tiers 字段，本引擎的目录来源不带速度档元数据，所以「用户设置 / Fast
+/// offered / Codex 自家缓存命名」那半边（Go b84aab8f1 的 settings 部分）
+/// 没有对应物，不落在这里。
+fn tier_ids_of(raw: &Value) -> Vec<String> {
+    let Some(list) = raw.get("service_tiers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in list {
+        let id = item
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| {
+                item.get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .filter(|id| !id.is_empty());
+        if let Some(id) = id {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// tier id → Codex 目录形状 `{id,name,description}`（Go `namedTiers` 的
+/// 内建命名部分：`priority` 按 Codex 自家目录写作 Fast，`ultrafast` 首字母
+/// 大写，其余按 id 自命名）。
+fn named_tier(id: &str) -> Value {
+    match id {
+        "priority" => json!({
+            "id": "priority", "name": "Fast",
+            "description": "1.5x speed, increased usage"
+        }),
+        "ultrafast" => json!({ "id": "ultrafast", "name": "Ultrafast", "description": "" }),
+        _ => json!({ "id": id, "name": id, "description": "" }),
+    }
+}
+
 /// 一个来源模型 → Codex ModelInfo 条目（Go `Entries` 通用分支）。
 fn entry(provider_id: &str, row: &VendorRow, priority: usize) -> Value {
     let id = format!("{provider_id}/{}", row.id);
@@ -101,6 +145,14 @@ fn entry(provider_id: &str, row: &VendorRow, priority: usize) -> Value {
         // 与 Go 同款：Codex 自己对粘贴的图说「该模型不收图」，说明里指路
         format!("{name} (text only) via magpie")
     };
+    // service_tiers（Go #1234 的 tiersOf 转述 + 826e0fb31 的 legacy Fast）：
+    // 厂商行自带就用（恒空是旧病）；带 priority 的条目同时写 legacy
+    // `additional_speed_tiers:["fast"]`——Lody 一类老 app-server 客户端只读
+    // 速度名不读 service_tiers，没这行它们的 Fast 开关不亮。没有 tiers 的
+    // 条目保持空表（字段必须在场，Codex 反序列化要求），也不写 legacy 字段
+    //（Go omitempty 语义：没有 priority 就不宣告 Fast）。
+    let tier_ids = tier_ids_of(&row.raw);
+    let tiers: Vec<Value> = tier_ids.iter().map(|id| named_tier(id)).collect();
     let mut e = json!({
         "slug": id,
         "display_name": name,
@@ -122,12 +174,15 @@ fn entry(provider_id: &str, row: &VendorRow, priority: usize) -> Value {
         "experimental_supported_tools": [],
         "input_modalities": modalities,
         "effective_context_window_percent": 95,
-        "service_tiers": [],
+        "service_tiers": tiers,
         "supports_search_tool": true,
         "supports_parallel_tool_calls": true,
         // Codex 0.144 之前的必填项：缺了整张表加载失败（Go 注释 #1450）
         "supports_reasoning_summaries": !efforts.is_empty(),
     });
+    if tier_ids.iter().any(|id| id == "priority") {
+        e["additional_speed_tiers"] = json!(["fast"]);
+    }
     if row.context_window > 0 {
         e["context_window"] = json!(row.context_window);
     }
@@ -263,5 +318,85 @@ mod tests {
         let (body, left) = build(&[], "");
         assert_eq!(body, b"{\"models\":[]}\n".to_vec());
         assert_eq!(left, 0);
+    }
+
+    /// service_tiers 转述（Go tiersOf + namedTiers + 826e0fb31）：厂商行的
+    /// 字符串/对象两种形状都认；priority 按 Codex 自家目录命名 Fast 且同时
+    /// 写 legacy additional_speed_tiers（Lody 的 Fast 开关）；没有 tiers 的
+    /// 条目保持空表、不宣告 Fast。
+    #[test]
+    fn service_tiers_transcribed_with_legacy_fast() {
+        // 字符串形状 + priority → 命名 Fast + legacy fast。
+        let r = row(
+            "gpt-6-sol",
+            0,
+            false,
+            json!({ "service_tiers": ["priority"] }),
+        );
+        let e = entry("sub", &r, 1);
+        assert_eq!(
+            e["service_tiers"],
+            json!([{ "id": "priority", "name": "Fast", "description": "1.5x speed, increased usage" }])
+        );
+        assert_eq!(e["additional_speed_tiers"], json!(["fast"]));
+
+        // 对象形状（{id,…}）：id 之外的厂商字段不透传，按 namedTiers 命名；
+        // priority + ultrafast 并存时两个都在、legacy 仍只有 fast。
+        let r = row(
+            "gpt-6-astra",
+            0,
+            false,
+            json!({ "service_tiers": [
+                { "id": "priority", "name": "厂商自定义名" },
+                { "id": "ultrafast" },
+                "flex"
+            ]}),
+        );
+        let e = entry("sub", &r, 2);
+        assert_eq!(
+            e["service_tiers"],
+            json!([
+                { "id": "priority", "name": "Fast", "description": "1.5x speed, increased usage" },
+                { "id": "ultrafast", "name": "Ultrafast", "description": "" },
+                { "id": "flex", "name": "flex", "description": "" }
+            ])
+        );
+        assert_eq!(e["additional_speed_tiers"], json!(["fast"]));
+
+        // 没有 priority（只有 flex / ultrafast）：有 service_tiers 但不宣告
+        // legacy Fast（Go：a group without priority advertises no legacy Fast）。
+        let r = row(
+            "glm-5.3",
+            0,
+            false,
+            json!({ "service_tiers": ["ultrafast"] }),
+        );
+        let e = entry("sub", &r, 3);
+        assert_eq!(e["service_tiers"].as_array().unwrap().len(), 1);
+        assert!(e.get("additional_speed_tiers").is_none());
+
+        // 厂商没给：空表（字段在场，Codex 反序列化要求），没有 legacy 字段。
+        let r = row("plain", 0, false, json!({}));
+        let e = entry("sub", &r, 4);
+        assert_eq!(e["service_tiers"], json!([]));
+        assert!(e.get("additional_speed_tiers").is_none());
+        // 厂商给了空数组 / 怪值：同「没给」。
+        let r = row(
+            "empty",
+            0,
+            false,
+            json!({ "service_tiers": [] }),
+        );
+        assert_eq!(entry("sub", &r, 5)["service_tiers"], json!([]));
+        let r = row(
+            "odd",
+            0,
+            false,
+            json!({ "service_tiers": "priority" }),
+        );
+        assert_eq!(entry("sub", &r, 6)["service_tiers"], json!([]));
+        // 空id / 重复 id：丢弃 / 去重。
+        let ids = tier_ids_of(&json!({ "service_tiers": ["", {"id": ""}, "flex", "flex"] }));
+        assert_eq!(ids, vec!["flex".to_string()]);
     }
 }

@@ -43,6 +43,9 @@ pub struct SourceView {
     /// credential). The picker folds those native rows into this source
     /// instead of listing the account twice.
     pub native_accounts: BTreeMap<String, Vec<NativeAccountRef>>,
+    /// 自定义来源的出站内联图长边上限（None/0 = 不缩放）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_side: Option<u32>,
 }
 
 pub struct Source {
@@ -616,6 +619,7 @@ impl Discovery {
                     issue,
                     missing_env: missing_env.clone(),
                     native_accounts: BTreeMap::new(),
+                    image_side: None,
                 },
                 key: key_result.unwrap_or_default(),
                 headers,
@@ -811,6 +815,7 @@ fn discover_at(home: &Path, use_environment: bool) -> Discovery {
                     .find(|s| s.view.origins.contains(&origin))
                 {
                     source.view.label = entry.label.clone();
+                    source.view.image_side = config.image_side;
                     source.view.issue = if entry.secret.is_some() && key.is_none() {
                         Some(crate::ts!(
                             "无法解密此来源的 API key",
@@ -1860,6 +1865,7 @@ env_key = "MARIONETTE_TEST_DEEPSEEK_KEY"
                 endpoint: "https://relay.example/v1".into(),
                 protocol: "chat".into(),
                 models: vec!["m1".into()],
+                image_side: Some(1024),
             },
         )
         .unwrap();
@@ -1895,6 +1901,7 @@ env_key = "MARIONETTE_TEST_DEEPSEEK_KEY"
                 .collect::<Vec<_>>(),
             vec!["m1"]
         );
+        assert_eq!(manual.view.image_side, Some(1024));
         let discovered: Vec<&Source> = discovery
             .sources
             .iter()

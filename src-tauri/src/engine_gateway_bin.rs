@@ -12,6 +12,8 @@ mod loc {
         true
     }
 }
+#[path = "xai_body.rs"]
+mod xai_body;
 #[path = "engine_gateway/mod.rs"]
 mod engine_gateway;
 

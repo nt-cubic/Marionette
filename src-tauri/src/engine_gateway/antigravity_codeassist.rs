@@ -17,10 +17,15 @@
 //!
 //! ## 与 Go 的差距，如实列出
 //!
-//! - **思考签名不回传**：Go 把 Gemini 给的 thoughtSignature 藏在调用 id 里
-//!   （gemini_signature.go 的 signedID / unsignCalls），下一轮带回去；这里每个
-//!   调用都带 `skip_thought_signature_validator`（Go 对不带签名的客户端也是
-//!   这么发的，#1445）。
+//! - **思考签名的边界（2026-12-16 最小版）**：只做工具调用签名——应答侧把
+//!   Gemini 的 `thoughtSignature` 藏进调用 id（[`signed_id`]，Go
+//!   gemini_signature.go:16-126 signedID/unsignedID 的 id 内嵌版），请求侧
+//!   [`build_request_with`] 按 signed-step 规则回传（Go codeassist.go:582-619）：
+//!   有签名 step 的首个带签调用回原签名、其余省略，无签名 step 发
+//!   `skip_thought_signature_validator`，Claude 恒 skip，400 签名错重试一次全
+//!   skip。**未做**：文本签名/正文 reasoning_details 载体（KTextSig）、多 signer
+//!   （`.by`）、超长签名落 `gemini-signatures/` 文件（`__tsk16__`）：签名直接内嵌
+//!   在 id 里，客户端把 id 截短即当无签名。
 //! - **dropPseudoCalls 没搬**（textcalls.go:144：模型把调用写进正文、后面又
 //!   写了结果的那段历史重写）。
 //! - **图片类型转换没搬**：Go 能把 GIF 之类它读得了的图转成 PNG 再发
@@ -52,7 +57,98 @@ pub(crate) const CALL_MARKER: &str = "call:default_api:";
 const NAME_LEAD: &str = "_x_";
 /// 代替「这一轮不是在本引擎里做的调用」的思考签名：Google 校验 Gemini 3 发
 /// 出去的签名，这个常量告诉它别校验（codeassist.go:33）。
-const SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
+pub(crate) const SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
+
+/// 把一个工具调用的思考签名藏进它给客户端的 id（Go gemini_signature.go:16-126
+/// `signedID` 的最小版）：`<id>__ts<n>__<base64url>`（签名不是规范 base64 时
+/// `__tsr<n>__`）。n 是签名段的字符数，客户端截短 id 后长度对不上就整条当没有
+/// 签名（Go `unsignedID`）。签名本身内嵌在 id 里，不落 `gemini-signatures/` 文件。
+pub(crate) fn signed_id(id: &str, sig: &str) -> String {
+    if sig.is_empty() {
+        return id.to_string();
+    }
+    let id = if id.is_empty() {
+        format!("call_{}", random_token(12))
+    } else {
+        id.to_string()
+    };
+    let canonical = base64::engine::general_purpose::STANDARD
+        .decode(sig)
+        .ok()
+        .filter(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes) == sig);
+    let (kind, enc) = match canonical {
+        Some(bytes) => (
+            "",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
+        ),
+        None => (
+            "r",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig.as_bytes()),
+        ),
+    };
+    format!("{id}__ts{kind}{}__{enc}", enc.len())
+}
+
+/// [`signed_id`] 的逆：返回（调用自己的 id，签名）；没有标记、长度被截短、
+/// 解不开或签名段为空 → 原 id + 空签名（Go `unsignedID`）。
+pub(crate) fn unsigned_id(id: &str) -> (String, String) {
+    let mut at = 1usize;
+    while at < id.len() {
+        let Some(rel) = id[at..].find("__ts") else {
+            break;
+        };
+        let i = at + rel;
+        at = i + 1;
+        let mut rest = &id[i + 4..];
+        let raw = if let Some(r) = rest.strip_prefix('r') {
+            rest = r;
+            true
+        } else {
+            false
+        };
+        let kept = if !raw {
+            if let Some(k) = rest.strip_prefix('k') {
+                rest = k;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        let Some(enc) = rest[digits..].strip_prefix("__") else {
+            continue;
+        };
+        if kept && digits == 0 {
+            continue;
+        }
+        // 第一处像标记的地方就定了：长度对不上 = 被客户端截短的签名，整条当无签
+        if digits > 0 {
+            let declared: Option<usize> = rest[..digits].parse().ok();
+            if declared != Some(enc.len()) {
+                return (id.to_string(), String::new());
+            }
+        }
+        if kept {
+            // 没写签名文件（内嵌版）：引用读不到，按 Go keptSignature == "" 处理
+            return (id.to_string(), String::new());
+        }
+        let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(enc) else {
+            return (id.to_string(), String::new());
+        };
+        if bytes.is_empty() {
+            return (id.to_string(), String::new());
+        }
+        let sig = if raw {
+            String::from_utf8_lossy(&bytes).into_owned()
+        } else {
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        };
+        return (id[..i].to_string(), sig);
+    }
+    (id.to_string(), String::new())
+}
 
 /// 工具名按 Google 收的写法（geminiFuncName，:1812）：数字、`-`、`.`、`:` 开头
 /// 的名字加 `_x_` 前缀，否则整个请求被「Request contains an invalid argument」拒掉。
@@ -1747,6 +1843,12 @@ fn blob_part(blob: &Blob) -> Value {
 /// 一个请求按 Antigravity 的读法折成 Gemini `request`（buildCodeAssistSent，
 /// :547，agent = antigravity）。
 pub(crate) fn build_request(ir: &Ir, sent: &str) -> Value {
+    build_request_with(ir, sent, false)
+}
+
+/// [`build_request`] + `skip_all_signatures`（400 Invalid/Corrupted thought
+/// signature 后重试一次：所有调用改发 `skip_thought_signature_validator`）。
+pub(crate) fn build_request_with(ir: &Ir, sent: &str, skip_all_signatures: bool) -> Value {
     // id 自己说的档位（gemini-3.7-flash-low = low）：要的就是那一档，不再另说
     let at = split_antigravity_id(sent).1;
     let claude = sent.to_lowercase().contains("claude");
@@ -1754,6 +1856,13 @@ pub(crate) fn build_request(ir: &Ir, sent: &str) -> Value {
     let mut contents: Vec<Value> = Vec::new();
     for m in drop_second_answers(&ir.messages) {
         let role = if m.assistant { "model" } else { "user" };
+        // signed：这个 step 有带签名的调用（Go codeassist.go:582-584）——有签名的
+        // 调用回原签名，其余同 step 调用省略 thoughtSignature；整段无签名的 step
+        // 每个调用都发 skip。Claude 客户端/模型恒 skip。
+        let signed = m
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::ToolCall { id, .. } if !unsigned_id(id).1.is_empty()));
         let mut parts: Vec<Value> = Vec::new();
         // after：工具带回来的图先压着，等每个应答都进了再发
         let mut after: Vec<Value> = Vec::new();
@@ -1774,26 +1883,42 @@ pub(crate) fn build_request(ir: &Ir, sent: &str) -> Value {
                 }
                 Part::ToolCall { id, name, args } => {
                     names.insert(id.clone(), name.clone());
+                    let (plain_id, sig) = unsigned_id(id);
+                    if !plain_id.is_empty() {
+                        names.insert(plain_id.clone(), name.clone());
+                    }
                     let mut call = json!({ "name": gemini_func_name(name), "args": args_of(args) });
-                    let tid = tool_id(id);
+                    let tid = tool_id(&plain_id);
                     if !tid.is_empty() {
                         call["id"] = json!(tid);
                     }
-                    // 思考签名不回传，一律带「别校验」（见头注差距）
-                    parts.push(json!({ "functionCall": call, "thoughtSignature": SKIP_SIGNATURE }));
+                    // 签名回传规则（Go codeassist.go:607-619）：Claude 恒 skip；
+                    // 有签名的调用回原签名；无签名 step 的调用发 skip；有签名 step
+                    // 里其余调用省略 thoughtSignature。
+                    let mut part = json!({ "functionCall": call });
+                    if claude || skip_all_signatures {
+                        part["thoughtSignature"] = json!(SKIP_SIGNATURE);
+                    } else if !sig.is_empty() {
+                        part["thoughtSignature"] = json!(sig);
+                    } else if !signed {
+                        part["thoughtSignature"] = json!(SKIP_SIGNATURE);
+                    }
+                    parts.push(part);
                 }
                 Part::ToolResult {
                     call_id,
                     text,
                     images,
                 } => {
+                    let (plain_call_id, _) = unsigned_id(call_id);
                     // 调用不在历史里的应答，名字记作 tool
                     let name = names
                         .get(call_id)
+                        .or_else(|| names.get(&plain_call_id))
                         .map(|n| gemini_func_name(n))
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| "tool".to_string());
-                    let tid = tool_id(call_id);
+                    let tid = tool_id(&plain_call_id);
                     let mut res = json!({ "name": name, "response": { "result": text } });
                     if !tid.is_empty() {
                         res["id"] = json!(tid);

@@ -3,13 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, ChevronRight, Image as ImageIcon, Plus, RefreshCw, Search, X } from "lucide-react";
 import {
-  antigravitySwitchAccount,
+  agentSwitchAccount,
   bridgeAddKey,
   bridgeDeleteEntry,
   bridgeListEntries,
   bridgeListModels,
   bridgeScan,
-  codexSwitchAccount,
   engineFamilyModels,
   engineQuota,
   engineStatus,
@@ -301,45 +300,24 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
     setLoginBusy(null);
     if (result?.started) window.setTimeout(() => void refresh(), 8000);
   }
-  /** Codex「切换账号」：两个已登录账号时在 Plus ↔ Business 间直接来回切；只有
-   *  一个账号时打开 Codex 登录窗口去加另一个（加完后新账号自动生效）。 */
-  async function switchCodexAccount() {
-    setLoginBusy("codex");
-    setLoginNote(previous => ({ ...previous, codex: "" }));
+  /** 四族统一的「切换账号」：同一时间只保留一个登录账号——先登出当前账号，
+   *  再打开官方登录窗口换另一个（Antigravity 走浏览器重新授权）。 */
+  async function switchFamilyAccount(family: SubscriptionFamily) {
+    const agentId = FAMILY_AGENT_ID[family];
+    setLoginBusy(family);
+    setLoginNote(previous => ({ ...previous, [family]: "" }));
     try {
-      const outcome = await codexSwitchAccount();
-      if (outcome?.needsLogin) {
-        const agentId = FAMILY_AGENT_ID["codex"];
-        const result = await startAgentLogin(agentId);
-        setLoginNote(previous => ({
-          ...previous,
-          codex: result?.started ? t("models.familyLoginStarted") : result?.message || t("models.familyLoginFailed"),
-        }));
-        if (result?.started) window.setTimeout(() => void refresh(), 8000);
-      } else {
-        await refresh();
-      }
-    } catch (error) {
-      setLoginNote(previous => ({ ...previous, codex: error instanceof Error ? error.message : String(error) }));
-    } finally {
-      setLoginBusy(null);
-    }
-  }
-  /** Gemini/Antigravity「切换账号」：始终重新打开 Google 授权，浏览器里换成
-   *  另一个账号；完成前当前账号仍然有效，取消不变（隔离 home 里跑）。 */
-  async function switchGeminiAccount() {
-    setLoginBusy("gemini");
-    setLoginNote(previous => ({ ...previous, gemini: "" }));
-    try {
-      const outcome = await antigravitySwitchAccount();
+      const outcome = await agentSwitchAccount(agentId);
       setLoginNote(previous => ({
         ...previous,
-        gemini: outcome?.message || t("models.familyLoginFailed"),
+        [family]: outcome?.message || t("models.familyLoginFailed"),
       }));
-      if (outcome?.started) window.setTimeout(() => void refresh(), 8000);
-      if (outcome?.started) window.setTimeout(() => void refresh(), 24000);
+      if (outcome?.started) {
+        window.setTimeout(() => void refresh(), 8000);
+        window.setTimeout(() => void refresh(), 24000);
+      }
     } catch (error) {
-      setLoginNote(previous => ({ ...previous, gemini: error instanceof Error ? error.message : String(error) }));
+      setLoginNote(previous => ({ ...previous, [family]: error instanceof Error ? error.message : String(error) }));
     } finally {
       setLoginBusy(null);
     }
@@ -363,6 +341,7 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
       endpoint: source.endpoint,
       protocol: source.protocol as CustomSourceDraft["protocol"],
       models: source.models.map(model => model.id),
+      imageSide: source.imageSide ?? null,
     };
   };
 
@@ -482,7 +461,7 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
               agent={agents.find(candidate => candidate.id === FAMILY_AGENT_ID[current.family]) ?? null}
               loginBusy={loginBusy === current.family} loginNote={loginNote[current.family] ?? ""}
               onLogin={() => void loginFamily(current.family)}
-              onSwitch={() => void (current.family === "gemini" ? switchGeminiAccount() : switchCodexAccount())}
+              onSwitch={() => void switchFamilyAccount(current.family)}
               onToggleShare={() => { const on = subscriptionShareEnabled(preferences, current.family); if (on) void applyShare(current.family, false); else setPendingShare(current.family); }}
               onReload={() => { setFamilyModels(previous => { const next = { ...previous }; delete next[current.family]; return next; }); void refresh(); }} />
           : current.kind === "add"
@@ -696,11 +675,10 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
           </div>;
         })}
       </div>}
-      {family === "codex" && accounts.length > 1 && <p className="model-library-dialog__hint">{t("models.accountPinHint")}</p>}
-      {(!signedIn || family === "codex" || family === "gemini") && <div className="model-library-dialog__login">
-        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={signedIn && (family === "codex" || family === "gemini") ? onSwitch : onLogin}>{loginBusy ? t("models.familyLoginStarting") : signedIn ? t("models.familySwitchAccount") : t("models.familyLogin")}</button>
-        <span className="model-library-dialog__faint" title={t(FAMILY_LOGIN_HOW_KEY[family])}>{loginNote || (!agent ? t("models.familyLoginNoAgent") : t(signedIn ? FAMILY_SWITCH_HINT_KEY[family] : "models.familyLoginHint"))}</span>
-      </div>}
+      <div className="model-library-dialog__login">
+        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={loginBusy || !agent} onClick={signedIn ? onSwitch : onLogin}>{loginBusy ? t("models.familyLoginStarting") : signedIn ? t("models.familySwitchAccount") : t("models.familyLogin")}</button>
+        <span className="model-library-dialog__faint" title={t(FAMILY_LOGIN_HOW_KEY[family])}>{loginNote || (!agent ? t("models.familyLoginNoAgent") : t(signedIn ? "models.familySwitchHint" : "models.familyLoginHint"))}</span>
+      </div>
     </div>
     {soft ? <div className="model-library-dialog__models-head model-settings__models-head">
       <b>{t("models.softModels")}</b>
@@ -833,14 +811,6 @@ const FAMILY_LOGIN_HOW_KEY = {
   codex: "models.familyLoginHow_codex",
   grok: "models.familyLoginHow_grok",
   gemini: "models.familyLoginHow_gemini",
-} as const;
-
-/** 已登录时「切换账号」的说明；只有 codex / gemini 显示切换按钮，其余键保持映射完整。 */
-const FAMILY_SWITCH_HINT_KEY = {
-  claude: "models.familySwitchHint",
-  codex: "models.familySwitchHint",
-  grok: "models.familySwitchHint",
-  gemini: "models.familySwitchHint_gemini",
 } as const;
 
 function isShown(group: LibraryGroup, row: LibraryRow, prefs: ModelLibraryPreferences): boolean {

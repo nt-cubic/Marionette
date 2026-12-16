@@ -123,10 +123,19 @@ fn rewrite_model(body: &[u8], bare: &str) -> Vec<u8> {
 
 pub(crate) fn send(out: &Outbound, body: &[u8]) -> Result<ureq::Response, String> {
     let agent = super::outbound_agent();
+    // xAI 自有 API（api.x.ai）的 Chat 请求整形 + Grok pattern 转写：直通、
+    // 翻译与续答重发都收敛到这个 send（Go gateway.go:9516/11481 xaiBody、
+    // gateway.go:8393 grokToolPatterns）。其它 host 且非 grok 模型时原字节返回。
+    let shaped = crate::xai_body::shape_outbound(
+        crate::xai_body::XaiProto::Chat,
+        &out.url,
+        body,
+    );
+    let body = shaped.as_ref();
     let mut request = agent
         .post(&out.url)
         .set("Content-Type", "application/json")
-        .set("Accept", "application/json");
+        .set("Accept", &agent_accept());
     if !out.key.is_empty() {
         request = request.set("Authorization", &format!("Bearer {}", out.key));
     }
@@ -148,6 +157,54 @@ pub(crate) fn send(out: &Outbound, body: &[u8]) -> Result<ureq::Response, String
         }
         Err(e) => Err(e.to_string()),
     }
+}
+
+// ---------------------------------------------------------------------------
+// 入站语境（线程局部侧道；handler 与出站同一条连接线程——httpd.rs
+// PASSTHROUGH 同款形状）
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// 直通转发（chat 端点原样出站）时入站的 Accept（Go accept_as_sent.go，
+    /// 4652b31c1 的 chat 半边：转发的体要的应答就是 agent 要的应答，Accept
+    /// 也该是它的——Anthropic 中转按头鉴别官方客户端，写死 application/json
+    /// 会被当成第三方拒掉）。翻译路径（responses/messages → chat）不设，
+    /// send 落回缺省 application/json（Go forwardOnce 的口径）。
+    static AGENT_ACCEPT: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn agent_accept() -> String {
+    AGENT_ACCEPT
+        .with(|a| a.borrow().clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "application/json".to_string())
+}
+
+/// 一次尝试的失败备注（Go failureOf 的最小 port）：连接失败（unreached.go
+/// 的核心事实——不是账号的错）与体/头里读出的重置等待（restAfter 家族）。
+/// attempt 设、forward 消费，线程局部因为两者在同一条 handler 线程上且
+/// `Attempt` 的形状被翻译路径共用（加字段会动别人的文件）。
+#[derive(Default, Clone)]
+struct FailNote {
+    /// send 的 Err 分支（连接失败/超时）：不写休息表，同路候选不再问。
+    connect: bool,
+    /// resets_at / resets_in_seconds / Retry-After 读出的等待（分级休息用）。
+    wait: Option<Duration>,
+}
+
+thread_local! {
+    static LAST_FAIL: std::cell::RefCell<Option<FailNote>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+fn note_fail(note: FailNote) {
+    LAST_FAIL.with(|f| *f.borrow_mut() = Some(note));
+}
+
+fn take_fail_note() -> FailNote {
+    LAST_FAIL.with(|f| f.borrow_mut().take()).unwrap_or_default()
 }
 
 fn read_all(mut reader: impl Read) -> Vec<u8> {
@@ -267,12 +324,100 @@ fn plain_text_of(parts: &[Value]) -> Option<String> {
     Some(texts.join("\n"))
 }
 
+// ---------------------------------------------------------------------------
+// reasoning recall（Go reasoning_recall.go，1cf39e751）：客户端不回传
+// reasoning_content 时，按 (会话, call_id) 记住上游随调用给的思考，出站
+// 回填（替换 NO_REASONING 占位——占位逻辑保留给无记忆时）。
+// ---------------------------------------------------------------------------
+
+/// Go 的限额：6h TTL、4096 条、32MB、单条 1MB。
+const RECALL_TTL: Duration = Duration::from_secs(6 * 3600);
+const RECALL_ENTRIES: usize = 4096;
+const RECALL_BYTES: usize = 32 << 20;
+const RECALL_ONE: usize = 1 << 20;
+
+struct RecallEntry {
+    scope: String,
+    think: String,
+    /// 这条思考随的调用（id, name）——回填按 call id 命中、按 name 复核。
+    calls: Vec<(String, String)>,
+    at: Instant,
+}
+
+fn recall_store() -> &'static Mutex<std::collections::HashMap<String, RecallEntry>> {
+    static MAP: OnceLock<Mutex<std::collections::HashMap<String, RecallEntry>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn recall_key(scope: &str, call_id: &str) -> String {
+    format!("{scope}\x00{call_id}")
+}
+
+/// 记住 scope 会话里这组调用随的思考（Go remember：TTL/容量/单条上限）。
+fn recall_remember(scope: &str, think: &str, calls: &[(String, String)]) {
+    if scope.is_empty() || think.trim().is_empty() || calls.is_empty() || think.len() > RECALL_ONE {
+        return;
+    }
+    let Ok(mut store) = recall_store().lock() else {
+        return;
+    };
+    let now = Instant::now();
+    store.retain(|_, e| now.duration_since(e.at) < RECALL_TTL);
+    let mut size: usize = store.values().map(|e| e.think.len()).sum();
+    for (id, _) in calls {
+        let key = recall_key(scope, id);
+        if let Some(old) = store.remove(&key) {
+            size -= old.think.len();
+        }
+        store.insert(
+            key,
+            RecallEntry {
+                scope: scope.to_string(),
+                think: think.to_string(),
+                calls: calls.to_vec(),
+                at: now,
+            },
+        );
+        size += think.len();
+    }
+    // 容量裁剪：按插入序（at 升序）丢最老的。
+    while store.len() > RECALL_ENTRIES || size > RECALL_BYTES {
+        let Some(oldest) = store
+            .iter()
+            .min_by_key(|(_, e)| e.at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        if let Some(e) = store.remove(&oldest) {
+            // 同一 entry 可能挂在多个 call id 上：按 think 内容粗略去重计 size。
+            size -= e.think.len();
+        }
+    }
+}
+
+/// 取 scope 会话里 name 这个调用的思考（Go recall：id 命中 + name 复核）。
+fn recall_of(scope: &str, call_id: &str, name: &str) -> Option<String> {
+    if scope.is_empty() {
+        return None;
+    }
+    let store = recall_store().lock().ok()?;
+    let e = store.get(&recall_key(scope, call_id))?;
+    e.calls
+        .iter()
+        .any(|(id, n)| id == call_id && n == name)
+        .then(|| e.think.clone())
+}
+
 /// chat 体出站前按厂商合身。没有任何改动时原样返回字节。
+/// `recall_scope`：会话粘性键（affinity::stick_key 口径）——DeepSeek 系回放
+/// 思考时，缺思考的工具调用回合先查 reasoning recall 记忆，再落占位空格。
 pub(crate) fn fit_for_vendor(
     body: &[u8],
     host: &str,
     model: &str,
     token_field: Option<&str>,
+    recall_scope: Option<&str>,
 ) -> Vec<u8> {
     let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
         return body.to_vec();
@@ -289,6 +434,23 @@ pub(crate) fn fit_for_vendor(
         };
         if let Some(value) = map.remove(from) {
             map.entry(want.to_string()).or_insert(value);
+            changed = true;
+        }
+    }
+    // Go openAIReasoningSampling（reasoning_sampling.go，#7867/#6388）：
+    // OpenAI 自家域名上的 reasoning 模型（o1+/gpt-5+，非 -chat）在思考档
+    // 非 none 时不发采样参数——不剥会被 400 整单拒掉。
+    if is_openai_host(host)
+        && openai_reasoning_model(model)
+        && (map.contains_key("temperature") || map.contains_key("top_p"))
+    {
+        let effort = map
+            .get("reasoning_effort")
+            .and_then(|e| e.as_str())
+            .unwrap_or("");
+        if !effort.eq_ignore_ascii_case("none") {
+            map.remove("temperature");
+            map.remove("top_p");
             changed = true;
         }
     }
@@ -332,7 +494,24 @@ pub(crate) fn fit_for_vendor(
                             .get("tool_calls")
                             .and_then(|c| c.as_array())
                             .is_some_and(|c| !c.is_empty());
-                        let target = match think {
+                        // reasoning recall（Go reasoning_recall.go）：客户端没
+                        // 回传思考时，按这回合的 call id 从记忆里找上游上回随
+                        // 调用给的思考；没有才落占位空格。
+                        let recalled = if think.is_none() && has_calls {
+                            m.get("tool_calls").and_then(|c| c.as_array()).and_then(|calls| {
+                                calls.iter().find_map(|c| {
+                                    let id = c.get("id")?.as_str()?;
+                                    let name = c
+                                        .pointer("/function/name")
+                                        .and_then(|n| n.as_str())
+                                        .unwrap_or("");
+                                    recall_of(recall_scope.unwrap_or(""), id, name)
+                                })
+                            })
+                        } else {
+                            None
+                        };
+                        let target = match think.or(recalled) {
                             Some(t) => Some(t),
                             None if has_calls || after_tool => Some(NO_REASONING.to_string()),
                             None => None,
@@ -378,26 +557,773 @@ fn prepare_outbound(
     // 候选循环与续答重发共用——同会话每回合同名，Zen/Go 按它路由缓存）。
     super::opencode_client::apply_outbound(&mut out.headers, &out.url, oc);
     let host = host_of(&out.url);
+    // 会话键（affinity 的 stick_key 口径）：reasoning recall 的作用域。
+    let scope = super::affinity::stick_key(&[], &serde_json::from_slice::<Value>(body).unwrap_or(Value::Null));
+    let rewritten = rewrite_model(body, &out.bare_model);
+    // (provider, model) 学过的：剥拒过的采样字段（samplingTurnedAway）、把
+    // 档位夹到厂商说它收的（fitTaken）——先于厂商合身（Go forwardOnce 的
+    // fitting 序）。
+    let current_pre = drop_sampling_refused(&out.provider_id, &cand.model, &rewritten);
+    let current_pre = clamp_effort_taken(&out.provider_id, &cand.model, &current_pre);
     let fitted = fit_for_vendor(
-        &rewrite_model(body, &out.bare_model),
+        &current_pre,
         &host,
         &cand.model,
         token_field_for(&out.provider_id, &host),
+        scope.as_deref(),
     );
+    // 图片按来源的 imageSide 缩长边（image_shrink.go，默认关）；在 bodycap
+    // prefit 之前做，图先变小就不容易触发「丢最老图」的预剪裁。续答路径同样
+    // 走这里，重发的底稿与首次出站字节一致。
+    let fitted = super::image_shrink::shrink_for_provider(
+        gw,
+        &out.provider_id,
+        super::effort::Proto::Chat,
+        &fitted,
+    )
+    .unwrap_or(fitted);
     // cap 已知时先合身再发（免吃一次拒答）。
     let current = bodycap::prefit(gw, &out.provider_id, &fitted).unwrap_or(fitted);
     Ok((out, current))
 }
 
+// ---------------------------------------------------------------------------
+// 400 改写重发表（Go sampling_refused / sampling_value / effort_clamp /
+// required_null / nim_optional / limit 家族，097e21d0c 等）：每类只重发一次。
+// ---------------------------------------------------------------------------
+
+/// 被拒采样字段 + 请求里多余的 optional 字段，按名剥掉重发（Go refusedFields
+/// + unsupportedFieldList 的 NIM 形态）。消息词形照 Go 词表的判别子集：
+/// `Unsupported parameter: 'temperature'`、`'temperature' is not supported`、
+/// `temperature is not supported`（行首）、中文「未知请求字段：」、冒号后的
+/// 逗号清单（NIM 的 `Unsupported parameter(s): 'top_k', 'logit_bias'`）。
+fn refused_request_fields(status: u16, msg_body: &[u8], sent: &[u8]) -> Vec<String> {
+    if status != 400 && status != 422 {
+        return Vec::new();
+    }
+    let text = bodycap::error_words(msg_body);
+    let Ok(carried) = serde_json::from_slice::<Value>(sent) else {
+        return Vec::new();
+    };
+    let Some(map) = carried.as_object() else {
+        return Vec::new();
+    };
+    // 候选字段：体里带的所有顶层键（NIM 会点名任意参数；采样两键最常见）。
+    let mut hits: Vec<String> = Vec::new();
+    let quoted = |f: &str| -> bool {
+        for q in ['\'', '"', '`'] {
+            if text.contains(&format!("{q}{f}{q}")) {
+                return true;
+            }
+        }
+        false
+    };
+    for field in map.keys() {
+        if !field.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') || field.is_empty() {
+            continue; // 只认小写蛇形参数名（Go `[a-z_]+`）
+        }
+        let mut hit = false;
+        // unknown (name|field|parameter)|unsupported (parameter|field|property|
+        // argument)|unrecognized (request )?(argument|parameter): '<f>'
+        for head in [
+            "unknown name: ",
+            "unknown field: ",
+            "unknown parameter: ",
+            "unsupported parameter: ",
+            "unsupported field: ",
+            "unsupported property: ",
+            "unsupported argument: ",
+            "unrecognized request argument: ",
+            "unrecognized argument: ",
+            "unrecognized parameter: ",
+        ] {
+            if text.contains(&format!("{head}")) && after_head_names(&text, head, field) {
+                hit = true;
+                break;
+            }
+        }
+        // unsupported parameter: temperature（不带引号）
+        if !hit
+            && (text.contains(&format!("unsupported parameter: {field}"))
+                && boundary_after(&text, &format!("unsupported parameter: {field}")))
+        {
+            hit = true;
+        }
+        // '<f>' is (unsupported|not supported)
+        if !hit && quoted(field) {
+            for verb in ["is unsupported", "is not supported"] {
+                for q in ['\'', '"', '`'] {
+                    if text.contains(&format!("{q}{field}{q} {verb}")) {
+                        hit = true;
+                    }
+                }
+            }
+        }
+        // 行首裸名：temperature is (unsupported|not supported)
+        if !hit {
+            for verb in ["is unsupported", "is not supported"] {
+                let pat = format!("{field} {verb}");
+                if text.starts_with(&pat)
+                    || text.split('\n').any(|l| l.trim_start().starts_with(&pat) && l.trim_start().len() == pat.len())
+                {
+                    hit = true;
+                }
+            }
+        }
+        // 中文：未知/未识别/不支持/不允许/无效 + (的)(请求)字段/参数/属性 + 名
+        if !hit {
+            for head in ["未知", "未识别", "不支持", "不允许", "无效"] {
+                for mid in ["请求字段", "请求参数", "请求属性", "的字段", "的参数", "的属性", "字段", "参数", "属性"] {
+                    for sep in ["", "：", ":"] {
+                        let stem = format!("{head}{mid}{sep}");
+                        if text.contains(&stem)
+                            && (text.split(&stem).nth(1).is_some_and(|rest| {
+                                let rest = rest.trim_start_matches(['\'', '"', '`', '「', '“']);
+                                rest.starts_with(field) && boundary_after(rest, field)
+                            }))
+                        {
+                            hit = true;
+                        }
+                    }
+                }
+            }
+        }
+        // 冒号清单（NIM）：unsupported parameter(s): 'a', 'b' / does not support
+        // these request fields: a, b
+        if !hit {
+            for lead in [
+                "unsupported parameters: ",
+                "unsupported parameter(s): ",
+                "unsupported parameters(s): ",
+                "does not support these request fields: ",
+                "does not support these request parameters: ",
+                "does not support these fields: ",
+            ] {
+                if let Some(rest) = text.split(lead).nth(1) {
+                    let list = rest.split(['\n', '.', ';']).next().unwrap_or("");
+                    for item in list.split(',') {
+                        let name = item.trim().trim_matches(['\'', '"', '`']);
+                        if name == field.as_str() {
+                            hit = true;
+                        }
+                    }
+                }
+            }
+        }
+        if hit && !hits.iter().any(|h| h == field) {
+            hits.push(field.clone());
+        }
+    }
+    hits
+}
+
+/// `head` 之后（跳空白与引号）紧跟的就是不是 `field`（Go 正则的捕获组比对）。
+fn after_head_names(text: &str, head: &str, field: &str) -> bool {
+    text.split(head).skip(1).any(|rest| {
+        let rest = rest.trim_start();
+        let rest = rest.trim_start_matches(['\'', '"', '`']);
+        rest.starts_with(field) && boundary_after(rest, field)
+    })
+}
+
+/// `pat` 之后是词边界。
+fn boundary_after(text: &str, pat: &str) -> bool {
+    text.find(pat)
+        .map(|at| {
+            let end = at + pat.len();
+            text[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+        })
+        .unwrap_or(false)
+}
+
+/// Go onlyDefaultSampling（#7867）：`'<f>' does not support … only the
+/// default`——字段只在默认值可用，去掉等于用默认值，也算字段被拒。
+fn only_default_refused(status: u16, msg_body: &[u8], sent: &[u8]) -> Vec<String> {
+    if status != 400 && status != 422 {
+        return Vec::new();
+    }
+    let text = bodycap::error_words(msg_body);
+    let mut out = Vec::new();
+    for f in ["temperature", "top_p"] {
+        let carried = serde_json::from_slice::<Value>(sent)
+            .ok()
+            .is_some_and(|v| v.get(f).is_some());
+        if !carried {
+            continue;
+        }
+        for q in ['\'', '"', '`'] {
+            let head = format!("{q}{f}{q} does not support");
+            if let Some(at) = text.find(&head) {
+                let rest = &text[at + head.len()..];
+                if rest.contains("only the default") && rest.find("only the default").is_some_and(|p| p <= 120 + head.len()) {
+                    out.push(f.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 按名剥掉体顶层的这些字段；一个都没有时 None。
+fn without_fields(body: &[u8], fields: &[String]) -> Option<Vec<u8>> {
+    if fields.is_empty() {
+        return None;
+    }
+    let mut v: Value = serde_json::from_slice(body).ok()?;
+    let map = v.as_object_mut()?;
+    let mut changed = false;
+    for f in fields {
+        if map.remove(f).is_some() {
+            changed = true;
+        }
+    }
+    changed.then(|| serde_json::to_vec(&v).ok()).flatten()
+}
+
+/// 记忆表：`(provider, model)` 拒过的采样字段（Go samplingFieldRefused 的
+/// 进程内版）。后续请求出站前先剥掉（Go samplingTurnedAway）。
+fn sampling_refusals(
+) -> &'static Mutex<std::collections::HashMap<String, Vec<String>>> {
+    static MAP: OnceLock<Mutex<std::collections::HashMap<String, Vec<String>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn sampling_key(provider_id: &str, model: &str) -> String {
+    format!("{provider_id}\x00sampling\x00{model}")
+}
+
+fn note_sampling_refused(provider_id: &str, model: &str, fields: &[String]) {
+    if fields.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = sampling_refusals().lock() {
+        let entry = map.entry(sampling_key(provider_id, model)).or_default();
+        for f in fields {
+            if !entry.iter().any(|x| x == f) {
+                entry.push(f.clone());
+            }
+        }
+    }
+}
+
+/// 出站前剥掉该 (provider, model) 拒过的采样字段（prepare_outbound 用）。
+fn drop_sampling_refused(provider_id: &str, model: &str, body: &[u8]) -> Vec<u8> {
+    let remembered = sampling_refusals()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&sampling_key(provider_id, model)).cloned())
+        .unwrap_or_default();
+    if remembered.is_empty() {
+        return body.to_vec();
+    }
+    without_fields(body, &remembered).unwrap_or_else(|| body.to_vec())
+}
+
+/// Go openAIReasoningModel（reasoning_sampling.go）：o1-9 系与 gpt-5+ 系
+/// （非 -chat 变体）——OpenAI 的 reasoning 模型不发采样参数。
+fn openai_reasoning_model(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    if m.contains("-chat") {
+        return false;
+    }
+    // ^(o[1-9]\d*(-|$)|gpt-([5-9]|[1-9]\d+)([.-]|$))
+    let head_ok = |m: &str| {
+        let digits = m.strip_prefix('o').unwrap_or("");
+        let mut rest = digits;
+        if let Some(first) = rest.chars().next() {
+            if ('1'..='9').contains(&first) {
+                rest = &rest[1..];
+                while rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                    rest = &rest[1..];
+                }
+                if rest.is_empty() || rest.starts_with('-') {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    if m.starts_with('o') && head_ok(&m) {
+        return true;
+    }
+    if let Some(rest) = m.strip_prefix("gpt-") {
+        let mut n = 0;
+        let mut r = rest;
+        if let Some(first) = r.chars().next() {
+            let two = (r.len() >= 2 && r.as_bytes()[1].is_ascii_digit() && first.is_ascii_digit())
+                .then(|| r[..2].to_string());
+            if let Some(two) = two {
+                if two.parse::<u32>().is_ok_and(|x| x >= 10) {
+                    n = 2;
+                    r = &r[2..];
+                }
+            }
+            if n == 0 && ('5'..='9').contains(&first) {
+                n = 1;
+                r = &r[1..];
+            }
+            if n > 0 && (r.is_empty() || r.starts_with('.') || r.starts_with('-')) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Go tooFewTokens / tokenFloor（limit.go，#260）：`max_tokens must be
+/// greater than 2` / `Expected a value >= 16`——输出长度下限。
+fn token_floor(msg_body: &[u8]) -> u64 {
+    let text = bodycap::error_words(msg_body);
+    for head in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+        let mut from = 0;
+        while let Some(pos) = text[from..].find(head) {
+            let at = from + pos + head.len();
+            // ≤60 任意字符后接比较词 + 数字
+            let mut cursor = at;
+            let mut used = 0usize;
+            while used <= 60 {
+                for (cmp, inclusive) in [
+                    ("greater than or equal to", true),
+                    ("more than", false),
+                    ("larger than", false),
+                    ("at least", true),
+                    (">=", true),
+                    (">", false),
+                    ("\\u003e=", true),
+                    ("\\u003e", false),
+                ] {
+                    if text[cursor..].starts_with(cmp) {
+                        let mut d = cursor + cmp.len();
+                        while matches!(text.as_bytes().get(d), Some(b' ' | b'\t')) {
+                            d += 1;
+                        }
+                        let start = d;
+                        while text.as_bytes().get(d).is_some_and(|b| b.is_ascii_digit()) {
+                            d += 1;
+                        }
+                        if d > start {
+                            if let Ok(n) = text[start..d].parse::<u64>() {
+                                if n <= 1024 {
+                                    return if inclusive { n } else { n + 1 };
+                                }
+                            }
+                        }
+                    }
+                }
+                match text[cursor..].chars().next() {
+                    Some(ch) if used < 60 => {
+                        cursor += ch.len_utf8();
+                        used += 1;
+                    }
+                    _ => break,
+                }
+            }
+            from = at;
+        }
+    }
+    0
+}
+
+/// Go withTokenFloor：把回复长度字段提到 `floor`（三个键哪个在提哪个；
+/// 已经 ≥floor 的不动——那错误说的就不是这个）。
+fn with_token_floor(body: &[u8], floor: u64) -> Option<Vec<u8>> {
+    if floor == 0 {
+        return None;
+    }
+    let mut v: Value = serde_json::from_slice(body).ok()?;
+    let map = v.as_object_mut()?;
+    let mut raised = false;
+    for k in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+        if let Some(n) = map.get(k).and_then(|x| x.as_u64()) {
+            if n < floor {
+                map.insert(k.to_string(), json!(floor));
+                raised = true;
+            }
+        }
+    }
+    raised.then(|| serde_json::to_vec(&v).ok()).flatten()
+}
+
+/// Go requiredNullRefusal（required_null.go，#9193）：校验器点名
+/// `required.{0,2}: null is not of type .{0,2}array`。
+fn required_null_refused(msg_body: &[u8]) -> bool {
+    let text = bodycap::error_words(msg_body);
+    let mut from = 0;
+    while let Some(pos) = text[from..].find("required") {
+        let at = from + pos + "required".len();
+        // required 之后 ≤2 字符内有冒号，随后 `null is not of type`，再 ≤2
+        // 字符后是 array（引号不算字符）。
+        for gap in 0..=2 {
+            let colon_at = at + gap;
+            if text.as_bytes().get(colon_at) == Some(&b':') {
+                let rest = text[colon_at + 1..].trim_start();
+                if let Some(rest) = rest.strip_prefix("null is not of type") {
+                    let rest = rest.trim_start();
+                    let rest = rest.trim_start_matches(['"', '\'', '`']);
+                    if rest.starts_with("array") {
+                        return true;
+                    }
+                }
+            }
+        }
+        from = at;
+    }
+    false
+}
+
+/// 递归把 tools 里所有 `"required": null` 填成 `[]`（Go fillRequired 的
+/// 出站半边——只在被拒后重发时用）。
+fn fill_required_null(body: &[u8]) -> Option<Vec<u8>> {
+    let mut v: Value = serde_json::from_slice(body).ok()?;
+    let mut changed = false;
+    fn walk(v: &mut Value, changed: &mut bool) {
+        match v {
+            Value::Object(o) => {
+                if let Some(Value::Null) = o.get("required") {
+                    o.insert("required".into(), json!([]));
+                    *changed = true;
+                }
+                for (_, c) in o.iter_mut() {
+                    walk(c, changed);
+                }
+            }
+            Value::Array(a) => {
+                for c in a.iter_mut() {
+                    walk(c, changed);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(&mut v, &mut changed);
+    changed.then(|| serde_json::to_vec(&v).ok()).flatten()
+}
+
+/// Go effortRefused（effort_accounts.go:114）+ effortClamp（effort_clamp.go）：
+/// 400 点名当前档位被拒 → 按厂商列出的档位就近重发（`fit_effort`），并把
+/// 档位表记进 (provider, model) 记忆。返回改写后的体。
+fn effort_clamp_retry(
+    provider_id: &str,
+    model: &str,
+    sent: &[u8],
+    msg_body: &[u8],
+) -> Option<Vec<u8>> {
+    let text = bodycap::error_words(msg_body);
+    let mut v: Value = serde_json::from_slice(sent).ok()?;
+    let map = v.as_object_mut()?;
+    let field = map
+        .get("reasoning_effort")
+        .and_then(|e| e.as_str())
+        .map(str::to_ascii_lowercase)?;
+    // unsupported value: '<effort>' is not supported / reasoning.effort 被点名
+    let named = text.contains("reasoning_effort")
+        || text.contains("reasoning.effort")
+        || text.contains("reasoning effort");
+    let denied = [
+        "not supported",
+        "unsupported",
+        "not available",
+        "invalid value",
+        "expected one of",
+        "must be one of",
+        "不支持",
+        "无效",
+        "不允许",
+    ]
+    .iter()
+    .any(|w| text.contains(w));
+    if !named || !denied {
+        return None;
+    }
+    // 档位清单（supportedAre）：跟在 supported values are / 可选: 等后面。
+    let takes: Vec<String> = {
+        let mut out = Vec::new();
+        for lead in [
+            "supported values are",
+            "allowed values",
+            "valid values",
+            "supported values",
+            "expected one of",
+            "must be one of",
+            "可选:",
+            "可选：",
+            "可选值:",
+            "可选值：",
+            "支持的值",
+            "允许的值",
+        ] {
+            if let Some(rest) = text.split(lead).nth(1) {
+                let list = rest.split([')', ']', '}', '。', '\n', '.']).next().unwrap_or("");
+                for word in list.split(|c: char| !(c.is_ascii_alphanumeric())) {
+                    let w = word.to_ascii_lowercase();
+                    if EFFORT_RANK.contains(&w.as_str()) && !out.iter().any(|x: &String| *x == w) {
+                        out.push(w);
+                    }
+                }
+            }
+        }
+        out
+    };
+    // 点名的档位在「它收」的清单里 → 不是档位的错。
+    if takes.iter().any(|t| t == &field) {
+        return None;
+    }
+    if !takes.is_empty() {
+        if let Ok(mut mem) = efforts_taken().lock() {
+            mem.insert(format!("{provider_id}\x00{model}"), takes.clone());
+        }
+    }
+    let want = fit_effort(&field, &takes)?;
+    if want == field {
+        return None;
+    }
+    map.insert("reasoning_effort".into(), json!(want));
+    serde_json::to_vec(&v).ok()
+}
+
+/// Go effortRank（catalog.EffortRank）+ fitEffort（ir.go:1382）：就近档、
+/// 平手向上；清空/未知清单原样。
+const EFFORT_RANK: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+fn fit_effort(want: &str, takes: &[String]) -> Option<String> {
+    if takes.is_empty() {
+        return None;
+    }
+    let rank = |e: &str| EFFORT_RANK.iter().position(|r| *r == e);
+    let want_rank = rank(want)?;
+    // 高于等于 want 的档里取最近的；平手向上（rank 大的赢）。
+    let ups: Vec<(usize, usize, &String)> = takes
+        .iter()
+        .filter_map(|t| {
+            let tr = rank(t)?;
+            (tr >= want_rank).then_some((tr - want_rank, tr, t))
+        })
+        .collect();
+    if let Some(best) = ups
+        .iter()
+        .min_by_key(|(dist, tr, _)| (*dist, usize::MAX - *tr))
+    {
+        return Some(best.2.clone());
+    }
+    // 都比 want 低：取最高的那个（Go NearestEffort 的下方最近 = 最高档）。
+    takes
+        .iter()
+        .filter_map(|t| rank(t).map(|r| (r, t)))
+        .max_by_key(|(r, _)| *r)
+        .map(|(_, t)| t.clone())
+}
+
+/// (provider, model) → 厂商说它收的档位（effortClamp 记忆）。
+fn efforts_taken() -> &'static Mutex<std::collections::HashMap<String, Vec<String>>> {
+    static MAP: OnceLock<Mutex<std::collections::HashMap<String, Vec<String>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 出站前把 reasoning_effort 夹到厂商说它收的档位（Go fitTaken）。
+fn clamp_effort_taken(provider_id: &str, model: &str, body: &[u8]) -> Vec<u8> {
+    let takes = efforts_taken()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&format!("{provider_id}\x00{model}")).cloned())
+        .unwrap_or_default();
+    if takes.is_empty() {
+        return body.to_vec();
+    }
+    let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
+        return body.to_vec();
+    };
+    let Some(map) = v.as_object_mut() else {
+        return body.to_vec();
+    };
+    let Some(field) = map
+        .get("reasoning_effort")
+        .and_then(|e| e.as_str())
+        .map(str::to_ascii_lowercase)
+    else {
+        return body.to_vec();
+    };
+    if takes.iter().any(|t| t == &field) {
+        return body.to_vec();
+    }
+    match fit_effort(&field, &takes) {
+        Some(want) if want != field => {
+            map.insert("reasoning_effort".into(), json!(want));
+            serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec())
+        }
+        _ => body.to_vec(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 重置等待的读取（Go resetsAt / retryAfter 家族的解析子集）
+// ---------------------------------------------------------------------------
+
+/// Go resetsIn（routing.go:1588）+ Retry-After（retryAfterSaid）的并集：
+/// 体里 `error.resets_at`（unix 秒或 ISO 串）/ `resets_in_seconds`，或应答头
+/// `Retry-After`（秒 / HTTP 日期）/ `Retry-After-Ms`。头的等待按 Go 的
+/// `retryAfter()` 封顶 1 小时（longestWait），体的 resets 封顶 8 天
+/// （longestQuota）。ISO 串只认 `YYYY-MM-DDTHH:MM:SS(.fff)?(Z|±HH:MM)`。
+fn resets_wait(status: u16, body: &[u8], headers: &[(String, String)]) -> Option<Duration> {
+    let mut from_body = None;
+    if status == 429 || (400..500).contains(&status) {
+        if let Ok(v) = serde_json::from_slice::<Value>(body) {
+            let read = |at: &Value| -> Option<Duration> {
+                let at_unix = at
+                    .get("resets_at")
+                    .and_then(|x| x.as_i64())
+                    .filter(|n| *n > 0)
+                    .map(|n| n as u64);
+                let at_iso = at
+                    .get("resets_at")
+                    .and_then(|x| x.as_str())
+                    .and_then(parse_iso_epoch);
+                let wait = at_unix
+                    .or(at_iso)
+                    .map(|epoch| Duration::from_secs(epoch.saturating_sub(unix_now())))
+                    .filter(|d| !d.is_zero())
+                    .or_else(|| {
+                        at.get("resets_in_seconds")
+                            .and_then(|x| x.as_u64())
+                            .filter(|n| *n > 0)
+                            .map(Duration::from_secs)
+                    })?;
+                Some(wait.min(Duration::from_secs(8 * 24 * 3600)))
+            };
+            from_body = v.get("error").and_then(|e| read(e)).or_else(|| read(&v));
+        }
+    }
+    let header_wait = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after-ms"))
+        .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+        .filter(|n| *n > 0.0)
+        .map(|ms| Duration::from_secs_f64(ms / 1000.0))
+        .or_else(|| {
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                .and_then(|(_, v)| {
+                    let v = v.trim();
+                    if let Ok(n) = v.parse::<f64>() {
+                        (n > 0.0).then(|| Duration::from_secs_f64(n))
+                    } else {
+                        parse_http_date(v).map(|epoch| {
+                            Duration::from_secs(epoch.saturating_sub(unix_now()))
+                        })
+                    }
+                })
+        })
+        .map(|d| d.min(Duration::from_secs(3600)));
+    from_body.or(header_wait).filter(|d| !d.is_zero())
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS(.fff)?(Z|±HH:MM|±HHMM)` → unix 秒（无时区按 UTC）。
+fn parse_iso_epoch(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() < 19 || !bytes[..4].iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let num = |a: usize, b: usize| -> Option<i64> { s.get(a..b)?.parse::<i64>().ok() };
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (h, mi, se) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    // 天数（civil → days 算法）
+    let (y2, m2) = if mo <= 2 { (y - 1, mo + 12) } else { (y, mo) };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let mut secs = days * 86400 + h * 3600 + mi * 60 + se;
+    // 时区：从第 19 位起跳过小数秒（`.` 与数字），余下是 `Z` 或 `±HH:MM`。
+    let tail = s
+        .get(19..)
+        .unwrap_or("")
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit())
+        .trim();
+    if let Some(offset) = tail.strip_prefix('+').or_else(|| tail.strip_prefix('-')) {
+        let sign = if tail.starts_with('-') { -1i64 } else { 1i64 };
+        let oh = offset.get(0..2).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+        let om = offset
+            .get(3..5)
+            .or_else(|| offset.get(2..4))
+            .and_then(|x| x.parse::<i64>().ok())
+            .unwrap_or(0);
+        secs -= sign * (oh * 3600 + om * 60);
+    }
+    (secs >= 0).then_some(secs as u64)
+}
+
+/// RFC 1123 HTTP 日期（`Sun, 06 Nov 1994 08:49:37 GMT`，仅 GMT/UTC）→ unix 秒。
+pub(crate) fn parse_http_date(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let mut it = s.split_whitespace();
+    let _day_name = it.next()?.trim_end_matches(',');
+    let d: i64 = it.next()?.parse().ok()?;
+    let mon = it.next()?;
+    let y: i64 = it.next()?.parse().ok()?;
+    let hms = it.next()?;
+    let zone = it.next().unwrap_or("GMT");
+    if !zone.eq_ignore_ascii_case("gmt") && !zone.eq_ignore_ascii_case("utc") {
+        return None;
+    }
+    const MON: [(&str, i64); 12] = [
+        ("jan", 1),
+        ("feb", 2),
+        ("mar", 3),
+        ("apr", 4),
+        ("may", 5),
+        ("jun", 6),
+        ("jul", 7),
+        ("aug", 8),
+        ("sep", 9),
+        ("oct", 10),
+        ("nov", 11),
+        ("dec", 12),
+    ];
+    let mo = MON
+        .iter()
+        .find(|(n, _)| mon.to_ascii_lowercase().starts_with(n))
+        .map(|(_, m)| *m)?;
+    let mut parts = hms.split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let mi: i64 = parts.next()?.parse().ok()?;
+    let se: i64 = parts.next()?.parse().ok()?;
+    let (y2, m2) = if mo <= 2 { (y - 1, mo + 12) } else { (y, mo) };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + h * 3600 + mi * 60 + se;
+    (secs >= 0).then_some(secs as u64)
+}
+
 /// 打一个候选成员（`body` 是 chat 体，`model` 字段任意——这里换成厂商裸名）。
-/// 流式 2xx 立刻交出 `Stream`（终局）；错误应答读全后先过 bodycap（字节上限
-/// refit）与回复长度字段自适应，最后按 `groups::retryable` 决定是否换成员。
+/// 流式 2xx 立刻交出 `Stream`（终局）；错误应答读全后先过 400 改写重发表
+/// （字段改名/剥采样参数/档位夹取/长度下限/required null）与 bodycap（字节
+/// 上限 refit），最后按 `groups::retryable` 决定是否换成员。**连接失败在同
+/// 一成员上以新连接重问一次**（Go unreached.go + passing 的 lastRetries 半
+/// 边），再败才换人——且不写休息表（连接故障不是账号故障，offRoute 由
+/// forward 记）。
 pub(crate) fn attempt(
     gw: &super::Gateway,
     cand: &Candidate,
     body: &[u8],
     oc: &super::opencode_client::OpenCodeCtx,
 ) -> Attempt {
+    // 起手清失败备注：只描述本次尝试（防上一次尝试的旧值被 forward 误读）。
+    LAST_FAIL.with(|f| *f.borrow_mut() = None);
     let (out, mut current) = match prepare_outbound(gw, cand, body, oc) {
         Ok(x) => x,
         Err(e) => return Attempt::Retry(Reply::error(404, &e)),
@@ -407,17 +1333,38 @@ pub(crate) fn attempt(
         .and_then(|v| v.get("stream").and_then(|s| s.as_bool()))
         .unwrap_or(false);
 
-    let mut field_retried = false;
+    #[derive(Default)]
+    struct Retried {
+        token_field: bool,
+        sampling: bool,
+        effort: bool,
+        floor: bool,
+        required: bool,
+        connect: bool,
+    }
+    let mut retried = Retried::default();
     loop {
         let response = match send(&out, &current) {
             Ok(r) => r,
-            // 连接失败 / 超时：成员不可达，换下一个。
+            // 连接失败 / 超时（Go unreached.go）：不是账号的错——同成员以新
+            // 连接重问一次（Go lastRetries 的最小版），再败换人且不 rest。
             Err(e) => {
-                return Attempt::Retry(Reply::error(502, &format!("{}: {}", out.provider_id, e)))
+                if !retried.connect {
+                    retried.connect = true;
+                    std::thread::sleep(retry_pause(1));
+                    continue;
+                }
+                note_fail(FailNote {
+                    connect: true,
+                    wait: None,
+                });
+                return Attempt::Retry(Reply::error(502, &format!("{}: {}", out.provider_id, e)));
             }
         };
         let status = response.status();
         if status < 400 {
+            // Go noteAccepted（4aa95364d）：记下该来源已接受的最大体量。
+            super::bodycap::note_accepted(gw, &out.provider_id, current.len());
             if streaming {
                 let content_type = response.content_type().to_string();
                 return Attempt::Done(Reply::Stream {
@@ -431,18 +1378,68 @@ pub(crate) fn attempt(
                 body: read_all(response.into_reader()),
             });
         }
+        // 头留着给 rest 分级（Retry-After 家族），体读全。
+        let header_list: Vec<(String, String)> = ["retry-after", "retry-after-ms"]
+            .iter()
+            .filter_map(|k| {
+                response
+                    .header(k)
+                    .map(|v| ((*k).to_string(), v.to_string()))
+            })
+            .collect();
         let vendor_body = read_all(response.into_reader());
         // 回复长度字段：400 明说要另一个名字 → 改名重发一次并记住。
-        if status == 400 && !field_retried {
+        if status == 400 && !retried.token_field {
             if let Some(want) = token_field_wanted(&vendor_body) {
                 if let Some(renamed) = with_token_field(&current, want) {
                     if let Ok(mut map) = learned_token_fields().lock() {
                         map.insert(out.provider_id.clone(), want);
                     }
                     current = renamed;
-                    field_retried = true;
+                    retried.token_field = true;
                     continue;
                 }
+            }
+        }
+        // 按名拒的请求字段（采样参数 / NIM 点名的任意参数 / 只收默认值）：
+        // 剥掉重发一次，按 (provider, model) 记住。
+        if (status == 400 || status == 422) && !retried.sampling {
+            let mut refused = refused_request_fields(status, &vendor_body, &current);
+            for f in only_default_refused(status, &vendor_body, &current) {
+                if !refused.iter().any(|x| *x == f) {
+                    refused.push(f);
+                }
+            }
+            if let Some(stripped) = without_fields(&current, &refused) {
+                note_sampling_refused(&out.provider_id, &cand.model, &refused);
+                current = stripped;
+                retried.sampling = true;
+                continue;
+            }
+        }
+        // 厂商点名档位清单 → 就近档重发（effortClamp）。
+        if status == 400 && !retried.effort {
+            if let Some(clamped) = effort_clamp_retry(&out.provider_id, &cand.model, &current, &vendor_body) {
+                current = clamped;
+                retried.effort = true;
+                continue;
+            }
+        }
+        // 输出 tokens 下限：提到下限重发。
+        if status == 400 && !retried.floor {
+            let floor = token_floor(&vendor_body);
+            if let Some(raised) = with_token_floor(&current, floor) {
+                current = raised;
+                retried.floor = true;
+                continue;
+            }
+        }
+        // required: null 被校验器拒 → 全部填 [] 重发。
+        if status == 400 && !retried.required && required_null_refused(&vendor_body) {
+            if let Some(filled) = fill_required_null(&current) {
+                current = filled;
+                retried.required = true;
+                continue;
             }
         }
         // C5+C7：字节上限拒答（ollama「failed to read request body」/ 明说超限）→
@@ -451,6 +1448,10 @@ pub(crate) fn attempt(
             return Attempt::Done(reply);
         }
         let retry = groups::retryable(status, &vendor_body);
+        note_fail(FailNote {
+            connect: false,
+            wait: resets_wait(status, &vendor_body, &header_list),
+        });
         let reply = Reply::Json {
             status,
             body: vendor_body,
@@ -474,13 +1475,19 @@ pub(crate) fn attempt(
 const HEAD_HOLD_MAX: usize = 256 * 1024;
 
 /// 休息时长：5xx/429/断流的候选 60s 内被候选循环跳过（zcode trial 拒答的
-/// 模型级条目同窗，见 [`rest_entry`]）。
-/// 与 Go 的差距（routing.go:69 `served` / restingUntil 家族）：不落盘、不分
-/// 错误等级（Go 按额度耗尽/限流 Retry-After/挂了分窗口长度且逐次失败退避
-/// 递增）、无 per-account 细分——provider 级仍按 id 一把抓；模型级条目目前
-/// 只有 zcode trial 拒答一个写入者（Go 还有 modelNamed / PaidBesideFree /
-/// modelLimitedBy 等任意厂商的模型级 rest 口，未搬）。
+/// 模型级条目同窗，见 [`rest_entry`]）。**分级（2026-12-16）**：体/头里说了
+/// 重置时间（resets_at / resets_in_seconds / Retry-After 家族）的按它休息
+/// （头封顶 1h、体封顶 8d，Go longestWait/longestQuota）；「high demand」/
+/// 过载措辞（demandWords）短休 30s（Go restOverload 的基步 = 30×retryPause，
+/// 绝不算额度）；并发/TPM/RPM 措辞是限流——照 60s（Go rateRest 的基步
+/// fallbackCooldown=1min；逐次翻倍未搬）。
+/// 与 Go 的差距（routing.go:69 `served` / restingUntil 家族）：不落盘、无
+/// 逐次失败退避递增、无 per-account 细分——provider 级仍按 id 一把抓；模型
+/// 级条目目前只有 zcode trial 拒答一个写入者（Go 还有 modelNamed /
+/// PaidBesideFree / modelLimitedBy 等任意厂商的模型级 rest 口，未搬）。
 const REST_FOR: Duration = Duration::from_secs(60);
+/// 过载/高需求措辞的短休（Go overloadRest = 30 × retryPause = 30s）。
+const OVERLOAD_REST: Duration = Duration::from_secs(30);
 
 fn rests() -> &'static Mutex<HashMap<String, Instant>> {
     static RESTS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
@@ -497,10 +1504,56 @@ fn entry_rest_key(provider_id: &str, model: &str) -> String {
 }
 
 fn rest_key_now(key: String) {
+    rest_key_for(key, REST_FOR);
+}
+
+/// 休息到 `for_dur`（resets/Retry-After 分级用；cap 已在读取处做过）。
+fn rest_key_for(key: String, for_dur: Duration) {
     if let Ok(mut map) = rests().lock() {
         map.retain(|_, until| *until > Instant::now());
-        map.insert(key, Instant::now() + REST_FOR);
+        map.insert(key, Instant::now() + for_dur);
     }
+}
+
+/// Go demandWords（routing.go:539）的判别子集 + 「绝不算额度」守卫（
+/// spentSaidWords：quota/额度/余额在场就不算过载）。
+fn demand_words(m: &str) -> bool {
+    const SPENT: [&str; 6] = ["quota", "额度", "用量", "余额", "usage limit", "使用上限"];
+    if SPENT.iter().any(|w| m.contains(w)) {
+        return false;
+    }
+    [
+        "high demand",
+        "heavy load",
+        "high load",
+        "unusually high load",
+        "increased load",
+        "heavy traffic",
+        "high traffic",
+        "unusually high traffic",
+        "increased traffic",
+        "experiencing high demand",
+        "at capacity",
+        "over capacity",
+        "capacity issues",
+        "capacity constraints",
+        "server is busy",
+        "servers are busy",
+        "service is busy",
+        "system is busy",
+        "model is busy",
+        "currently overloaded",
+        "temporarily overloaded",
+        "overloaded",
+        "try again shortly",
+        "服务器繁忙",
+        "系统繁忙",
+        "负载过高",
+        "负载较高",
+        "负载已满",
+    ]
+    .iter()
+    .any(|w| m.contains(w))
 }
 
 /// 标记一个来源休息（5xx / 429 / 断流）：provider 一把抓。
@@ -526,7 +1579,9 @@ fn wake(provider_id: &str, model: &str) {
 }
 
 /// 候选是否在休息：provider 级条目或它自己模型的条目任一在休即算。
-fn resting(provider_id: &str, model: &str) -> bool {
+/// `pub(crate)`：groups::plan_for 把休息查询接进 responses/messages 翻译
+/// 路径（2026-12-16，chat.rs 文件尾欠账的收口）。
+pub(crate) fn resting(provider_id: &str, model: &str) -> bool {
     rest_left(provider_id).is_some() || rest_left(&entry_rest_key(provider_id, model)).is_some()
 }
 
@@ -544,40 +1599,203 @@ fn clear_rests_for_tests() {
     let _ = rests().lock().map(|mut m| m.clear());
 }
 
-/// 扣流首的结果。
-enum HeadHold {
-    /// 上游吐出了第一条完整 SSE 行（流活着）：扣住的字节 + 余下 reader。
+// ---------------------------------------------------------------------------
+// 空回复判定（Go fallback.go:4139 scan / continuation.go:848 chatThoughtEmpty
+// / gateway.go:13003，7a2d0b687/5cae96fa6/87e58272f/4d31219a9）
+// ---------------------------------------------------------------------------
+
+/// 空回复的终局文案（Go emptyReply + emptyEnded 的口径）。
+pub(crate) const EMPTY_REPLY: &str =
+    "an empty reply (the model answered nothing; try again): it ended with nothing in it";
+
+/// 纯思考流的扣留时限（Go holdThinking = 4min）：只出 reasoning 的流最多
+/// 扣这么久，之后照常放行（不能让 agent 的首字节无限期挂着）。
+const THINK_HOLD_MOST: Duration = Duration::from_secs(4 * 60);
+
+/// 扣「说话」的结果：流说了话（或扣留上限到了）照常放行；一条完整行都
+/// 没给就 EOF/断（D7 的 Dead 语义，静默换人）；干净收口且只出
+/// 了 reasoning、已计 usage、无正文无调用 → 空回复（客户端一个字节都没拿
+/// 到，可以无声重问/换人）；只出了空白正文后流内报错 → 失败 try（换人）。
+enum SpeakHold {
     Live {
         head: Vec<u8>,
         rest: Box<dyn Read + Send>,
     },
-    /// 上游在第一条完整行之前就 EOF/读错误（一条完整行都没给）——可以静默
-    /// 换下一个候选重发整轮（客户端一个字节都还没收到）。
+    /// 一条完整行都没给就断了（客户端无感，静默换下一个重发整轮）。
     Dead,
+    /// Go chatThoughtEmpty：thought && hasUsage && endsEmptyChat(stop)。
+    Empty,
+    /// Go 87e58272f：blank 之后错误帧——失败 try，下一个成员接手。
+    Failed(String),
 }
 
-/// 缓冲上游输出直到第一条完整行（`\n`）——Go holdWriter 扣流首的最小版：
-/// 应答头已写出（状态/Content-Type 描述的是形状不是内容），但内容字节一
-/// 个都没上路，此时换人客户端无感。单行超过 [`HEAD_HOLD_MAX`] 不再等。
-fn hold_head(mut reader: Box<dyn Read + Send>) -> HeadHold {
+/// 比扣流首更进一步：把流扣到它**说了话**为止（非空白正文/工具调用 =
+/// 说话；只有 role 的 lead 帧、keepalive 注释、reasoning 都不算——Go
+/// holdWriter scan 的 eventLead/eventThinking 半边）。没说话就干净收口
+/// （或报错）时在缓冲内判空回复。字节上限仍守 [`HEAD_HOLD_MAX`]，思考
+/// 扣留守 [`THINK_HOLD_MOST`]（超时照常放行——长思考模型的既有行为）。
+fn speak_hold(mut reader: Box<dyn Read + Send>) -> SpeakHold {
+    let began = Instant::now();
     let mut head = Vec::new();
+    let mut scanned = 0usize;
+    let mut lines_seen = 0usize;
     let mut chunk = [0u8; 8 * 1024];
+    // 观察状态（Go ir.go 的事件分类）
+    let mut thought = false;
+    let mut blank_only = false; // 只出过空白正文（Go eventBlank → spoke）
+    let mut spoke = false;
+    let mut tools = false;
+    let mut clean_stop = false;
+    let mut cut_stop = false; // length / content_filter / error 类
+    let mut has_usage = false;
+    let mut done = false;
+    let mut error_frame = false;
     loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => return HeadHold::Dead,
-            Ok(n) => {
-                head.extend_from_slice(&chunk[..n]);
-                if head.contains(&b'\n') || head.len() >= HEAD_HOLD_MAX {
-                    return HeadHold::Live { head, rest: reader };
-                }
+        while let Some(nl) = head[scanned..].iter().position(|&b| b == b'\n') {
+            let end = scanned + nl + 1;
+            let hold = speak_line(
+                &head[scanned..end],
+                &mut thought,
+                &mut blank_only,
+                &mut spoke,
+                &mut tools,
+                &mut clean_stop,
+                &mut cut_stop,
+                &mut has_usage,
+                &mut done,
+                &mut error_frame,
+            );
+            scanned = end;
+            lines_seen += 1;
+            if matches!(hold, SpeakLine::Release) {
+                return SpeakHold::Live { head, rest: reader };
             }
+        }
+        if head.len() >= HEAD_HOLD_MAX || began.elapsed() > THINK_HOLD_MOST {
+            return SpeakHold::Live { head, rest: reader };
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => head.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return HeadHold::Dead,
+            Err(_) => break,
         }
     }
+    if lines_seen == 0 {
+        // D7：一条完整行都没给——扣流首的 Dead 语义（静默换人/502）。
+        return SpeakHold::Dead;
+    }
+    if !spoke && !tools && error_frame {
+        // 87e58272f：只出了空白（或啥都没出）后错误帧——失败 try。
+        return SpeakHold::Failed(if blank_only {
+            "the reply began blank and then failed".to_string()
+        } else {
+            "the reply failed before it said anything".to_string()
+        });
+    }
+    if !spoke && !tools && clean_stop && !cut_stop && thought && (has_usage || done) {
+        return SpeakHold::Empty;
+    }
+    SpeakHold::Live { head, rest: reader }
 }
 
-/// 流首字节 + 余下 reader 的拼接（扣流首放行后把扣住的字节还给流）。
+enum SpeakLine {
+    Hold,
+    Release,
+}
+
+/// 一条完整 SSE 行的判读（Go streamEvent 分类的 chat 子集）。改观察状态，
+/// 需要放行时返回 Release（正文/工具调用出现，或 [DONE]/错误帧之后——
+/// 后两者只在「没说话」时由外层收口判定，这里错误帧也放行给外层读 EOF
+/// 路径处理……不，错误帧直接 Hold，让 EOF 后的判读处理）。
+#[allow(clippy::too_many_arguments)]
+fn speak_line(
+    line: &[u8],
+    thought: &mut bool,
+    blank_only: &mut bool,
+    spoke: &mut bool,
+    tools: &mut bool,
+    clean_stop: &mut bool,
+    cut_stop: &mut bool,
+    has_usage: &mut bool,
+    done: &mut bool,
+    error_frame: &mut bool,
+) -> SpeakLine {
+    let body_len = line
+        .iter()
+        .rposition(|&b| b != b'\n' && b != b'\r')
+        .map_or(0, |i| i + 1);
+    let (body, _tail) = line.split_at(body_len);
+    let Some(data) = strip_data_prefix(body) else {
+        return SpeakLine::Hold; // 注释/事件行：扣住
+    };
+    let trimmed = data.trim();
+    if trimmed == "[DONE]" {
+        *done = true;
+        return SpeakLine::Hold;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return SpeakLine::Hold;
+    };
+    if v.get("error").is_some() {
+        *error_frame = true;
+        return SpeakLine::Hold;
+    }
+    if v.get("usage").and_then(|u| u.as_object()).is_some_and(|o| !o.is_empty()) {
+        *has_usage = true;
+    }
+    let mut saw_content = false;
+    let mut content_blank = true;
+    if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
+        for choice in choices {
+            if let Some(fin) = choice.get("finish_reason").and_then(|f| f.as_str()) {
+                if !fin.is_empty() {
+                    // Go endsEmptyChat：length / content_filter / error 与
+                    // filterReasons 词之外的 stop 都算干净。
+                    let fin = fin.to_ascii_lowercase();
+                    if matches!(fin.as_str(), "length" | "content_filter" | "error" | "sensitive") {
+                        *cut_stop = true;
+                    } else {
+                        *clean_stop = true;
+                    }
+                }
+            }
+            let Some(delta) = choice.get("delta").and_then(|d| d.as_object()) else {
+                continue;
+            };
+            if delta
+                .get("tool_calls")
+                .and_then(|t| t.as_array())
+                .is_some_and(|a| !a.is_empty())
+            {
+                *tools = true;
+                return SpeakLine::Release;
+            }
+            if let Some(s) = delta.get("reasoning_content").and_then(|r| r.as_str()) {
+                if !s.is_empty() {
+                    *thought = true;
+                }
+            }
+            if let Some(Value::String(s)) = delta.get("content") {
+                saw_content = true;
+                if !s.trim().is_empty() {
+                    content_blank = false;
+                }
+            }
+        }
+    }
+    if saw_content {
+        if content_blank {
+            *blank_only = true; // Go eventBlank：说了「空话」，不算没说话
+        } else {
+            *spoke = true;
+            return SpeakLine::Release;
+        }
+    }
+    SpeakLine::Hold
+}
+
+/// 流首放行后的回放件：先吐出已经读出的 `head` 字节，再接回余下的 `rest`。
 struct HeadThen {
     head: Vec<u8>,
     at: usize,
@@ -971,7 +2189,7 @@ fn chat_usage_buckets(u: &Value) -> UsageBuckets {
     ]
 }
 
-/// 续答的常量配置（链构建时定死；reader 是 'static + Send，拿不住 &Gateway）。
+    /// 续答的常量配置（链构建时定死；reader 是 'static + Send，拿不住 &Gateway）。
 struct ContinuationCfg {
     /// 出站目标（原 try 发出去的那份；prefix 模式在续答时换 /beta 路径）。
     out: Outbound,
@@ -986,6 +2204,8 @@ struct ContinuationCfg {
     ledger: super::usage_ledger::UsageLedger,
     log: super::usage_ledger::TurnLog,
     status: u16,
+    /// 会话粘性键（reasoning recall 的作用域；None = 不记）。
+    scope: Option<String>,
     /// 终局文案（ClosingReader 收尾时取；None = 基线文案）。
     terminal: Arc<Mutex<Option<String>>>,
 }
@@ -1550,28 +2770,202 @@ fn note_answered(
     (sk, asked)
 }
 
+// ---------------------------------------------------------------------------
+// 工具截图直通半边（Go chat_text_parts.go toolImagesFollowToolMessages，
+// ed1148ab9 / #8457）：直通转发的 chat 体里 tool 消息只收文本——图片挪到
+// 紧随的 user 消息并加注。文案与 translate 侧同一份（Go 的两句原文）。
+// translate.rs 的翻译半边另有实现，这里只做 chat 直通。
+// ---------------------------------------------------------------------------
+
+const TOOL_IMAGE_NOTE: &str = "[The tool returned an image; it follows in the next message.]";
+
+fn from_tool_note(name: &str, call_id: &str) -> String {
+    let of = if name.is_empty() {
+        format!("tool call {call_id}")
+    } else {
+        format!("{name} (tool call {call_id})")
+    };
+    format!("[From the result of {of}:]")
+}
+
+/// tool 消息的 content 是纯 `{type:text}` + `{type:image_url}` 列表时：文本
+/// 留在 tool 消息里（字符串 + 加注），图片挪到这组 tool 消息之后——紧跟的
+/// user 消息内容前置，或单独成一条 user 消息。别的形状不动。
+fn tool_images_follow(body: &[u8]) -> Vec<u8> {
+    if !body.windows(b"\"image_url\"".len()).any(|w| w == b"\"image_url\"") {
+        return body.to_vec();
+    }
+    let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
+        return body.to_vec();
+    };
+    let Some(msgs) = v.get_mut("messages").and_then(|m| m.as_array_mut()) else {
+        return body.to_vec();
+    };
+    // assistant 的 tool_calls id → name（加注用）。
+    let mut names: HashMap<String, String> = HashMap::new();
+    for m in msgs.iter() {
+        if m.get("role").and_then(|r| r.as_str()) == Some("assistant") {
+            if let Some(calls) = m.get("tool_calls").and_then(|c| c.as_array()) {
+                for c in calls {
+                    if let Some(id) = c.get("id").and_then(|i| i.as_str()) {
+                        if let Some(name) = c.pointer("/function/name").and_then(|n| n.as_str()) {
+                            names.insert(id.to_string(), name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < msgs.len() {
+        if msgs[i].get("role").and_then(|r| r.as_str()) != Some("tool") {
+            i += 1;
+            continue;
+        }
+        // 一串连续的 tool 消息。
+        let mut moved: Vec<Value> = Vec::new();
+        while i < msgs.len() && msgs[i].get("role").and_then(|r| r.as_str()) == Some("tool") {
+            // 先读（不可变借用），再判再写。
+            let read = {
+                let m = &msgs[i];
+                let parts = m.get("content").and_then(|c| c.as_array());
+                let call_id = m.get("tool_call_id").and_then(|c| c.as_str()).unwrap_or("");
+                match parts {
+                    Some(parts) if !call_id.is_empty() => {
+                        // 只有 text/image_url 两种块、且没有任何多余字段才动。
+                        let mut texts: Vec<String> = Vec::new();
+                        let mut images: Vec<Value> = Vec::new();
+                        let mut ok = true;
+                        for p in parts.iter() {
+                            let Some(obj) = p.as_object() else {
+                                ok = false;
+                                break;
+                            };
+                            let extra =
+                                obj.keys().any(|k| k != "type" && k != "text" && k != "image_url");
+                            match obj.get("type").and_then(|t| t.as_str()) {
+                                Some("text") => {
+                                    if extra || !obj.get("text").is_some_and(|t| t.is_string()) {
+                                        ok = false;
+                                        break;
+                                    }
+                                    texts.push(
+                                        obj.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                                    );
+                                }
+                                Some("image_url") => {
+                                    if extra || obj.get("image_url").is_none() {
+                                        ok = false;
+                                        break;
+                                    }
+                                    images.push(p.clone());
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ok && !images.is_empty() {
+                            Some((call_id.to_string(), texts, images))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            let Some((call_id, texts, images)) = read else {
+                i += 1;
+                continue;
+            };
+            // 改写这条 tool 消息：文本 + 加注，字符串形态。
+            let mut text = texts.join("\n");
+            let note = if images.len() > 1 {
+                format!(
+                    "[The tool returned {} images; they follow in the next message.]",
+                    images.len()
+                )
+            } else {
+                TOOL_IMAGE_NOTE.to_string()
+            };
+            if !text.trim().is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&note);
+            if let Some(m) = msgs[i].as_object_mut() {
+                m.insert("content".into(), json!(text));
+            }
+            let name = names.get(&call_id).cloned().unwrap_or_default();
+            moved.push(json!({"type": "text", "text": from_tool_note(&name, &call_id)}));
+            moved.extend(images);
+            changed = true;
+            i += 1;
+        }
+        if moved.is_empty() {
+            continue;
+        }
+        // 落点：紧跟的 user 消息（内容前置）或单独一条 user 消息。
+        if i < msgs.len() && msgs[i].get("role").and_then(|r| r.as_str()) == Some("user") {
+            let new_parts: Vec<Value> = {
+                let user = &msgs[i];
+                match user.get("content") {
+                    Some(Value::Array(parts)) => {
+                        let mut out = moved.clone();
+                        out.extend(parts.iter().cloned());
+                        out
+                    }
+                    Some(Value::String(s)) => {
+                        let mut out = moved.clone();
+                        out.push(json!({"type": "text", "text": s.clone()}));
+                        out
+                    }
+                    _ => moved.clone(),
+                }
+            };
+            if let Some(u) = msgs[i].as_object_mut() {
+                u.insert("content".into(), Value::Array(new_parts));
+            }
+        } else {
+            let mut msg = Map::new();
+            msg.insert("role".into(), json!("user"));
+            msg.insert("content".into(), Value::Array(moved));
+            msgs.insert(i, Value::Object(msg));
+            i += 1;
+        }
+    }
+    if !changed {
+        return body.to_vec();
+    }
+    serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec())
+}
+
 pub fn forward(gw: &super::Gateway, headers: &[(String, String)], body: &[u8]) -> Reply {
     let began = std::time::Instant::now();
+    // 直通转发：出站 Accept 用入站的（缺省 application/json）——agent 要的
+    // 应答就是这份体要的应答（Go accept_as_sent.go，4652b31c1）。
+    AGENT_ACCEPT.with(|a| {
+        *a.borrow_mut() = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("accept"))
+            .map(|(_, v)| v.clone())
+    });
+    // 工具截图直通半边（Go toolImagesFollowToolMessages，只罩 chat 直通——
+    // 翻译路径由 translate.rs 半边负责）。
+    let body_owned = tool_images_follow(body);
+    let body = body_owned.as_slice();
     let model = serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(String::from))
         .unwrap_or_default();
+    // 候选表已含休息过滤（groups::plan_for，2026-12-16 起翻译路径同享）。
     let cands = groups::plan_for(gw, &model);
     if cands.is_empty() {
         return Reply::error(404, &format!("no provider for model: {model}"));
     }
     let live: Vec<Candidate> = {
-        let awake: Vec<&Candidate> = cands
-            .iter()
-            .filter(|c| !resting(&c.provider, &c.model))
-            .collect();
-        let base: Vec<&Candidate> = if awake.is_empty() {
-            cands.iter().collect()
-        } else {
-            awake
-        };
         // 会话粘性（affinity.rs）：有种子时曾答账号浮最前（Go affine 最小版）
-        let owned: Vec<Candidate> = base.into_iter().cloned().collect();
         match super::affinity::stick_key(
             headers,
             &serde_json::from_slice::<serde_json::Value>(body).unwrap_or(serde_json::Value::Null),
@@ -1580,20 +2974,20 @@ pub fn forward(gw: &super::Gateway, headers: &[(String, String)], body: &[u8]) -
                 .affinity
                 .affine(
                     &sk,
-                    &owned
+                    &cands
                         .iter()
                         .map(|c| (c.provider.clone(), c.model.clone()))
                         .collect::<Vec<_>>(),
                 )
                 .into_iter()
                 .filter_map(|(pid, m)| {
-                    owned
+                    cands
                         .iter()
                         .find(|c| c.provider == pid && c.model == m)
                         .cloned()
                 })
                 .collect(),
-            None => owned,
+            None => cands.clone(),
         }
     };
     // OpenCode 网关语境（opencode.ai 系出站）的会话种子与工程转发：请求
@@ -1601,158 +2995,293 @@ pub fn forward(gw: &super::Gateway, headers: &[(String, String)], body: &[u8]) -
     // 续答重发共用，同会话每回合同种子）。
     let oc = super::opencode_client::gateway_ctx(headers, body);
     let mut last: Option<Reply> = None;
+    // offRoute（Go unreached.go）：连接失败的同路（同 provider+model）候选
+    // 不再问——这条路的网络是坏的，问了也一样。
+    let mut dead_routes: Vec<(String, String)> = Vec::new();
     for cand in &live {
+        if dead_routes
+            .iter()
+            .any(|(p, m)| p == &cand.provider && m == &cand.model)
+        {
+            continue;
+        }
         let body = groups::body_for(gw, super::effort::Proto::Chat, cand, body);
-        match attempt(gw, cand, &body, &oc) {
-            Attempt::Done(reply) => match reply {
-                Reply::Stream {
-                    status,
-                    content_type,
-                    reader,
-                } => match hold_head(reader) {
-                    HeadHold::Live { head, rest } => {
-                        wake(&cand.provider, &cand.model);
-                        let (session, asked) = note_answered(gw, headers, &body, cand);
-                        // usage 捕获（Go usageSniffer 的 relay 拷贝路径）：包在
-                        // 链最外层，流尾收口落账——SSE 尾帧 usage 四桶、断流
-                        // 照落（已发字节算已服务）。
-                        let log = super::usage_ledger::TurnLog::new(
-                            "chat",
-                            &asked,
-                            session.clone(),
-                            began,
-                        );
-                        let tap = log.tap(
-                            gw.usage.clone(),
-                            super::usage_ledger::Dialect::Chat,
-                            &cand.provider,
-                            status,
-                        );
-                        // 续答底稿：attempt 刚用同一套准备段把这份体发了出去
-                        //（重算字节相同）；拿不到就按无续答能力纯直通过。
-                        let (out, sent_body) = prepare_outbound(gw, cand, &body, &oc)
-                            .unwrap_or_else(|_| {
-                                (
-                                    Outbound::new(
-                                        cand.provider.clone(),
-                                        String::new(),
-                                        Vec::new(),
-                                        cand.model.clone(),
-                                        String::new(),
-                                    ),
-                                    Vec::new(),
-                                )
-                            });
-                        // prefill 模式（Go continuation.go:458-462）：模型此前
-                        // 拒过 prefill 的不再问（unfit 记忆）。
-                        let mode = if prefill_refused_before(&cand.provider, &cand.model) {
-                            ""
-                        } else {
-                            chat_prefill(&host_of(&out.url), &cand.model)
-                        };
-                        let terminal = Arc::new(Mutex::new(None::<String>));
-                        let cont = ContinuationReader::new(
-                            ContinuationCfg {
-                                out,
-                                mode,
-                                base_body: sent_body,
-                                provider: cand.provider.clone(),
-                                model: cand.model.clone(),
-                                ledger: gw.usage.clone(),
-                                log: super::usage_ledger::TurnLog::new(
-                                    "chat",
-                                    &asked,
-                                    session.clone(),
-                                    began,
-                                ),
+        // 空回复重问：同成员原地一次，再空换下家（Go 4d31219a9/
+        // continuation.go:848 的 emptyRetries=1 半边；整块路径同款）。
+        let mut empty_tries = 0u32;
+        loop {
+            match attempt(gw, cand, &body, &oc) {
+                Attempt::Done(reply) => match reply {
+                    Reply::Stream {
+                        status,
+                        content_type,
+                        reader,
+                    } => match speak_hold(reader) {
+                        SpeakHold::Live { head, rest } => {
+                            wake(&cand.provider, &cand.model);
+                            let (session, asked) = note_answered(gw, headers, &body, cand);
+                            // usage 捕获（Go usageSniffer 的 relay 拷贝路径）：包在
+                            // 链最外层，流尾收口落账——SSE 尾帧 usage 四桶、断流
+                            // 照落（已发字节算已服务）。
+                            let log = super::usage_ledger::TurnLog::new(
+                                "chat",
+                                &asked,
+                                session.clone(),
+                                began,
+                            );
+                            let mut tap = log.tap(
+                                gw.usage.clone(),
+                                super::usage_ledger::Dialect::Chat,
+                                &cand.provider,
                                 status,
-                                terminal: terminal.clone(),
-                            },
-                            Box::new(HeadThen { head, at: 0, rest }),
-                        );
-                        let relay = ClosingReader::new(
-                            cand.provider.clone(),
-                            Box::new(super::usage_ledger::TapReader::new(
-                                tap,
-                                chattidy::ChattidyReader::new(cont),
-                            )),
-                            terminal,
-                        );
-                        return Reply::Stream {
-                            status,
-                            content_type,
-                            reader: Box::new(relay),
-                        };
-                    }
-                    HeadHold::Dead => {
+                            );
+                            // 4c044e498 的 cacheOnce 需要请求体估算（接线 2026-12-16）。
+                            tap.set_prompt_estimate(super::usage_ledger::prompt_estimate(&body));
+                            // 续答底稿：attempt 刚用同一套准备段把这份体发了出去
+                            //（重算字节相同）；拿不到就按无续答能力纯直通过。
+                            let (out, sent_body) = prepare_outbound(gw, cand, &body, &oc)
+                                .unwrap_or_else(|_| {
+                                    (
+                                        Outbound::new(
+                                            cand.provider.clone(),
+                                            String::new(),
+                                            Vec::new(),
+                                            cand.model.clone(),
+                                            String::new(),
+                                        ),
+                                        Vec::new(),
+                                    )
+                                });
+                            // prefill 模式（Go continuation.go:458-462）：模型此前
+                            // 拒过 prefill 的不再问（unfit 记忆）。
+                            let mode = if prefill_refused_before(&cand.provider, &cand.model) {
+                                ""
+                            } else {
+                                chat_prefill(&host_of(&out.url), &cand.model)
+                            };
+                            let terminal = Arc::new(Mutex::new(None::<String>));
+                            let cont = ContinuationReader::new(
+                                ContinuationCfg {
+                                    out,
+                                    mode,
+                                    base_body: sent_body,
+                                    provider: cand.provider.clone(),
+                                    model: cand.model.clone(),
+                                    ledger: gw.usage.clone(),
+                                    log: super::usage_ledger::TurnLog::new(
+                                        "chat",
+                                        &asked,
+                                        session.clone(),
+                                        began,
+                                    ),
+                                    status,
+                                    scope: session.clone(),
+                                    terminal: terminal.clone(),
+                                },
+                                Box::new(HeadThen { head, at: 0, rest }),
+                            );
+                            let relay = ClosingReader::new(
+                                cand.provider.clone(),
+                                Box::new(super::usage_ledger::TapReader::new(
+                                    tap,
+                                    chattidy::ChattidyReader::new(cont),
+                                )),
+                                terminal,
+                            );
+                            return Reply::Stream {
+                                status,
+                                content_type,
+                                reader: Box::new(relay),
+                            };
+                        }
+                        SpeakHold::Dead => {
+                            rest_provider(&cand.provider);
+                            last = Some(Reply::error(
+                                502,
+                                &format!("{}: stream ended before its first line", cand.provider),
+                            ));
+                            break;
+                        }
+                        SpeakHold::Empty => {
+                            // 空回复不 rest 任何人（Go #1221）：同成员再问一次，
+                            // 再空换下家。
+                            if empty_tries < 1 {
+                                empty_tries += 1;
+                                continue;
+                            }
+                            last = Some(Reply::error(502, EMPTY_REPLY));
+                            break;
+                        }
+                        SpeakHold::Failed(note) => {
+                            last = Some(Reply::error(502, &format!("{}: {note}", cand.provider)));
+                            break;
+                        }
+                    },
+                    Reply::Json {
+                        status,
+                        body: vendor_body,
+                    } if status < 400 => {
+                        // 非流式的合法收尾 = 整块 JSON 解析成功（D7）；顺手过
+                        // chattidy 的整块修补（D10 非流式半边）。usage 整块提桶
+                        // 在修补**前**的原始厂商体上做（别名桶提取序自带）；
+                        // 会话/asked 取**请求**体（旧骨架版在应答体上取，
+                        // session 几乎恒 None、model 记成厂商裸名——顺手纠正）。
+                        if serde_json::from_slice::<Value>(&vendor_body).is_ok() {
+                            // 整块空回复（Go #7446/#6712 的 whole 半边）：干净
+                            // stop、只出 reasoning、已计 usage、无正文无调用。
+                            if whole_reply_empty(&vendor_body) {
+                                if empty_tries < 1 {
+                                    empty_tries += 1;
+                                    continue;
+                                }
+                                last = Some(Reply::error(502, EMPTY_REPLY));
+                                break;
+                            }
+                            wake(&cand.provider, &cand.model);
+                            let (session, asked) = note_answered(gw, headers, &body, cand);
+                            // reasoning recall：带调用的回合记住随它的思考。
+                            remember_whole_recall(&session, &vendor_body);
+                            let log =
+                                super::usage_ledger::TurnLog::new("chat", &asked, session, began);
+                            log.whole_est(
+                                &gw.usage,
+                                super::usage_ledger::Dialect::Chat,
+                                &cand.provider,
+                                status,
+                                &vendor_body,
+                                super::usage_ledger::prompt_estimate(&body),
+                            );
+                            return Reply::Json {
+                                status,
+                                body: chattidy::mend_whole_reply(&vendor_body),
+                            };
+                        }
                         rest_provider(&cand.provider);
                         last = Some(Reply::error(
                             502,
-                            &format!("{}: stream ended before its first line", cand.provider),
+                            &format!("{}: reply ended without whole JSON", cand.provider),
                         ));
-                        continue;
+                        break;
                     }
+                    other => return other,
                 },
-                Reply::Json {
-                    status,
-                    body: vendor_body,
-                } if status < 400 => {
-                    // 非流式的合法收尾 = 整块 JSON 解析成功（D7）；顺手过
-                    // chattidy 的整块修补（D10 非流式半边）。usage 整块提桶
-                    // 在修补**前**的原始厂商体上做（别名桶提取序自带）；
-                    // 会话/asked 取**请求**体（旧骨架版在应答体上取，
-                    // session 几乎恒 None、model 记成厂商裸名——顺手纠正）。
-                    if serde_json::from_slice::<Value>(&vendor_body).is_ok() {
-                        wake(&cand.provider, &cand.model);
-                        let (session, asked) = note_answered(gw, headers, &body, cand);
-                        let log = super::usage_ledger::TurnLog::new("chat", &asked, session, began);
-                        log.whole(
-                            &gw.usage,
-                            super::usage_ledger::Dialect::Chat,
+                Attempt::Retry(reply) => {
+                    let note = take_fail_note();
+                    if note.connect {
+                        // 连接失败不是账号故障（Go unreached.go）：不写休息表；
+                        // 同路候选不再问（offRoute）。
+                        dead_routes.push((cand.provider.clone(), cand.model.clone()));
+                    } else if let Reply::Json { status, body } = &reply {
+                        // zcode trial 拒答的 rest 分级（Go routing.go:1832-1836：
+                        // `why == failQuota && zcodeTrialRefused(...)` 时 rest key
+                        // 从 restKey 换成 restID——只 rest 该 `<model>-Trial` 条目，
+                        // 账号其它模型不动）。判不中回落分级休息：说了重置时间
+                        // 的按它；过载措辞短休；429/5xx 才是默认 60s。
+                        if super::zcode_account::trial_refused_for(
                             &cand.provider,
-                            status,
-                            &vendor_body,
-                        );
-                        return Reply::Json {
-                            status,
-                            body: chattidy::mend_whole_reply(&vendor_body),
-                        };
+                            &cand.model,
+                            *status,
+                            body,
+                        )
+                        .is_some()
+                        {
+                            rest_entry(&cand.provider, &cand.model);
+                        } else if let Some(wait) = note.wait {
+                            rest_key_for(cand.provider.clone(), wait);
+                        } else if demand_words(&bodycap::error_words(body)) {
+                            rest_key_for(cand.provider.clone(), OVERLOAD_REST);
+                        } else if *status == 429 || *status >= 500 {
+                            rest_provider(&cand.provider);
+                        }
                     }
-                    rest_provider(&cand.provider);
-                    last = Some(Reply::error(
-                        502,
-                        &format!("{}: reply ended without whole JSON", cand.provider),
-                    ));
-                    continue;
+                    last = Some(reply);
+                    break;
                 }
-                other => return other,
-            },
-            Attempt::Retry(reply) => {
-                if let Reply::Json { status, body } = &reply {
-                    // zcode trial 拒答的 rest 分级（Go routing.go:1832-1836：
-                    // `why == failQuota && zcodeTrialRefused(...)` 时 rest key
-                    // 从 restKey 换成 restID——只 rest 该 `<model>-Trial` 条目，
-                    // 账号其它模型不动）。判不中回落原有行为：429/5xx 整
-                    // provider，400 不 rest。
-                    if super::zcode_account::trial_refused_for(
-                        &cand.provider,
-                        &cand.model,
-                        *status,
-                        body,
-                    )
-                    .is_some()
-                    {
-                        rest_entry(&cand.provider, &cand.model);
-                    } else if *status == 429 || *status >= 500 {
-                        rest_provider(&cand.provider);
-                    }
-                }
-                last = Some(reply);
-                continue;
             }
         }
     }
     last.unwrap_or_else(|| Reply::error(502, "no candidate answered"))
+}
+
+/// 整块 JSON 应答是不是空回复（Go #7446/#6712 的 whole 半边，与流的
+/// chatThoughtEmpty 同口径）：choices[0] 无正文（或纯空白）、无 tool_calls、
+/// 有 reasoning_content、finish_reason 是干净 stop、usage 有计数。
+fn whole_reply_empty(vendor_body: &[u8]) -> bool {
+    let Ok(v) = serde_json::from_slice::<Value>(vendor_body) else {
+        return false;
+    };
+    let Some(choice) = v.pointer("/choices/0") else {
+        return false;
+    };
+    let fin = choice
+        .get("finish_reason")
+        .and_then(|f| f.as_str())
+        .unwrap_or("");
+    if fin.is_empty()
+        || matches!(
+            fin.to_ascii_lowercase().as_str(),
+            "length" | "content_filter" | "error" | "sensitive"
+        )
+    {
+        return false;
+    }
+    let Some(msg) = choice.get("message") else {
+        return false;
+    };
+    let content_blank = match msg.get("content") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        _ => false,
+    };
+    let has_calls = msg
+        .get("tool_calls")
+        .and_then(|c| c.as_array())
+        .is_some_and(|c| !c.is_empty());
+    let thought = msg
+        .get("reasoning_content")
+        .and_then(|r| r.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    let usage_counted = v
+        .pointer("/usage")
+        .and_then(|u| u.as_object())
+        .is_some_and(|u| {
+            u.values().filter_map(|x| x.as_u64()).any(|n| n > 0)
+        });
+    content_blank && !has_calls && thought && usage_counted
+}
+
+/// 整块应答里带调用的回合 → 记住随它的思考（reasoning recall 的写入口）。
+fn remember_whole_recall(scope: &Option<String>, vendor_body: &[u8]) {
+    let Some(scope) = scope else { return };
+    let Ok(v) = serde_json::from_slice::<Value>(vendor_body) else {
+        return;
+    };
+    let Some(msg) = v.pointer("/choices/0/message") else {
+        return;
+    };
+    let Some(think) = msg
+        .get("reasoning_content")
+        .and_then(|r| r.as_str())
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return;
+    };
+    let Some(calls) = msg.get("tool_calls").and_then(|c| c.as_array()) else {
+        return;
+    };
+    let calls: Vec<(String, String)> = calls
+        .iter()
+        .filter_map(|c| {
+            let id = c.get("id")?.as_str()?.to_string();
+            let name = c
+                .pointer("/function/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_string();
+            Some((id, name))
+        })
+        .collect();
+    recall_remember(scope, think, &calls);
 }
 
 // ---------------------------------------------------------------------------
@@ -1906,7 +3435,7 @@ mod fit_tests {
     use serde_json::json;
 
     fn run(body: Value, host: &str, model: &str, field: Option<&str>) -> Value {
-        let out = fit_for_vendor(&serde_json::to_vec(&body).unwrap(), host, model, field);
+        let out = fit_for_vendor(&serde_json::to_vec(&body).unwrap(), host, model, field, None);
         serde_json::from_slice(&out).unwrap()
     }
 
@@ -1934,7 +3463,7 @@ mod fit_tests {
     #[test]
     fn untouched_body_keeps_its_bytes() {
         let raw = br#"{"messages":[{"role":"user","content":"hi"}],"model":"m"}"#;
-        assert_eq!(fit_for_vendor(raw, "h", "m", None), raw.to_vec());
+        assert_eq!(fit_for_vendor(raw, "h", "m", None, None), raw.to_vec());
     }
 
     #[test]

@@ -153,7 +153,21 @@ pub fn requested(proto: Proto, v: &serde_json::Value) -> Option<String> {
             .filter(|s| !s.is_empty() && s != "none")
     };
     match proto {
-        Proto::Chat => word(v.get("reasoning_effort").and_then(|x| x.as_str())),
+        // Go chatEffort（adb5bcf77）：reasoning_effort 有字就赢；没有依次退
+        // reasoning.effort（OpenRouter 形态）与 output_config.effort——只认
+        // 顶层键时，只在 reasoning.effort 里报强度的客户端（Amp）被当成
+        // 没要强度：日志记空、档位拟合到空、需要强度的厂商按最低档重问。
+        Proto::Chat => {
+            let top = v.get("reasoning_effort").and_then(|x| x.as_str());
+            let asked = if top.map_or(false, |s| !s.trim().is_empty()) {
+                top
+            } else {
+                v.pointer("/reasoning/effort")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| v.pointer("/output_config/effort").and_then(|x| x.as_str()))
+            };
+            word(asked)
+        }
         Proto::Responses => word(v.pointer("/reasoning/effort").and_then(|x| x.as_str())),
         Proto::Anthropic => {
             let thinking = v.get("thinking")?;
@@ -203,10 +217,50 @@ pub fn apply(
         nearest(member_levels, &asked)?
     };
     let sent = fit_to_model(&chosen, model_levels);
+    // 写在哪先在读处定下（拿可变借用前把 body 读完）
+    let chat_effort_at = {
+        let top_empty = v
+            .get("reasoning_effort")
+            .and_then(|x| x.as_str())
+            .map_or(true, |s| s.is_empty());
+        let has = |ptr: &str| {
+            v.pointer(ptr)
+                .and_then(|x| x.as_str())
+                .map_or(false, |s| !s.is_empty())
+        };
+        if top_empty && has("/reasoning/effort") {
+            "reasoning"
+        } else if top_empty && has("/output_config/effort") {
+            "output_config"
+        } else {
+            "reasoning_effort"
+        }
+    };
     let map = v.as_object_mut()?;
     match proto {
         Proto::Chat => {
-            map.insert("reasoning_effort".into(), serde_json::Value::String(sent));
+            // 写在读处（Go withChatEffort，adb5bcf77）：强度是从
+            // reasoning.effort / output_config.effort 读来的就写回原处，
+            // body 不出现两个强度字段
+            match chat_effort_at {
+                "reasoning" => {
+                    map.entry("reasoning").and_modify(|r| {
+                        if let Some(ro) = r.as_object_mut() {
+                            ro.insert("effort".into(), serde_json::Value::String(sent.clone()));
+                        }
+                    });
+                }
+                "output_config" => {
+                    map.entry("output_config").and_modify(|o| {
+                        if let Some(oo) = o.as_object_mut() {
+                            oo.insert("effort".into(), serde_json::Value::String(sent.clone()));
+                        }
+                    });
+                }
+                _ => {
+                    map.insert("reasoning_effort".into(), serde_json::Value::String(sent));
+                }
+            }
         }
         Proto::Responses => {
             let reasoning = map
@@ -371,5 +425,97 @@ mod tests {
         assert_eq!(fit_to_model("high", &model), "high");
         assert_eq!(fit_to_model("xhigh", &model), "high");
         assert_eq!(fit_to_model("max", &[]), "max");
+    }
+
+    // -----------------------------------------------------------------
+    // reasoning.effort / output_config.effort（adb5bcf77：Amp 只在
+    // reasoning.effort 里报强度，被当成没要强度）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn chat_effort_read_where_chat_effort_reads() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        // 顶层键有字就赢
+        assert_eq!(
+            requested(
+                Proto::Chat,
+                &j(r#"{"reasoning_effort":"medium","reasoning":{"effort":"high"}}"#)
+            )
+            .as_deref(),
+            Some("medium")
+        );
+        // 只有 reasoning.effort（OpenRouter 形态）
+        assert_eq!(
+            requested(Proto::Chat, &j(r#"{"reasoning":{"effort":"high"}}"#)).as_deref(),
+            Some("high")
+        );
+        // 再退 output_config.effort
+        assert_eq!(
+            requested(Proto::Chat, &j(r#"{"output_config":{"effort":"xhigh"}}"#)).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            requested(
+                Proto::Chat,
+                &j(r#"{"reasoning":{"summary":"auto"},"output_config":{"effort":"low"}}"#)
+            )
+            .as_deref(),
+            Some("low")
+        );
+        // 都没有 / none
+        assert_eq!(requested(Proto::Chat, &j(r#"{"model":"m"}"#)), None);
+        assert_eq!(
+            requested(Proto::Chat, &j(r#"{"reasoning":{"effort":"none"}}"#)),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_writes_chat_effort_where_it_was_read() {
+        let lv = vec!["high".to_string()];
+        // 从 reasoning.effort 读来的写回原处，不出现第二个字段
+        let out = apply(
+            Proto::Chat,
+            br#"{"model":"m","reasoning":{"effort":"low","summary":"auto"}}"#,
+            &lv,
+            &[],
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["reasoning"]["effort"], "high");
+        assert_eq!(v["reasoning"]["summary"], "auto");
+        assert!(v.get("reasoning_effort").is_none());
+        // output_config.effort 同理
+        let out = apply(
+            Proto::Chat,
+            br#"{"model":"m","output_config":{"effort":"low"}}"#,
+            &lv,
+            &[],
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["output_config"]["effort"], "high");
+        assert!(v.get("reasoning_effort").is_none());
+        // 顶层键（或哪儿都没写）才写 reasoning_effort
+        let out = apply(
+            Proto::Chat,
+            br#"{"model":"m","reasoning_effort":"low"}"#,
+            &lv,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out).unwrap()["reasoning_effort"],
+            "high"
+        );
+        // 只在 reasoning.effort 里报强度时 apply 也接得住（旧版这里
+        // requested 返回 None，整个改写被跳过）
+        assert!(apply(
+            Proto::Chat,
+            br#"{"model":"m","reasoning":{"effort":"low"}}"#,
+            &lv,
+            &[]
+        )
+        .is_some());
     }
 }

@@ -131,6 +131,43 @@
 //! - **淘汰顺序不变**：容量淘汰仍按最久未用先让位（keep_idle_locked 的
 //!   min_by_key 没动），victim 先入架后杀（Go keepIdle :2664-2676 的顺序）。
 //!
+//! ## 失败语义 / 首帧状态码 / TTL / 首轮渲染批（2026-12-16，上游四批移植）
+//!
+//! - **首帧持有**（c0cc69656 + eccbffd2e，Go relayFailing + keepBridgeHeard）：
+//!   流式应答的 200 头不再立即发。`reply_of` 先经 `SegmentReader::
+//!   hold_for_first_frame`——第一块**实际内容**到达前只持帧（message_start
+//!   是 Go KStart 的等价物，不开流）；首步就是 error/refusal/登录失效的按
+//!   真状态码应答（429 能让 agent 按状态码接管）；等满 `FIRST_FRAME_HOLD`
+//!   （60s，Go `bridgeHeardAfter` 的 keepalive 强制开流点）还没有内容就放行
+//!   200 流（慢回合不误杀）。已经开流之后才失败的，流内 error 帧文案按
+//!   Go `saysPassing` 补 `(N: you can retry your request)`（只读文案判可
+//!   重试性的客户端才不会把瞬断当终局）。
+//! - **失败分类**（998a122ca + 5a1a6d7b6）：`result.is_error` 不再恒按
+//!   `api_error_status`（0→502）。safeguards/AUP 措辞（`safeguards flagged
+//!   this message` / `anthropic.com/legal/aup` / `request was refused by
+//!   Anthropic`）与 `<synthetic>`/result 的 refusal → **400** 不可重试；
+//!   登录失效（assistant 行 `error:"authentication_failed"` 0/401，或已知
+//!   措辞）→ **401** 并进程内**跳过该账号直到凭据文件变化**（记 mtime；
+//!   单账号只读，跳过 = 请求 fail-closed 并在应答里说明去哪重登）。
+//!   `<synthetic>` 的 assistant 行不再当正常回复合成帧。
+//! - **缓存 TTL 选择**（c812ab0b7 + 105aa42ec，runTTLFor 的单账号简化）：
+//!   不再写死 `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`。请求显式命名
+//!   `cache_control.ttl` → 用它；Claude Code 客户端（UA `claude-cli/`）的
+//!   **裸** cache 标记 → 5m（别的客户端的裸标记只是 API 默认形状，挑不了）；
+//!   账号处于 extra usage（rate_limit_event 的 `isUsingOverage` / /usage 的
+//!   overages 行）→ 5m；再否则 1h。只喂**新起**的 run（Go `from == nil` 门），
+//!   resume 的会话保持它起跑时的寿命。
+//! - **首轮渲染**（c2ee0a6d9 + bfc60a9a7）：对话尚未开始（无已答回合且无
+//!   历史切分）时首条消息按原样送——不加 `Human:` 标注；`{role:"system"}`
+//!   的中途上下文并入 instructions 侧（`<external_system_instructions>`，
+//!   `split_caller_context`），第一条回复之后的 system/developer 消息以
+//!   `<system-reminder>` 包裹告知（`wrap_system_reminder`）。
+//! - **服务端工具不宣告**（上游 anthropic.go:624-641）：`type` 以
+//!   `web_search`/`advisor_` 开头（或带 type 非 custom 又无 input_schema）的
+//!   工具不进 mcp-config——宣告成 MCP 工具会让模型调一个客户端没声明的
+//!   工具。工具名上限跟着 Claude Code 的 64 字符全名上限收紧：净化名 ≤48
+//!   （Go `{1,52}` 配它 12 字符前缀），净化短名 ≤35（16+35+1+12=64）。
+//!
 //! ## 差距清单（Go 有、本路径不做，后续批次可领）
 //! 每条注明 Go 文件/函数，接手时按图索骥：
 //! 1. ~~会话持久化 / --resume~~ **最小集已交付**（见上节）；仍未搬：
@@ -167,9 +204,11 @@
 //! 8. **interactive TUI 模式**（`claudeTUI` :1568、claudetui shim）、
 //!    `--resume` 分支会话切割、499 rewind（`rewind` :3630）。
 //! 9. **精细节流 / 失败语义**：refusal fallback、cut-short 重试
-//!    （`refused`/`cut` 状态机，readOutput :4325-4360）、text-written
-//!    tool calls（`textCalls`，claude_text_calls.go）、StructuredOutput
-//!    schema（`cliSchema` :6829）、safeguards（:1706）、`parkedMost`
+//!    （`refused`/`cut` 状态机，readOutput :4325-4360——**状态分类**
+//!    （safeguards→400、登录失效→401 跳过、`<synthetic>` 不合成帧）已按
+//!    998a122ca/5a1a6d7b6 移植，见上节；未搬的只剩拒答后转落它轮的状态机）、
+//!    text-written tool calls（`textCalls`，claude_text_calls.go）、
+//!    StructuredOutput schema（`cliSchema` :6829）、`parkedMost`
 //!    停靠上限（:3764——我们用回合 deadline 一并覆盖）。
 //! 10. **`GET /v1/magpie/claude-runs`** 观测端点、`limitHeaders`
 //!     （:7273 anthropic-ratelimit-unified-* 回写）。
@@ -849,41 +888,235 @@ fn render_message(builder: &mut PromptBuilder, m: &Value, offered: Option<&ToolN
     }
 }
 
+/// Go claudeEnvReminder（claude_subscription.go:771）：user 文本是否**整段**
+/// 是 Claude Code 自己的环境提醒（`<system-reminder>` 包裹 + `# Environment`/
+/// `# Environment update` 开头）——是则交出去壳正文。只认整段：用户引用的
+/// 一行环境文案不算调用方的话。
+fn env_reminder(text: &str) -> Option<String> {
+    let t = text.trim();
+    let body = t.strip_prefix("<system-reminder>")?;
+    let body = body.strip_suffix("</system-reminder>")?;
+    let body = body.trim();
+    if body.starts_with("# Environment\n") || body.starts_with("# Environment update\n") {
+        Some(body.to_string())
+    } else {
+        None
+    }
+}
+
+/// 正文里一条消息的处置（Go movedParts 的渲染侧对应）：Keep 原样、Replace
+/// 换成摘掉上下文部分后的消息、Gone 整条不进正文。
+enum CtxEdit {
+    Keep,
+    Replace(Value),
+    Gone,
+}
+
+/// Go contextBeforeReply / callerContext / movedParts（bfc60a9a7）：第一条
+/// 回复（或首个带 tool_use/tool_result/thinking 块的消息）之前的
+/// **system/developer 消息文本**，与**整段是 Claude Code 环境提醒的 user
+/// 文本**——这些是调用方的上下文，跟 instructions 走（`<external_system_
+/// instructions>` 侧），不当用户的话打进正文。第一条回复之后的 system/
+/// developer 消息留在正文里（渲染时由 `wrap_system_reminder` 包裹）。
+/// 返回 (拼接的上下文文本, 逐条消息的处置)。
+fn split_caller_context(messages: &[Value]) -> (String, Vec<CtxEdit>) {
+    let mut stop = messages.len();
+    'outer: for (i, m) in messages.iter().enumerate() {
+        if m.get("role").and_then(|r| r.as_str()) == Some("assistant") {
+            stop = i;
+            break;
+        }
+        if let Some(blocks) = m.get("content").and_then(|c| c.as_array()) {
+            for b in blocks {
+                match b.get("type").and_then(|t| t.as_str()) {
+                    Some("tool_use") | Some("tool_result") | Some("thinking") => {
+                        stop = i;
+                        break 'outer;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut said: Vec<String> = Vec::new();
+    let mut edits: Vec<CtxEdit> = Vec::with_capacity(messages.len());
+    for (i, m) in messages.iter().enumerate() {
+        if i >= stop {
+            edits.push(CtxEdit::Keep);
+            continue;
+        }
+        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+        let is_context_role = role == "system" || role == "developer";
+        match m.get("content") {
+            // 整串文本：system/developer 的是上下文；user 的是环境提醒才算
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if is_context_role {
+                    if !t.is_empty() {
+                        said.push(t.to_string());
+                        edits.push(CtxEdit::Gone);
+                        continue;
+                    }
+                } else if let Some(env) = env_reminder(s) {
+                    said.push(env);
+                    edits.push(CtxEdit::Gone);
+                    continue;
+                }
+            }
+            Some(Value::Array(blocks)) => {
+                let mut kept: Vec<Value> = Vec::new();
+                let mut moved = false;
+                for b in blocks {
+                    let ty = b.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                    if ty == "text" {
+                        let t = b
+                            .get("text")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if is_context_role {
+                            if !t.is_empty() {
+                                said.push(t);
+                                moved = true;
+                                continue; // 该块移走
+                            }
+                        } else if let Some(env) = env_reminder(
+                            b.get("text").and_then(|x| x.as_str()).unwrap_or(""),
+                        ) {
+                            said.push(env);
+                            moved = true;
+                            continue;
+                        }
+                    }
+                    kept.push(b.clone());
+                }
+                if moved {
+                    edits.push(if kept.is_empty() {
+                        CtxEdit::Gone
+                    } else {
+                        let mut replacement = m.clone();
+                        replacement["content"] = Value::Array(kept);
+                        CtxEdit::Replace(replacement)
+                    });
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        edits.push(CtxEdit::Keep);
+    }
+    (said.join("\n\n"), edits)
+}
+
+/// Go systemAsReminder（bfc60a9a7）：留在正文里的 system/developer 消息
+/// （第一条回复之后到场的调用方上下文）以 `<system-reminder>` 包裹告知——
+/// 裸排会被读成用户自己的话。
+fn wrap_system_reminder(m: &Value) -> Value {
+    let mut out = m.clone();
+    let wrap = |t: &str| {
+        let t = t.trim();
+        if t.is_empty() || t.starts_with("<system-reminder>") {
+            None
+        } else {
+            Some(format!("<system-reminder>\n{t}\n</system-reminder>"))
+        }
+    };
+    match out.get_mut("content") {
+        Some(Value::Array(blocks)) => {
+            for b in blocks.iter_mut() {
+                if b.get("type").and_then(|t| t.as_str()) == Some("text") {
+                    if let Some(w) = wrap(b.get("text").and_then(|x| x.as_str()).unwrap_or("")) {
+                        b["text"] = json!(w);
+                    }
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            let text = s.as_str().to_string();
+            if let Some(w) = wrap(&text) {
+                out["content"] = json!(w);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// 入站 anthropic 请求 → CLI stdin 的 content 数组（Go renderClaudePrompt
 /// 的简化：system 一块 + 对话块，历史/当前回合用 Go 原样的标记包裹）。
+/// 2026-12-16（c2ee0a6d9 + bfc60a9a7）：对话尚未开始（无已答回合且无历史
+/// 切分）时消息按原样送——不加 `Human:` 标注（官方 Claude Code 从不写自己
+/// 转录的回合标记，加标注会让 Opus 5.5 整段回落 Opus 5）；调用方的
+/// system/developer 上下文并入 instructions 侧，不当用户的话打进正文。
 fn render_prompt(body: &Value, offered: Option<&ToolNames>) -> Vec<Value> {
     let messages = body
         .get("messages")
         .and_then(|m| m.as_array())
         .cloned()
         .unwrap_or_default();
+    let (caller_said, edits) = split_caller_context(&messages);
     let mut out = PromptBuilder::new();
     let system = system_text(body.get("system").unwrap_or(&Value::Null));
-    if !system.is_empty() {
+    if !system.is_empty() || !caller_said.is_empty() {
+        let mut block = system.clone();
+        if !caller_said.is_empty() {
+            if !system.trim().is_empty() {
+                block = block.trim_end_matches('\n').to_string();
+                block.push_str("\n\n");
+            }
+            block.push_str(&caller_said);
+        }
         out.blocks.push(json!({
             "type": "text",
-            "text": format!("<external_system_instructions>\n{system}\n</external_system_instructions>\n\n")
+            "text": format!("<external_system_instructions>\n{block}\n</external_system_instructions>\n\n")
         }));
     }
     let split = history_end(&messages);
+    // Go c2ee0a6d9：labeled := split > 0 || hasReply——没有回复也没有历史
+    // 切分（新对话的第一回合）就不标注，消息按用户说的原样进。
+    let labeled = split > 0 || has_reply(&messages);
     if split > 0 {
         out.push_str(HISTORY_OPEN);
     }
+    let mut rendered_any = false;
     for (i, m) in messages.iter().enumerate() {
         if split > 0 && i == split {
             out.close_result(false);
             out.push_str(HISTORY_CLOSE);
         }
-        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-        let label = if role == "assistant" {
-            "Assistant"
-        } else {
-            "Human"
+        let m = match &edits[i] {
+            CtxEdit::Keep => m,
+            CtxEdit::Replace(r) => r,
+            CtxEdit::Gone => continue, // 整条是调用方上下文，已并入 instructions
         };
-        if split > 0 || i > 0 {
+        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+        if role == "system" || role == "developer" {
+            // 到了正文里的 system/developer 消息（第一条回复之后的）——
+            // <system-reminder> 包裹告知（Go systemAsReminder）
+            let wrapped = wrap_system_reminder(m);
+            if rendered_any {
+                out.push_str("\n\n");
+            }
+            rendered_any = true;
+            if labeled {
+                out.push_str("Human: ");
+            }
+            render_message(&mut out, &wrapped, offered);
+            continue;
+        }
+        if rendered_any {
             out.push_str("\n\n");
         }
-        out.push_str(&format!("{label}: "));
+        rendered_any = true;
+        if labeled {
+            let label = if role == "assistant" {
+                "Assistant"
+            } else {
+                "Human"
+            };
+            out.push_str(&format!("{label}: "));
+        }
         render_message(&mut out, m, offered);
     }
     if messages
@@ -918,8 +1151,15 @@ fn render_turn(msgs: &[Value], offered: Option<&ToolNames>) -> Vec<Value> {
         if i > 0 {
             out.push_str("\n\n");
         }
+        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+        // 中途到场的 system/developer 上下文以 <system-reminder> 告知
+        // （Go renderClaudeTurn 对 systemAsReminder 的同款应用，bfc60a9a7）
+        let wrapped = if role == "system" || role == "developer" {
+            wrap_system_reminder(m)
+        } else {
+            m.clone()
+        };
         if labeled {
-            let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
             let label = if role == "assistant" {
                 "Assistant"
             } else {
@@ -927,7 +1167,7 @@ fn render_turn(msgs: &[Value], offered: Option<&ToolNames>) -> Vec<Value> {
             };
             out.push_str(&format!("{label}: "));
         }
-        render_message(&mut out, m, offered);
+        render_message(&mut out, &wrapped, offered);
     }
     if msgs
         .iter()
@@ -1098,10 +1338,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Go bridgeToolNameOK `^[A-Za-z0-9_-]{1,51}$`（:5632）。
+/// Go bridgeToolNameOK `^[A-Za-z0-9_-]{1,52}$`——但 Go 的前缀是
+/// `mcp__tools__`（12 字符，12+52=64）；我们的 `mcp__marionette__` 是 **17**
+/// 字符（`mcp` 3 + `__` 2 + `marionette` 10 + `__` 2），净化名上限收到
+/// **47**（17+47=64），全名恰好落在 Claude Code 的 64 字符上限内。
 fn bridge_name_ok(s: &str) -> bool {
     let n = s.chars().count();
-    (1..=51).contains(&n)
+    (1..=47).contains(&n)
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
@@ -1118,7 +1361,9 @@ fn bridge_name_hashed(s: &str) -> bool {
 /// 名（会自作主张改写 `spawn.agent` 这类名字，:2649 事故）——不合规的名字
 /// 换成 `_` 净化 + sha256 前 6 字节 hex 后缀（原名恒同结果），出站时再
 /// 映射回原名。已带 `mcp__marionette__` 前缀的（caller 本身就是 Claude 系）
-/// 只取余下部分。
+/// 只取余下部分。**长度**：Claude Code 给 MCP 工具全名 64 字符上限——净化
+/// 短名收在 34（Go 是 38，配它 12 字符前缀；我们前缀 17，34+1+12+17=64），
+/// 带 `.`/`/` 的名字净化后必须仍是合法名。
 fn bridge_tool_name(name: &str) -> String {
     if let Some(rest) = name.strip_prefix(MCP_TOOL_PREFIX) {
         if bridge_name_ok(rest) && !bridge_name_hashed(rest) {
@@ -1138,7 +1383,7 @@ fn bridge_tool_name(name: &str) -> String {
                 '_'
             }
         })
-        .take(38)
+        .take(34)
         .collect();
     format!("{short}_{}", hex(&sum[..6]))
 }
@@ -1177,6 +1422,12 @@ impl ToolNames {
 /// 宣告（Anthropic 按 tools→system→messages 的前缀缓存，撤了宣告就整段
 /// 重写缓存）但调用时拒绝（`allowed_all=false`，mcpCall :6539 直答）。
 /// schema 缺失/不是对象 → `{"type":"object","properties":{}}`。
+/// **服务端工具不宣告**（上游 anthropic.go readAdvised 的 tools 循环，
+/// :624-641）：`type` 以 `web_search`/`advisor_` 开头的是 Anthropic 服务端
+/// 执行的工件，caller 没把它们当可调用工具宣告——桥里宣告成 MCP 工具只会
+/// 让模型去调一个客户端没声明的工具；同理，带 `type` 而非 `custom`、又
+/// 没有 input_schema 的也是服务端形状。（tool_reference/tool_definition
+/// 块的解析归 translate.rs，本文件不碰。）
 fn bridge_tools(tools: &[Value], tool_choice: &str) -> (Vec<Value>, ToolNames, bool) {
     let want = tool_choice.strip_prefix("name:");
     let mut out = Vec::new();
@@ -1185,6 +1436,19 @@ fn bridge_tools(tools: &[Value], tool_choice: &str) -> (Vec<Value>, ToolNames, b
         let Some(name) = t.get("name").and_then(|n| n.as_str()) else {
             continue;
         };
+        if let Some(ty) = t.get("type").and_then(|x| x.as_str()) {
+            let server_shaped = ty.starts_with("web_search")
+                || ty.starts_with("advisor_")
+                || (!ty.is_empty()
+                    && ty != "custom"
+                    && !t
+                        .get("input_schema")
+                        .or_else(|| t.get("schema"))
+                        .is_some_and(|s| s.is_object()));
+            if server_shaped {
+                continue;
+            }
+        }
         if let Some(w) = want {
             if name != w {
                 continue;
@@ -1518,6 +1782,116 @@ fn said_with_results(messages: &[Value]) -> String {
 }
 
 // =====================================================================
+// 失败分类（Go 998a122ca + 5a1a6d7b6）：result.is_error 不再恒按
+// api_error_status——safeguards/AUP 措辞与 <synthetic>/result 的 refusal
+// 是 400 不可重试；登录失效是 401 且**跳过该账号直到凭据文件变化**。
+// =====================================================================
+
+/// Go anthropicSafeguardsText（fallback.go:5712）的词表：错误文案本身是
+/// Anthropic 的 safeguards/AUP 拒答（`safeguards flagged this message` /
+/// `anthropic.com/legal/aup` / `request was refused by Anthropic`）。
+/// 这些以 api_error_status 0 到达时按 400（refusedStatus）回——当 502 会被
+/// 当瞬时故障原地重试七次还扫遍其它账号（#10216）。
+fn anthropic_safeguards_text(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("safeguards flagged this message")
+        || m.contains("anthropic.com/legal/aup")
+        || m.contains("request was refused by anthropic")
+}
+
+/// Go provider.ClaudeSignInRequired（claude_auth.go:41）的 Claude Code 侧
+/// 词表（magpie 自家的三个 lapse 措辞不会从我们的 CLI 出现，不搬）。
+const SIGN_IN_WORDS: [&str; 8] = [
+    "OAuth session expired and could not be refreshed",
+    "OAuth token revoked",
+    "OAuth access token has been revoked",
+    "Not logged in · Please run /login",
+    "Login expired · Please run /login",
+    "Authentication required · Sign in again to continue",
+    "Failed to authenticate. API Error: 401",
+    "Please run /login · API Error: 401",
+];
+
+fn sign_in_required(message: &str) -> bool {
+    SIGN_IN_WORDS.iter().any(|t| message.contains(t))
+}
+
+/// Go provider.ClaudeCodeSignInLost（5a1a6d7b6）：文案是已知登录失效措辞，
+/// 或 kind == "authentication_failed" 且状态 0/401 且不是「一时故障」的
+/// 措辞（temporary / try again / won't change / won't help）。403 不算——
+/// 可能是组织或请求本身的问题。
+fn sign_in_lost(kind: &str, status: u16, message: &str) -> bool {
+    if sign_in_required(message) {
+        return true;
+    }
+    if kind != "authentication_failed" || !(status == 0 || status == 401) {
+        return false;
+    }
+    let m = message.to_ascii_lowercase();
+    !(m.contains("temporary")
+        || m.contains("try again")
+        || m.contains("won't change")
+        || m.contains("won't help"))
+}
+
+/// Go ClaudeSignInLostWords 的对应物：告诉用户去哪重登（我们的账号是本机
+/// `claude` CLI 自己的登录，不是 magpie 的账号目录）。
+fn sign_in_lost_words(message: &str) -> String {
+    if message.contains("/login") {
+        return message.to_string();
+    }
+    format!("{message} · sign in again with the claude CLI (/login)")
+}
+
+/// 登录失效的进程内跳过（Go NoteClaudeSignInFailure 的单账号只读版）：
+/// 记下失败时的凭据文件 mtime，文件变化（用户重新登录）之前一律
+/// fail-closed 401——省得每个请求都再起一个注定失败的 Claude Code
+/// （上游实测一分钟问了六次）。
+static SIGN_IN_SKIP: Mutex<Option<(Option<(u64, u64)>, String)>> = Mutex::new(None);
+
+/// 凭据文件的（秒, 纳秒）戳。`.credentials.json` 优先（discover 同序），
+/// 没有则 logins.json。
+fn credentials_stamp() -> Option<(u64, u64)> {
+    let path = match claude_config_dir() {
+        Some(dir) => {
+            let p = dir.join(".credentials.json");
+            if p.is_file() {
+                p
+            } else {
+                logins_dir()?.join("logins.json")
+            }
+        }
+        None => logins_dir()?.join("logins.json"),
+    };
+    let md = std::fs::metadata(path).ok()?;
+    let m = md.modified().ok()?;
+    let d = m.duration_since(UNIX_EPOCH).ok()?;
+    Some((d.as_secs(), d.subsec_nanos() as u64))
+}
+
+fn note_sign_in_lost(text: &str) {
+    let stamp = credentials_stamp();
+    *SIGN_IN_SKIP.lock().unwrap_or_else(|p| p.into_inner()) = Some((stamp, clip(text, 300)));
+}
+
+/// intercept 入口的跳过检查：凭据文件已变化 → 解除跳过（Some(None)）；
+/// 没变 → 401 fail-closed。
+fn sign_in_skip_check() -> Option<Option<Reply>> {
+    let mut g = SIGN_IN_SKIP.lock().unwrap_or_else(|p| p.into_inner());
+    let (stamp, text) = g.clone()?;
+    if credentials_stamp() != stamp {
+        *g = None;
+        return Some(None);
+    }
+    Some(Some(anthropic_error(
+        401,
+        &format!(
+            "{text} · the Claude account is skipped until its credentials change; sign in again with the claude CLI (/login)"
+        ),
+    )))
+}
+
+// =====================================================================
 // 驻留 run：进程跨回合存活，泵线程独占 stdout 翻译成 anthropic 帧压进
 // 「当前段」；回合 = attach（挂段）→ tell（喂 user 行）→ 段收口
 // （result / tool_use 挂起 / 失败）。
@@ -1561,6 +1935,12 @@ struct RunState {
     /// 当前 assistant 消息里的 tool_use id（park 判定）。
     msg_tool_ids: Vec<String>,
     msg_stop_reason: Option<String>,
+    /// 最近一条 assistant 行自报的 error kind（Go errKind——登录失效分类
+    /// 的原料，"authentication_failed" 等；5a1a6d7b6）。
+    err_kind: String,
+    /// `<synthetic>` assistant 行带 stop_reason "refusal"（998a122ca）：
+    /// result 收口时把 0 状态的失败归成 400 refusal。
+    synthetic_refusal: bool,
     /// 最近 message_start 报的模型名（whole 合成的兜底）。
     model_echo: String,
     /// Claude Code 的会话 id（Go run.sessionID :303/:4716）：system/init 上
@@ -2211,6 +2591,22 @@ fn pump_thread(run: Arc<RunCore>, mut stdout: BufReader<std::process::ChildStdou
                     .unwrap_or("")
                     .to_string();
                 let mut g = lock_run(&run);
+                // errKind（Go readOutput 的 assistant 臂）：assistant 行顶层
+                // 的 `error` 字段是 Claude Code 对失败的自家命名
+                // （rate_limit / server_error / authentication_failed…）
+                if let Some(kind) = v.get("error").and_then(|e| e.as_str()) {
+                    g.err_kind = kind.to_string();
+                }
+                // Claude Code 自己的合成消息（model == "<synthetic>"）：错误
+                // 告知，不当正常回复合成帧（Go `next := … && whole.Model !=
+                // "<synthetic>"`）；stop_reason "refusal" 记为合成拒绝，
+                // result 收口归 400（998a122ca）。
+                if msg.get("model").and_then(|m| m.as_str()) == Some("<synthetic>") {
+                    if msg.get("stop_reason").and_then(|s| s.as_str()) == Some("refusal") {
+                        g.synthetic_refusal = true;
+                    }
+                    continue;
+                }
                 if g.started || g.streamed.iter().any(|s| *s == id) {
                     continue;
                 }
@@ -2335,25 +2731,67 @@ fn pump_thread(run: Arc<RunCore>, mut stdout: BufReader<std::process::ChildStdou
                 if !windows.is_empty() {
                     note_limits(&windows);
                 }
+                // isUsingOverage（Go claudeUsingOverage，105aa42ec）：事件
+                // 说没说 overage——Some 才动账（false 也记账：overage 结束）
+                if let Some(using) = info.get("isUsingOverage").and_then(|x| x.as_bool()) {
+                    note_overage(Some(using));
+                }
             }
             // user/tool_use_result、control_response、command_lifecycle：不关心
             "user" | "control_response" | "command_lifecycle" => {}
             "result" => {
                 let is_error = v.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false);
                 if is_error {
-                    // Go ended 的 !ok 臂（:2559）：失败回合不留驻留
-                    let text = v
+                    // Go ended 的 !ok 臂（:2559）：失败回合不留驻留。
+                    // 分类按 998a122ca + 5a1a6d7b6：safeguards/AUP 措辞与
+                    // <synthetic>/result 的 refusal → 400（不可重试）；登录
+                    // 失效 → 401 并跳过该账号直到凭据文件变化。
+                    let raw_text = v
                         .get("result")
                         .and_then(|r| r.as_str())
                         .unwrap_or("Claude Code error");
-                    let status = v
+                    let api_status = v
                         .get("api_error_status")
                         .and_then(|s| s.as_u64())
                         .unwrap_or(0) as u16;
+                    let stop_reason = v
+                        .get("stop_reason")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("");
+                    let (err_kind, synth_refusal) = {
+                        let g = lock_run(&run);
+                        (g.err_kind.clone(), g.synthetic_refusal)
+                    };
+                    let sign_in = sign_in_lost(&err_kind, api_status, raw_text);
+                    let mut text = if sign_in {
+                        sign_in_lost_words(raw_text)
+                    } else {
+                        raw_text.to_string()
+                    };
+                    let mut status = api_status;
+                    if anthropic_safeguards_text(raw_text) {
+                        if status == 0 {
+                            status = 400; // refusedStatus
+                        }
+                    } else if synth_refusal || stop_reason == "refusal" {
+                        if status == 0 {
+                            status = 400;
+                        }
+                    }
+                    if sign_in && (status == 0 || status == 401) {
+                        status = 401;
+                    }
                     let status = if status == 0 { 502 } else { status };
+                    if sign_in {
+                        // 锁外记账（只碰自己的 Mutex）
+                        note_sign_in_lost(raw_text);
+                    }
+                    if text.is_empty() {
+                        text = "Claude Code error".to_string();
+                    }
                     {
                         let mut g = lock_run(&run);
-                        g.queue.push_back(Queued::Failed(status, clip(text, 500)));
+                        g.queue.push_back(Queued::Failed(status, clip(&text, 500)));
                         g.segment_done = true;
                         run.state.1.notify_all();
                     }
@@ -2718,6 +3156,8 @@ fn attach_segment(run: &Arc<RunCore>, identity: RequestIdentity) -> SegmentReade
         g.said_words.clear();
         g.msg_tool_ids.clear();
         g.msg_stop_reason = None;
+        g.err_kind.clear();
+        g.synthetic_refusal = false;
         g.identity = Some(identity);
         g.deadline = Instant::now() + BRIDGE_TIMEOUT;
         g.idle_key = None;
@@ -2867,6 +3307,8 @@ fn spawn_run(
                 said_words: String::new(),
                 msg_tool_ids: Vec::new(),
                 msg_stop_reason: None,
+                err_kind: String::new(),
+                synthetic_refusal: false,
                 model_echo: model.to_string(),
                 session_id: resume_sid.unwrap_or_default().to_string(),
                 identity: None,
@@ -3055,6 +3497,26 @@ fn resume_spawn(
 // 段读者：SSE 流（Read）/ 非流聚合（aggregate）
 // =====================================================================
 
+/// 首帧持有的窗口（Go keepBridgeHeard 的 bridgeHeardAfter = 1 分钟：静默
+/// 满此时长后 keepalive 强制把 200 头放出去）。这期间到达的失败仍能以
+/// 真状态码应答。
+const FIRST_FRAME_HOLD: Duration = Duration::from_secs(60);
+
+/// [`SegmentReader::step_until`] 的产物：一步 / 段收口 / 持有窗口超点。
+enum StepOrEnd {
+    Step(Step),
+    End,
+    TimedOut,
+}
+
+/// [`SegmentReader::hold_for_first_frame`] 的裁定：开 200 流 / 以真状态码
+/// 应答 / 没答就结束（502）。
+enum FirstFrame {
+    Open,
+    Failed(u16, String),
+    EmptyEnd,
+}
+
 /// 一个回合的客户端读面。流式客户端直接当 Read 用；非流式用
 /// [`SegmentReader::aggregate`]。Drop 时未自然收口 = 客户端断开 →
 /// 停掉 agent（Go #780：回复没送完的 caller 不会带工具结果来）。
@@ -3071,43 +3533,115 @@ struct SegmentReader {
 impl SegmentReader {
     /// 取下一条产物；None = 段收口（EOF）。
     fn next_step(&mut self) -> Option<Step> {
-        if let Some(v) = self.pre.pop_front() {
-            return Some(Step::Event(v));
+        match self.step_until(None) {
+            StepOrEnd::Step(s) => Some(s),
+            StepOrEnd::End => None,
+            StepOrEnd::TimedOut => unreachable!("step_until without a deadline never times out"),
+        }
+    }
+
+    /// 核心等待循环（next_step 的本体，带可选的超点）：until 超点返回
+    /// TimedOut（首帧持有用——别把慢回合误杀成超时）。
+    fn step_until(&mut self, until: Option<Instant>) -> StepOrEnd {
+        self.step_until_with_pre(until, true)
+    }
+
+    /// 只看实时队列/段状态，不先弹 `pre`：首帧持有会把读到的 `message_start`
+    /// 放进 `pre`（随后由 reader 照常供出），若再经 `step_until` 取，会把它
+    /// 弹出来又塞回去——死循环（2026-12-16 实锤：流式 claude 测试全部挂死）。
+    fn step_live(&mut self, until: Option<Instant>) -> StepOrEnd {
+        self.step_until_with_pre(until, false)
+    }
+
+    fn step_until_with_pre(&mut self, until: Option<Instant>, drain_pre: bool) -> StepOrEnd {
+        if drain_pre {
+            if let Some(v) = self.pre.pop_front() {
+                return StepOrEnd::Step(Step::Event(v));
+            }
         }
         let core = self.core.clone();
         let mut g = lock_run(&core);
         loop {
             if let Some(q) = g.queue.pop_front() {
-                return match q {
-                    Queued::Frame(v) => Some(Step::Event(v)),
-                    Queued::Failed(s, m) => Some(Step::Failed(s, m)),
-                };
+                return StepOrEnd::Step(match q {
+                    Queued::Frame(v) => Step::Event(v),
+                    Queued::Failed(s, m) => Step::Failed(s, m),
+                });
             }
             if g.segment_done {
                 self.natural = true;
-                return None;
+                return StepOrEnd::End;
             }
             if g.closed {
                 // 泵 EOF 路径总会先补 segment_done；这里兜异常时序
                 self.natural = true;
-                return None;
+                return StepOrEnd::End;
+            }
+            if let Some(until) = until {
+                if Instant::now() >= until {
+                    return StepOrEnd::TimedOut;
+                }
             }
             if Instant::now() >= g.deadline {
                 // 看门狗会杀进程；读者先以超时收口（一次性——段就此关死），
                 // 别让客户端挂满 600s、也别重复吐超时帧
                 g.segment_done = true;
                 self.natural = true;
-                return Some(Step::Failed(
+                return StepOrEnd::Step(Step::Failed(
                     504,
                     "claude bridge turn exceeded its budget".into(),
                 ));
             }
+            let slice = match until {
+                Some(u) => u
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(500)),
+                None => Duration::from_millis(500),
+            };
             let (g2, _) = core
                 .state
                 .1
-                .wait_timeout(g, Duration::from_millis(500))
+                .wait_timeout(g, slice)
                 .unwrap_or_else(|p| p.into_inner());
             g = g2;
+        }
+    }
+
+    /// 首帧持有（Go relayFailing 的 head 循环 + keepBridgeHeard 的
+    /// bridgeHeardAfter，c0cc69656/eccbffd2e）：应答第一块**实际内容**到达
+    /// 之前不写 200 头——首步就是 error/refusal/登录失效的按真状态码应答
+    /// （agent 才能按状态码接管）；message_start（Go KStart）与用量不
+    /// 开流。等满 [`FIRST_FRAME_HOLD`] 还没有任何内容就放行 200 流——
+    /// Go 由 keepalive 在 bridgeHeardAfter（1 分钟）后强制开流，慢回合
+    /// 不误杀。
+    fn hold_for_first_frame(&mut self) -> FirstFrame {
+        let until = Instant::now() + FIRST_FRAME_HOLD;
+        loop {
+            match self.step_live(Some(until)) {
+                StepOrEnd::TimedOut => return FirstFrame::Open,
+                StepOrEnd::Step(Step::Event(v)) => {
+                    let is_start =
+                        v.get("type").and_then(|t| t.as_str()) == Some("message_start");
+                    self.pre.push_back(v);
+                    if !is_start {
+                        // 第一块内容：开流（持有的帧经 pre 照常供出）
+                        return FirstFrame::Open;
+                    }
+                }
+                StepOrEnd::Step(Step::Failed(status, msg)) => {
+                    // 回答之前就失败：状态码应答，不是 200 流
+                    return FirstFrame::Failed(status, msg);
+                }
+                StepOrEnd::End => {
+                    // 段收口：一个帧都没有 = 没答就结束（Go "ended without
+                    // an answer" → 502）；只有 message_start 也照样开流
+                    return if self.pre.is_empty() {
+                        FirstFrame::EmptyEnd
+                    } else {
+                        FirstFrame::Open
+                    };
+                }
+            }
         }
     }
 
@@ -3280,8 +3814,8 @@ impl Read for SegmentReader {
                 }
                 Some(Step::Failed(status, msg)) => {
                     self.out = sse_frame(&json!({"type": "error",
-                        "error": {"type": error_kind(status), "message": msg}}))
-                    .into_bytes();
+                        "error": {"type": error_kind(status), "message": says_passing(status, &msg)}}))
+                        .into_bytes();
                     self.pos = 0;
                     let n = serve(&mut self.out, &mut self.pos, buf);
                     return Ok(n);
@@ -3337,6 +3871,60 @@ fn anthropic_error(status: u16, message: &str) -> Reply {
         status,
         &json!({ "type": "error", "error": { "type": error_kind(status), "message": message } }),
     )
+}
+
+/// Go saysPassing（eccbffd2e，gateway.go:14913）：200 头已经发出去了，失败
+/// 的状态码送不出去——流内 error 帧的文案替它说。408/429/5xx 且文案没有
+/// 任何「可重试」字眼时补 `(N: you can retry your request)`：只读文案判定
+/// 可重试性的客户端（Pi 式）才不会把一次瞬断当成终局。
+fn says_passing(status: u16, msg: &str) -> String {
+    if (status != 408 && status != 429 && status < 500) || passing_said(msg) {
+        return msg.to_string();
+    }
+    format!("{msg} ({status}: you can retry your request)")
+}
+
+/// Go passingSaid 词表（gateway.go:14904）的子串版：文案已带可重试信号。
+fn passing_said(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    for phrase in [
+        "timed out",
+        "timeout",
+        "time out",
+        "timedout",
+        "rate limit",
+        "ratelimit",
+        "rate-limit",
+        "too many requests",
+        "overloaded",
+        "service unavailable",
+        "serviceunavailable",
+        "server error",
+        "servererror",
+        "internal error",
+        "internalerror",
+        "connection error",
+        "connection refused",
+        "connection reset",
+        "retry your request",
+        "try your request again",
+    ] {
+        if m.contains(phrase) {
+            return true;
+        }
+    }
+    // \b(429|500|502|503|504)\b：状态数字独立成词（前后都不是数字即边界）
+    for num in ["429", "500", "502", "503", "504"] {
+        if let Some(pos) = m.find(num) {
+            let after = pos + num.len();
+            let before_ok = pos == 0 || !m.as_bytes()[pos - 1].is_ascii_digit();
+            let after_ok = after >= m.len() || !m.as_bytes()[after].is_ascii_digit();
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 // =====================================================================
@@ -3444,8 +4032,123 @@ fn cached_limits_within(max_age: Duration) -> Option<Vec<Value>> {
         .map(|(_, w)| w.clone())
 }
 
-fn cached_limits() -> Option<Vec<Value>> {
-    cached_limits_within(LIMITS_FRESH)
+// =====================================================================
+// 缓存 TTL 选择（Go c812ab0b7 + 105aa42ec，runTTLFor 的单账号简化）
+// =====================================================================
+
+/// 账号是否在 extra usage（Go provider.ClaudeUsingOverage 的进程内单账号
+/// 版）：rate_limit_event 的 `isUsingOverage`（泵线程记账，Some 才动）或
+/// /usage 的 "using your overages" 行（quota 兜底路径记账）。处于 overage
+/// 且没人挑 TTL 时，新 run 起在 5m——Claude Code 自己对花 overage 的订阅
+/// 用户就写 5m（1h 写是 2x，5m 是 1.25x）。
+static OVERAGE: Mutex<Option<bool>> = Mutex::new(None);
+
+fn note_overage(using: Option<bool>) {
+    if let Some(v) = using {
+        *OVERAGE.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
+    }
+}
+
+fn using_overage() -> bool {
+    OVERAGE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .unwrap_or(false)
+}
+
+/// Go claudeCodeUA（gateway.go:8950）：Claude Code 客户端的 User-Agent 以
+/// `claude-cli/` 开头。只有它的**裸** cache 标记（无 ttl 的 ephemeral）才
+/// 当作用户挑了 5m——别的客户端的裸标记只是 API 默认形状，挑不了
+/// （bareMarksNoPick，#8260）。
+fn claude_code_client(request: &Request) -> bool {
+    request
+        .header("user-agent")
+        .is_some_and(|ua| ua.starts_with("claude-cli/"))
+}
+
+/// Go askedCacheTTL（claude_cache.go:160）：请求自己的 cache 标记要的最长
+/// TTL——顶层 / tools / system 块 / messages 内容块上的 `cache_control`。
+/// 返回 ("5m"|"1h"|"", bare)——bare = 5m 只来自没命名 ttl 的标记。
+fn asked_cache_ttl(body: &Value) -> (&'static str, bool) {
+    let mut ttl = "";
+    let mut named = false;
+    fn take(ttl: &mut &'static str, named: &mut bool, cc: &Value) {
+        if *ttl == "1h" {
+            return;
+        }
+        if cc.get("type").and_then(|t| t.as_str()) != Some("ephemeral") {
+            return;
+        }
+        let has_named = cc
+            .get("ttl")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| !t.is_empty());
+        // Go cacheTTL：无 ttl 的 ephemeral 读作 5m（API 默认）
+        let t: &'static str = if has_named {
+            match cc.get("ttl").and_then(|x| x.as_str()).unwrap_or("") {
+                "1h" => "1h",
+                "5m" => "5m",
+                _ => return,
+            }
+        } else {
+            "5m"
+        };
+        if ttl.is_empty() || t == "1h" {
+            *ttl = t;
+        }
+        if has_named {
+            *named = true;
+        }
+    }
+    if let Some(cc) = body.get("cache_control").filter(|c| c.is_object()) {
+        take(&mut ttl, &mut named, cc);
+    }
+    if let Some(tools) = body.get("tools").and_then(|t| t.as_array()) {
+        for t in tools {
+            if let Some(cc) = t.get("cache_control").filter(|c| c.is_object()) {
+                take(&mut ttl, &mut named, cc);
+            }
+        }
+    }
+    if let Some(blocks) = body.get("system").and_then(|s| s.as_array()) {
+        for b in blocks {
+            if let Some(cc) = b.get("cache_control").filter(|c| c.is_object()) {
+                take(&mut ttl, &mut named, cc);
+            }
+        }
+    }
+    if let Some(msgs) = body.get("messages").and_then(|m| m.as_array()) {
+        for m in msgs {
+            if ttl == "1h" {
+                break;
+            }
+            if let Some(blocks) = m.get("content").and_then(|c| c.as_array()) {
+                for b in blocks {
+                    if let Some(cc) = b.get("cache_control").filter(|c| c.is_object()) {
+                        take(&mut ttl, &mut named, cc);
+                    }
+                }
+            }
+        }
+    }
+    (ttl, ttl == "5m" && !named)
+}
+
+/// Go runTTLFor（105aa42ec 后的形状，单账号、无本机用户挑的简化）：
+/// 请求里显式命名 ttl 的标记 → 用它（1h 直接赢，5m 只认命名过的或
+/// Claude Code 客户端的裸标记）；没人挑 → 账号在 extra usage 就 5m，
+/// 否则 1h（订阅内的默认——Claude Code「Unset = automatic: 1 hour on a
+/// Claude subscription within its usage limits」）。只喂给**新起**的 run
+/// （Go `from == nil` 门）：resume 的会话保持它起跑时的寿命。
+fn cache_ttl_for(request: &Request, body: &Value) -> &'static str {
+    let (asked, bare) = asked_cache_ttl(body);
+    if !asked.is_empty() && !(bare && !claude_code_client(request)) {
+        return asked;
+    }
+    if using_overage() {
+        return "5m";
+    }
+    "1h"
 }
 
 #[cfg(test)]
@@ -3457,6 +4160,8 @@ pub(crate) fn reset_for_tests() {
     }
     *LIMITS_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *USAGE_STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *OVERAGE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *SIGN_IN_SKIP.lock().unwrap_or_else(|p| p.into_inner()) = None;
     // 驻留池清空 + 全部 run 收尸（测试世界结束时别让 node 假 CLI 活过夜）
     let runs: Vec<Arc<RunCore>> = {
         let mut p = POOL.lock().unwrap_or_else(|e| e.into_inner());
@@ -3863,6 +4568,9 @@ pub fn quota_row_with_force(providers: &[Provider], force: bool) -> Option<Value
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .and_then(|(_, text)| text.clone())?;
+            // overage 行（Go claudeOverages：(?i)using your overages）——
+            // 一次成功的 /usage 读数即账号现状，行不在就是不在
+            note_overage(Some(text.to_ascii_lowercase().contains("using your overages")));
             let windows = parse_usage_windows(&text, now_secs());
             if windows.is_empty() {
                 return None;
@@ -3929,6 +4637,12 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
     // 会话键的 owner（Go 的账号身份，单账号世界取订阅类型足矣）。
     let account = discover()?;
     let program = resolved_program()?;
+    // 登录失效跳过（5a1a6d7b6 的单账号版）：上一次失败记下的凭据戳没变
+    // （用户没重新登录）→ fail-closed 401，不再起注定失败的 Claude Code。
+    // 凭据文件变了 → 解除跳过，照常走桥。
+    if let Some(Some(reply)) = sign_in_skip_check() {
+        return Some(reply);
+    }
 
     // 模型映射：`claude/<id>` → `--model <id>` 直传（Go :7262 OwnModelID）
     let model = bare.trim();
@@ -4034,6 +4748,9 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
         Some(&names)
     };
     let prompt = render_prompt(&parsed, offered);
+    // 缓存 TTL（c812ab0b7 + 105aa42ec）：只喂新起的 run——resume 的会话
+    // 保持它起跑时的寿命（Go startRun 的 from==nil 门）。
+    let ttl = cache_ttl_for(request, &parsed);
     match spawn_run(
         &program,
         model,
@@ -4043,7 +4760,7 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
         names,
         allowed_all,
         identity,
-        &[],
+        &[("CLAUDE_CODE_PROMPT_CACHE_TTL".to_string(), ttl.to_string())],
         None,
     ) {
         Ok(reader) => Some(reply_of(reader, wants_stream, model)),
@@ -4051,13 +4768,21 @@ pub fn intercept(gateway: &super::Gateway, request: &Request, proto: Proto) -> O
     }
 }
 
-/// 段读者 → Reply（流式透传 / 非流聚合，与旧路径同形）。
+/// 段读者 → Reply（流式透传 / 非流聚合，与旧路径同形）。流式先过首帧持有
+/// （c0cc69656/eccbffd2e）：回答的第一块内容到达前不写 200 头——首步失败
+/// 按真状态码应答（429 能让 agent / 别的账号接管），等满 FIRST_FRAME_HOLD
+/// 才放行 200 流。非流聚合本来就以状态码收口，不变。
 fn reply_of(reader: SegmentReader, wants_stream: bool, model: &str) -> Reply {
     if wants_stream {
-        Reply::Stream {
-            status: 200,
-            content_type: "text/event-stream".into(),
-            reader: Box::new(reader),
+        let mut reader = reader;
+        match reader.hold_for_first_frame() {
+            FirstFrame::Open => Reply::Stream {
+                status: 200,
+                content_type: "text/event-stream".into(),
+                reader: Box::new(reader),
+            },
+            FirstFrame::Failed(status, msg) => anthropic_error(status, &msg),
+            FirstFrame::EmptyEnd => anthropic_error(502, "Claude Code ended without an answer"),
         }
     } else {
         match reader.aggregate(model) {
@@ -4209,8 +4934,12 @@ function chatTurn(n) {
   w({ type: "stream_event", event: { type: "content_block_stop", index: textIndex } });
   w({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { input_tokens: 10, output_tokens: 2 } } });
   w({ type: "stream_event", event: { type: "message_stop" } });
-  if (n === 1) w({ type: "rate_limit_event", rate_limit_info: { status: "ok", rateLimitType: "five_hour",
-    unifiedWindows: { five_hour: { utilization: 0.42, resetsAt: 4102444800 }, seven_day: { utilization: 0.07, resetsAt: 4102963200 } } } });
+  if (n === 1) {
+    const info = { status: "ok", rateLimitType: "five_hour",
+      unifiedWindows: { five_hour: { utilization: 0.42, resetsAt: 4102444800 }, seven_day: { utilization: 0.07, resetsAt: 4102963200 } } };
+    if (process.env.MARIONETTE_FAKE_OVERAGE === "1") info.isUsingOverage = true;
+    w({ type: "rate_limit_event", rate_limit_info: info });
+  }
   w({ type: "result", subtype: "success", is_error: false, result: "done" });
 }
 function mcpUrl() {
@@ -4278,7 +5007,7 @@ process.stdin.on("data", (d) => {
     stdinText = stdinText.slice(i + 1);
     if (!dumped && dump) {
       dumped = true;
-      try { fs.writeFileSync(dump, JSON.stringify({ argv, stdin: line + "\n", baseUrl: process.env.ANTHROPIC_BASE_URL || null, cwd: process.cwd() })); } catch {}
+      try { fs.writeFileSync(dump, JSON.stringify({ argv, stdin: line + "\n", baseUrl: process.env.ANTHROPIC_BASE_URL || null, ttl: process.env.CLAUDE_CODE_PROMPT_CACHE_TTL || null, cwd: process.cwd() })); } catch {}
     }
     if (stdinLog) { try { fs.appendFileSync(stdinLog, JSON.stringify({ line }) + "\n"); } catch {} }
     if (mode === "chat" || mode === "toolround" || mode === "resumeerror") {
@@ -4304,6 +5033,29 @@ if (mode === "usage") {
   ]) + "\n");
 } else if (mode === "error") {
   w({ type: "result", subtype: "error_overloaded", is_error: true, api_error_status: 429, result: "rate limited: too many requests" });
+} else if (mode === "miderror") {
+  // 先流一块内容再失败：200 头已放行，失败只能在流内说（saysPassing）
+  const model = modelOf();
+  w({ type: "stream_event", event: { type: "message_start", message: { id: "msg_mid", type: "message", role: "assistant", model, content: [], usage: { input_tokens: 5, output_tokens: 1 } } } });
+  w({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
+  w({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "partial answer" } } });
+  w({ type: "stream_event", event: { type: "content_block_stop", index: 0 } });
+  w({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { input_tokens: 5, output_tokens: 2 } } });
+  w({ type: "stream_event", event: { type: "message_stop" } });
+  w({ type: "result", subtype: "error_overloaded", is_error: true, api_error_status: 429, result: "upstream burst" });
+} else if (mode === "safeguards") {
+  // Anthropic safeguards/AUP 拒答：api_error_status 0（998a122ca 的实锤形状）
+  w({ type: "result", subtype: "error_during_execution", is_error: true, result: "API Error: Opus 5.5's safeguards flagged this message (https://www.anthropic.com/legal/aup). Your message may violate our usage policy." });
+} else if (mode === "signin") {
+  // 登录失效（5a1a6d7b6）：assistant 行 error=authentication_failed +
+  // model=<synthetic>，result 无状态
+  w({ type: "assistant", error: "authentication_failed", message: { id: "msg_synth_auth", type: "message", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "Not logged in · Please run /login" }], stop_reason: "end_turn" } });
+  w({ type: "result", subtype: "error_during_execution", is_error: true, result: "Not logged in · Please run /login" });
+} else if (mode === "synthetic") {
+  // <synthetic> 拒绝（998a122ca）：assistant 行 model=<synthetic> 带
+  // stop_reason=refusal，result 无状态
+  w({ type: "assistant", message: { id: "msg_synth_ref", type: "message", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "This request was refused" }], stop_reason: "refusal" } });
+  w({ type: "result", subtype: "error_during_execution", is_error: true, result: "This request was refused" });
 } else if (mode === "noresult") {
   const model = modelOf();
   w({ type: "stream_event", event: { type: "message_start", message: { id: "msg_cut", type: "message", role: "assistant", model, content: [], usage: { input_tokens: 5, output_tokens: 1 } } } });
@@ -4366,6 +5118,14 @@ if (mode === "usage") {
             path: "/v1/messages".into(),
             headers: Vec::new(),
             body: serde_json::to_vec(body).unwrap(),
+        }
+    }
+
+    /// 带客户端 User-Agent 的请求（TTL 的裸标记判定读它）。
+    fn post_as(body: &Value, user_agent: &str) -> Request {
+        Request {
+            headers: vec![("user-agent".into(), user_agent.into())],
+            ..post(body)
         }
     }
 
@@ -4609,9 +5369,15 @@ if (mode === "usage") {
             .pointer("/message/content/1/text")
             .and_then(|t| t.as_str())
             .unwrap();
+        // 2026-12-16（c2ee0a6d9）：对话尚未开始（无已答回合）时首条消息按
+        // 原样送——不加 Human: 标注（官方 Claude Code 从不写回合标记）
         assert!(
-            convo_block.contains("Human: 你好"),
-            "conversation labeled: {convo_block}"
+            convo_block.contains("你好"),
+            "the turn's words are sent: {convo_block}"
+        );
+        assert!(
+            !convo_block.contains("Human:"),
+            "a new conversation's first turn goes as said, unlabeled: {convo_block}"
         );
         // ANTHROPIC_BASE_URL 必须被摘掉（否则桥会打回引擎自己）
         assert_eq!(dump.get("baseUrl"), Some(&Value::Null));
@@ -4701,7 +5467,10 @@ if (mode === "usage") {
     }
 
     #[test]
-    fn stream_error_result_emits_error_frame() {
+    fn stream_first_step_failure_is_an_http_status() {
+        // 2026-12-16（c0cc69656 首帧持有）：首步就是失败的流式请求按真状态码
+        // 应答——200 头还没写出去，429 作为 HTTP 状态能让 agent/另一账号接管，
+        // 不再是「200 流 + 流内 error 帧」。
         let (gateway, w) = world(None, false);
         write_credentials(&w, "max");
         let cli = fake_cli(&w.dir);
@@ -4718,15 +5487,210 @@ if (mode === "usage") {
             Proto::Anthropic,
         )
         .expect("intercepted");
+        match reply {
+            Reply::Json { status, body } => {
+                assert_eq!(status, 429);
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    v.pointer("/error/type").and_then(|t| t.as_str()),
+                    Some("rate_limit_error")
+                );
+            }
+            Reply::Stream { status, .. } => {
+                panic!("a first-step failure must be an HTTP status, got stream {status}")
+            }
+        }
+        std::env::remove_var("MARIONETTE_FAKE_CLAUDE_MODE");
+    }
+
+    #[test]
+    fn safeguards_refusal_is_a_400_not_a_502() {
+        // 998a122ca：safeguards/AUP 措辞以 api_error_status 0 到达——按 400
+        // （refusedStatus）不可重试，不再当 502 瞬时故障
+        let (gateway, w) = world(None, false);
+        write_credentials(&w, "max");
+        let cli = fake_cli(&w.dir);
+        std::env::set_var("MARIONETTE_FAKE_CLAUDE_MODE", "safeguards");
+        TEST_SEAM
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+            .unwrap()
+            .cli = Some(cli);
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-opus-5-5", true)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
+        match reply {
+            Reply::Json { status, body } => {
+                assert_eq!(status, 400, "refusedStatus, not 502");
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    v.pointer("/error/type").and_then(|t| t.as_str()),
+                    Some("invalid_request_error")
+                );
+                assert!(v
+                    .pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .unwrap()
+                    .contains("safeguards flagged this message"));
+            }
+            Reply::Stream { status, .. } => panic!("expected json, got stream {status}"),
+        }
+        std::env::remove_var("MARIONETTE_FAKE_CLAUDE_MODE");
+    }
+
+    #[test]
+    fn synthetic_refusal_is_400_and_never_becomes_frames() {
+        // 998a122ca：`<synthetic>` 的 assistant 行不当正常回复合成帧；
+        // stop_reason "refusal" 让无状态的 result 失败归 400
+        let (gateway, w) = world(None, false);
+        write_credentials(&w, "max");
+        let cli = fake_cli(&w.dir);
+        std::env::set_var("MARIONETTE_FAKE_CLAUDE_MODE", "synthetic");
+        TEST_SEAM
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+            .unwrap()
+            .cli = Some(cli);
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-sonnet-5", true)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
+        match reply {
+            Reply::Json { status, body } => {
+                assert_eq!(status, 400, "a synthetic refusal is refused, not 502");
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert!(v
+                    .pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .unwrap()
+                    .contains("refused"));
+            }
+            Reply::Stream { status, .. } => panic!("expected json, got stream {status}"),
+        }
+        std::env::remove_var("MARIONETTE_FAKE_CLAUDE_MODE");
+    }
+
+    #[test]
+    fn sign_in_failure_is_401_and_skips_until_credentials_change() {
+        // 5a1a6d7b6：Claude Code 没登录（authentication_failed / "Not logged
+        // in"）→ 401；凭据文件变化前后续请求 fail-closed、不再起进程；
+        // 重新登录（文件变化）→ 照常走桥
+        let (gateway, w) = world(None, false);
+        write_credentials(&w, "max");
+        let cli = fake_cli(&w.dir);
+        std::env::set_var("MARIONETTE_FAKE_CLAUDE_MODE", "signin");
+        std::env::set_var("MARIONETTE_FAKE_SPAWNS", w.dir.join("spawns.jsonl"));
+        TEST_SEAM
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+            .unwrap()
+            .cli = Some(cli);
+        // 第一发：真起进程，分类成 401
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-sonnet-5", false)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
+        match reply {
+            Reply::Json { status, body } => {
+                assert_eq!(status, 401);
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    v.pointer("/error/type").and_then(|t| t.as_str()),
+                    Some("authentication_error")
+                );
+                assert!(v
+                    .pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .unwrap()
+                    .contains("Not logged in"));
+            }
+            Reply::Stream { status, .. } => panic!("expected json, got stream {status}"),
+        }
+        assert_eq!(spawn_count(&w), 1);
+        // 第二发：凭据没变 → fail-closed 401，一个进程都不起
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-sonnet-5", false)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
+        match reply {
+            Reply::Json { status, body } => {
+                assert_eq!(status, 401);
+                let text = String::from_utf8_lossy(&body).into_owned();
+                assert!(text.contains("skipped until its credentials change"), "{text}");
+            }
+            Reply::Stream { status, .. } => panic!("expected json, got stream {status}"),
+        }
+        assert_eq!(spawn_count(&w), 1, "no more doomed Claude Code runs");
+        // 重新登录：凭据文件变化（mtime 前进）→ 解除跳过，照常走桥
+        std::thread::sleep(Duration::from_millis(30));
+        write_credentials(&w, "max");
+        std::env::remove_var("MARIONETTE_FAKE_CLAUDE_MODE");
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-sonnet-5", false)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
+        assert!(
+            matches!(reply, Reply::Json { status: 200, .. }),
+            "re-login unblocks the bridge"
+        );
+        assert_eq!(spawn_count(&w), 2);
+        std::env::remove_var("MARIONETTE_FAKE_SPAWNS");
+    }
+
+    #[test]
+    fn mid_stream_failure_says_the_status_in_the_error_frame() {
+        // eccbffd2e saysPassing：内容先到（200 头已放行）之后失败——流内
+        // error 帧的文案补 `(429: you can retry your request)`，只读文案判
+        // 可重试性的客户端才不会把瞬断当终局
+        let (gateway, w) = world(None, false);
+        write_credentials(&w, "max");
+        let cli = fake_cli(&w.dir);
+        std::env::set_var("MARIONETTE_FAKE_CLAUDE_MODE", "miderror");
+        TEST_SEAM
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+            .unwrap()
+            .cli = Some(cli);
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-sonnet-5", true)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
         let sse = read_stream(reply);
         let events = sse_events(&sse);
+        let text = events
+            .iter()
+            .find(|e| e.get("type").and_then(|t| t.as_str()) == Some("content_block_delta"))
+            .map(|e| e.pointer("/delta/text").and_then(|t| t.as_str()).unwrap())
+            .expect("content streamed before the failure");
+        assert_eq!(text, "partial answer");
         let err = events
             .iter()
             .find(|e| e.get("type").and_then(|t| t.as_str()) == Some("error"))
-            .expect("error frame");
+            .expect("in-stream error frame");
         assert_eq!(
             err.pointer("/error/type").and_then(|t| t.as_str()),
             Some("rate_limit_error")
+        );
+        assert_eq!(
+            err.pointer("/error/message").and_then(|m| m.as_str()),
+            Some("upstream burst (429: you can retry your request)")
         );
         std::env::remove_var("MARIONETTE_FAKE_CLAUDE_MODE");
     }
@@ -4900,11 +5864,82 @@ if (mode === "usage") {
 
     #[test]
     fn single_turn_is_not_wrapped() {
+        // 新对话第一回合（c2ee0a6d9）：按说的原样送——无标注、无历史包裹
         let body = json!({ "model": "m", "messages": [ { "role": "user", "content": "hi" } ] });
         let blocks = render_prompt(&body, None);
         let text = blocks[0].get("text").and_then(|t| t.as_str()).unwrap();
-        assert!(text.contains("Human: hi"));
+        assert!(text.contains("hi"));
+        assert!(!text.contains("Human:"), "first turn unlabeled: {text}");
         assert!(!text.contains("<conversation_history>"));
+    }
+
+    #[test]
+    fn caller_context_joins_the_instructions_not_the_turn() {
+        // bfc60a9a7：Claude Code 客户端把它的上下文作为 {role:"system"} 消息
+        // （或 user 里的 <system-reminder> 环境提醒）发来——这些跟 instructions
+        // 走，不当用户的话打进正文；正文只剩用户自己的话（且不加标注）。
+        let body = json!({
+            "model": "m",
+            "system": "You are a helpful assistant.",
+            "messages": [
+                { "role": "user", "content": "你好" },
+                { "role": "system", "content": "# Environment\nYou have been invoked in the following environment:\n - Primary working directory: /x" },
+                { "role": "user", "content": [
+                    { "type": "text", "text": "<system-reminder>\n# Environment update\nPrimary working directory: /y (was /x)\n</system-reminder>" },
+                    { "type": "text", "text": "顺带一提" }
+                ]}
+            ]
+        });
+        let blocks = render_prompt(&body, None);
+        assert_eq!(blocks.len(), 2); // instructions + 正文
+        let instructions = blocks[0].get("text").and_then(|t| t.as_str()).unwrap();
+        assert!(instructions.contains("<external_system_instructions>"));
+        assert!(instructions.contains("You are a helpful assistant."));
+        assert!(instructions.contains("# Environment\nYou have been invoked"));
+        assert!(instructions.contains("# Environment update\nPrimary working directory: /y"));
+        let turn = blocks[1].get("text").and_then(|t| t.as_str()).unwrap();
+        assert!(turn.contains("你好"), "the user's words stay: {turn}");
+        assert!(turn.contains("顺带一提"), "a user's own text is not context: {turn}");
+        assert!(!turn.contains("# Environment"), "context never typed as the turn: {turn}");
+        assert!(!turn.contains("Human:"), "first turn unlabeled: {turn}");
+    }
+
+    #[test]
+    fn system_message_after_a_reply_is_a_reminder() {
+        // bfc60a9a7 systemAsReminder：第一条回复之后到场的 system/developer
+        // 消息留在正文里，但以 <system-reminder> 包裹——裸排会被读成用户
+        // 自己的话。render_turn（驻留增量）同款。
+        let body = json!({
+            "model": "m",
+            "messages": [
+                { "role": "user", "content": "hi" },
+                { "role": "assistant", "content": [{ "type": "text", "text": "answer" }] },
+                { "role": "user", "content": "q2" },
+                { "role": "system", "content": "mid-turn context from the harness" }
+            ]
+        });
+        let blocks = render_prompt(&body, None);
+        let text = blocks[0].get("text").and_then(|t| t.as_str()).unwrap();
+        assert!(
+            text.contains("Human: <system-reminder>\nmid-turn context from the harness\n</system-reminder>"),
+            "system message wrapped as a reminder: {text}"
+        );
+        assert!(text.contains("Human: q2"));
+        let turn = render_turn(
+            &json!([{ "role": "user", "content": "next" },
+                { "role": "system", "content": "late context" } ])
+                .as_array()
+                .unwrap(),
+            None,
+        );
+        let joined = turn
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<String>();
+        assert!(
+            joined.contains("<system-reminder>\nlate context\n</system-reminder>"),
+            "render_turn wraps too: {joined}"
+        );
     }
 
     #[test]
@@ -5360,6 +6395,101 @@ if (mode === "usage") {
         assert_eq!(dt3.format("%H:%M").to_string(), "00:05");
         // 空串
         assert!(parse_reset("", 3600, now).is_none());
+    }
+
+    // ---------------------------------------------------------------
+    // 缓存 TTL（c812ab0b7 + 105aa42ec）
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn asked_cache_ttl_units() {
+        // 显式命名 ttl 的标记；裸标记（无 ttl 的 ephemeral）标 bare
+        let named_1h = json!({"messages":[{"role":"user","content":[
+            { "type": "text", "text": "hi", "cache_control": { "type": "ephemeral", "ttl": "1h" } }]}]});
+        assert_eq!(asked_cache_ttl(&named_1h), ("1h", false));
+        let named_5m = json!({"system":[
+            { "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "ttl": "5m" } }]});
+        assert_eq!(asked_cache_ttl(&named_5m), ("5m", false));
+        let bare = json!({"system":[
+            { "type": "text", "text": "s", "cache_control": { "type": "ephemeral" } }]});
+        assert_eq!(asked_cache_ttl(&bare), ("5m", true));
+        // 1h 赢过 5m（最长者）；无标记 → ""
+        let both = json!({"messages":[{"role":"user","content":[
+            { "type": "text", "text": "hi", "cache_control": { "type": "ephemeral" } }]}],
+            "system":[{ "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "ttl": "1h" } }]});
+        assert_eq!(asked_cache_ttl(&both), ("1h", false));
+        let plain = json!({"messages":[{"role":"user","content":"hi"}]});
+        assert_eq!(asked_cache_ttl(&plain), ("", false));
+    }
+
+    #[test]
+    fn cache_ttl_selection_order() {
+        let plain = json!({"messages":[{"role":"user","content":"hi"}]});
+        let bare = json!({"system":[
+            { "type": "text", "text": "s", "cache_control": { "type": "ephemeral" } }]});
+        let named_1h = json!({"system":[
+            { "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "ttl": "1h" } }]});
+        let sdk = post(&plain);
+        let claude_code = post_as(&plain, "claude-cli/2.1.336 (external, cli)");
+        // 没人挑、不在 overage → 1h（订阅内默认）
+        assert_eq!(cache_ttl_for(&sdk, &plain), "1h");
+        // 裸标记只有 Claude Code 客户端挑得了 5m；别的客户端的裸标记是 API
+        // 默认形状（bareMarksNoPick，#8260）
+        assert_eq!(cache_ttl_for(&claude_code, &bare), "5m");
+        assert_eq!(cache_ttl_for(&sdk, &bare), "1h");
+        // 显式命名 1h 任何客户端都用
+        assert_eq!(cache_ttl_for(&sdk, &named_1h), "1h");
+        // overage：没人挑时 5m（Claude Code 对花 overage 的订阅就这么写）
+        note_overage(Some(true));
+        assert_eq!(cache_ttl_for(&sdk, &plain), "5m");
+        // 但显式选择不被 overage 覆盖
+        assert_eq!(cache_ttl_for(&sdk, &named_1h), "1h");
+        note_overage(Some(false));
+        assert_eq!(cache_ttl_for(&sdk, &plain), "1h");
+    }
+
+    #[test]
+    fn fresh_run_carries_the_chosen_ttl_and_overage_shortens_it() {
+        // 集成：TTL 以环境变量喂给**新起**的 run；rate_limit_event 的
+        // isUsingOverage 记账后，下一轮没挑的 run 起在 5m
+        let (gateway, w) = world(None, false);
+        write_credentials(&w, "max");
+        let cli = fake_cli(&w.dir);
+        std::env::set_var("MARIONETTE_FAKE_CLAUDE_DUMP", w.dir.join("dump.json"));
+        std::env::set_var("MARIONETTE_FAKE_OVERAGE", "1");
+        TEST_SEAM
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+            .unwrap()
+            .cli = Some(cli);
+        // 第一发（one-off）：没挑没记账 → 1h
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-sonnet-5", false)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
+        assert!(matches!(reply, Reply::Json { status: 200, .. }));
+        assert_eq!(dump_of(&w).get("ttl").and_then(|t| t.as_str()), Some("1h"));
+        // 第二发：第一发的 rate_limit_event 说了 isUsingOverage → 5m
+        let reply = intercept(
+            &gateway,
+            &post(&messages_body("claude/claude-sonnet-5", false)),
+            Proto::Anthropic,
+        )
+        .expect("intercepted");
+        assert!(matches!(reply, Reply::Json { status: 200, .. }));
+        assert_eq!(dump_of(&w).get("ttl").and_then(|t| t.as_str()), Some("5m"));
+        // 第三发：显式 ttl 标记盖过 overage
+        let mut body = messages_body("claude/claude-sonnet-5", false);
+        body["system"] = json!([{ "type": "text", "text": "You are a helpful assistant.",
+            "cache_control": { "type": "ephemeral", "ttl": "1h" } }]);
+        let reply = intercept(&gateway, &post(&body), Proto::Anthropic).expect("intercepted");
+        assert!(matches!(reply, Reply::Json { status: 200, .. }));
+        assert_eq!(dump_of(&w).get("ttl").and_then(|t| t.as_str()), Some("1h"));
+        std::env::remove_var("MARIONETTE_FAKE_CLAUDE_DUMP");
+        std::env::remove_var("MARIONETTE_FAKE_OVERAGE");
     }
 
     // ---------------------------------------------------------------
@@ -6350,6 +7480,8 @@ if (mode === "usage") {
                     said_words: String::new(),
                     msg_tool_ids: Vec::new(),
                     msg_stop_reason: None,
+                    err_kind: String::new(),
+                    synthetic_refusal: false,
                     model_echo: "claude-sonnet-5".into(),
                     session_id: String::new(),
                     identity: None,
@@ -6423,6 +7555,57 @@ if (mode === "usage") {
         // 没宣告的工具不映射（延迟加载口径）
         assert_eq!(names.declared_of("WebFetch"), None);
         assert_eq!(names.bridged_of("WebFetch"), None);
+    }
+
+    #[test]
+    fn bridged_tool_names_fit_claude_codes_64_char_limit() {
+        // Claude Code 给 MCP 工具全名 64 字符上限：`mcp__marionette__`（17）
+        // + 净化名 ≤ 47；净化短名 34 + `_` + 12 hex = 47。带 `.`/`/` 的名字
+        // 净化后必须仍是合法名。
+        let ok47 = "a".repeat(47);
+        assert_eq!(bridge_tool_name(&ok47), ok47, "47 chars fit");
+        let bridged = bridge_tool_name(&"a".repeat(48));
+        assert!(bridge_name_ok(&bridged), "{bridged}");
+        assert!(bridge_name_hashed(&bridged), "overlong names get the hash suffix");
+        let dotted = format!("{}.x/y", "b".repeat(60));
+        let bridged = bridge_tool_name(&dotted);
+        assert!(bridge_name_ok(&bridged), "sanitized name stays legal: {bridged}");
+        assert!(bridge_name_hashed(&bridged));
+        assert!(
+            format!("{MCP_TOOL_PREFIX}{bridged}").chars().count() <= 64,
+            "full name within Claude Code's limit: {MCP_TOOL_PREFIX}{bridged}"
+        );
+        assert_eq!(bridge_tool_name(&dotted), bridge_tool_name(&dotted));
+    }
+
+    #[test]
+    fn server_side_tools_are_not_declared() {
+        // 上游 anthropic.go:624-641：`type` 以 web_search/advisor_ 开头（或
+        // 带 type 非 custom 又无 input_schema）的是服务端工具——宣告成 MCP
+        // 工具会让模型调一个客户端没声明的工具
+        let tools = json!([
+            { "name": "web_search", "type": "web_search_20250305" },
+            { "name": "adv", "type": "advisor_20260301" },
+            { "name": "typed_no_schema", "type": "computer_20250124" },
+            { "name": "typed_with_schema", "type": "bash_20250124",
+              "input_schema": { "type": "object" } },
+            { "name": "custom_one", "type": "custom" },
+            { "name": "get_weather", "description": "查天气",
+              "input_schema": { "type": "object" } }
+        ]);
+        let (declared, names, _) = bridge_tools(tools.as_array().map(Vec::as_slice).unwrap_or(&[]), "");
+        let declared_names: Vec<&str> = declared
+            .iter()
+            .filter_map(|d| d.get("name").and_then(|n| n.as_str()))
+            .collect();
+        assert_eq!(
+            declared_names,
+            vec!["typed_with_schema", "custom_one", "get_weather"],
+            "server-side tool types are never announced"
+        );
+        assert!(names.bridged_of("web_search").is_none());
+        assert!(names.bridged_of("adv").is_none());
+        assert!(names.bridged_of("get_weather").is_some());
     }
 
     #[test]

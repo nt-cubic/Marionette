@@ -2007,6 +2007,39 @@ pub fn grok_config_path() -> Option<PathBuf> {
     Some(home_dir()?.join(".grok").join("config.toml"))
 }
 
+/// UTF-8 BOM 头（U+FEFF，落盘为 EF BB BF）。Go `edit.TrimBOM` / `keepBOM`
+/// （commit 138c416ba / #8795）：Grok Build 自己的解析器会跳过它，PowerShell
+/// 5.1 / Notepad「UTF-8 with BOM」保存的 config.toml 因此不能直接喂
+/// `toml::from_str`（会报 `invalid character at start of key: ï`）。
+const UTF8_BOM: char = '\u{feff}';
+
+/// 与 Go `edit.TrimBOM`（internal/edit/file.go:81）同口径：只剥开头一个 BOM；
+/// 双 BOM 剩一个仍不合法（解析照常失败）。
+fn strip_utf8_bom(text: &str) -> &str {
+    text.strip_prefix(UTF8_BOM).unwrap_or(text)
+}
+
+/// 与 Go `keepBOM`（internal/edit/file.go:87）同口径：原文件以 BOM 开头时写回
+/// 保留同一个 BOM，不重复也不新增。
+fn restore_utf8_bom(had_bom: bool, body: &str) -> String {
+    if had_bom && !body.starts_with(UTF8_BOM) {
+        format!("{UTF8_BOM}{body}")
+    } else {
+        body.to_string()
+    }
+}
+
+/// 与 Go `edit.UnmarshalTOML`（commit 138c416ba，internal/edit/toml_without.go:45）
+/// 同口径：剥开头一个 UTF-8 BOM 后解析；双 BOM（剥完仍剩 BOM）按非法拒绝
+/// （Go 的 TOML 解析器会报 `invalid character at start of key`）。
+fn toml_value_without_bom(text: &str) -> Result<toml::Value, String> {
+    let base = strip_utf8_bom(text);
+    if base.starts_with(UTF8_BOM) {
+        return Err("invalid character at start of key: UTF-8 BOM".to_string());
+    }
+    toml::from_str::<toml::Value>(base).map_err(|e| e.to_string())
+}
+
 /// 临时兄弟文件（进程 × 调用双唯一）—— 与 credentials::temp_sibling 同款教训。
 fn temp_sibling(path: &Path) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2812,7 +2845,7 @@ pub fn grok_bridge_effort_menu_at(
     bridge_model_id: &str,
 ) -> Option<Vec<String>> {
     let text = fs::read_to_string(config_path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
+    let value = toml_value_without_bom(&text).ok()?;
     let menu = value
         .get("model")?
         .get(bridge_model_id.trim())?
@@ -2848,8 +2881,12 @@ fn ensure_grok_block_at(
             ))
         }
     };
-    if !original.trim().is_empty() {
-        toml::from_str::<toml::Value>(&original).map_err(|e| {
+    // BOM 文件照 Go edit.UnmarshalTOML（commit 138c416ba）先剥再解析；
+    // 写回时 retain 原 BOM（keepBOM）。
+    let had_bom = original.starts_with(UTF8_BOM);
+    let base = strip_utf8_bom(&original);
+    if !base.trim().is_empty() {
+        toml_value_without_bom(&original).map_err(|e| {
             crate::ts!(
                 "grok config.toml 解析失败（{e}）— 拒绝写入半截",
                 "grok config.toml parse failed ({e}) — refusing a partial write"
@@ -2857,7 +2894,7 @@ fn ensure_grok_block_at(
         })?;
     }
 
-    let mut blocks = split_blocks(&original);
+    let mut blocks = split_blocks(base);
     // grok 会把内联 `reasoning_efforts` 重写成同模型的子表块；它们属于我们
     // 这张 owned 表，重写时整组收走。留着就会与新版内联菜单双写，
     // TOML 报 duplicate key，写入放弃，表永远停在旧 base/token 上。
@@ -2904,7 +2941,7 @@ fn ensure_grok_block_at(
         }
         None => {
             // 追加到文件尾。原文件非空且无结尾换行时补一个空行，避免表头粘行。
-            if !original.trim().is_empty() && !original.ends_with('\n') {
+            if !base.trim().is_empty() && !base.ends_with('\n') {
                 if let Some(last) = blocks.last_mut() {
                     last.lines.push(String::new());
                 }
@@ -2916,8 +2953,8 @@ fn ensure_grok_block_at(
         }
     }
 
-    let output = blocks_to_text(&blocks);
-    toml::from_str::<toml::Value>(&output).map_err(|e| {
+    let output = restore_utf8_bom(had_bom, &blocks_to_text(&blocks));
+    toml_value_without_bom(&output).map_err(|e| {
         crate::ts!(
             "生成的 grok config.toml 未通过 TOML 校验（{e}）— 已放弃写入",
             "Generated grok config.toml failed TOML validation ({e}) — write abandoned"
@@ -2997,17 +3034,19 @@ pub fn refresh_grok_engine_tables_at(
             ))
         }
     };
-    if original.trim().is_empty() {
+    let had_bom = original.starts_with(UTF8_BOM);
+    let base = strip_utf8_bom(&original);
+    if base.trim().is_empty() {
         return Ok(0);
     }
-    toml::from_str::<toml::Value>(&original).map_err(|e| {
+    toml_value_without_bom(&original).map_err(|e| {
         crate::ts!(
             "grok config.toml parse failed ({e}) - refusing a partial migration",
             "grok config.toml parse failed ({e}) - refusing a partial migration"
         )
     })?;
 
-    let blocks = split_blocks(&original);
+    let blocks = split_blocks(base);
     let wanted: Vec<String> = blocks
         .iter()
         .filter_map(|block| {
@@ -3041,15 +3080,16 @@ pub fn refresh_grok_engine_tables_at(
         })
         .collect();
     if pruned.len() != before_prune {
-        let pruned_text = blocks_to_text(&pruned);
-        if !pruned_text.trim().is_empty() {
-            toml::from_str::<toml::Value>(&pruned_text).map_err(|e| {
+        let pruned_body = blocks_to_text(&pruned);
+        if !pruned_body.trim().is_empty() {
+            toml_value_without_bom(&pruned_body).map_err(|e| {
                 crate::ts!(
                     "Generated grok config.toml failed TOML validation ({e}) — write abandoned",
                     "Generated grok config.toml failed TOML validation ({e}) — write abandoned"
                 )
             })?;
         }
+        let pruned_text = restore_utf8_bom(had_bom, &pruned_body);
         write_text_atomic(config_path, &pruned_text)?;
         changed += 1;
     }
@@ -3120,17 +3160,19 @@ pub fn remove_grok_model_tables_at(config_path: &Path) -> Result<bool, String> {
             ))
         }
     };
-    if original.trim().is_empty() {
+    let had_bom = original.starts_with(UTF8_BOM);
+    let base = strip_utf8_bom(&original);
+    if base.trim().is_empty() {
         return Ok(false);
     }
-    toml::from_str::<toml::Value>(&original).map_err(|e| {
+    toml_value_without_bom(&original).map_err(|e| {
         crate::ts!(
             "grok config.toml 解析失败（{e}）— 拒绝写入半截",
             "grok config.toml parse failed ({e}) — refusing a partial write"
         )
     })?;
 
-    let mut blocks = split_blocks(&original);
+    let mut blocks = split_blocks(base);
     // 只删 marionette/ 前缀的 model 表及其子表（grok 会把内联菜单展开成
     // `[[model."marionette/…".reasoning_efforts]]`，主表删了子表留着就是
     // 没有 base_url 的假模型）；序言、非 model 表（[cli]/[models]/
@@ -3160,18 +3202,19 @@ pub fn remove_grok_model_tables_at(config_path: &Path) -> Result<bool, String> {
             break;
         }
     }
-    let output = blocks_to_text(&blocks);
-    if output == original {
+    let output_body = blocks_to_text(&blocks);
+    if output_body == base {
         return Ok(false);
     }
-    if !output.trim().is_empty() {
-        toml::from_str::<toml::Value>(&output).map_err(|e| {
+    if !output_body.trim().is_empty() {
+        toml_value_without_bom(&output_body).map_err(|e| {
             crate::ts!(
                 "生成的 grok config.toml 未通过 TOML 校验（{e}）— 已放弃写入",
                 "Generated grok config.toml failed TOML validation ({e}) — write abandoned"
             )
         })?;
     }
+    let output = restore_utf8_bom(had_bom, &output_body);
     write_text_atomic(config_path, &output)?;
     Ok(true)
 }
@@ -3240,10 +3283,12 @@ pub fn rewrite_grok_zhipu_coding_plan_bases_at(
             ))
         }
     };
-    if original.trim().is_empty() {
+    let had_bom = original.starts_with(UTF8_BOM);
+    let base = strip_utf8_bom(&original);
+    if base.trim().is_empty() {
         return Ok(false);
     }
-    toml::from_str::<toml::Value>(&original).map_err(|e| {
+    toml_value_without_bom(&original).map_err(|e| {
         crate::ts!(
             "grok config.toml 解析失败（{e}）— 拒绝写入半截",
             "grok config.toml parse failed ({e}) — refusing a partial write"
@@ -3259,7 +3304,7 @@ pub fn rewrite_grok_zhipu_coding_plan_bases_at(
         return Ok(false);
     }
 
-    let mut blocks = split_blocks(&original);
+    let mut blocks = split_blocks(base);
     let mut changed = false;
     for block in &mut blocks {
         if block.header.as_deref().and_then(model_table_name).is_none() {
@@ -3292,8 +3337,8 @@ pub fn rewrite_grok_zhipu_coding_plan_bases_at(
         return Ok(false);
     }
 
-    let output = blocks_to_text(&blocks);
-    toml::from_str::<toml::Value>(&output).map_err(|e| {
+    let output = restore_utf8_bom(had_bom, &blocks_to_text(&blocks));
+    toml_value_without_bom(&output).map_err(|e| {
         crate::ts!(
             "生成的 grok config.toml 未通过 TOML 校验（{e}）— 已放弃写入",
             "Generated grok config.toml failed TOML validation ({e}) — write abandoned"
@@ -7494,6 +7539,66 @@ Connection: close
         // add_key 校验 preset。
         let error = add_key_at(&credentials, "not-a-preset", None, "sk-x-123456").unwrap_err();
         assert!(error.contains("未知 preset"), "unexpected: {error}");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Grok config.toml 以 UTF-8 BOM 开头（PowerShell 5.1 / Notepad 保存；
+    /// Go commit 138c416ba / #8795）：解析成功、写入保留原 BOM 且不重复、
+    /// effort 菜单可读、remove 保留 BOM 与用户段；双 BOM 仍拒绝。
+    #[test]
+    fn grok_config_toml_with_utf8_bom_is_read_and_kept() {
+        let dir = temp_dir("grok_bom");
+        let config = dir.join("config.toml");
+        let original = format!("{UTF8_BOM}[session]\nauto_compact = true\n");
+        fs::write(&config, &original).unwrap();
+        let preset = find_preset("deepseek").unwrap();
+
+        assert!(ensure_grok_model_table_at(&config, "deepseek-flash", preset, GROK_KEY_ENV)
+            .unwrap());
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with(UTF8_BOM), "写回必须保留原 BOM");
+        assert!(!text[UTF8_BOM.len_utf8()..].starts_with(UTF8_BOM), "BOM 不能重复");
+        assert!(text.contains("[session]"));
+        assert!(text.contains("auto_compact = true"));
+        assert!(text.contains("[model.\"marionette/deepseek-flash\"]"));
+        let parsed: toml::Value = toml::from_str(strip_utf8_bom(&text)).unwrap();
+        assert_eq!(parsed["session"]["auto_compact"], toml::Value::Boolean(true));
+
+        // 幂等：已一致且 BOM 文件零写入。
+        let before = fs::read_to_string(&config).unwrap();
+        assert!(
+            !ensure_grok_model_table_at(&config, "deepseek-flash", preset, GROK_KEY_ENV).unwrap()
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), before);
+
+        // effort 菜单读取也过 BOM。
+        let menu_config = dir.join("menu.toml");
+        fs::write(
+            &menu_config,
+            format!(
+                "{UTF8_BOM}[model.\"marionette/x\"]\nreasoning_efforts = [{{ value = \"high\" }}, {{ id = \"low\" }}]\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            grok_bridge_effort_menu_at(&menu_config, "marionette/x"),
+            Some(vec!["high".to_string(), "low".to_string()])
+        );
+
+        // remove 保留 BOM 与用户段。
+        assert!(remove_grok_model_tables_at(&config).unwrap());
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with(UTF8_BOM));
+        assert!(!text.contains("marionette/"));
+        assert!(text.contains("[session]"));
+
+        // 双 BOM 不是合法编码：解析拒绝且文件原样不动。
+        let double = format!("{UTF8_BOM}{UTF8_BOM}a = 1\n");
+        fs::write(&config, &double).unwrap();
+        assert!(ensure_grok_model_table_at(&config, "deepseek-flash", preset, GROK_KEY_ENV)
+            .is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), double);
 
         fs::remove_dir_all(&dir).ok();
     }

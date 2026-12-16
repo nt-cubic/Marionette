@@ -34,6 +34,20 @@
 //!   （厂商自己说）。排在 stdBase64 之后：字母表归一了，`webp_of` 的标准
 //!   base64 解码才对得上 URL-safe 形态来的图。
 //!
+//! - **截断图换成文本（`brokenImagesOut`，broken_image.go:36；a63510071）**：
+//!   字节先结束/凑不齐的内联图（PNG 没走到 IEND、JPEG 扫描后没有 FF D9、
+//!   WebP 短于自己的 RIFF size、或零字节）几乎被每家厂商整单拒收，而图骑
+//!   在会话历史里——之后每一轮重发同样的历史再拒一次，会话卡死（Copilot 的
+//!   Gemini 对一张 IEND 前截断的 PNG 每轮 400，压缩带着同一张图也被拒）。
+//!   读体之后、任何路由/翻译之前，把这样的图整块换成一句不点名任何人的
+//!   短文本（[`IMAGE_UNREADABLE`]，Go imageUnreadable）——整块删掉会留下
+//!   一轮空回合，有些厂商也不收。按**字节**判不是按声明的 mime；头不完整
+//!   的、URL 的、带空格/换行的 base64、不认识的格式一律不判、原样发。
+//!   **GIF 不判**：Go 的判据是真解码（gif.DecodeAll，能走到 trailer 才算
+//!   完整）——本移植红线禁止像素解码，截断 GIF 原样放行由厂商自己说。
+//!   排在 stdBase64/webp 之后（Go serve 同序：字母表归一了 b64Reader 才
+//!   解得开；截断 webp 解不开码转不了 PNG，正好落进字节判定换成文本）。
+//!
 //! - **出站体脱敏（链末位，2026-11-18 接上）**：三步之后、任何路由/翻译
 //!   之前 `redact::scrub_cow`（`super::redact`，Go `internal/redact` 主 rules
 //!   表的纯字符串半步；**默认关**，`MARIONETTE_REDACT=1` 才开）。Err 是
@@ -591,13 +605,344 @@ fn walk_webp(v: &mut Value, proto: Proto, changed: &mut bool) {
 }
 
 // ---------------------------------------------------------------------------
+// broken_image.go（a63510071）
+// ---------------------------------------------------------------------------
+
+/// imageUnreadable（broken_image.go:34）：截断图换成的那句文本。不点名
+/// magpie 或任何厂商/模型——它作为提示词的一部分发给厂商。
+const IMAGE_UNREADABLE: &str =
+    "[Image omitted: its data is incomplete or corrupted, so it could not be read.]";
+
+/// b64Reader（broken_image.go:222）：按偏移读 base64 文件的字节——只解码
+/// 装着目标字节的那几个字符（会话历史里的图每轮都走一遍，别整张解）。s 是
+/// 去 padding 的标准字母表；len%4==1、URL-safe 字母表残留、空格/换行/制表
+/// （会平移后面所有偏移）→ None（这样的图不判）。
+struct B64Reader<'a> {
+    s: &'a str,
+    size: usize,
+}
+
+/// Go RawStdEncoding 的等价引擎：标准字母表、无 padding、不查尾随位
+/// （std_base64 同款配置，保持 1:1）。
+fn raw_std_engine() -> GeneralPurpose {
+    GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::RequireNone)
+            .with_decode_allow_trailing_bits(true),
+    )
+}
+
+/// newB64Reader（broken_image.go:229）。
+fn new_b64_reader(s: &str) -> Option<B64Reader<'_>> {
+    let s = s.trim_end_matches('=');
+    if s.len() % 4 == 1 {
+        return None;
+    }
+    if s
+        .bytes()
+        .any(|c| matches!(c, b'-' | b'_' | b'\r' | b'\n' | b' ' | b'\t'))
+    {
+        return None;
+    }
+    Some(B64Reader {
+        size: s.len() * 3 / 4,
+        s,
+    })
+}
+
+impl B64Reader<'_> {
+    /// at（broken_image.go:243）：文件 off 起的 n 个字节；那一段的 base64
+    /// 解不开 → None。
+    fn at(&self, off: usize, n: usize) -> Option<Vec<u8>> {
+        if off + n > self.size {
+            return None;
+        }
+        let from = off / 3 * 4;
+        let to = ((off + n + 2) / 3 * 4).min(self.s.len());
+        let b = raw_std_engine()
+            .decode(&self.s.as_bytes()[from..to])
+            .ok()?;
+        if off % 3 + n > b.len() {
+            return None;
+        }
+        Some(b[off % 3..off % 3 + n].to_vec())
+    }
+
+    /// all（broken_image.go:252）：整个文件。
+    fn all(&self) -> Option<Vec<u8>> {
+        raw_std_engine().decode(self.s.as_bytes()).ok()
+    }
+}
+
+/// imageBroken（broken_image.go:47）：src（图的 data: URL）装的是不是一张
+/// 字节先结束/凑不齐的已知格式图。按字节判不是按 mime；头不完整的不判（几
+/// 个恰以 PNG 开头的字节说明不了任何图）；只解码「说明文件到哪结束」的那
+/// 几段。**GIF 分支不搬**：Go 判 GIF 要 gif.DecodeAll 真解码到 trailer——
+/// 本移植不做像素解码，截断 GIF 不判、原样放行（模块头红线）。
+fn image_broken(src: &str) -> bool {
+    let Some(rest) = src.strip_prefix("data:") else {
+        return false;
+    };
+    let Some((head, b64)) = rest.split_once(',') else {
+        return false;
+    };
+    if !head.ends_with(";base64") {
+        return false;
+    }
+    let Some(d) = new_b64_reader(b64) else {
+        return false;
+    };
+    if d.size == 0 {
+        return true; // 没有字节
+    }
+    let Some(sig) = d.at(0, d.size.min(16)) else {
+        return false;
+    };
+    if sig.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return png_broken(&d);
+    }
+    if sig.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return jpeg_broken(&d);
+    }
+    if sig.starts_with(b"GIF87a") || sig.starts_with(b"GIF89a") {
+        return false; // GIF：不判（见上）
+    }
+    if sig.len() >= 16 && &sig[0..4] == b"RIFF" && &sig[8..12] == b"WEBP" {
+        // RIFF 的 size 数的是它头 8 个字节之后的内容
+        let riff = u32::from_le_bytes([sig[4], sig[5], sig[6], sig[7]]);
+        return 8 + u64::from(riff) > d.size as u64;
+    }
+    false
+}
+
+/// pngBroken（broken_image.go:80）：PNG 的块链走过 IHDR 之后的每块（各自
+/// 长度都在文件内）走到 IEND。半路截断、或没有 IEND = 断。IHDR 不完整的不
+/// 判（探测/测试里几个恰以 PNG 起头的字节说明不了一张图）。
+fn png_broken(d: &B64Reader<'_>) -> bool {
+    const IHDR_END: usize = 8 + 12 + 13;
+    if d.size < IHDR_END {
+        return false;
+    }
+    match d.at(8, 8) {
+        Some(h) if h.len() == 8 => {
+            let n = u32::from_be_bytes([h[0], h[1], h[2], h[3]]);
+            if n != 13 || &h[4..8] != b"IHDR" {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    let mut off = IHDR_END;
+    for i in 0.. {
+        if i > 1 << 16 {
+            return false; // 比任何图都多的块数：不判
+        }
+        if off + 12 > d.size {
+            return true; // 文件在某块（或 IEND）之前就结束了
+        }
+        let Some(h) = d.at(off, 8) else {
+            return false;
+        };
+        let n = u32::from_be_bytes([h[0], h[1], h[2], h[3]]);
+        if n > (1u32 << 31) - 1 {
+            return true;
+        }
+        let next = off as u64 + 12 + u64::from(n);
+        if next > d.size as u64 {
+            return true;
+        }
+        if &h[4..8] == b"IEND" {
+            return false;
+        }
+        off = next as usize;
+    }
+    unreachable!()
+}
+
+/// jpegBroken（broken_image.go:117）：JPEG 的扫描之后没有结束标记
+/// FF D9。先看文件**末 4096 字节**（它一般就在那——除非后面跟了东西，手机
+/// 的动态照片把视频放在那）；没有才整读、从第一个扫描起点之后找。第一段不
+/// 完整的不判（同 pngBroken 的 IHDR 半边）。
+fn jpeg_broken(d: &B64Reader<'_>) -> bool {
+    let tail = d.size.min(4096);
+    if let Some(b) = d.at(d.size - tail, tail) {
+        if b.windows(2).any(|w| w == [0xFF, 0xD9].as_slice()) {
+            return false;
+        }
+    }
+    let Some(raw) = d.all() else {
+        return false;
+    };
+    if raw.len() < 6 || raw[2] != 0xFF {
+        return false;
+    }
+    let first = 4 + u16::from_be_bytes([raw[4], raw[5]]) as usize;
+    if raw[3] < 0xC0 || first > raw.len() {
+        return false;
+    }
+    // 扫描之前的每个标记各带自己的长度
+    let mut off = 2usize;
+    loop {
+        if off + 4 > raw.len() {
+            return true;
+        }
+        if raw[off] != 0xFF {
+            return true; // 该有标记的地方不是标记
+        }
+        let m = raw[off + 1];
+        if m == 0xFF {
+            off += 1; // 填充
+            continue;
+        }
+        if (0xD0..=0xD7).contains(&m) || m == 0x01 {
+            off += 2;
+            continue;
+        }
+        if m == 0xD9 {
+            return true; // 图在任何扫描之前就结束了
+        }
+        let n = u16::from_be_bytes([raw[off + 2], raw[off + 3]]) as usize;
+        if n < 2 || off + 2 + n > raw.len() {
+            return true;
+        }
+        if m == 0xDA {
+            return !raw[off + 2 + n..]
+                .windows(2)
+                .any(|w| w == [0xFF, 0xD9].as_slice());
+        }
+        off += 2 + n;
+    }
+}
+
+/// mayHoldB64Image：体里可能有内联 base64 图吗——data URI 的中缝
+/// `;base64,`、或 anthropic `source{type:"base64"}` 的类型词 `"base64"`
+/// （两者都不含 JSON 会转义的字符，原始字节里恒以字面出现；照
+/// [`may_hold_webp`] 的样子做字节级闸门，不过闸的体零拷贝返回）。
+fn may_hold_b64_image(body: &[u8]) -> bool {
+    fn has_sub(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+    has_sub(body, b";base64,") || has_sub(body, b"\"base64\"")
+}
+
+/// brokenImagesOut（broken_image.go:36）：体里每张字节截断/凑不齐的内联图
+/// **整块**换成 [`IMAGE_UNREADABLE`] 文本块（chat/anthropic
+/// `{"type":"text","text":…}`、responses `{"type":"input_text","text":…}`，
+/// Go textBlock 同款）；没有可换的原样返回（零拷贝），JSON 解析失败原样。
+///
+/// 定位复用本模块现有步骤的走法（[`std_base64_body`]/[`webp_body`] 的 Value
+/// 递归，不搬 Go 的 anyImageTurn 预检族）：三个协议的图块都长在「块数组」
+/// 里，任意嵌套深度都吃得着——含 anthropic `tool_result` 的内嵌 content
+/// （Go swapImageBlocks 的递归同义）。图块的字符串本身（`note` 字段里的
+/// data URI 这类）没有块形状，不换（换了会把散文值换成对象——Go 也只认图
+/// 块）。anthropic 的 source 只认 `type:"base64"` 且 `data` 非空（Go
+/// imageSrc 同款：空 data / url 来源 → Src="" → 不判）。
+pub(crate) fn broken_images_body(proto: Proto, body: &[u8]) -> Cow<'_, [u8]> {
+    if !may_hold_b64_image(body) {
+        return Cow::Borrowed(body);
+    }
+    let mut v: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => return Cow::Borrowed(body),
+    };
+    let mut changed = false;
+    walk_broken(&mut v, proto, &mut changed);
+    if !changed {
+        return Cow::Borrowed(body);
+    }
+    serde_json::to_vec(&v)
+        .map(Cow::Owned)
+        .unwrap_or(Cow::Borrowed(body))
+}
+
+/// 递归换块：数组元素是图块且装着截断图 → 整块换成协议的文本块；其余递归
+/// （对象值、数组元素——任意深度）。
+fn walk_broken(v: &mut Value, proto: Proto, changed: &mut bool) {
+    match v {
+        Value::Array(items) => {
+            for item in items {
+                if let Value::Object(map) = item {
+                    if let Some(repl) = broken_image_replacement(proto, map) {
+                        *item = repl;
+                        *changed = true;
+                        continue;
+                    }
+                }
+                walk_broken(item, proto, changed);
+            }
+        }
+        Value::Object(map) => {
+            for (_, val) in map.iter_mut() {
+                walk_broken(val, proto, changed);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 一个对象是不是「装着截断图的图块」，是则给出替换它的文本块（Go
+/// imageSrc 判块形状 + textBlock 造替换，两者合一）：
+/// chat `{"type":"image_url","image_url":…}`（url 可为裸串或 `{url}`）、
+/// responses `{"type":"input_image","image_url":"…"}`（只认裸串——非串 =
+/// Go 解不出 → Src="" 不判）、anthropic `{"type":"image","source":…}`。
+fn broken_image_replacement(
+    proto: Proto,
+    map: &serde_json::Map<String, Value>,
+) -> Option<Value> {
+    let ty = map.get("type").and_then(Value::as_str);
+    let src: Option<String> = match proto {
+        Proto::Chat if ty == Some("image_url") => match map.get("image_url") {
+            Some(Value::String(u)) => Some(u.clone()),
+            Some(Value::Object(o)) => o
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            _ => None, // Go：解不出 url → Src="" → 不判
+        },
+        Proto::Responses if ty == Some("input_image") => match map.get("image_url") {
+            Some(Value::String(u)) => Some(u.clone()),
+            _ => None,
+        },
+        Proto::Anthropic if ty == Some("image") => {
+            let source = map.get("source")?.as_object()?;
+            if source.get("type").and_then(Value::as_str) != Some("base64") {
+                return None; // url/其它来源：Src 不是 data: → 不判
+            }
+            let data = source.get("data").and_then(Value::as_str).unwrap_or("");
+            if data.is_empty() {
+                return None; // Go imageSrc：base64 且 data 空 → Src="" → 不判
+            }
+            let media = source
+                .get("media_type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some(format!("data:{media};base64,{data}"))
+        }
+        _ => None,
+    };
+    if !image_broken(src.as_deref().unwrap_or("")) {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    if proto == Proto::Responses {
+        out.insert("type".into(), Value::String("input_text".into()));
+    } else {
+        out.insert("type".into(), Value::String("text".into()));
+    }
+    out.insert("text".into(), Value::String(IMAGE_UNREADABLE.into()));
+    Some(Value::Object(out))
+}
+
+// ---------------------------------------------------------------------------
 // 接线入口
 // ---------------------------------------------------------------------------
 
-/// 三步合并 + redact 收口（顺序同 Go：textBody 在读体出口、stdBase64Body 在
-/// serve() 最前、webp 转码在 stdBase64 之后——字母表归一了 webp_of 才解得开
-/// URL-safe 形态来的图；都先于任何路由/翻译/bodycap。第四步 redact::scrub 是
-/// 链末位——redact.rs 模块头的既定接线点，2026-11-18 接上）。体没变时零拷贝
+/// 四步合并 + redact 收口（顺序同 Go：textBody 在读体出口、stdBase64Body 在
+/// serve() 最前、webp 转码在 stdBase64 之后——字母表归一了 webp_of 与
+/// b64Reader 才解得开 URL-safe 形态来的图——brokenImagesOut 再收掉字节先
+/// 结束的图；都先于任何路由/翻译/bodycap。末位 redact::scrub 是
+/// redact.rs 模块头的既定接线点，2026-11-18 接上）。体没变时零拷贝
 /// 借回；scrub 开态扫不了（体不是合法 UTF-8）= Err——调用方拒发
 /// （fails-closed，Go maskStatus 的非拦截分支 503 同款，
 /// internal/gateway/redact.go:229）。
@@ -618,8 +963,8 @@ fn try_prepare_with<'a>(
     body: &'a [u8],
 ) -> Result<Cow<'a, [u8]>, String> {
     let prepared = match text_body(content_type, body) {
-        Cow::Borrowed(b) => std_then_webp(proto, b),
-        Cow::Owned(fixed) => match std_then_webp(proto, &fixed) {
+        Cow::Borrowed(b) => std_webp_broken(proto, b),
+        Cow::Owned(fixed) => match std_webp_broken(proto, &fixed) {
             Cow::Borrowed(_) => Cow::Owned(fixed),
             Cow::Owned(out) => Cow::Owned(out),
         },
@@ -669,6 +1014,21 @@ fn std_then_webp<'a>(proto: Proto, body: &'a [u8]) -> Cow<'a, [u8]> {
         Cow::Borrowed(b) => webp_body(proto, b),
         Cow::Owned(std) => match webp_body(proto, &std) {
             Cow::Borrowed(_) => Cow::Owned(std),
+            Cow::Owned(out) => Cow::Owned(out),
+        },
+    }
+}
+
+/// stdBase64Body → webpBody → brokenImagesBody（Go serve 的顺序：
+/// stdBase64Body 最前，brokenImagesOut 在其后——字母表归一了 b64Reader 才
+/// 解得开。Go 的 webpAsJPEG 在按次拨号时才跑，本链的半步把它放在 broken
+/// 之前：截断的 webp 解不开码、转不了 PNG，正好落进 broken 的字节判定换成
+/// 文本；完整的 webp 已成整图 PNG，broken 看它有 IEND 不动）。
+fn std_webp_broken<'a>(proto: Proto, body: &'a [u8]) -> Cow<'a, [u8]> {
+    match std_then_webp(proto, body) {
+        Cow::Borrowed(b) => broken_images_body(proto, b),
+        Cow::Owned(pre) => match broken_images_body(proto, &pre) {
+            Cow::Borrowed(_) => Cow::Owned(pre),
             Cow::Owned(out) => Cow::Owned(out),
         },
     }
@@ -1300,5 +1660,336 @@ mod tests {
         assert!(try_prepared_request_with(true, &req, Proto::Chat).is_err());
         let out = try_prepared_request_with(false, &req, Proto::Chat).unwrap();
         assert!(matches!(&out, Cow::Borrowed(r) if std::ptr::eq(*r, &req)));
+    }
+
+    // ----- brokenImagesOut（broken_image.go，a63510071）-----
+
+    /// pictureBytes（broken_image_test.go:24）：一张小噪点图——压缩数据不
+    /// 会挤在几个字节里。
+    fn picture_bytes(format: image::ImageFormat) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(64, 48);
+        for y in 0..48u32 {
+            for x in 0..64u32 {
+                img.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([
+                        (x * 37 % 256) as u8,
+                        (y * 53 % 256) as u8,
+                        ((x ^ y) * 11 % 256) as u8,
+                        255,
+                    ]),
+                );
+            }
+        }
+        let mut b = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut b), format)
+            .expect("encode fixture picture");
+        b
+    }
+
+    /// cutPNG（broken_image_test.go:42）：报告里那张图的形态——PNG 的字节
+    /// 在 IEND 块（末 12 字节）之前就结束。
+    fn cut_png() -> Vec<u8> {
+        let p = picture_bytes(image::ImageFormat::Png);
+        assert_eq!(&p[p.len() - 8..p.len() - 4], b"IEND", "夹具得以 IEND 收尾");
+        p[..p.len() - 12].to_vec()
+    }
+
+    /// webpBytes（broken_image_test.go:48）：围着 n 字节载荷的 RIFF/WEBP 框
+    /// ——判的是 size 不是图。
+    fn webp_bytes(n: usize) -> Vec<u8> {
+        let mut b = b"RIFF\x00\x00\x00\x00WEBPVP8L".to_vec();
+        b.extend_from_slice(&(n as u32).to_le_bytes());
+        b.extend(std::iter::repeat(0x2fu8).take(n));
+        let total = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&total.to_le_bytes());
+        b
+    }
+
+    fn picture_url(mime: &str, raw: &[u8]) -> String {
+        format!("data:{mime};base64,{}", STANDARD.encode(raw))
+    }
+
+    #[test]
+    fn image_broken_table() {
+        // TestImageBroken（broken_image_test.go:62）的正反例；GIF 两行按本
+        // 移植的红线改为「不判」（Go 判 GIF 要真解码像素）。
+        let png = picture_bytes(image::ImageFormat::Png);
+        let jpeg = picture_bytes(image::ImageFormat::Jpeg);
+        // `image` 没有 GIF 编码（不需要像素解码——两条 GIF 例都是「不判」）：
+        // 造一段足够长的 GIF89a 伪字节即可。
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend(std::iter::repeat(0x21u8).take(200));
+        gif.extend_from_slice(b"\x3b");
+        let b64 = |raw: &[u8]| STANDARD.encode(raw);
+        let cut = cut_png();
+        let mut wrapped = b64(&cut);
+        wrapped.insert_str(76, "\n");
+        let mut trailing = png.clone();
+        trailing.extend_from_slice(&[0, 0, 0]);
+        let mut motion = jpeg.clone();
+        for _ in 0..2000 {
+            motion.extend_from_slice(b"ftypmp42");
+        }
+        let unpadded = b64(&png[..png.len() - 13]);
+        let unpadded = unpadded.trim_end_matches('=').to_string();
+        for (name, src, want) in [
+            ("a whole PNG", picture_url("image/png", &png), false),
+            ("a PNG cut before IEND", picture_url("image/png", &cut), true),
+            (
+                "a PNG cut in its data",
+                picture_url("image/png", &png[..png.len() / 2]),
+                true,
+            ),
+            ("a PNG cut after its IHDR", picture_url("image/png", &png[..40]), true),
+            (
+                "a PNG cut in its IHDR: not judged",
+                picture_url("image/png", &png[..20]),
+                false,
+            ),
+            (
+                "a PNG's signature alone: not judged",
+                "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                false,
+            ),
+            (
+                "a JPEG's first bytes alone: not judged",
+                picture_url("image/jpeg", &jpeg[..5]),
+                false,
+            ),
+            (
+                "a JPEG cut in its first segment: not judged",
+                picture_url("image/jpeg", &jpeg[..12]),
+                false,
+            ),
+            (
+                "a PNG cut short, unpadded base64",
+                format!("data:image/png;base64,{unpadded}"),
+                true,
+            ),
+            (
+                "a PNG cut short, sent as JPEG",
+                picture_url("image/jpeg", &cut),
+                true,
+            ),
+            (
+                "a PNG with bytes after IEND",
+                picture_url("image/png", &trailing),
+                false,
+            ),
+            ("no bytes", "data:image/png;base64,".to_string(), true),
+            ("a whole JPEG", picture_url("image/jpeg", &jpeg), false),
+            (
+                "a JPEG cut short",
+                picture_url("image/jpeg", &jpeg[..jpeg.len() * 2 / 3]),
+                true,
+            ),
+            (
+                "a JPEG with a video after it",
+                picture_url("image/jpeg", &motion),
+                false,
+            ),
+            // GIF：Go 用 gif.DecodeAll 判（截断 = true）；本移植禁止像素
+            // 解码 → 不判（false），截断 GIF 原样放行（模块头红线）。
+            ("a whole GIF: not judged here", picture_url("image/gif", &gif), false),
+            (
+                "a GIF cut short: not judged here",
+                picture_url("image/gif", &gif[..gif.len() - 40]),
+                false,
+            ),
+            ("a whole WebP", picture_url("image/webp", &webp_bytes(300)), false),
+            (
+                "a WebP cut short",
+                picture_url("image/webp", &webp_bytes(300)[..200]),
+                true,
+            ),
+            (
+                "bytes of no format it knows",
+                picture_url("image/png", b"not a picture at all, as text"),
+                false,
+            ),
+            (
+                "base64 broken over lines",
+                format!("data:image/png;base64,{wrapped}"),
+                false,
+            ),
+            ("a URL", "https://example.com/a.png".to_string(), false),
+            ("no source", String::new(), false),
+        ] {
+            assert_eq!(image_broken(&src), want, "{name}: {src:.80}");
+        }
+    }
+
+    /// TestBrokenImageGoesAsText 的三协议夹具（Go 第四臂 Gemini 我们没有）。
+    fn broken_bodies(proto: Proto, a: &str, b: &str) -> String {
+        match proto {
+            Proto::Anthropic => format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{a}"}}}},{{"type":"text","text":"what is this"}}]}},{{"role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"Read","input":{{}}}}]}},{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{b}"}}}}]}}]}}]}}"#
+            ),
+            Proto::Chat => format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"data:image/png;base64,{a}"}}}},{{"type":"text","text":"what is this"}}]}},{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"data:image/png;base64,{b}"}}}}]}}]}}"#
+            ),
+            Proto::Responses => format!(
+                r#"{{"model":"m","input":[{{"role":"user","content":[{{"type":"input_image","image_url":"data:image/png;base64,{a}"}},{{"type":"input_text","text":"what is this"}}]}},{{"role":"user","content":[{{"type":"input_image","image_url":"data:image/png;base64,{b}"}}]}}]}}"#
+            ),
+        }
+    }
+
+    #[test]
+    fn broken_images_go_as_text_in_all_three_protocols() {
+        // TestBrokenImageGoesAsText：每个协议的请求里，IEND 前截断的 PNG
+        // （用户给的或工具给的）换成一行文本，旁边的整图原样；没有截断图的
+        // 请求字节不动（零拷贝借回）。cut 的 base64 是 whole 的前缀——要带
+        // 上收尾引号找（Go 测试同注）。
+        let cut64 = STANDARD.encode(cut_png());
+        let whole64 = STANDARD.encode(picture_bytes(image::ImageFormat::Png));
+        for proto in [Proto::Chat, Proto::Responses, Proto::Anthropic] {
+            for (first, second) in [(&cut64, &whole64), (&whole64, &cut64)] {
+                let body = broken_bodies(proto, first, second);
+                let out = broken_images_body(proto, body.as_bytes());
+                let s = String::from_utf8(out.into_owned()).expect("utf-8");
+                let v: Value = serde_json::from_str(&s).expect("仍是合法 JSON");
+                assert_eq!(v["model"], "m", "其余字段不动");
+                assert!(
+                    !s.contains(&format!("{cut64}\"")),
+                    "截断 PNG 换掉了：{}",
+                    &s[..s.len().min(300)]
+                );
+                assert!(s.contains(&whole64), "整图还在：{}", &s[..s.len().min(300)]);
+                assert_eq!(
+                    s.matches(IMAGE_UNREADABLE).count(),
+                    1,
+                    "占位文本恰好一处：{}",
+                    &s[..s.len().min(300)]
+                );
+            }
+            let clean = broken_bodies(proto, &whole64, &whole64);
+            let out = broken_images_body(proto, clean.as_bytes());
+            assert!(
+                matches!(&out, Cow::Borrowed(b) if b.as_ptr() == clean.as_bytes().as_ptr()),
+                "{proto:?} 干净体零拷贝"
+            );
+        }
+    }
+
+    #[test]
+    fn broken_images_replacement_block_shapes() {
+        // 换上的块形状按协议（Go textBlock）：chat/anthropic 是
+        // {"type":"text"}、responses 是 {"type":"input_text"}。
+        let cut64 = STANDARD.encode(cut_png());
+        for (proto, ty, path) in [
+            (Proto::Chat, "text", vec!["messages", "0", "content", "0"]),
+            (Proto::Responses, "input_text", vec!["input", "0", "content", "0"]),
+            (Proto::Anthropic, "text", vec!["messages", "0", "content", "0"]),
+        ] {
+            let body = broken_bodies(proto, &cut64, &cut64);
+            let out = broken_images_body(proto, body.as_bytes());
+            let v: Value = serde_json::from_slice(&out).expect("json");
+            let mut block = &v;
+            for part in &path {
+                block = match part.parse::<usize>() {
+                    Ok(i) => &block[i],
+                    Err(_) => &block[*part],
+                };
+            }
+            assert_eq!(block["type"], ty, "{proto:?}");
+            assert_eq!(block["text"], IMAGE_UNREADABLE, "{proto:?}");
+        }
+    }
+
+    #[test]
+    fn broken_images_replaces_cut_jpeg_and_webp() {
+        // 截断 JPEG / RIFF size 超出实际数据的 WebP 同样换文本（chat 形状）。
+        let jpeg = picture_bytes(image::ImageFormat::Jpeg);
+        for (name, raw) in [
+            ("cut JPEG", jpeg[..jpeg.len() * 2 / 3].to_vec()),
+            ("cut WebP", webp_bytes(300)[..200].to_vec()),
+        ] {
+            let b64 = STANDARD.encode(&raw);
+            let body = format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"data:image/png;base64,{b64}"}}}}]}}]}}"#
+            );
+            let out = broken_images_body(Proto::Chat, body.as_bytes());
+            let s = String::from_utf8(out.into_owned()).unwrap();
+            assert!(s.contains(IMAGE_UNREADABLE), "{name}：{}", &s[..120]);
+            assert!(!s.contains(&b64), "{name} 的图数据应该没了");
+        }
+        // 整图不换
+        let b64 = STANDARD.encode(&jpeg);
+        let body = format!(
+            r#"{{"model":"m","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"data:image/jpeg;base64,{b64}"}}}}]}}]}}"#
+        );
+        let out = broken_images_body(Proto::Chat, body.as_bytes());
+        assert!(matches!(&out, Cow::Borrowed(b) if b.as_ptr() == body.as_bytes().as_ptr()));
+    }
+
+    #[test]
+    fn broken_images_leaves_non_blocks_and_prefilter_gates() {
+        // 图数据 URI 不在图块位置（散文值）→ 没有块形状，不换（换会把值换
+        // 成对象；Go 也只认图块）。
+        let b64 = STANDARD.encode(cut_png());
+        let body = format!(r#"{{"model":"p/m","note":"data:image/png;base64,{b64}"}}"#);
+        let out = broken_images_body(Proto::Chat, body.as_bytes());
+        assert!(matches!(&out, Cow::Borrowed(b) if b.as_ptr() == body.as_bytes().as_ptr()));
+        // anthropic source 的空 data / url 来源 → 不判（Go imageSrc Src=""）
+        for source in [
+            r#"{"type":"base64","media_type":"image/png","data":""}"#,
+            r#"{"type":"url","url":"https://example.com/a.png"}"#,
+        ] {
+            let body = format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":[{{"type":"image","source":{source}}}]}}]}}"#
+            );
+            let out = broken_images_body(Proto::Anthropic, body.as_bytes());
+            assert!(matches!(&out, Cow::Borrowed(b) if b.as_ptr() == body.as_bytes().as_ptr()), "{source}");
+        }
+        // 预检不过（没有 ;base64, / "base64" 字节）→ 零拷贝；过了但不是
+        // JSON → 原样。
+        let plain = br#"{"model":"p/m","content":"call 13800138000"}"#;
+        assert!(matches!(broken_images_body(Proto::Chat, plain), Cow::Borrowed(b) if b.as_ptr() == plain.as_ptr()));
+        let raw = format!("x = ;base64, {b64}");
+        assert_eq!(
+            broken_images_body(Proto::Chat, raw.as_bytes()).as_ref(),
+            raw.as_bytes()
+        );
+    }
+
+    #[test]
+    fn image_unreadable_names_nobody() {
+        // TestImageUnreadableNamesNobody：占位文本作为提示词的一部分发给
+        // 厂商，不点名任何一方。
+        let l = IMAGE_UNREADABLE.to_ascii_lowercase();
+        for name in [
+            "magpie", "copilot", "github", "gemini", "google", "claude", "anthropic", "openai",
+            "gpt", "codex", "vendor", "provider", "gateway", "proxy", "marionette",
+        ] {
+            assert!(!l.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn chain_runs_broken_image_before_redact() {
+        // 链级：截断图换成文本之后 redact 才扫（换出的文本块里没有钥匙，
+        // 关态零拷贝借回原体——只有 broken 这一步在动）。
+        let cut64 = STANDARD.encode(cut_png());
+        let body = format!(
+            r#"{{"model":"p/m","messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"data:image/png;base64,{cut64}"}}}},{{"type":"text","text":"my key sk-Abcdef12345678901234"}}]}}]}}"#
+        );
+        let out = try_prepare_with(false, Proto::Chat, Some("application/json"), body.as_bytes())
+            .expect("关态不 Err");
+        let s = String::from_utf8(out.into_owned()).unwrap();
+        assert!(s.contains(IMAGE_UNREADABLE), "{s:.200}");
+        assert!(!s.contains(&cut64), "{s:.200}");
+        // 同体开态：图换文本 + 钥匙打码并存
+        let out = try_prepare_with(true, Proto::Chat, Some("application/json"), body.as_bytes())
+            .expect("开态合法 UTF-8 不 Err");
+        let s = String::from_utf8(out.into_owned()).unwrap();
+        assert!(s.contains(IMAGE_UNREADABLE), "{s:.200}");
+        assert!(s.contains("{{API_KEY_"), "{s:.200}");
+        // 干净体关态：整链零拷贝（Request 级红线不回归）
+        let clean = br#"{"model":"p/m","messages":[{"role":"user","content":"hello"}]}"#;
+        let out = try_prepare_with(false, Proto::Chat, Some("application/json"), clean).unwrap();
+        assert!(matches!(out, Cow::Borrowed(b) if b.as_ptr() == clean.as_ptr()));
     }
 }

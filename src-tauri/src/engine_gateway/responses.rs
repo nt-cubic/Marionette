@@ -57,6 +57,13 @@
 //!
 //! 参照（只读研究克隆）：magpie internal/gateway/responses.go 的
 //! responsesEncoder（事件序列与帧形状）/ renderResponses（非流式应答）。
+//!
+//! 2026-12 批次补齐的 Go 行为：翻译流的**错误帧**保留上游 code/status
+//! （`response.failed` 收口，396917990）；`POST /v1/responses/compact` 一元
+//! 压缩（responses_compact.go，d4ac6cbfb 世代——直通 relay 或 chat 摘要）；
+//! 直通 400 点名 input item id 时去 id/绑定 id 重发一次（8bda3d555）；
+//! input 历史的无名调用清洗（应答侧保留、请求侧收走，Go nameless_calls）；
+//! 直通透传的出站 Accept 用 agent 的（4652b31c1，翻译路径保持默认）。
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -127,6 +134,19 @@ fn rewrite_model(body: &[u8], bare: &str) -> Vec<u8> {
 /// 非流式整块扫描。会话种子取 body 侧（路由层不传请求头，
 /// `stick_key(&[], …)`——头携带的会话是记录在案的差距）。
 pub fn handle(gateway: &super::Gateway, body: &[u8]) -> Reply {
+    handle_with_accept(gateway, DEFAULT_ACCEPT, body)
+}
+
+/// 直通透传的出站 Accept 缺省（Go 4652b31c1 之前写的 `application/json`——
+/// 翻译体永远用它；直通体在 [`handle_with_accept`] 被 agent 的 Accept 覆盖）。
+const DEFAULT_ACCEPT: &str = "application/json";
+
+/// 同 [`handle`]，带上入站 Accept（Go 4652b31c1 的 responses 半边）：**直通**
+/// 透传体用 agent 自己的 Accept 问厂商——官方端点靠请求头认客户端，引擎写
+/// 死的值会把「第三方客户端」暴露出去（Claude Code 403 实锤）。**翻译**路径
+/// 出站仍用引擎默认值（Go 同口径：另一家 API 的应答是引擎自己要读的，
+/// Accept 是引擎的，不是 agent 的）。chat.rs 那半边归 chat 批。
+pub fn handle_with_accept(gateway: &super::Gateway, accept: &str, body: &[u8]) -> Reply {
     let began = std::time::Instant::now();
     let model = asked_model(body);
     if model.is_empty() {
@@ -145,7 +165,7 @@ pub fn handle(gateway: &super::Gateway, body: &[u8]) -> Reply {
     );
     super::groups::drive(&cands, |cand| {
         let body = super::groups::body_for(gateway, super::effort::Proto::Responses, cand, body);
-        attempt(gateway, cand, &body, &log)
+        attempt(gateway, cand, &body, accept, &log)
     })
 }
 
@@ -154,6 +174,7 @@ fn attempt(
     gateway: &super::Gateway,
     cand: &super::groups::Candidate,
     body: &[u8],
+    accept: &str,
     log: &super::usage_ledger::TurnLog,
 ) -> Attempt {
     // 锁内只做表查询与字段快照，锁外跑网络（store 锁绝不持着等 HTTP——
@@ -187,7 +208,7 @@ fn attempt(
             key: &key,
             headers: &headers,
         };
-        match passthrough(gateway, &target, body, &cand.model, log) {
+        match passthrough(gateway, &target, accept, body, &cand.model, log) {
             // 预设表给了 responses 端点不等于厂商真有（DeepSeek 一类：用户机上
             // magpie 学到后把它清空了）：端点不存在（404/405/501）且来源有 chat
             // 基址 → 退回翻译路径，别把 codex 晾在一个不存在的端点上。
@@ -234,6 +255,171 @@ fn native_responses_reasoning_context_refusal(body: &[u8]) -> bool {
     lower.contains("reasoning.context") && lower.contains("native responses target")
 }
 
+/// Go `itemIDRefusal`（8bda3d555）：400 点名 input item 的 id——头
+/// `Invalid 'input[n].id'`（或 `.call_id`），1000 字符内跟两条尾词之一：
+/// 字符集拒绝（"Expected an ID that contains letters, numbers,
+/// underscores, or dashes"）或超长拒绝（"Expected a string with maximum
+/// length"）。别的字段的超长（input[n].content）头不同，匹配不上。
+fn item_id_refusal(body: &[u8]) -> bool {
+    use regex::bytes::Regex;
+    use std::sync::OnceLock;
+    static HEAD: OnceLock<Regex> = OnceLock::new();
+    let head = HEAD.get_or_init(|| {
+        Regex::new(r"Invalid 'input\[\d+\]\.(?:call_)?id'").expect("item id refusal head")
+    });
+    const TAILS: [&str; 2] = [
+        "Expected an ID that contains letters, numbers, underscores, or dashes",
+        "Expected a string with maximum length",
+    ];
+    for m in head.find_iter(body) {
+        let rest = &body[m.end()..];
+        let window = String::from_utf8_lossy(&rest[..rest.len().min(1000)]);
+        if TAILS.iter().any(|t| window.contains(t)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// input item id 的字符口径（Go safeID）：[A-Za-z0-9_-]。
+fn id_charset_ok(id: &str) -> bool {
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// id 可省的 item 种类（Go idOptional，openai-go 的 param.Opt 表）：超长时
+/// 去 id 重发，每个校验 id 的上游都收。
+const ID_OPTIONAL: [&str; 16] = [
+    "",
+    "message",
+    "function_call",
+    "function_call_output",
+    "custom_tool_call",
+    "custom_tool_call_output",
+    "tool_search_call",
+    "tool_search_output",
+    "computer_call_output",
+    "shell_call",
+    "shell_call_output",
+    "apply_patch_call",
+    "apply_patch_call_output",
+    "mcp_approval_response",
+    "additional_tools",
+    "compaction",
+];
+
+/// 必须有 id 的 item 种类的前缀（Go itemKindPrefix）：超长 id 绑定成
+/// 「前缀 + 全量 sha256 截到 64」时用。
+const ITEM_KIND_PREFIX: [(&str, &str); 9] = [
+    ("reasoning", "rs_"),
+    ("web_search_call", "ws_"),
+    ("file_search_call", "fs_"),
+    ("computer_call", "cu_"),
+    ("image_generation_call", "ig_"),
+    ("code_interpreter_call", "ci_"),
+    ("mcp_call", "mcp_"),
+    ("mcp_list_tools", "mcpl_"),
+    ("mcp_approval_request", "mcpr_"),
+];
+
+/// Go `plainItemIDs`（8bda3d555）：input items 的 id 规整成按 OpenAI 口径
+/// 校验的上游收的形状，请求其余字节不动——
+/// - 异字符的 **reasoning** 整项丢弃（别家上游的 seal，谁都读不了）；
+/// - 超长且种类可无 id（[ID_OPTIONAL]）→ 去 id；
+/// - 超长且必须有 id → 前缀 + 全量 sha256 截到 64 绑定（同一 id 每回合
+///   绑出同一个，纯截断会撞）；
+/// - 仅异字符的其它 item → 异字符换 `_`（call_id 不动——它是配对键，另一
+///   个字段的事）。
+/// 没有要改的 id 返回 None（调用方不重发）。
+fn plain_item_ids(body: &[u8]) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut root: Value = serde_json::from_slice(body).ok()?;
+    let items = match root.get_mut("input")?.as_array_mut() {
+        Some(a) => std::mem::take(a),
+        None => return None,
+    };
+    let offending = |id: &str| !id.is_empty() && (id.len() > 64 || !id_charset_ok(id));
+    if !items
+        .iter()
+        .any(|it| offending(it.get("id").and_then(|i| i.as_str()).unwrap_or("")))
+    {
+        return None;
+    }
+    let mut changed = false;
+    let mut kept: Vec<Value> = Vec::with_capacity(items.len());
+    for mut it in items {
+        let typ = it
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
+        let id = it
+            .get("id")
+            .and_then(|i| i.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !offending(&id) {
+            kept.push(it);
+            continue;
+        }
+        changed = true;
+        // 异字符的 reasoning：别家的 seal，整项去（Go 同款）。
+        if typ == "reasoning" && !id_charset_ok(&id) {
+            continue;
+        }
+        let map = it.as_object_mut();
+        if id.len() > 64 && ID_OPTIONAL.contains(&typ.as_str()) {
+            if let Some(m) = map {
+                m.remove("id");
+            }
+        } else if id.len() > 64 {
+            // 必须有 id：前缀（kind 表，退 id 自己的 ≤4 段安全前缀）+ sha256。
+            let digest = Sha256::digest(id.as_bytes());
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            let prefix = ITEM_KIND_PREFIX
+                .iter()
+                .find(|(k, _)| *k == typ)
+                .map(|(_, p)| p.to_string())
+                .unwrap_or_else(|| match id.find('_') {
+                    Some(i)
+                        if i > 0
+                            && i <= 4
+                            && id[..i].bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                    {
+                        id[..=i].to_string()
+                    }
+                    _ => String::new(),
+                });
+            let bound = format!("{}{}", prefix, &hex[..64 - prefix.len()]);
+            if let Some(m) = map {
+                m.insert("id".into(), json!(bound));
+            }
+        } else {
+            let mended: String = id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if let Some(m) = map {
+                m.insert("id".into(), json!(mended));
+            }
+        }
+        kept.push(it);
+    }
+    if !changed {
+        return None;
+    }
+    if let Some(map) = root.as_object_mut() {
+        map.insert("input".into(), Value::Array(kept));
+    }
+    serde_json::to_vec(&root).ok()
+}
+
 struct DirectTarget<'a> {
     provider_id: &'a str,
     base: &'a str,
@@ -249,25 +435,44 @@ struct DirectTarget<'a> {
 /// 这条 **responses 直通** 路径曾漏补（2026-11-29 修）：chat 直通与
 /// responses/messages 翻译路径都补了，唯独这里没有 —— opencode-go 的
 /// responses 端点非空时 Codex 走直通，就被上游拒答。
-fn direct_headers(target: &DirectTarget, body: &[u8]) -> Vec<(String, String)> {
-    let url = format!("{}/responses", target.base.trim_end_matches('/'));
+fn direct_headers(target: &DirectTarget, url: &str, body: &[u8]) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = target.headers.to_vec();
     let oc = super::opencode_client::gateway_ctx(&[], body);
-    super::opencode_client::apply_outbound(&mut headers, &url, &oc);
+    super::opencode_client::apply_outbound(&mut headers, url, &oc);
     headers
 }
 
-fn send_direct(target: &DirectTarget, body: &[u8]) -> Result<ureq::Response, String> {
-    let url = format!("{}/responses", target.base.trim_end_matches('/'));
+fn send_direct(target: &DirectTarget, accept: &str, body: &[u8]) -> Result<ureq::Response, String> {
+    send_direct_path(target, "/responses", accept, body)
+}
+
+/// 直通出站（路径可换：/responses 与 /responses/compact 共用）。Accept 用
+/// agent 的（直通体问的是 agent 要的应答，Go agentAccept 同款）。
+fn send_direct_path(
+    target: &DirectTarget,
+    path: &str,
+    accept: &str,
+    body: &[u8],
+) -> Result<ureq::Response, String> {
+    let url = format!("{}{}", target.base.trim_end_matches('/'), path);
     let agent = super::outbound_agent();
+    // xAI 自有 API 的 Responses 整形（Go gateway.go:11481 xaiBody）：
+    // /responses 与 /responses/compact 共用此出口；compact 与否都按 xAI 对
+    // Responses 的同一要求整形（tools.required、reasoning content:null）。
+    let shaped = crate::xai_body::shape_outbound(
+        crate::xai_body::XaiProto::Responses,
+        &url,
+        body,
+    );
+    let body = shaped.as_ref();
     let mut request = agent
         .post(&url)
         .set("Content-Type", "application/json")
-        .set("Accept", "application/json");
+        .set("Accept", accept);
     if !target.key.is_empty() {
         request = request.set("Authorization", &format!("Bearer {}", target.key));
     }
-    for (k, v) in direct_headers(target, body) {
+    for (k, v) in direct_headers(target, &url, body) {
         request = request.set(&k, &v);
     }
     match request.send_bytes(body) {
@@ -293,11 +498,20 @@ fn send_direct(target: &DirectTarget, body: &[u8]) -> Result<ureq::Response, Str
 fn passthrough(
     gateway: &super::Gateway,
     target: &DirectTarget,
+    accept: &str,
     body: &[u8],
     bare: &str,
     log: &super::usage_ledger::TurnLog,
 ) -> Attempt {
     let out_body = rewrite_model(body, bare);
+    // 图片按来源的 imageSide 缩长边（image_shrink.go，Responses 形状；默认关）。
+    let out_body = super::image_shrink::shrink_for_provider(
+        gateway,
+        target.provider_id,
+        super::effort::Proto::Responses,
+        &out_body,
+    )
+    .unwrap_or(out_body);
     // cap 已知时先合身再发（免吃一次拒答）。
     let out_body = bodycap::prefit_shape(
         gateway,
@@ -310,21 +524,24 @@ fn passthrough(
         .ok()
         .and_then(|v| v.get("stream").and_then(|s| s.as_bool()))
         .unwrap_or(false);
-    let response = match send_direct(target, &out_body) {
+    let response = match send_direct(target, accept, &out_body) {
         Ok(r) => r,
         Err(e) => return Attempt::Retry(Reply::error(502, &format!("responses passthrough: {e}"))),
     };
     let status = response.status();
     if status < 400 {
+        // Go noteAccepted（4aa95364d）：记下该来源已接受的最大体量。
+        bodycap::note_accepted(gateway, target.provider_id, out_body.len());
         if streaming {
             // usage 捕获：直通透传流也是 responses 方言（completed 帧带
             // usage），tap 包外层照提（Go sniff.go 的拷贝路径同款）。
-            let tap = log.tap(
+            let mut tap = log.tap(
                 gateway.usage.clone(),
                 super::usage_ledger::Dialect::Responses,
                 target.provider_id,
                 status,
             );
+            tap.set_prompt_estimate(super::usage_ledger::prompt_estimate(&out_body));
             return Attempt::Done(Reply::Stream {
                 status,
                 content_type: response.content_type().to_string(),
@@ -336,12 +553,13 @@ fn passthrough(
         }
         let mut buf = Vec::new();
         let _ = response.into_reader().read_to_end(&mut buf);
-        log.whole(
+        log.whole_est(
             &gateway.usage,
             super::usage_ledger::Dialect::Responses,
             target.provider_id,
             status,
             &buf,
+            super::usage_ledger::prompt_estimate(&out_body),
         );
         return Attempt::Done(Reply::Json { status, body: buf });
     }
@@ -354,9 +572,44 @@ fn passthrough(
         &out_body,
         status,
         &buf,
-        &|b| send_direct(target, b),
+        &|b| send_direct(target, accept, b),
     ) {
-        return Attempt::Done(tapped(reply, gateway, log, target.provider_id));
+        return Attempt::Done(tapped(
+            reply,
+            gateway,
+            log,
+            target.provider_id,
+            super::usage_ledger::prompt_estimate(&out_body),
+        ));
+    }
+    // 400 点名 input item 的 id（Go 8bda3d555）：LiteLLM 一类按 OpenAI 口径
+    // 校验 id 的中转把整回合拒掉——历史里带着别家上游铸的超长/异字符 id
+    // （Copilot 的 item id 420+ 字符），每个后续回合都死在同一条 400 上。
+    // 剥一次重发：规整成上游收的 id 形状再试一把（见 plain_item_ids）。
+    if status == 400 && item_id_refusal(&buf) {
+        if let Some(smaller) = plain_item_ids(&out_body) {
+            if let Ok(again) = send_direct(target, accept, &smaller) {
+                let s2 = again.status();
+                let mut b2 = Vec::new();
+                let _ = again.into_reader().read_to_end(&mut b2);
+                let retry2 = super::groups::retryable(s2, &b2);
+                let reply2 = Reply::Json {
+                    status: s2,
+                    body: b2,
+                };
+                return if retry2 {
+                    Attempt::Retry(reply2)
+                } else {
+                    Attempt::Done(tapped(
+                        reply2,
+                        gateway,
+                        log,
+                        target.provider_id,
+                        super::usage_ledger::prompt_estimate(&smaller),
+                    ))
+                };
+            }
+        }
     }
     let retry = super::groups::retryable(status, &buf);
     let reply = Reply::Json { status, body: buf };
@@ -373,6 +626,7 @@ fn tapped(
     gateway: &super::Gateway,
     log: &super::usage_ledger::TurnLog,
     provider: &str,
+    est: u64,
 ) -> Reply {
     match reply {
         Reply::Stream {
@@ -380,12 +634,13 @@ fn tapped(
             content_type,
             reader,
         } => {
-            let tap = log.tap(
+            let mut tap = log.tap(
                 gateway.usage.clone(),
                 super::usage_ledger::Dialect::Responses,
                 provider,
                 status,
             );
+            tap.set_prompt_estimate(est);
             Reply::Stream {
                 status,
                 content_type,
@@ -394,17 +649,309 @@ fn tapped(
         }
         Reply::Json { status, body } => {
             if status < 400 {
-                log.whole(
+                log.whole_est(
                     &gateway.usage,
                     super::usage_ledger::Dialect::Responses,
                     provider,
                     status,
                     &body,
+                    est,
                 );
             }
             Reply::Json { status, body }
         }
     }
+}
+
+// =====================================================================
+// POST /v1/responses/compact（Go responses_compact.go，d4ac6cbfb 世代）
+// =====================================================================
+
+/// POST /v1/responses/compact（与 `/responses/compact`）：OpenAI 的一元压缩
+/// ——整段会话进、一个 `response.compaction` 对象出。两条路：
+/// - **直通**：来源配了 responses 基址（自家 API 就是 Responses：OpenAI、
+///   中转、本地 Responses 服务）→ 请求原样转发 `{responses}/responses/compact`
+///   （model 换厂商裸名），应答原样——压缩项的 seal 是厂商自己封的。
+/// - **翻译**：只有 chat 基址 → 照 Go `withCompactionTrigger` 的请求形状在
+///   压缩模型上跑一次摘要回合（input + `{"type":"compaction_trigger"}`，
+///   非流式收整），应答按 Go `compactionReply` 折成 `response.compaction`。
+///   chat 通路封不出 `encrypted_content`——摘要 output 项顶替压缩项
+///   （Go 对 chat-only 来源是 400「compact on /responses instead」；跑摘要
+///   是本端点的落户口径，压缩项判据不照搬）。端点不存在（404/405/501）且
+///   来源有 chat → 退翻译（passthrough 同款）。
+/// - **压缩模型**：Go d4ac6cbfb 把压缩挪到 settings 的 `CodexCompactModel`
+///   上执行；我们没有那份 settings——口径 = **问到的模型所路由到的来源行
+///   的 `compact_model` extra 字段**（providers.json，写完整 id
+///   `provider/model` 或组名），没设就用请求体自带的 model。
+pub fn compact(gateway: &super::Gateway, accept: &str, body: &[u8]) -> Reply {
+    let began = std::time::Instant::now();
+    let mut model = asked_model(body);
+    if model.is_empty() {
+        return Reply::error(400, "invalid request: model");
+    }
+    let mut cands = super::groups::plan_for(gateway, &model);
+    if let Some(cm) = cands
+        .first()
+        .and_then(|c| compact_model_of(gateway, &c.provider))
+        .filter(|cm| *cm != model)
+    {
+        model = cm;
+        cands = super::groups::plan_for(gateway, &model);
+    }
+    if cands.is_empty() {
+        return Reply::error(404, &format!("no provider for model: {model}"));
+    }
+    let parsed = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    let log = super::usage_ledger::TurnLog::new(
+        "responses",
+        &model,
+        super::affinity::stick_key(&[], &parsed),
+        began,
+    );
+    super::groups::drive(&cands, |cand| {
+        let body = super::groups::body_for(gateway, super::effort::Proto::Responses, cand, body);
+        compact_attempt(gateway, cand, &body, accept, &log)
+    })
+}
+
+/// 来源行的 `compact_model` extra（Go CodexCompactModel 的 per-provider 替身，
+/// 见 [`compact`] 的口径注释）。
+fn compact_model_of(gateway: &super::Gateway, provider_id: &str) -> Option<String> {
+    let store = gateway.store.lock().ok()?;
+    let provider = store.find(provider_id)?;
+    provider
+        .extra
+        .get("compact_model")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// 压缩请求在一个成员上的一次尝试：直通优先（responses 基址），端点不存在
+/// 退 chat 翻译（attempt 同款骨架）。
+fn compact_attempt(
+    gateway: &super::Gateway,
+    cand: &super::groups::Candidate,
+    body: &[u8],
+    accept: &str,
+    log: &super::usage_ledger::TurnLog,
+) -> Attempt {
+    // 锁内只做表查询与字段快照，锁外跑网络（storage 锁红线）。
+    let (responses_url, key, headers, has_chat) = {
+        let store = match gateway.store.lock() {
+            Ok(s) => s,
+            Err(_) => return Attempt::Done(Reply::error(500, "store poisoned")),
+        };
+        let Some(provider) = store.find(&cand.provider) else {
+            return Attempt::Retry(Reply::error(
+                404,
+                &format!("no provider for model: {}/{}", cand.provider, cand.model),
+            ));
+        };
+        (
+            provider.responses.clone(),
+            provider.key.clone(),
+            provider
+                .headers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>(),
+            !provider.chat.is_empty(),
+        )
+    };
+    if !responses_url.is_empty() {
+        let target = DirectTarget {
+            provider_id: &cand.provider,
+            base: &responses_url,
+            key: &key,
+            headers: &headers,
+        };
+        match compact_relay(gateway, &target, accept, body, &cand.model, log) {
+            // 厂商没有 /responses/compact 路由（预设表给了 responses 基址
+            // 不等于有这条路由）且来源有 chat → 退摘要路径。
+            Attempt::Retry(reply)
+                if has_chat && matches!(reply_status(&reply), Some(404 | 405 | 501)) => {}
+            Attempt::Done(reply)
+                if has_chat && matches!(reply_status(&reply), Some(404 | 405 | 501)) => {}
+            other => return other,
+        }
+    }
+    if !has_chat {
+        return Attempt::Retry(Reply::error(
+            404,
+            &format!(
+                "{} has no endpoint for /v1/responses/compact",
+                cand.provider
+            ),
+        ));
+    }
+    compact_via_chat(gateway, cand, body, log)
+}
+
+fn reply_status(reply: &Reply) -> Option<u16> {
+    match reply {
+        Reply::Json { status, .. } => Some(*status),
+        Reply::Stream { status, .. } => Some(*status),
+    }
+}
+
+/// 直通 `{responses}/responses/compact`（Go：relayed as it came）。2xx 原样
+/// （流式透传 / 整块），错误按 retryable 分类；usage 记账与 passthrough
+/// 同款（response.compaction 的 usage 提桶对 Responses 方言透明）。
+fn compact_relay(
+    gateway: &super::Gateway,
+    target: &DirectTarget,
+    accept: &str,
+    body: &[u8],
+    bare: &str,
+    log: &super::usage_ledger::TurnLog,
+) -> Attempt {
+    let out_body = rewrite_model(body, bare);
+    let streaming = serde_json::from_slice::<Value>(&out_body)
+        .ok()
+        .and_then(|v| v.get("stream").and_then(|s| s.as_bool()))
+        .unwrap_or(false);
+    let response = match send_direct_path(target, "/responses/compact", accept, &out_body) {
+        Ok(r) => r,
+        Err(e) => {
+            return Attempt::Retry(Reply::error(502, &format!("responses compact relay: {e}")))
+        }
+    };
+    let status = response.status();
+    if status < 400 {
+        if streaming {
+            let mut tap = log.tap(
+                gateway.usage.clone(),
+                super::usage_ledger::Dialect::Responses,
+                target.provider_id,
+                status,
+            );
+            tap.set_prompt_estimate(super::usage_ledger::prompt_estimate(&out_body));
+            return Attempt::Done(Reply::Stream {
+                status,
+                content_type: response.content_type().to_string(),
+                reader: Box::new(super::usage_ledger::TapReader::new(
+                    tap,
+                    response.into_reader(),
+                )),
+            });
+        }
+        let mut buf = Vec::new();
+        let _ = response.into_reader().read_to_end(&mut buf);
+        log.whole_est(
+            &gateway.usage,
+            super::usage_ledger::Dialect::Responses,
+            target.provider_id,
+            status,
+            &buf,
+            super::usage_ledger::prompt_estimate(&out_body),
+        );
+        return Attempt::Done(Reply::Json { status, body: buf });
+    }
+    let mut buf = Vec::new();
+    let _ = response.into_reader().read_to_end(&mut buf);
+    let retry = super::groups::retryable(status, &buf);
+    let reply = Reply::Json { status, body: buf };
+    if retry {
+        Attempt::Retry(reply)
+    } else {
+        Attempt::Done(reply)
+    }
+}
+
+/// Go `compactInput`：压缩请求的 input 折成 items（串 = 一条 user message）。
+fn compact_input_items(parsed: &Value) -> Vec<Value> {
+    match parsed.get("input") {
+        Some(Value::String(s)) => vec![json!({
+            "type": "message", "role": "user",
+            "content": [{ "type": "input_text", "text": s }]
+        })],
+        Some(Value::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Go `compactKept`：压缩应答里留在压缩项前的 input 的 user message 项。
+fn compact_kept(parsed: &Value) -> Vec<Value> {
+    compact_input_items(parsed)
+        .into_iter()
+        .filter(|it| {
+            let role = it.get("role").and_then(|r| r.as_str()).unwrap_or("");
+            let ty = it.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            role == "user" && (ty == "message" || ty.is_empty())
+        })
+        .collect()
+}
+
+/// chat 翻译路径的压缩：Go `withCompactionTrigger` 的请求形状（input +
+/// `{"type":"compaction_trigger"}`；一元进出，强制非流式收整）交给
+/// [`translate_via_chat`] 跑一次摘要，成功应答折成 `response.compaction`
+/// （Go `compactionReply`：kept 在前、应答 output 项在后，id/created_at/
+/// usage 沿应答；chat 封不出 encrypted_content，摘要项顶替压缩项）。
+fn compact_via_chat(
+    gateway: &super::Gateway,
+    cand: &super::groups::Candidate,
+    body: &[u8],
+    log: &super::usage_ledger::TurnLog,
+) -> Attempt {
+    let mut parsed: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => return Attempt::Done(Reply::error(400, "invalid request body")),
+    };
+    let kept = compact_kept(&parsed);
+    let mut items = compact_input_items(&parsed);
+    items.push(json!({ "type": "compaction_trigger" }));
+    if let Some(map) = parsed.as_object_mut() {
+        map.insert("input".into(), Value::Array(items));
+        // 一元压缩：回合由我们收整；服务端存回合语义不接管。
+        map.remove("stream");
+        map.remove("store");
+        map.remove("previous_response_id");
+    }
+    let trigger_body = match serde_json::to_vec(&parsed) {
+        Ok(b) => b,
+        Err(e) => return Attempt::Done(Reply::error(500, &format!("re-serialize failed: {e}"))),
+    };
+    match translate_via_chat(gateway, cand, &trigger_body, log) {
+        Attempt::Retry(reply) => Attempt::Retry(reply),
+        Attempt::Done(reply) => Attempt::Done(match reply {
+            Reply::Json { status, body } if status < 400 => {
+                match serde_json::from_slice::<Value>(&body) {
+                    Ok(resp) => {
+                        let out = serde_json::to_vec(&compaction_wrap(&resp, kept)).unwrap_or(body);
+                        Reply::Json { status, body: out }
+                    }
+                    // 2xx 但读不懂：网关侧问题，按 502 说（reshape 同款）。
+                    Err(_) => Reply::error(502, "chat vendor replied a non-JSON body"),
+                }
+            }
+            other => other,
+        }),
+    }
+}
+
+/// Go `compactionReply` 的 chat 通路口径：kept（input 的 user message 项）+
+/// 应答 output 项；id/created_at/usage 沿应答，object 换 response.compaction。
+fn compaction_wrap(resp: &Value, kept: Vec<Value>) -> Value {
+    let mut out = kept;
+    if let Some(items) = resp.get("output").and_then(|o| o.as_array()) {
+        out.extend(items.iter().cloned());
+    }
+    let id = resp
+        .get("id")
+        .and_then(|i| i.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("cmp_{}", fresh_suffix()));
+    let mut m = json!({ "id": id, "object": "response.compaction", "output": out });
+    m["created_at"] = resp
+        .get("created_at")
+        .cloned()
+        .unwrap_or_else(|| json!(now_unix()));
+    if let Some(u) = resp.get("usage").filter(|u| u.is_object()) {
+        m["usage"] = u.clone();
+    }
+    m
 }
 
 // =====================================================================
@@ -539,6 +1086,54 @@ fn offered_names(chat_body: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// input 历史的无名调用清洗（Go `nameless_calls_test.go`：Every build——
+/// responses/chat/anthropic/gemini——同一口径）。**应答侧**保留无名调用
+/// （本文件 flush_tools / chat_completion_to_response 与 Go renderAnthropic
+/// 一致），客户端把它回放进 input 时**请求侧**收走：调用与应答它的 output
+/// 一起剥，有名字的调用与它的应答不动。
+fn drop_nameless_input_calls(parsed: &mut Value) {
+    let Some(items) = parsed.get_mut("input").and_then(|i| i.as_array_mut()) else {
+        return;
+    };
+    let nameless = |it: &Value| {
+        let ty = it.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        matches!(
+            ty,
+            "function_call" | "custom_tool_call" | "tool_search_call"
+        ) && it
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map_or(true, |n| n.is_empty())
+    };
+    if !items.iter().any(|it| nameless(it)) {
+        return;
+    }
+    let dropped: Vec<String> = items
+        .iter()
+        .filter(|it| nameless(it))
+        .filter_map(|it| {
+            it.get("call_id")
+                .and_then(|c| c.as_str())
+                .filter(|c| !c.is_empty())
+                .map(String::from)
+        })
+        .collect();
+    items.retain(|it| {
+        if nameless(it) {
+            return false;
+        }
+        let ty = it.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if matches!(
+            ty,
+            "function_call_output" | "custom_tool_call_output" | "tool_search_output"
+        ) {
+            let cid = it.get("call_id").and_then(|c| c.as_str()).unwrap_or("");
+            return !dropped.iter().any(|d| d == cid);
+        }
+        true
+    });
+}
+
 /// responses → chat 出站（`chat::attempt` 全链：剥前缀 / Bearer / 厂商合身 /
 /// prefit / bodycap 挂 4xx）→ 应答折回 responses 形状。
 fn translate_via_chat(
@@ -559,10 +1154,16 @@ fn translate_via_chat(
         .to_string();
     // previous_response_id / store 的服务端回合；miss 是显式 400——绝不
     // 静默重放空历史（Go prevLost → writePrevNotFound）。
-    let (parsed, prev) = match prev_merge(gateway, parsed) {
+    let (mut parsed, prev) = match prev_merge(gateway, parsed) {
         Ok(v) => v,
         Err(reply) => return Attempt::Done(reply),
     };
+    // 无名调用清洗（Go nameless_calls：点名不了函数的调用不是调用）：
+    // input 历史里 name 空的 function_call / custom_tool_call / tool_search_call
+    // 连同应答它的 output 项一起剥除——与流式/整块应答侧「无名调用保留」
+    // 配对：应答侧发出的无名调用，客户端回放时在这里被收走。直通透传不洗
+    // （Go relay 字节直通同款）。
+    drop_nameless_input_calls(&mut parsed);
     // table：被压平的 custom / namespace / tool_search 工具的还原表，随这次请求
     // 走到应答编码器（不放全局——并发请求各带各的）。
     let (chat_value, table) = match super::translate::responses_to_chat_with_tools(&parsed) {
@@ -594,6 +1195,7 @@ fn translate_via_chat(
             gateway,
             &cand.provider,
             log,
+            super::usage_ledger::prompt_estimate(&chat_body),
         )),
         Attempt::Retry(reply) => Attempt::Retry(reply),
     }
@@ -616,6 +1218,7 @@ pub(super) fn reshape(
     gateway: &super::Gateway,
     provider: &str,
     log: &super::usage_ledger::TurnLog,
+    est: u64,
 ) -> Reply {
     match reply {
         Reply::Json { status, body } => {
@@ -629,12 +1232,13 @@ pub(super) fn reshape(
                         let mut resp = chat_completion_to_response(&v, asked, table);
                         seal_prev(&mut resp, prev, asked);
                         let out = serde_json::to_vec(&resp).unwrap_or(body);
-                        log.whole(
+                        log.whole_est(
                             &gateway.usage,
                             super::usage_ledger::Dialect::Responses,
                             provider,
                             status,
                             &out,
+                            est,
                         );
                         Reply::Json { status, body: out }
                     }
@@ -673,12 +1277,13 @@ pub(super) fn reshape(
                         let mut resp = chat_completion_to_response(&v, asked, table);
                         seal_prev(&mut resp, prev, asked);
                         let out = serde_json::to_vec(&resp).unwrap_or(buf);
-                        log.whole(
+                        log.whole_est(
                             &gateway.usage,
                             super::usage_ledger::Dialect::Responses,
                             provider,
                             200,
                             &out,
+                            est,
                         );
                         Reply::Json {
                             status: 200,
@@ -695,12 +1300,13 @@ pub(super) fn reshape(
             if let Some(p) = prev {
                 sse = sse.with_prev(p);
             }
-            let tap = log.tap(
+            let mut tap = log.tap(
                 gateway.usage.clone(),
                 super::usage_ledger::Dialect::Responses,
                 provider,
                 200,
             );
+            tap.set_prompt_estimate(est);
             Reply::Stream {
                 status: 200,
                 content_type: "text/event-stream".into(),
@@ -811,15 +1417,22 @@ fn chat_completion_to_response(
                     .and_then(|n| n.as_str())
                     .unwrap_or("")
                     .to_string();
+                let custom = table.get(&flat).is_some_and(|t| t.custom);
                 let mut item = json!({
                     "type": "function_call", "status": "completed",
                     "call_id": tc.get("id").cloned()
                         .unwrap_or_else(|| json!(format!("call_{}", fresh_suffix()))),
                     // 零分数先丢再出门：Codex 的 serde 对浮点整数整单拒绝
-                    // （integral.rs / Go grok_integral.go）。
+                    // （integral.rs / Go grok_integral.go）。custom 工具例外
+                    // （Go `wholeResult` grok_integral.go:153 / commit cc6057db7）：自由文本参数原样
+                    // 保留，否则 "2.0"/"1.0.2" 会被改成 "2"/"1.2"。
                     "arguments": tc.pointer("/function/arguments")
                         .and_then(|a| a.as_str())
-                        .map(|a| json!(super::integral::whole_args(a)))
+                        .map(|a| json!(if custom {
+                            a.to_string()
+                        } else {
+                            super::integral::whole_args(a)
+                        }))
                         .or_else(|| tc.pointer("/function/arguments").cloned())
                         .unwrap_or_else(|| json!("{}")),
                 });
@@ -866,6 +1479,74 @@ fn chat_completion_to_response(
 // =====================================================================
 // 流式翻译：chat SSE → responses SSE
 // =====================================================================
+
+/// 流内错误帧（`{"error":{…}}` / `{"error":"…"}`，Go carriedError 的形状面）
+/// 的三件：message、厂商 code、自报 status。Go `streamErrorCode` /
+/// `namedStatusOf` 的子集：code 只认词形（≤128、无空白——中转塞句子进来
+/// 不当 code）；status 只认 400–599 的数字成员。非错误帧返回 None。
+fn stream_error_parts(v: &Value) -> Option<(String, Option<String>, Option<u64>)> {
+    let err = v.get("error")?;
+    match err {
+        Value::String(s) if !s.trim().is_empty() => Some((s.clone(), None, None)),
+        Value::Object(_) => {
+            let message = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .filter(|m| !m.trim().is_empty())
+                .or_else(|| err.get("type").and_then(|t| t.as_str()))
+                .unwrap_or("upstream stream error")
+                .to_string();
+            let code = err
+                .get("code")
+                .and_then(|c| c.as_str())
+                .filter(|c| !c.is_empty() && c.len() <= 128 && !c.chars().any(char::is_whitespace))
+                .map(String::from);
+            let status = err
+                .get("status")
+                .and_then(|s| s.as_u64())
+                .filter(|s| (400..=599).contains(s));
+            Some((message, code, status))
+        }
+        _ => None,
+    }
+}
+
+/// Go `responsesCodeFor`：厂商没给 code 时按 status/message 归一个 Codex 认
+/// 的 code（codex-rs `sse/responses_error.rs` 读的就是这几个名字）——
+/// `server_error` 会被 Codex 当掉线重试，过载/限流/欠费/超窗要说对名字，
+/// 否则翻译客户端与直通客户端对同一个上游错误各执一词（396917990）。
+fn responses_error_code(status: Option<u64>, msg: &str) -> String {
+    let s = status.unwrap_or(0);
+    let m = msg.to_lowercase();
+    // tooLong 近似（Go tooLongRe 的主干）在前：429 的 "exceeded" 不算超窗，
+    // max_tokens 是回合额度不是会话长度。
+    if (400..500).contains(&s)
+        && s != 429
+        && !m.contains("max_tokens")
+        && (m.contains("context_length")
+            || m.contains("context length")
+            || m.contains("too long")
+            || m.contains("prompt is too long")
+            || m.contains("maximum context"))
+    {
+        return "context_length_exceeded".into();
+    }
+    if m.contains("overloaded") && (s == 0 || s == 529 || s >= 500) {
+        return "server_is_overloaded".into();
+    }
+    if s == 429
+        || (s == 0
+            && (m.contains("rate limit")
+                || m.contains("rate_limit")
+                || m.contains("too many requests")))
+    {
+        return "rate_limit_exceeded".into();
+    }
+    if s == 402 {
+        return "insufficient_quota".into();
+    }
+    "server_error".into()
+}
 
 /// chat SSE → responses SSE 的流式翻译器（实现 Read，直接塞 Reply::Stream）。
 ///
@@ -1185,7 +1866,8 @@ impl ResponsesSse {
     /// （Go KToolArgs 同款跳空），done/item 的 arguments 空时记 "{}"。
     fn flush_tools(&mut self) {
         self.ensure_started();
-        for call in self.tools.take() {
+        // custom 工具的 arguments 原样保留（Go `wholeEncoder` grok_integral.go:119，commit cc6057db7）。
+        for call in self.tools.take_with_tools(&self.named) {
             let output_index = self.items.len();
             let call_id = if call.id.is_empty() {
                 format!("call_{}", fresh_suffix())
@@ -1304,8 +1986,42 @@ impl ResponsesSse {
         self.ended = true;
     }
 
+    /// 流内错误收口（Go responsesEncoder 的 KError 分支，396917990）：封口
+    /// 已开的 item、放出 textcalls 持有的原文，然后发 `response.failed`
+    /// （response.status="failed"、`error.code`/`message` 带厂商原话）——
+    /// **绝不**再发 response.completed：错误回合的 usage 本就没有，failed
+    /// 的 response 对象也不带 usage（Go e.response("failed") 同形状）。
+    fn fail_stream(&mut self, message: &str, code: String) {
+        if self.ended {
+            return;
+        }
+        self.ensure_started(); // 空流也先有 created——failed 不能凭空来
+        // textcalls：流错误 → 持有的按原文放出，不解析（Go KError → release）。
+        if let Some(mut sc) = self.scout.take() {
+            let rest = sc.release_rest();
+            if !rest.is_empty() {
+                self.emit_text(&rest);
+            }
+        }
+        self.close_think();
+        self.close_item();
+        self.flush_tools();
+        let output = Value::Array(std::mem::take(&mut self.items));
+        let mut response = self.response_object("failed", output, Value::Null, Value::Null);
+        if let Some(map) = response.as_object_mut() {
+            map.remove("usage");
+            map.remove("incomplete_details");
+            map.insert("error".into(), json!({ "code": code, "message": message }));
+        }
+        self.frame("response.failed", json!({ "response": response }));
+        self.ended = true;
+    }
+
     /// 一条 data 行（JSON chunk 或 [DONE]）。
     fn feed(&mut self, data: &str) {
+        if self.ended {
+            return; // failed/completed 之后再来的帧（错误后的尾巴）全丢
+        }
         if data == "[DONE]" {
             self.finish_stream();
             return;
@@ -1313,6 +2029,14 @@ impl ResponsesSse {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return; // 流里的杂行不是我们的菜，安静跳过（不 forward 错误面）
         };
+        // 流内错误帧（396917990）：封口当前 response、按协议发
+        // response.failed，error 的 code/status 原样带出——绝不吞成「正常
+        // 结束」的 completed（旧版杂行跳过把错误帧整个吞了）。
+        if let Some((message, code, status)) = stream_error_parts(&v) {
+            let code = code.unwrap_or_else(|| responses_error_code(status, &message));
+            self.fail_stream(&message, code);
+            return;
+        }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             self.usage = Some(u.clone());
         }
@@ -1472,10 +2196,11 @@ mod tests {
     struct Seen {
         path: String,
         authorization: String,
+        accept: String,
         body: Vec<u8>,
     }
 
-    /// POST 型假厂商：记 path / Authorization / 请求体，回固定应答
+    /// POST 型假厂商：记 path / Authorization / Accept / 请求体，回固定应答
     /// （Connection: close + 精确 Content-Length：ureq 一请求一连接，
     /// 计数器才准——quotas.rs 同款）。
     struct FakeVendor {
@@ -1493,6 +2218,11 @@ mod tests {
         content_type: &'static str,
         reply_body: &'static str,
     ) -> FakeVendor {
+        fake_vendor_seq(vec![(status, content_type, reply_body)])
+    }
+
+    /// 顺序应答的假厂商：第 N 个请求拿第 N 份应答（用尽重复最后一份）。
+    fn fake_vendor_seq(replies: Vec<(u16, &'static str, &'static str)>) -> FakeVendor {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake vendor");
         let port = listener.local_addr().expect("port").port();
         let hits = Arc::new(AtomicUsize::new(0));
@@ -1502,7 +2232,7 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                thread_hits.fetch_add(1, Ordering::SeqCst);
+                let n = thread_hits.fetch_add(1, Ordering::SeqCst);
                 let mut reader = BufReader::new(match stream.try_clone() {
                     Ok(s) => s,
                     Err(_) => continue,
@@ -1517,6 +2247,7 @@ mod tests {
                     .unwrap_or("")
                     .to_string();
                 let mut authorization = String::new();
+                let mut accept = String::new();
                 let mut length = 0usize;
                 loop {
                     let mut line = String::new();
@@ -1529,6 +2260,9 @@ mod tests {
                     }
                     if let Some(v) = trimmed.strip_prefix("Authorization:") {
                         authorization = v.trim().to_string();
+                    }
+                    if let Some(v) = trimmed.strip_prefix("Accept:") {
+                        accept = v.trim().to_string();
                     }
                     if let Some(v) = trimmed.strip_prefix("Content-Length:") {
                         length = v.trim().parse().unwrap_or(0);
@@ -1544,12 +2278,16 @@ mod tests {
                     .push(Seen {
                         path,
                         authorization,
+                        accept,
                         body,
                     });
+                let (status, content_type, reply_body) = replies
+                    .get(n.min(replies.len() - 1))
+                    .expect("at least one reply");
                 let mut stream = stream;
                 let reply = format!(
                     "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    status_line(status),
+                    status_line(*status),
                     content_type,
                     reply_body.len(),
                     reply_body
@@ -1917,7 +2655,8 @@ mod tests {
                 key: "k",
                 headers: &[],
             };
-            direct_headers(&target, b"{}")
+            let url = format!("{}/responses", base.trim_end_matches('/'));
+            direct_headers(&target, &url, b"{}")
         };
         let opencode = headers("https://opencode.ai/inference/go/openai/v1");
         assert!(
@@ -2822,5 +3561,556 @@ mod tests {
         assert_eq!(r.cache_read, Some(250));
         assert!(r.cache_write.is_none(), "厂商没说缓存写：补的 0 不编成实测");
         assert!(r.session.is_none(), "请求没带种子");
+    }
+
+    // -----------------------------------------------------------------
+    // 翻译流的错误帧（396917990：response.failed 保留上游 code/status）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn translated_stream_error_emits_response_failed_with_vendor_code() {
+        // 正文到达后厂商在流内报错：code 原样带出，completed 绝不再发。
+        let sse = concat!(
+            r#"data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"部分"},"finish_reason":null}]}"#,
+            "\n\n",
+            r#"data: {"error":{"message":"The server is currently overloaded","code":"server_is_overloaded"}}"#,
+            "\n\n",
+            "data: [DONE]\n\n"
+        );
+        let vendor = fake_vendor(200, "text/event-stream", sse);
+        let (gateway, _sandbox) = sandbox(&one_chat_vendor(&vendor));
+        let reply = handle(&gateway, br#"{"model":"p/m","input":"hi","stream":true}"#);
+        let Reply::Stream { mut reader, .. } = reply else {
+            panic!("stream reply")
+        };
+        let mut out = String::new();
+        reader.read_to_string(&mut out).expect("read sse");
+        let events = parse_frames(&out);
+        let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(
+            names.contains(&"response.failed"),
+            "必须有 response.failed：{names:?}"
+        );
+        assert!(
+            !names.contains(&"response.completed"),
+            "错误回合绝不再发 completed：{names:?}"
+        );
+        assert_eq!(names.last().copied(), Some("response.failed"));
+        let failed = events
+            .iter()
+            .find(|(n, _)| n == "response.failed")
+            .map(|(_, d)| d["response"].clone())
+            .expect("failed frame");
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["error"]["code"], "server_is_overloaded");
+        assert_eq!(
+            failed["error"]["message"], "The server is currently overloaded",
+            "厂商的话保留"
+        );
+        assert!(
+            failed.get("usage").is_none(),
+            "failed 的 response 对象不带 usage（Go e.response 同形状）"
+        );
+        // 已出的正文照在 output 里（诚实汇报半回合）。
+        assert_eq!(failed["output"][0]["content"][0]["text"], "部分");
+    }
+
+    #[test]
+    fn translated_stream_error_without_code_maps_status_and_words() {
+        // 厂商只给自报 status：按 status 归 Codex 认的 code。
+        let sse = concat!(
+            r#"data: {"error":{"message":"quota exceeded for this key","status":429}}"#,
+            "\n\n",
+            "data: [DONE]\n\n"
+        );
+        let vendor = fake_vendor(200, "text/event-stream", sse);
+        let (gateway, _sandbox) = sandbox(&one_chat_vendor(&vendor));
+        let reply = handle(&gateway, br#"{"model":"p/m","input":"hi","stream":true}"#);
+        let Reply::Stream { mut reader, .. } = reply else {
+            panic!("stream reply")
+        };
+        let mut out = String::new();
+        reader.read_to_string(&mut out).expect("read sse");
+        let events = parse_frames(&out);
+        let failed = events
+            .iter()
+            .find(|(n, _)| n == "response.failed")
+            .map(|(_, d)| d["response"]["error"]["code"].clone())
+            .expect("failed frame");
+        assert_eq!(failed, "rate_limit_exceeded", "status 429 → Codex 认的名字");
+
+        // 没有自报 status、只有词：词归（空流也先 created 再 failed）。
+        let sse = concat!(
+            r#"data: {"error":{"message":"We are overloaded right now"}}"#,
+            "\n\n",
+            "data: [DONE]\n\n"
+        );
+        let vendor = fake_vendor(200, "text/event-stream", sse);
+        // sandbox() 持全局 TEST_SANDBOX_LOCK；同测试第二次取前先放掉。
+        drop(_sandbox);
+        let (gateway, _sandbox) = sandbox(&one_chat_vendor(&vendor));
+        let reply = handle(&gateway, br#"{"model":"p/m","input":"hi","stream":true}"#);
+        let Reply::Stream { mut reader, .. } = reply else {
+            panic!("stream reply")
+        };
+        let mut out = String::new();
+        reader.read_to_string(&mut out).expect("read sse");
+        let events = parse_frames(&out);
+        let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["response.created", "response.failed"]);
+        let code = events[1].1["response"]["error"]["code"].clone();
+        assert_eq!(code, "server_is_overloaded", "词归：overloaded → 529");
+    }
+
+    // -----------------------------------------------------------------
+    // POST /v1/responses/compact（Go responses_compact.go）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn compact_route_relays_to_native_responses_endpoint() {
+        // 来源配了 responses 基址：请求原样转发 /responses/compact（model 换
+        // 裸名，input 不动——不追加 compaction_trigger），应答原样。
+        let vendor = fake_vendor(
+            200,
+            "application/json",
+            r#"{"id":"cmp_9","object":"response.compaction","output":[{"type":"compaction","encrypted_content":"seal"}]}"#,
+        );
+        let (gateway, _sandbox) = sandbox(&format!(
+            r#"{{"providers":[{{"id":"o","name":"O","key":"sk-r","chat":"{0}/v1","responses":"{0}/v1"}}]}}"#,
+            vendor.base
+        ));
+        let request = super::super::httpd::Request {
+            method: "POST".into(),
+            path: "/v1/responses/compact".into(),
+            headers: vec![],
+            body: br#"{"model":"o/m","input":[{"type":"message","role":"user","content":"hi"}]}"#
+                .to_vec(),
+        };
+        let reply = super::super::routes::route(&request, &gateway);
+        assert_eq!(vendor.hits.load(Ordering::SeqCst), 1);
+        let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(seen[0].path, "/v1/responses/compact");
+        assert_eq!(seen[0].authorization, "Bearer sk-r");
+        let sent: Value = serde_json::from_slice(&seen[0].body).unwrap();
+        assert_eq!(sent["model"], "m", "relay 也剥 provider/ 前缀");
+        assert!(
+            !sent.to_string().contains("compaction_trigger"),
+            "relay 原样：不追加 trigger"
+        );
+        let Reply::Json { status, body } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["object"], "response.compaction", "厂商应答原样");
+    }
+
+    #[test]
+    fn compact_via_chat_runs_summary_and_wraps_response_compaction() {
+        // chat-only 来源：照 Go withCompactionTrigger 的请求形状跑一次摘要
+        // （input + compaction_trigger，翻译时 trigger item 丢弃），应答折成
+        // response.compaction（kept user 项在前、摘要项在后）。
+        let vendor = fake_vendor(
+            200,
+            "application/json",
+            r#"{"id":"chatcmpl-c","object":"chat.completion","model":"m",
+                "choices":[{"index":0,"message":{"role":"assistant","content":"SUMMARY"},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}"#,
+        );
+        let (gateway, _sandbox) = sandbox(&one_chat_vendor(&vendor));
+        let request = super::super::httpd::Request {
+            method: "POST".into(),
+            path: "/v1/responses/compact".into(),
+            headers: vec![],
+            body: br#"{"model":"p/m","instructions":"Summarize the conversation.",
+                "input":[{"type":"message","role":"user","content":"hello"},
+                    {"type":"message","role":"user","content":"world"}]}"#
+                .to_vec(),
+        };
+        let reply = super::super::routes::route(&request, &gateway);
+
+        // 转发形状：chat 端点、instructions 折进 system、历史在、trigger 不进。
+        assert_eq!(vendor.hits.load(Ordering::SeqCst), 1);
+        let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(seen[0].path, "/v1/chat/completions");
+        let sent: Value = serde_json::from_slice(&seen[0].body).unwrap();
+        assert_eq!(sent["model"], "m");
+        assert_eq!(
+            sent["messages"][0],
+            json!({"role": "system", "content": "Summarize the conversation."})
+        );
+        let said = sent.to_string();
+        assert!(said.contains("hello") && said.contains("world"), "{said}");
+        assert!(!said.contains("compaction_trigger"), "{said}");
+        drop(seen);
+
+        let Reply::Json { status, body } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["object"], "response.compaction");
+        let out = v["output"].as_array().unwrap();
+        assert_eq!(out.len(), 3, "kept×2 + 摘要：{out:?}");
+        assert_eq!(out[0]["role"], "user");
+        assert_eq!(out[0]["content"], "hello");
+        assert_eq!(out[1]["content"], "world");
+        assert_eq!(
+            out[2]["type"], "message",
+            "chat 通路封不出 seal——摘要项顶替压缩项"
+        );
+        assert_eq!(out[2]["content"][0]["text"], "SUMMARY");
+        assert!(v["id"].as_str().unwrap().starts_with("resp_"));
+        assert_eq!(v["usage"]["total_tokens"], 13, "usage 沿应答");
+    }
+
+    #[test]
+    fn compact_model_extra_reroutes_the_summary() {
+        // 来源行的 compact_model extra（Go CodexCompactModel 的替身）：压缩
+        // 挪到它点名的模型上跑（d4ac6cbfb 的故事）。
+        let vendor = fake_vendor(
+            200,
+            "application/json",
+            r#"{"id":"c1","object":"chat.completion","model":"small","choices":[{"index":0,"message":{"role":"assistant","content":"s"},"finish_reason":"stop"}]}"#,
+        );
+        let (gateway, _sandbox) = sandbox(&format!(
+            r#"{{"providers":[{{"id":"p","name":"P","key":"k","chat":"{0}/v1","compact_model":"p/small"}}]}}"#,
+            vendor.base
+        ));
+        let request = super::super::httpd::Request {
+            method: "POST".into(),
+            path: "/v1/responses/compact".into(),
+            headers: vec![],
+            body: br#"{"model":"p/big","input":"hi"}"#.to_vec(),
+        };
+        let reply = super::super::routes::route(&request, &gateway);
+        let Reply::Json { status, .. } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 200);
+        let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let sent: Value = serde_json::from_slice(&seen[0].body).unwrap();
+        assert_eq!(
+            sent["model"], "small",
+            "压缩在 compact_model 上跑，不是会话模型"
+        );
+    }
+
+    #[test]
+    fn compact_without_provider_is_404() {
+        let (gateway, _sandbox) = sandbox(r#"{"providers":[]}"#);
+        let reply = compact(
+            &gateway,
+            "application/json",
+            br#"{"model":"nope/x","input":"hi"}"#,
+        );
+        let Reply::Json { status, body } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 404);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert!(v["error"]["message"].as_str().unwrap().contains("nope/x"));
+    }
+
+    // -----------------------------------------------------------------
+    // 直通 400 点名 input item id → 去 id 重发（8bda3d555）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn passthrough_item_id_refusal_strips_ids_and_resends() {
+        // 首答 400 点名 input[0].id（字符集拒绝）；重发的 body：异字符
+        // reasoning 整项丢弃、超长 message 去 id；重答 200。
+        let refusal = concat!(
+            r#"{"error":{"message":"Invalid 'input[0].id': 'rs_abc:rs_def'. "#,
+            r#"Expected an ID that contains letters, numbers, underscores, or dashes, "#,
+            r#"but this value contained additional characters."}}"#
+        );
+        let vendor = fake_vendor_seq(vec![
+            (400, "application/json", refusal),
+            (
+                200,
+                "application/json",
+                r#"{"id":"resp_ok","object":"response","status":"completed","output":[]}"#,
+            ),
+        ]);
+        let (gateway, _sandbox) = sandbox(&format!(
+            r#"{{"providers":[{{"id":"o","name":"O","key":"k","responses":"{}/v1"}}]}}"#,
+            vendor.base
+        ));
+        let long_id = "m".repeat(100);
+        let body = format!(
+            r#"{{"model":"o/m","input":[
+                {{"type":"reasoning","id":"rs_abc:rs_def","summary":[{{"type":"summary_text","text":"t"}}]}},
+                {{"type":"message","id":"{long_id}","role":"user","content":"hi"}}]}}"#
+        );
+        let reply = handle(&gateway, body.as_bytes());
+
+        assert_eq!(vendor.hits.load(Ordering::SeqCst), 2, "剥 id 后重发一次");
+        let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let resent: Value = serde_json::from_slice(&seen[1].body).unwrap();
+        let items = resent["input"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "异字符 reasoning 整项丢弃：{items:?}");
+        assert_eq!(items[0]["type"], "message");
+        assert!(
+            items[0].get("id").is_none(),
+            "超长 message 的 id 剥掉（idOptional）：{items:?}"
+        );
+        drop(seen);
+        let Reply::Json { status, body } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["id"], "resp_ok", "重发应答原样透传");
+    }
+
+    #[test]
+    fn passthrough_overlong_required_id_is_bound_not_dropped() {
+        // 必须有 id 的种类（reasoning）只是超长（字符合法）：绑定成
+        // rs_ + sha256 截断（≤64），不丢项。
+        let refusal = concat!(
+            r#"{"error":{"message":"Invalid 'input[0].id': string too long. "#,
+            r#"Expected a string with maximum length 64, but got a string with length 100 instead."}}"#
+        );
+        let vendor = fake_vendor_seq(vec![
+            (400, "application/json", refusal),
+            (
+                200,
+                "application/json",
+                r#"{"id":"resp_ok","object":"response","status":"completed","output":[]}"#,
+            ),
+        ]);
+        let (gateway, _sandbox) = sandbox(&format!(
+            r#"{{"providers":[{{"id":"o","name":"O","key":"k","responses":"{}/v1"}}]}}"#,
+            vendor.base
+        ));
+        let long_id = format!("rs_{}", "a".repeat(97));
+        let body = format!(
+            r#"{{"model":"o/m","input":[{{"type":"reasoning","id":"{long_id}","summary":[]}}]}}"#
+        );
+        let _reply = handle(&gateway, body.as_bytes());
+        assert_eq!(vendor.hits.load(Ordering::SeqCst), 2);
+        let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let resent: Value = serde_json::from_slice(&seen[1].body).unwrap();
+        let id = resent["input"][0]["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("rs_"), "kind 前缀保留：{id}");
+        assert!(id.len() <= 64, "绑定到 64：{id}");
+        assert_ne!(id, long_id, "不是原 id");
+    }
+
+    #[test]
+    fn unrelated_length_refusal_does_not_resend() {
+        // 别的字段的超长（input[n].content）头不同——不触发重发。
+        let refusal = r#"{"error":{"message":"Invalid 'input[0].content': string too long. Expected a string with maximum length 64."}}"#;
+        let vendor = fake_vendor(400, "application/json", refusal);
+        let (gateway, _sandbox) = sandbox(&format!(
+            r#"{{"providers":[{{"id":"o","name":"O","key":"k","responses":"{}/v1"}}]}}"#,
+            vendor.base
+        ));
+        let reply = handle(
+            &gateway,
+            br#"{"model":"o/m","input":[{"type":"message","id":"x","role":"user","content":"hi"}]}"#,
+        );
+        assert_eq!(vendor.hits.load(Ordering::SeqCst), 1, "不重发");
+        let Reply::Json { status, .. } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 400, "厂商错误原样透传");
+    }
+
+    // -----------------------------------------------------------------
+    // input 历史的无名调用清洗（Go nameless_calls）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn nameless_input_calls_dropped_in_translation() {
+        // Go TestEveryBuildDropsNamelessCall 的 responses 入站形态：点名不了
+        // 函数的调用不是调用——调用与应答它的 output 一起剥，有名字的照走。
+        let vendor = fake_vendor(
+            200,
+            "application/json",
+            r#"{"id":"c1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,
+        );
+        let (gateway, _sandbox) = sandbox(&one_chat_vendor(&vendor));
+        let body = r#"{"model":"p/m","input":[
+            {"type":"message","role":"user","content":"look at /x"},
+            {"type":"function_call","call_id":"call_bad","name":"","arguments":"{}"},
+            {"type":"function_call","call_id":"call_ok","name":"Read","arguments":"{\"file_path\":\"/x\"}"},
+            {"type":"function_call_output","call_id":"call_bad","output":"bad output"},
+            {"type":"function_call_output","call_id":"call_ok","output":"ok output"},
+            {"type":"message","role":"user","content":"continue"}]}"#;
+        let reply = handle(&gateway, body.as_bytes());
+        let Reply::Json { status, .. } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 200);
+        let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let sent = String::from_utf8_lossy(&seen[0].body).to_string();
+        assert!(!sent.contains("call_bad"), "无名调用剥除：{sent}");
+        assert!(!sent.contains("bad output"), "它的应答一起剥：{sent}");
+        assert!(sent.contains("call_ok"), "有名字的调用照走：{sent}");
+        assert!(sent.contains("ok output"), "它的应答保留：{sent}");
+        assert!(sent.contains("continue"), "回合正文保留：{sent}");
+    }
+
+    // -----------------------------------------------------------------
+    // Accept 穿线（4652b31c1 的 responses 半边）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn passthrough_sends_agent_accept_translated_keeps_default() {
+        // 直通：agent 的 Accept 原样到厂商。
+        let vendor = fake_vendor(
+            200,
+            "application/json",
+            r#"{"id":"resp_x","object":"response","status":"completed"}"#,
+        );
+        let (gateway, _sandbox) = sandbox(&format!(
+            r#"{{"providers":[{{"id":"o","name":"O","key":"k","responses":"{}/v1"}}]}}"#,
+            vendor.base
+        ));
+        let request = super::super::httpd::Request {
+            method: "POST".into(),
+            path: "/v1/responses".into(),
+            headers: vec![("accept".into(), "application/json;profile=agent".into())],
+            body: br#"{"model":"o/m","input":"hi"}"#.to_vec(),
+        };
+        let _ = super::super::routes::route(&request, &gateway);
+        let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(
+            seen[0].accept, "application/json;profile=agent",
+            "直通用 agent 的 Accept"
+        );
+
+        // 翻译：另一家 API 的应答是引擎自己要读的——Accept 保持引擎默认。
+        let chat_vendor = fake_vendor(
+            200,
+            "application/json",
+            r#"{"id":"c1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,
+        );
+        // sandbox() 持全局 TEST_SANDBOX_LOCK；同测试第二次取前先放掉。
+        drop(_sandbox);
+        let (gateway, _sandbox) = sandbox(&one_chat_vendor(&chat_vendor));
+        let request = super::super::httpd::Request {
+            method: "POST".into(),
+            path: "/v1/responses".into(),
+            headers: vec![("accept".into(), "application/json;profile=agent".into())],
+            body: br#"{"model":"p/m","input":"hi"}"#.to_vec(),
+        };
+        let _ = super::super::routes::route(&request, &gateway);
+        let seen = chat_vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(
+            seen[0].accept, "application/json",
+            "翻译路径保持引擎默认 Accept（Go 同口径）"
+        );
+    }
+
+    /// custom 工具与普通 function 在 responses↔chat 翻译两向都验（Go
+    /// wholeResult/wholeEncoder，commit cc6057db7）：请求把 custom 压平给
+    /// chat；应答还原时 custom 的自由文本参数原样保留（"2.0"/"1.0.2" 不改），
+    /// 普通 function 的参数仍丢零分数（2500.0→2500）。流式与整块都测。
+    #[test]
+    fn custom_tool_numbers_survive_chat_translation() {
+        const TOOLS: &str = r#"[
+            {"type":"function","name":"wait","parameters":{"type":"object","properties":{"ms":{"type":"number"}}}},
+            {"type":"custom","name":"apply_patch","description":"edit"}
+        ]"#;
+        let custom_args = r#"{"input":"x = "2.0"; v = "1.0.2"; n = 3.0"}"#;
+
+        // ── 整块 ──────────────────────────────────────────────────────
+        let reply_json = json!({
+            "id": "c1", "object": "chat.completion", "model": "m",
+            "choices": [{"index": 0, "message": {
+                "role": "assistant", "content": null,
+                "tool_calls": [
+                    {"id": "call_a", "type": "function", "function": {"name": "apply_patch", "arguments": custom_args}},
+                    {"id": "call_b", "type": "function", "function": {"name": "wait", "arguments": "{\"ms\":2500.0}"}}
+                ]
+            }, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        });
+        let reply_text: &'static str = Box::leak(reply_json.to_string().into_boxed_str());
+        let vendor = fake_vendor(200, "application/json", reply_text);
+        let (gateway, sandbox_guard) = sandbox(&one_chat_vendor(&vendor));
+        let reply = route_responses(
+            &gateway,
+            format!(r#"{{"model":"p/m","input":"do things","tools":{TOOLS}}}"#),
+        );
+        {
+            let seen = vendor.seen.lock().unwrap_or_else(|p| p.into_inner());
+            let sent: Value = serde_json::from_slice(&seen[0].body).unwrap();
+            let names: Vec<&str> = sent["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, vec!["wait", "apply_patch"]);
+            assert_eq!(
+                sent["tools"][1]["function"]["parameters"]["properties"]["input"]["type"],
+                "string"
+            );
+        }
+        let Reply::Json { status, body } = reply else {
+            panic!("json reply")
+        };
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let out = v["output"].as_array().unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["type"], "custom_tool_call");
+        assert_eq!(out[0]["name"], "apply_patch");
+        assert_eq!(out[0]["input"], custom_args);
+        assert_eq!(out[1]["type"], "function_call");
+        assert_eq!(out[1]["name"], "wait");
+        assert_eq!(out[1]["arguments"], r#"{"ms":2500}"#);
+        drop(sandbox_guard);
+
+        // ── 流式 ──────────────────────────────────────────────────────
+        let (head, tail) = custom_args.split_at(custom_args.len() / 2);
+        let chunks = vec![
+            json!({"id":"s1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,
+                "delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"apply_patch","arguments":head}}]},
+                "finish_reason":null}]}),
+            json!({"id":"s1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,
+                "delta":{"tool_calls":[{"index":0,"function":{"arguments":tail}}]},
+                "finish_reason":null}]}),
+            json!({"id":"s1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,
+                "delta":{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"wait","arguments":"{\"ms\":2500.0}"}}]},
+                "finish_reason":null}]}),
+            json!({"id":"s1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,
+                "delta":{},"finish_reason":"tool_calls"}],
+                "usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}),
+        ];
+        let mut sse = String::new();
+        for chunk in chunks {
+            sse.push_str("data: ");
+            sse.push_str(&chunk.to_string());
+            sse.push_str("\n\n");
+        }
+        sse.push_str("data: [DONE]\n\n");
+        let sse: &'static str = Box::leak(sse.into_boxed_str());
+        let vendor = fake_vendor(200, "text/event-stream", sse);
+        let (gateway, _sandbox) = sandbox(&one_chat_vendor(&vendor));
+        let reply = route_responses(
+            &gateway,
+            format!(r#"{{"model":"p/m","input":"x","stream":true,"tools":{TOOLS}}}"#),
+        );
+        let Reply::Stream { mut reader, .. } = reply else {
+            panic!("stream reply")
+        };
+        let mut out = String::new();
+        reader.read_to_string(&mut out).expect("read sse");
+        let frames = parse_frames(&out);
+        let done: Vec<&Value> = frames
+            .iter()
+            .filter(|(name, _)| name == "response.output_item.done")
+            .map(|(_, v)| &v["item"])
+            .collect();
+        assert_eq!(done.len(), 2);
+        assert_eq!(done[0]["type"], "custom_tool_call");
+        assert_eq!(done[0]["input"], custom_args);
+        assert_eq!(done[1]["type"], "function_call");
+        assert_eq!(done[1]["arguments"], r#"{"ms":2500}"#);
     }
 }

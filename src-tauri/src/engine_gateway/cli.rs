@@ -270,6 +270,14 @@ fn apply_pairs(provider: &mut Provider, pairs: &[String]) -> Result<(), String> 
                 );
             }
             "catalog" => provider.catalog = value.to_string(),
+            "imageside" => {
+                let n: u32 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("imageSide: expected a number, got {value:?}"))?;
+                let n = super::image_shrink::normal_image_side(n);
+                provider.image_side = if n == 0 { None } else { Some(n) };
+            }
             // region/plan（Go seedApplyRegion 同款）：在 preset 的 Regions 里
             // 挑一组，整组覆盖端点——zhipu 的 `region=coding` 就是这么把
             // 按量端点换成 Coding Plan 端点的。
@@ -429,6 +437,43 @@ mod tests {
         assert_eq!(p.chat, "https://api.deepseek.com/v1");
         assert_eq!(p.key, "key-offline");
         assert_eq!(p.preset, "deepseek");
+    }
+
+    /// imageSide 走 provider set/add 的 k=v：夹到 256..=8192，0 清空。
+    #[test]
+    fn provider_imageside_pair_clamps_and_clears() {
+        let _sb = sandbox();
+        run(&[
+            "provider".into(),
+            "add".into(),
+            "local".into(),
+            "k".into(),
+            "url=http://127.0.0.1:9/v1".into(),
+            "imageSide=1024".into(),
+        ])
+        .expect("add with imageSide");
+        let store = super::super::store::Store::load().expect("store");
+        assert_eq!(store.find("local").unwrap().image_side, Some(1024));
+
+        run(&[
+            "provider".into(),
+            "set".into(),
+            "local".into(),
+            "imageSide=99999".into(),
+        ])
+        .expect("set clamps imageSide");
+        let store = super::super::store::Store::load().expect("store");
+        assert_eq!(store.find("local").unwrap().image_side, Some(8192));
+
+        run(&[
+            "provider".into(),
+            "set".into(),
+            "local".into(),
+            "imageSide=0".into(),
+        ])
+        .expect("set clears imageSide");
+        let store = super::super::store::Store::load().expect("store");
+        assert_eq!(store.find("local").unwrap().image_side, None);
     }
 
     /// zhipu 的 `region=coding`：端点整组切到 Coding Plan。

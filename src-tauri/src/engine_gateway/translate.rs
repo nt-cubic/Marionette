@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 /// 消息块的种类。
 #[derive(Clone, Copy, PartialEq)]
-enum PartKind {
+pub(crate) enum PartKind {
     Text,
     Image,
     ToolCall,
@@ -35,28 +35,28 @@ enum PartKind {
 }
 
 #[derive(Clone)]
-struct Part {
-    kind: PartKind,
+pub(crate) struct Part {
+    pub(crate) kind: PartKind,
     /// text 正文 / tool_result 的输出文本
-    text: String,
+    pub(crate) text: String,
     /// image：data: URL 拆出的内联形态（media_type + base64 data）
-    media_type: String,
-    data: String,
+    pub(crate) media_type: String,
+    pub(crate) data: String,
     /// image：只有 URL、没有内联数据时保留
-    url: String,
+    pub(crate) url: String,
     /// tool_call
-    id: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
     /// tool_call 参数：JSON 对象（Null 视为 {}，见 args_of——anthropic 的
     /// input 恒为对象，chat/responses 的 arguments 恒为它的序列化串）
-    args: Value,
+    pub(crate) args: Value,
     /// tool_result
-    call_id: String,
-    is_error: bool,
+    pub(crate) call_id: String,
+    pub(crate) is_error: bool,
     /// tool_result 附带的图（anthropic tool_result 的 content 块 /
     /// responses function_call_output 的数组 output；chat 的 tool 消息
     /// 内容数组）
-    images: Vec<Part>,
+    pub(crate) images: Vec<Part>,
 }
 
 impl Part {
@@ -136,19 +136,22 @@ struct ToolDef {
 }
 
 #[derive(Clone)]
-struct Message {
-    role: String,
-    parts: Vec<Part>,
+pub(crate) struct Message {
+    pub(crate) role: String,
+    pub(crate) parts: Vec<Part>,
 }
 
-/// 三种协议共通的请求面。role 只有 user/assistant——system 一律提取到
-/// `system` 字段（chat 的 system/developer 消息、anthropic 的顶层 system、
-/// responses 的 instructions + 前置 system/developer item 都归这里）。
+/// 三种协议共通的请求面。role 基本是 user/assistant——**开头**的 system
+/// 提取到 `system` 字段（chat 的 system/developer 消息、anthropic 的顶层
+/// system、responses 的 instructions + 前置 system/developer item 都归这里）；
+/// **中途**的（第一条回复/工具结果之后）以 system/developer 角色留在
+/// `messages` 原位（Go readChat/readAnthropic 同款），构建侧的
+/// [`response_instructions`] 负责讲成 `<system-reminder>`，不碰缓存前缀。
 #[derive(Clone, Default)]
-struct Ir {
-    model: String,
+pub(crate) struct Ir {
+    pub(crate) model: String,
     system: String,
-    messages: Vec<Message>,
+    pub(crate) messages: Vec<Message>,
     tools: Vec<ToolDef>,
     /// "" | auto | none | required | name:<tool>（magpie 的内部拼写，
     /// 各协议的 tool_choice 形态在 build 侧展开）
@@ -157,7 +160,7 @@ struct Ir {
     temperature: Option<f64>,
     top_p: Option<f64>,
     stop: Vec<String>,
-    stream: bool,
+    pub(crate) stream: bool,
     /// 请求要的思考强度（"" = 没要）。三协议各有各的字段，翻译时必须带过去——
     /// 不带 = codex/Claude Code 选的强度被静默吞掉，厂商按默认档思考。
     effort: String,
@@ -283,6 +286,24 @@ fn output_parts(content: &Value) -> (String, Vec<Part>) {
                             images.push(image_part(&u));
                         }
                     }
+                    // anthropic 的 {type:image, source:{type:base64|url, media_type, data|url}}
+                    "image" => {
+                        if let Some(src) = it.get("source") {
+                            if get_str(src, "type").as_deref() == Some("url") {
+                                images.push(Part::image(
+                                    "",
+                                    "",
+                                    get_str(src, "url").unwrap_or_default(),
+                                ));
+                            } else {
+                                images.push(Part::image(
+                                    get_str(src, "media_type").unwrap_or_default(),
+                                    get_str(src, "data").unwrap_or_default(),
+                                    "",
+                                ));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -341,7 +362,7 @@ fn chat_parts(content: &Value) -> Vec<Part> {
 }
 
 /// openai chat/completions 请求体 → IR（readChat 同款）。
-fn parse_chat(body: &Value) -> Result<Ir, String> {
+pub(crate) fn parse_chat(body: &Value) -> Result<Ir, String> {
     if !body.is_object() {
         return Err(err_not_object("request"));
     }
@@ -378,12 +399,25 @@ fn parse_chat(body: &Value) -> Result<Ir, String> {
         .and_then(|v| v.as_array())
         .ok_or("invalid request: messages")?;
     let mut sys: Vec<String> = Vec::new();
+    // replied：会话已开过口（assistant 回复或工具结果之后）。中途才来的
+    // system/developer（ZCode 每轮/每工具回合后的提醒）照上游留在回合内、
+    // 以 IR 的 system/developer 角色保位——折进顶层 system 会每轮改写
+    // 上游缓存的会话前缀，每回合都全量写缓存零命中（#7204）；构建侧的
+    // response_instructions 会把它讲成 <system-reminder>。开头的仍折叠，
+    // 缓存前缀不动。
+    let mut replied = false;
     for m in messages {
         match get_str(m, "role").unwrap_or_default().as_str() {
-            // system 与 developer 同待遇：都折叠进顶层 system（Go 同款）
             "system" | "developer" => {
                 let t = string_or_text(m.get("content").unwrap_or(&Value::Null));
-                if !t.is_empty() {
+                if replied {
+                    if !t.is_empty() {
+                        ir.messages.push(Message {
+                            role: get_str(m, "role").unwrap_or_default(),
+                            parts: vec![Part::text(t)],
+                        });
+                    }
+                } else if !t.is_empty() {
                     sys.push(t);
                 }
             }
@@ -392,6 +426,7 @@ fn parse_chat(body: &Value) -> Result<Ir, String> {
                 parts: chat_parts(m.get("content").unwrap_or(&Value::Null)),
             }),
             "assistant" => {
+                replied = true;
                 let mut parts = chat_parts(m.get("content").unwrap_or(&Value::Null));
                 if let Some(calls) = m.get("tool_calls").and_then(|c| c.as_array()) {
                     for tc in calls {
@@ -416,6 +451,7 @@ fn parse_chat(body: &Value) -> Result<Ir, String> {
                 });
             }
             "tool" => {
+                replied = true;
                 // chat 的 tool 消息在 IR 里是一条 user 消息的 tool_result 块
                 // （anthropic/responses 同款语义：结果由 user 侧交回）
                 let (text, images) = output_parts(m.get("content").unwrap_or(&Value::Null));
@@ -512,7 +548,7 @@ pub(crate) fn openai_format(raw: &Value) -> Option<Value> {
 }
 
 /// anthropic /v1/messages 请求体 → IR（readAnthropic 同款子集）。
-fn parse_anthropic(body: &Value) -> Result<Ir, String> {
+pub(crate) fn parse_anthropic(body: &Value) -> Result<Ir, String> {
     if !body.is_object() {
         return Err(err_not_object("request"));
     }
@@ -543,12 +579,34 @@ fn parse_anthropic(body: &Value) -> Result<Ir, String> {
         .get("messages")
         .and_then(|v| v.as_array())
         .ok_or("invalid request: messages")?;
+    // Claude Code 内联定义的工具（f0eed8ea0）：tool_addition 带整个
+    // tool_definition、或 ToolSearch 的应答（tool_result content）里带
+    // tool_definition 块——定义提升进请求的 tools（清单里已有的赢），
+    // 块本身丢弃（跨协议没有对应形状），模型才被提供到这个工具。
+    let mut lifted: Vec<ToolDef> = Vec::new();
+    fn lift_definition(def: &Value, lifted: &mut Vec<ToolDef>) {
+        let name = get_str(def, "name").unwrap_or_default();
+        if name.is_empty() || !def.is_object() {
+            return;
+        }
+        if lifted.iter().any(|t| t.name == name) {
+            return;
+        }
+        lifted.push(ToolDef {
+            name,
+            description: get_str(def, "description").unwrap_or_default(),
+            schema: def.get("input_schema").cloned().unwrap_or(Value::Null),
+        });
+    }
     for m in messages {
-        // anthropic 只认 user/assistant；其余（system 消息等罕见形态）按 user 收
-        let role = if get_str(m, "role").as_deref() == Some("assistant") {
-            "assistant"
-        } else {
-            "user"
+        // anthropic 只认 user/assistant；system 角色的中途消息（Claude
+        // Desktop / Claude Code 会发）保位进 IR，由 response_instructions
+        // 折进 system 或讲成 <system-reminder>（Go readAnthropic 保留
+        // m.Role 同款）；其余罕见角色按 user 收
+        let role = match get_str(m, "role").as_deref() {
+            Some("assistant") => "assistant",
+            Some("system") => "system",
+            _ => "user",
         };
         let mut parts = Vec::new();
         match m.get("content") {
@@ -588,6 +646,23 @@ fn parse_anthropic(body: &Value) -> Result<Ir, String> {
                                 .unwrap_or_else(|| json!({})),
                         )),
                         "tool_result" => {
+                            // ToolSearch 应答携带定义本身时（#5404）：块里的
+                            // tool_definition 提升进 tools，位置上换成
+                            // tool_reference（跨协议侧 output_parts 只读文本/
+                            // 图，两种块都不可见，提升才是可观察效果）
+                            if let Some(blocks) =
+                                b.get("content").and_then(|c| c.as_array())
+                            {
+                                for tb in blocks {
+                                    if get_str(tb, "type").as_deref() == Some("tool_definition")
+                                    {
+                                        lift_definition(
+                                            tb.get("definition").unwrap_or(&Value::Null),
+                                            &mut lifted,
+                                        );
+                                    }
+                                }
+                            }
                             let (text, images) =
                                 output_parts(b.get("content").unwrap_or(&Value::Null));
                             let mut p = Part::tool_result(
@@ -598,6 +673,17 @@ fn parse_anthropic(body: &Value) -> Result<Ir, String> {
                             p.is_error =
                                 b.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false);
                             parts.push(p);
+                        }
+                        // Claude Code 的 tool_addition 带整个定义：提升，块丢弃
+                        "tool_addition" => {
+                            if b.pointer("/tool/type").and_then(|t| t.as_str())
+                                == Some("tool_definition")
+                            {
+                                lift_definition(
+                                    b.pointer("/tool/definition").unwrap_or(&Value::Null),
+                                    &mut lifted,
+                                );
+                            }
                         }
                         // thinking 文本留成 Thinking 块（Go readAnthropic 保留
                         // Thinking+Signature）：翻到 chat 时 build_chat 暂存、
@@ -634,6 +720,12 @@ fn parse_anthropic(body: &Value) -> Result<Ir, String> {
                 description: get_str(t, "description").unwrap_or_default(),
                 schema: t.get("input_schema").cloned().unwrap_or(Value::Null),
             });
+        }
+    }
+    // 内联提升的定义排在自带 tools 之后；清单里已有的名字赢（Go 同款）
+    for t in lifted {
+        if !ir.tools.iter().any(|x| x.name == t.name) {
+            ir.tools.push(t);
         }
     }
     if let Some(tc) = body.get("tool_choice") {
@@ -1065,7 +1157,7 @@ fn call_args_of(it: &Value) -> Value {
 }
 
 /// openai responses 请求体 → IR（readResponses 同款子集）。
-fn parse_responses(body: &Value) -> Result<Ir, String> {
+pub(crate) fn parse_responses(body: &Value) -> Result<Ir, String> {
     if !body.is_object() {
         return Err(err_not_object("request"));
     }
@@ -1167,26 +1259,127 @@ fn parse_responses(body: &Value) -> Result<Ir, String> {
                     Some("function_call_output" | "custom_tool_call_output")
                 ) && get_str(it, "call_id").unwrap_or_default().is_empty()
             };
-            // 在场的结果：没有结果的调用补一条合成结果（Go pairToolItems）
-            let mut answered: HashSet<String> = items
-                .iter()
-                .filter(|it| {
-                    matches!(
-                        get_str(it, "type").as_deref(),
-                        Some("function_call_output" | "custom_tool_call_output")
-                    )
-                })
-                .filter_map(|it| get_str(it, "call_id"))
-                .filter(|c| !c.is_empty())
-                .collect();
-            let mut synthetic: Vec<Message> = Vec::new();
+            // 配对口径（Go pairToolItems，7ae9f269c）：已答 = 调用**之后**有
+            // 同 id 的结果——结果在调用之前的不算（上下文压缩代理会把自家
+            // 调用的结果放在调用前面），同一 id 在首次往来之后再用的同样
+            // 算没答。没答的调用取它前面最近一个没人认领的同种类同 id
+            // 结果，挪到这串调用的末尾（结果讲的话不丢、同一 id 不答
+            // 两次）；再没有才补合成结果。tool_search_call 不参与配对。
+            let is_paired_call = |t: &str| t == "function_call" || t == "custom_tool_call";
+            let is_paired_result = |t: &str| {
+                t == "function_call_output" || t == "custom_tool_call_output"
+            };
+            let mut later = vec![false; items.len()];
+            {
+                let mut after: HashSet<String> = HashSet::new();
+                for j in (0..items.len()).rev() {
+                    let t = get_str(&items[j], "type").unwrap_or_default();
+                    let cid = get_str(&items[j], "call_id").unwrap_or_default();
+                    if cid.is_empty() {
+                        continue;
+                    }
+                    if is_paired_result(&t) {
+                        after.insert(cid);
+                    } else if is_paired_call(&t) {
+                        later[j] = after.contains(&cid);
+                    }
+                }
+            }
+            let result_message = |it: &Value| -> Message {
+                let (text, images) = output_parts(it.get("output").unwrap_or(&Value::Null));
+                Message {
+                    role: "user".into(),
+                    parts: vec![Part::tool_result(
+                        get_str(it, "call_id").unwrap_or_default(),
+                        text,
+                        images,
+                    )],
+                }
+            };
+            let mut owed: HashMap<usize, Message> = HashMap::new();
+            let mut moved: HashSet<usize> = HashSet::new();
+            {
+                let mut called: HashSet<String> = HashSet::new();
+                let mut spare: HashMap<String, Vec<usize>> = HashMap::new();
+                for (j, it) in items.iter().enumerate() {
+                    let t = get_str(it, "type").unwrap_or_default();
+                    let cid = get_str(it, "call_id").unwrap_or_default();
+                    if cid.is_empty() {
+                        continue;
+                    }
+                    if is_paired_result(&t) {
+                        if !called.contains(&cid) {
+                            spare.entry(cid).or_default().push(j);
+                        }
+                    } else if is_paired_call(&t) {
+                        called.insert(cid.clone());
+                        if later[j] {
+                            continue;
+                        }
+                        let kind = if t == "custom_tool_call" {
+                            "custom_tool_call_output"
+                        } else {
+                            "function_call_output"
+                        };
+                        let mut taken = None;
+                        if let Some(sp) = spare.get(&cid) {
+                            for &r in sp {
+                                if !moved.contains(&r)
+                                    && get_str(&items[r], "type").as_deref() == Some(kind)
+                                {
+                                    taken = Some(r);
+                                }
+                            }
+                        }
+                        if let Some(r) = taken {
+                            moved.insert(r);
+                            owed.insert(j, result_message(&items[r]));
+                        } else {
+                            owed.insert(
+                                j,
+                                Message {
+                                    role: "user".into(),
+                                    parts: vec![Part::tool_result(
+                                        cid,
+                                        UNAVAILABLE_RESULT,
+                                        Vec::new(),
+                                    )],
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            // due：当前这串调用/结果欠下的结果（挪来的或合成的），串尾冲刷
+            let mut due: Vec<Message> = Vec::new();
             // 没有 call_id 的结果（Go orphanedToolOutputs）：变成 user 文本；
             // 夹在调用与结果之间的先攒着，等这一串调用/结果结束再放
             let mut pending: Vec<Message> = Vec::new();
+            // replied：会话已开过口（assistant 回复、工具往来、思考 item
+            // 之后）。中途的 system/developer item 照上游留在原位、以
+            // <system-reminder> 讲成 system 的话而不是 user 的话（Go
+            // readResponsesFor 同款）——折进 instructions 会改写上游缓存
+            // 的会话前缀起点，每回合全量写缓存（#502/#7204 同族）。
+            let mut replied = false;
             let (mut in_calls, mut had_results) = (false, false);
             for (i, it) in items.iter().enumerate() {
                 let ty = get_str(it, "type").unwrap_or_default();
                 let is_orphan = orphan(it);
+                let is_moved = moved.contains(&i);
+                {
+                    let opens = get_str(it, "role").as_deref() == Some("assistant")
+                        || ty.starts_with("function_call")
+                        || ty.starts_with("custom_tool_call")
+                        || ty.starts_with("tool_search")
+                        || ty == "reasoning";
+                    if opens {
+                        replied = true;
+                    }
+                }
+                // 挪走的结果不在原位置出场（它已记进 owed，随调用走）
+                if is_moved {
+                    continue;
+                }
                 if !is_orphan {
                     if is_call_item(&ty) {
                         if had_results {
@@ -1206,11 +1399,18 @@ fn parse_responses(body: &Value) -> Result<Ir, String> {
                         let role = get_str(it, "role").unwrap_or_default();
                         let parts = responses_parts(it.get("content").unwrap_or(&Value::Null));
                         if role == "system" || role == "developer" {
-                            // instructions item / 消息形的 system：一律折叠进顶层
-                            // system（Go 对「回合已开始后」的 developer item 另有
-                            // system-reminder 保位处理，本矩阵简化为全折叠）
                             let t = string_or_text(it.get("content").unwrap_or(&Value::Null));
-                            if !t.is_empty() {
+                            if replied {
+                                // 中途的保位：不讲进 instructions
+                                if !t.is_empty() {
+                                    ir.messages.push(Message {
+                                        role: "user".into(),
+                                        parts: vec![Part::text(format!(
+                                            "<system-reminder>\n{t}\n</system-reminder>"
+                                        ))],
+                                    });
+                                }
+                            } else if !t.is_empty() {
                                 sys.push(t);
                             }
                             break 'item;
@@ -1248,19 +1448,8 @@ fn parse_responses(body: &Value) -> Result<Ir, String> {
                             role: "assistant".into(),
                             parts: vec![Part::tool_call(call_id.clone(), name, args)],
                         });
-                        if (ty == "function_call" || ty == "custom_tool_call")
-                            && !call_id.is_empty()
-                            && !answered.contains(&call_id)
-                        {
-                            answered.insert(call_id.clone());
-                            synthetic.push(Message {
-                                role: "user".into(),
-                                parts: vec![Part::tool_result(
-                                    call_id,
-                                    UNAVAILABLE_RESULT,
-                                    Vec::new(),
-                                )],
-                            });
+                        if let Some(msg) = owed.remove(&i) {
+                            due.push(msg);
                         }
                         break 'item;
                     }
@@ -1345,23 +1534,25 @@ fn parse_responses(body: &Value) -> Result<Ir, String> {
                     // web_search_call / local_shell_call / image_generation_call 等其余
                     // item：Go 同样不跨协议，丢弃
                 }
-                // 一串调用/结果的末尾：补合成结果（orphan 在 Go 里已是消息，不算串内）
+                // 一串调用/结果的末尾：冲刷欠下的结果（orphan 在 Go 里已是
+                // 消息、挪走的已让位，都不算串内）
                 let exch = |x: &Value| {
                     let t = get_str(x, "type").unwrap_or_default();
                     (is_call_item(&t) || is_result_item(&t)) && !orphan(x)
                 };
-                if !synthetic.is_empty()
+                if !due.is_empty()
                     && exch(it)
                     && !items[i + 1..]
                         .iter()
-                        .find(|n| !orphan(n))
-                        .map_or(false, |n| exch(n))
+                        .enumerate()
+                        .find(|(j, n)| !orphan(n) && !moved.contains(&(i + 1 + j)))
+                        .map_or(false, |(_, n)| exch(n))
                 {
-                    ir.messages.append(&mut synthetic);
+                    ir.messages.append(&mut due);
                 }
             }
             ir.messages.append(&mut pending);
-            ir.messages.append(&mut synthetic);
+            ir.messages.append(&mut due);
             ir.system = sys
                 .into_iter()
                 .filter(|s| !s.is_empty())
@@ -1454,14 +1645,179 @@ fn tool_choice_responses(ir: &Ir) -> Value {
     }
 }
 
+/// Go responseInstructions：三种构建器共用的 instruction 角色折叠。IR 里
+/// 有 system/developer 消息时（chat/anthropic 的中途保位消息）：开头的
+/// （还没有回复/工具结果/思考）并进顶层 system；中途的以
+/// `<system-reminder>` 讲在原位、算 system 的话而不是 user 的话——顶层
+/// system 与更早的消息逐字节不动，上游的会话缓存前缀才逐轮稳定
+/// （#7204/#502）。最后合并相邻同角色消息（Go 同款 mergeTurns）。
+fn response_instructions(ir: &Ir) -> Ir {
+    if !ir
+        .messages
+        .iter()
+        .any(|m| m.role == "system" || m.role == "developer")
+    {
+        return ir.clone();
+    }
+    let mut out = Ir {
+        messages: Vec::with_capacity(ir.messages.len()),
+        system: ir.system.clone(),
+        ..ir.clone()
+    };
+    let mut replied = false;
+    for m in &ir.messages {
+        if m.role == "assistant"
+            || m.parts.iter().any(|p| {
+                matches!(
+                    p.kind,
+                    PartKind::ToolCall | PartKind::ToolResult | PartKind::Thinking
+                )
+            })
+        {
+            replied = true;
+        }
+        if m.role == "system" || m.role == "developer" {
+            let t: String = m
+                .parts
+                .iter()
+                .filter(|p| p.kind == PartKind::Text)
+                .map(|p| p.text.as_str())
+                .collect();
+            if !t.is_empty() {
+                if replied {
+                    out.messages.push(Message {
+                        role: "user".into(),
+                        parts: vec![Part::text(format!(
+                            "<system-reminder>\n{t}\n</system-reminder>"
+                        ))],
+                    });
+                } else {
+                    if !out.system.is_empty() {
+                        out.system.push_str("\n\n");
+                    }
+                    out.system.push_str(&t);
+                }
+            }
+            continue;
+        }
+        out.messages.push(m.clone());
+    }
+    out.messages = merge_turns(std::mem::take(&mut out.messages));
+    out
+}
+
+/// Go joinToolRuns（9698622e0）：夹在调用与结果之间的 item 挪到这串
+/// 调用/结果之后——严格上游读到 run 在那里断掉，会拒收调用自己的结果
+/// 「No tool output found for tool call <id>」，之后的每一轮都同样失败
+/// （#7975）。模型自己的 assistant 文本例外：挪到本轮第一个调用之前，
+/// 紧邻它的 reasoning 随行（Go 同款）。
+fn join_tool_runs(input: Vec<Value>) -> Vec<Value> {
+    let kind_of =
+        |it: &Value| {
+            (
+                get_str(it, "type").unwrap_or_default(),
+                get_str(it, "role").unwrap_or_default(),
+                get_str(it, "call_id").unwrap_or_default(),
+            )
+        };
+    let n = input.len();
+    // later[i]：第 i 个调用后面有同 id 的结果
+    let mut later = vec![false; n];
+    {
+        let mut ahead: HashSet<String> = HashSet::new();
+        for j in (0..n).rev() {
+            let (t, _, cid) = kind_of(&input[j]);
+            if cid.is_empty() {
+                continue;
+            }
+            if t.ends_with("_output") {
+                ahead.insert(cid);
+            } else {
+                later[j] = ahead.contains(&cid);
+            }
+        }
+    }
+    let models_own = |t: &str, role: &str| {
+        t == "reasoning" || (t == "message" && role == "assistant") || t.ends_with("_call")
+    };
+    let mut out: Vec<Value> = Vec::with_capacity(n);
+    let mut kinds: Vec<String> = Vec::with_capacity(n);
+    let mut held: Vec<Value> = Vec::new();
+    // open：本轮还欠结果的调用；answering：本轮已有结果到达；first：本轮
+    // 第一个调用在 out 里的位置
+    let mut open: HashSet<String> = HashSet::new();
+    let mut answering = false;
+    let mut first = 0usize;
+    for (i, raw) in input.into_iter().enumerate() {
+        let (t, role, cid) = kind_of(&raw);
+        if !cid.is_empty() && t.ends_with("_output") {
+            if open.contains(&cid) {
+                open.remove(&cid);
+                answering = true;
+            }
+        } else if !cid.is_empty() {
+            if later[i] {
+                if open.is_empty() {
+                    first = out.len();
+                }
+                open.insert(cid);
+            }
+        } else if !open.is_empty() && (answering || !models_own(&t, &role)) {
+            // 夹进 run 的 steer / 提示：hold 到 run 收口之后
+            held.push(raw);
+            continue;
+        } else if !open.is_empty() && t == "message" {
+            // 模型自己的文本夹在它的调用之间：挪到本轮第一个调用之前，
+            // 紧邻的 reasoning（out 末尾连续的 reasoning item）随行
+            let mut from = out.len();
+            while from > first && kinds[from - 1] == "reasoning" {
+                from -= 1;
+            }
+            let mut seg = out.split_off(from);
+            let mut seg_kinds = kinds.split_off(from);
+            seg.push(raw);
+            seg_kinds.push(t);
+            let n_seg = seg.len();
+            let tail = out.split_off(first);
+            let tail_kinds = kinds.split_off(first);
+            out.append(&mut seg);
+            out.extend(tail);
+            kinds.append(&mut seg_kinds);
+            kinds.extend(tail_kinds);
+            first += n_seg;
+            continue;
+        }
+        out.push(raw);
+        kinds.push(t);
+        if open.is_empty() {
+            let n_held = held.len();
+            out.append(&mut held);
+            kinds.extend(std::iter::repeat(String::new()).take(n_held));
+            answering = false;
+        }
+    }
+    out
+}
+
 /// IR → openai chat/completions 请求体（buildChat 同款子集）。
 fn build_chat(ir: &Ir) -> Value {
+    let ir = &response_instructions(ir);
     let mut messages: Vec<Value> = Vec::new();
     if !ir.system.is_empty() {
         messages.push(json!({"role": "system", "content": ir.system}));
     }
+    // 工具附图挪到下一条 user 消息（Go buildChat 的 seeLater/showSeen，
+    // ed1148ab9 侧的翻译半边）：chat 的 tool 消息只收文本，OpenCode Go
+    // 端点后的厂商按这条拒收 422（#8457）。图片随注
+    // `[From the result of <tool> (tool call <id>):]` 并进紧随的 user
+    // 消息开头（没有就自己成一条），tool 消息正文里加注说明图片随后来。
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut seen: Vec<Value> = Vec::new();
     for m in &ir.messages {
         if m.role == "assistant" {
+            if !seen.is_empty() {
+                messages.push(json!({"role": "user", "content": std::mem::take(&mut seen)}));
+            }
             let text: String = m
                 .parts
                 .iter()
@@ -1473,6 +1829,7 @@ fn build_chat(ir: &Ir) -> Value {
                 .iter()
                 .filter(|p| p.kind == PartKind::ToolCall)
                 .map(|p| {
+                    names.insert(p.id.clone(), p.name.clone());
                     json!({"id": p.id, "type": "function",
                         "function": {"name": p.name, "arguments": args_string(p)}})
                 })
@@ -1508,19 +1865,33 @@ fn build_chat(ir: &Ir) -> Value {
         // assistant，正文消息垫后），正文再出
         let mut tool_msgs: Vec<Value> = Vec::new();
         for p in m.parts.iter().filter(|p| p.kind == PartKind::ToolResult) {
-            // 注：与 Go 有意不同——Go 把工具附图挪到下一条 user 消息并加注
-            // （见 buildChat 的 seeLater）；这里保留在 tool 消息的 content
-            // 数组里（现代 chat completions 接受 parts 数组），省一条合成消息
-            let content = if p.images.is_empty() {
-                json!(p.text)
-            } else {
-                let mut items = vec![json!({"type": "text", "text": p.text})];
-                for im in &p.images {
-                    items.push(json!({"type": "image_url", "image_url": {"url": data_url(im)}}));
+            let mut out = p.text.clone();
+            if !p.images.is_empty() {
+                let note = if p.images.len() == 1 {
+                    "[The tool returned an image; it follows in the next message.]".to_string()
+                } else {
+                    format!(
+                        "[The tool returned {} images; they follow in the next message.]",
+                        p.images.len()
+                    )
+                };
+                if !out.trim().is_empty() {
+                    out.push_str("\n\n");
                 }
-                Value::Array(items)
-            };
-            tool_msgs.push(json!({"role": "tool", "tool_call_id": p.call_id, "content": content}));
+                out.push_str(&note);
+                // 图片随注挪进 seen，冲刷到下一条 user 消息
+                let mut of = format!("tool call {}", p.call_id);
+                if let Some(name) = names.get(&p.call_id) {
+                    if !name.is_empty() {
+                        of = format!("{name} ({of})");
+                    }
+                }
+                seen.push(json!({"type": "text", "text": format!("[From the result of {of}:]")}));
+                for im in &p.images {
+                    seen.push(json!({"type": "image_url", "image_url": {"url": data_url(im)}}));
+                }
+            }
+            tool_msgs.push(json!({"role": "tool", "tool_call_id": p.call_id, "content": out}));
         }
         messages.append(&mut tool_msgs);
         let content_parts: Vec<&Part> = m
@@ -1528,24 +1899,33 @@ fn build_chat(ir: &Ir) -> Value {
             .iter()
             .filter(|p| p.kind != PartKind::ToolResult)
             .collect();
+        // 只有真的有正文才成 user 消息（Go flush 同款）：只有工具结果的
+        // 回合把 seen 留给下一条有正文的 user 消息，模型模板才不会读到
+        // 两条连续 user 消息
         if !content_parts.is_empty() {
-            if content_parts.iter().all(|p| p.kind == PartKind::Text) {
+            let mut parts: Vec<Value> = std::mem::take(&mut seen);
+            for p in &content_parts {
+                match p.kind {
+                    PartKind::Image => {
+                        parts.push(json!({"type": "image_url", "image_url": {"url": data_url(p)}}))
+                    }
+                    _ => parts.push(json!({"type": "text", "text": p.text})),
+                }
+            }
+            if parts.iter().all(|p| p.get("type").and_then(|t| t.as_str()) == Some("text")) {
                 // 纯文本：content 收成字符串（与 OpenAI 客户端的常见形态一致）
-                let text: String = content_parts.iter().map(|p| p.text.as_str()).collect();
+                let text: String = parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect();
                 messages.push(json!({"role": "user", "content": text}));
             } else {
-                let content: Vec<Value> = content_parts
-                    .iter()
-                    .map(|p| match p.kind {
-                        PartKind::Image => {
-                            json!({"type": "image_url", "image_url": {"url": data_url(p)}})
-                        }
-                        _ => json!({"type": "text", "text": p.text}),
-                    })
-                    .collect();
-                messages.push(json!({"role": "user", "content": content}));
+                messages.push(json!({"role": "user", "content": parts}));
             }
         }
+    }
+    if !seen.is_empty() {
+        messages.push(json!({"role": "user", "content": seen}));
     }
     let mut out = json!({"model": ir.model, "messages": messages, "stream": ir.stream});
     if !ir.cache_key.is_empty() {
@@ -1600,6 +1980,7 @@ fn build_chat(ir: &Ir) -> Value {
 
 /// IR → anthropic /v1/messages 请求体（anthropicBody 同款子集）。
 fn build_anthropic(ir: &Ir) -> Value {
+    let ir = &response_instructions(ir);
     // (role, blocks)：push 语义——相邻同角色合并成一条消息（chat 的连续
     // tool 消息必须并成一条 user 的多个 tool_result 块，anthropic 拒绝
     // 未配对的 tool_use）
@@ -1717,6 +2098,7 @@ fn build_anthropic(ir: &Ir) -> Value {
 
 /// IR → openai responses 请求体（buildResponses 同款子集）。
 fn build_responses(ir: &Ir) -> Value {
+    let ir = &response_instructions(ir);
     let mut input: Vec<Value> = Vec::new();
     for m in &ir.messages {
         let role = if m.role == "assistant" {
@@ -1779,6 +2161,9 @@ fn build_responses(ir: &Ir) -> Value {
         }
         flush(&mut input, role, &mut content);
     }
+    // 夹在调用与结果之间的 item 挪到 run 之后（Go buildResponses 收尾的
+    // joinToolRuns，#7975）
+    let input = join_tool_runs(input);
     let mut out = json!({"model": ir.model, "input": input, "stream": ir.stream, "store": false});
     if !ir.system.is_empty() {
         out["instructions"] = json!(ir.system);
@@ -2171,11 +2556,23 @@ impl ChatToolAccum {
     /// 拼好的 arguments 过 [`super::integral::whole_args`] 丢零分数——
     /// 模型写 `2500.0` 这类整值分数会被 Codex 的 serde 整单拒绝
     /// （Go grok_integral.go #1431/#3152）；整块改写与分片流改写等价。
+    /// 没有工具还原表（anthropic 等）时用这个：全部按整数去零分数处理。
     pub fn take(&mut self) -> Vec<ChatToolCall> {
+        self.take_with_tools(&ToolTable::new())
+    }
+
+    /// 带请求工具还原表取走（Go `wholeEncoder`/`customTool`（grok_integral.go:119/126/147，commit cc6057db7））：
+    /// 调用落在 custom 工具上时 arguments 是自由文本（代码/patch），原样保留
+    /// ——否则模型漏转义的引号会让 `wholeNums` 把文本里的 `"2.0"` 改成 `"2"`、
+    /// `"1.0.2"` 改成 `"1.2"`；普通 function 调用照常去零分数。
+    pub fn take_with_tools(&mut self, named: &ToolTable) -> Vec<ChatToolCall> {
         self.calls
             .drain(..)
             .map(|(_, mut c)| {
-                c.arguments = super::integral::whole_args(&c.arguments);
+                let custom = named.get(&c.name).is_some_and(|t| t.custom);
+                if !custom {
+                    c.arguments = super::integral::whole_args(&c.arguments);
+                }
                 c
             })
             .collect()
@@ -2291,6 +2688,10 @@ pub struct ResponsesToChat {
     next_tool: usize,
     saw_tool: bool,
     last_tool_out: Option<u64>,
+    /// 同一个 reasoning item 里上一个 summary part 已给过文本：下一个
+    /// part 前补 `\n\n`，标题才不会接进上一段的句尾（Go responsesDecoder
+    /// 的 thought，8c77bc88c）。新 reasoning item 复位。
+    thought: bool,
 }
 
 impl ResponsesToChat {
@@ -2307,6 +2708,7 @@ impl ResponsesToChat {
             next_tool: 0,
             saw_tool: false,
             last_tool_out: None,
+            thought: false,
         }
     }
 
@@ -2419,15 +2821,31 @@ impl ResponsesToChat {
                 if !d.is_empty() {
                     self.start(&mut out);
                     out.push(self.frame(json!({"reasoning_content": d}), None));
+                    if ty == "response.reasoning_summary_text.delta" {
+                        self.thought = true;
+                    }
+                }
+            }
+            "response.reasoning_summary_part.added" => {
+                // summary 按 part 来（各是标题+段落）：读过一段再来一段时
+                // 先补 \n\n——把多段当一条文本读的客户端（chat 的
+                // reasoning_content）才看到分段，而不是下一个标题接进
+                // 上一段的句子（8c77bc88c）
+                if self.thought {
+                    self.thought = false;
+                    out.push(self.frame(json!({"reasoning_content": "\n\n"}), None));
                 }
             }
             "response.output_item.added" => {
-                if let Some(item) = ev
-                    .get("item")
-                    .filter(|i| i.get("type").and_then(|t| t.as_str()) == Some("function_call"))
-                {
-                    let oi = out_index.unwrap_or(self.next_tool as u64);
-                    self.tool_start(oi, item, &mut out);
+                if let Some(item) = ev.get("item") {
+                    match item.get("type").and_then(|t| t.as_str()) {
+                        Some("reasoning") => self.thought = false,
+                        Some("function_call") => {
+                            let oi = out_index.unwrap_or(self.next_tool as u64);
+                            self.tool_start(oi, item, &mut out);
+                        }
+                        _ => {}
+                    }
                 }
             }
             "response.function_call_arguments.delta" => {
@@ -3178,6 +3596,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tool_accum_custom_tool_keeps_numbers_as_written() {
+        // Go wholeEncoder/customTool（grok_integral.go:119/126/147，commit cc6057db7）：custom 工具的自由文本参数原样
+        // 保留（模型漏转义的引号让文本里的 "2.0"/"1.0.2" 不被改），普通
+        // function 调用仍丢零分数。
+        let args = r#"{"input":"x = "2.0"; v = "1.0.2"; n = 3.0"}"#;
+        let mut acc = ChatToolAccum::new();
+        acc.feed(&[frag(0, "call_1", "exec", args)]);
+        acc.feed(&[frag(1, "call_2", "wait", r#"{"ms":2500.0}"#)]);
+        let mut named = ToolTable::new();
+        named.insert(
+            "exec".into(),
+            NsTool {
+                name: "exec".into(),
+                custom: true,
+                ..Default::default()
+            },
+        );
+        let calls = acc.take_with_tools(&named);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].arguments, args);
+        assert_eq!(calls[1].arguments, r#"{"ms":2500}"#);
+        // 无工具的 take() 口径不变：两条都按整数去零分数。
+        let mut acc = ChatToolAccum::new();
+        acc.feed(&[frag(0, "call_1", "exec", args)]);
+        let calls = acc.take();
+        assert_ne!(calls[0].arguments, args);
+        assert!(calls[0].arguments.contains(r#""2""#));
+    }
+
     // ---- Codex 的非 function 工具（custom / namespace / tool_search）----
 
     /// Codex 真实形态的 tools：普通 function、custom（apply_patch，带 grammar）、
@@ -3515,5 +3963,465 @@ mod tests {
             ("function_call", "shell")
         );
         assert!(it.get("namespace").is_none());
+    }
+
+    // -----------------------------------------------------------------
+    // 迟到的 system/developer 消息留在回合内（91dfeb071 / #7204 同族）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn chat_late_system_stays_in_turn() {
+        // ZCode 形态：开头 system + 每轮后的 system 提醒
+        let chat = v(r#"{"model":"m","messages":[
+                {"role":"system","content":"be nice"},
+                {"role":"user","content":"hi"},
+                {"role":"assistant","content":"hello"},
+                {"role":"system","content":"reminder: stay nice"},
+                {"role":"user","content":"again"}
+            ]}"#);
+        // anthropic：顶层 system 只有开头那条，缓存前缀逐轮不变
+        let anth = chat_to_anthropic(&chat).unwrap();
+        assert_eq!(anth["system"][0]["text"], "be nice");
+        let texts: Vec<&str> = anth["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .flat_map(|m| m["content"].as_array().unwrap().iter())
+            .filter(|b| b["type"] == "text")
+            .map(|b| b["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "hi",
+                "<system-reminder>\nreminder: stay nice\n</system-reminder>",
+                "again"
+            ]
+        );
+        // responses：instructions 不因中途 system 重写
+        let resp = chat_to_responses(&chat).unwrap();
+        assert_eq!(resp["instructions"], "be nice");
+        let user_texts: Vec<String> = resp["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["role"] == "user")
+            .map(|i| {
+                i["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["text"].as_str().unwrap())
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(
+            user_texts,
+            vec![
+                "hi".to_string(),
+                // 回合内 reminder 与紧随 user 正文并成一条（纯文本直连，
+                // Go joinTexts 同款）
+                "<system-reminder>\nreminder: stay nice\n</system-reminder>again".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn chat_leading_system_and_developer_still_fold() {
+        // 开头（第一条回复/工具结果之前）照旧折叠，多条以 \n\n 连；user
+        // 消息本身不算「开过口」——它后面的 developer 仍折进 system
+        let chat = v(r#"{"model":"m","messages":[
+                {"role":"developer","content":"dev rules"},
+                {"role":"system","content":"sys rules"},
+                {"role":"user","content":"hi"},
+                {"role":"developer","content":"still leading"}
+            ]}"#);
+        let anth = chat_to_anthropic(&chat).unwrap();
+        assert_eq!(
+            anth["system"][0]["text"],
+            "dev rules\n\nsys rules\n\nstill leading"
+        );
+        assert_eq!(anth["messages"].as_array().unwrap().len(), 1);
+        // assistant 回复之后的 developer 才算中途：留在回合里
+        let chat = v(r#"{"model":"m","messages":[
+                {"role":"user","content":"hi"},
+                {"role":"assistant","content":"hello"},
+                {"role":"developer","content":"late dev"}
+            ]}"#);
+        let chat2 = chat_to_anthropic(&chat).unwrap();
+        assert!(chat2.get("system").is_none());
+        let last = chat2["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["role"], "user");
+        assert_eq!(
+            last["content"][0]["text"],
+            "<system-reminder>\nlate dev\n</system-reminder>"
+        );
+    }
+
+    #[test]
+    fn responses_late_developer_item_stays_in_turn() {
+        // Codex 形态：上下文变化的 developer item 出现在中途（#502）
+        let body = json!({"model":"m","instructions":"base","input":[
+            {"type":"message","role":"user","content":"go"},
+            {"type":"message","role":"assistant","content":"ok"},
+            {"type":"message","role":"developer","content":"world changed"},
+            {"type":"message","role":"user","content":"continue"}
+        ]});
+        let chat = responses_to_chat(&body).unwrap();
+        assert_eq!(chat["messages"][0], json!({"role": "system", "content": "base"}));
+        let texts: Vec<&str> = chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "go",
+                // 回合内 reminder 与紧随的 user 正文并成一条（merge_turns +
+                // build_chat 纯文本直连，Go joinTexts 同款）
+                "<system-reminder>\nworld changed\n</system-reminder>continue"
+            ]
+        );
+        // 开头的 developer item 仍折进 instructions
+        let body = json!({"model":"m","input":[
+            {"type":"message","role":"developer","content":"early"},
+            {"type":"message","role":"user","content":"go"}
+        ]});
+        let chat = responses_to_chat(&body).unwrap();
+        assert_eq!(
+            chat["messages"][0],
+            json!({"role": "system", "content": "early"})
+        );
+        assert_eq!(chat["messages"][1], json!({"role": "user", "content": "go"}));
+    }
+
+    // -----------------------------------------------------------------
+    // 工具截图挪到下一条 user 消息（ed1148ab9 翻译半边）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn tool_images_move_to_the_next_user_message() {
+        let anth = v(r#"{"model":"m","max_tokens":64,"messages":[
+                {"role":"user","content":[{"type":"text","text":"look"}]},
+                {"role":"assistant","content":[
+                    {"type":"tool_use","id":"call_1","name":"take_shot","input":{}}]},
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"call_1","content":[
+                        {"type":"text","text":"shot ok"},
+                        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]}]},
+                {"role":"user","content":[{"type":"text","text":"thanks"}]}
+            ]}"#);
+        let chat = anthropic_to_chat(&anth).unwrap();
+        let msgs = chat["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool", "user"]);
+        // tool 消息只收文本 + 随后图片的注
+        assert_eq!(
+            msgs[2],
+            json!({"role": "tool", "tool_call_id": "call_1",
+                "content": "shot ok\n\n[The tool returned an image; it follows in the next message.]"})
+        );
+        // 图片带注并进下一条 user 消息的开头
+        assert_eq!(msgs[3]["content"][0]["type"], "text");
+        assert_eq!(
+            msgs[3]["content"][0]["text"],
+            "[From the result of take_shot (tool call call_1):]"
+        );
+        assert_eq!(msgs[3]["content"][1]["type"], "image_url");
+        assert_eq!(
+            msgs[3]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,aGk="
+        );
+        assert_eq!(msgs[3]["content"][2], json!({"type": "text", "text": "thanks"}));
+    }
+
+    #[test]
+    fn tool_images_without_following_text_flush_on_their_own() {
+        // run 之后没有 user 正文（下一步是 assistant 或结尾）：图片自成一条
+        // user 消息（Go showSeen 同款）；两条工具结果同时有图时先攒齐
+        let anth = v(r#"{"model":"m","max_tokens":64,"messages":[
+                {"role":"user","content":"look"},
+                {"role":"assistant","content":[
+                    {"type":"tool_use","id":"c1","name":"shot_a","input":{}},
+                    {"type":"tool_use","id":"c2","name":"shot_b","input":{}}]},
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"c1","content":[
+                        {"type":"text","text":"a"},
+                        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QQ=="}}]},
+                    {"type":"tool_result","tool_use_id":"c2","content":[
+                        {"type":"text","text":"b"},
+                        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"Qg=="}}]}]}
+            ]}"#);
+        let chat = anthropic_to_chat(&anth).unwrap();
+        let msgs = chat["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool", "tool", "user"]);
+        assert_eq!(msgs[2]["content"], "a\n\n[The tool returned an image; it follows in the next message.]");
+        assert_eq!(msgs[3]["content"], "b\n\n[The tool returned an image; it follows in the next message.]");
+        let imgs = &msgs[4]["content"];
+        assert_eq!(imgs[0]["text"], "[From the result of shot_a (tool call c1):]");
+        assert_eq!(imgs[1]["image_url"]["url"], "data:image/png;base64,QQ==");
+        assert_eq!(imgs[2]["text"], "[From the result of shot_b (tool call c2):]");
+        assert_eq!(imgs[3]["image_url"]["url"], "data:image/png;base64,Qg==");
+    }
+
+    // -----------------------------------------------------------------
+    // 配对口径：调用之后跟有结果才算已答（7ae9f269c）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn pair_result_before_call_moves_after_it() {
+        // 压缩代理形态：结果先于调用到达。结果挪到调用所在串的末尾，
+        // 不再当孤儿文本、也不再给调用补合成结果
+        let body = json!({"model":"m","input":[
+            {"type":"message","role":"user","content":"go"},
+            {"type":"function_call_output","call_id":"c","output":"early result"},
+            {"type":"function_call","call_id":"c","name":"f","arguments":"{}"}
+        ]});
+        let chat = responses_to_chat(&body).unwrap();
+        let msgs = chat["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool"]);
+        assert_eq!(msgs[2]["tool_call_id"], "c");
+        assert_eq!(msgs[2]["content"], "early result");
+    }
+
+    #[test]
+    fn pair_reused_id_gets_synthetic_result() {
+        // 同一 id 第二次使用（首轮往来之后）：不再被第一轮的结果顶掉，
+        // 补合成结果
+        let body = json!({"model":"m","input":[
+            {"type":"message","role":"user","content":"go"},
+            {"type":"function_call","call_id":"c","name":"f","arguments":"{}"},
+            {"type":"function_call_output","call_id":"c","output":"first"},
+            {"type":"function_call","call_id":"c","name":"f","arguments":"{}"}
+        ]});
+        let chat = responses_to_chat(&body).unwrap();
+        let msgs = chat["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool", "assistant", "tool"]);
+        assert_eq!(msgs[2]["content"], "first");
+        assert_eq!(msgs[4]["tool_call_id"], "c");
+        assert!(msgs[4]["content"].as_str().unwrap().contains("unavailable"));
+    }
+
+    // -----------------------------------------------------------------
+    // joinToolRuns：夹在 call 与 output 之间的 item 挪到 run 之后
+    // （9698622e0 / #7975）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn chat_steer_between_call_and_result_goes_after_the_run() {
+        // Claude Desktop 在工具运行时插 {role:"system"} 消息：chat 侧它成
+        // user 文本；build_responses 不能把它留在 call 与 output 之间
+        let chat = v(r#"{"model":"m","messages":[
+                {"role":"user","content":"go"},
+                {"role":"assistant","content":null,"tool_calls":[
+                    {"id":"c1","type":"function",
+                     "function":{"name":"f","arguments":"{}"}}]},
+                {"role":"system","content":"steer"},
+                {"role":"tool","tool_call_id":"c1","content":"ok"}
+            ]}"#);
+        let resp = chat_to_responses(&chat).unwrap();
+        let items = resp["input"].as_array().unwrap();
+        let kinds: Vec<&str> = items
+            .iter()
+            .map(|i| i["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["message", "function_call", "function_call_output", "message"]
+        );
+        // instructions 没被中途 system 改写；steer 在 run 之后讲出来
+        assert!(resp.get("instructions").is_none());
+        assert_eq!(items[3]["role"], "user");
+        assert_eq!(
+            items[3]["content"][0]["text"],
+            "<system-reminder>\nsteer\n</system-reminder>"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // parse_anthropic：中途 system 角色消息 + 内联 tool_definition（bfc60a9a7
+    // 翻译半边 / f0eed8ea0）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn anthropic_mid_system_message_not_typed_as_user_words() {
+        let anth = v(r#"{"model":"m","max_tokens":32,"messages":[
+                {"role":"user","content":"hi"},
+                {"role":"assistant","content":"hello"},
+                {"role":"system","content":"tokens left: 100"}
+            ]}"#);
+        let chat = anthropic_to_chat(&anth).unwrap();
+        // 没折进顶层 system（chat 请求没有 system 字段），也不是裸 user 文本
+        assert!(chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["role"] != "system"));
+        let texts: Vec<&str> = chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "hi",
+                "<system-reminder>\ntokens left: 100\n</system-reminder>"
+            ]
+        );
+        // 开头的 system 角色消息并进顶层 system（与 system 字段 \n\n 相连）
+        let anth = v(r#"{"model":"m","max_tokens":32,"system":"base","messages":[
+                {"role":"system","content":"more"},
+                {"role":"user","content":"hi"}
+            ]}"#);
+        let chat = anthropic_to_chat(&anth).unwrap();
+        assert_eq!(
+            chat["messages"][0],
+            json!({"role": "system", "content": "base\n\nmore"})
+        );
+    }
+
+    #[test]
+    fn anthropic_inline_tool_definitions_lift_into_tools() {
+        // tool_addition 带整个定义 + ToolSearch 应答（tool_result content）
+        // 里带 tool_definition 块（f0eed8ea0 / #5404 的形状）
+        let anth = v(r#"{"model":"m","max_tokens":32,"tools":[
+                {"name":"Read","description":"already","input_schema":{"type":"object"}}],
+            "messages":[
+                {"role":"user","content":[
+                    {"type":"text","text":"go"},
+                    {"type":"tool_addition","tool":{"type":"tool_definition","definition":{
+                        "name":"Lookup","description":"look things up",
+                        "input_schema":{"type":"object","properties":{"q":{"type":"string"}}}}}},
+                    {"type":"tool_addition","tool":{"type":"tool_definition","definition":{
+                        "name":"Read","description":"duplicate of the listed one",
+                        "input_schema":{"type":"object"}}}}
+                ]},
+                {"role":"assistant","content":[
+                    {"type":"tool_use","id":"u1","name":"Search","input":{}}]},
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"u1","content":[
+                        {"type":"tool_definition","definition":{
+                            "name":"Seek","description":"seek",
+                            "input_schema":{"type":"object"}}}]}
+                ]}
+            ]}"#);
+        let chat = anthropic_to_chat(&anth).unwrap();
+        let names = chat_tool_names(&chat);
+        // 自带清单里的 Read 赢；内联的 Lookup / Seek 提升进来
+        assert_eq!(names, vec!["Read", "Lookup", "Seek"]);
+        let lookup = &chat["tools"][1]["function"];
+        assert_eq!(lookup["description"], "look things up");
+        assert_eq!(lookup["parameters"]["properties"]["q"]["type"], "string");
+        // tool_definition 块对跨协议侧不可见：那条 tool_result 没有文本
+        let msgs = chat["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool"]);
+        assert_eq!(msgs[2]["tool_call_id"], "u1");
+        assert_eq!(msgs[2]["content"], "");
+    }
+
+    // -----------------------------------------------------------------
+    // reasoning.effort / output_config.effort 读进 IR（adb5bcf77 翻译侧）
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn chat_effort_in_reasoning_object_reaches_the_translation() {
+        // 只在 reasoning.effort 里报强度（Amp / OpenRouter 形态）
+        let chat = v(r#"{"model":"m","max_tokens":64000,
+                "reasoning":{"effort":"high"},
+                "messages":[{"role":"user","content":"hi"}]}"#);
+        let anth = chat_to_anthropic(&chat).unwrap();
+        assert_eq!(anth["thinking"]["budget_tokens"], json!(24000));
+        // output_config.effort 同样读
+        let chat = v(r#"{"model":"m","max_tokens":64000,
+                "output_config":{"effort":"xhigh"},
+                "messages":[{"role":"user","content":"hi"}]}"#);
+        let anth = chat_to_anthropic(&chat).unwrap();
+        assert_eq!(anth["thinking"]["budget_tokens"], json!(32000));
+        // 顶层键有字就赢
+        let chat = v(r#"{"model":"m","max_tokens":64000,
+                "reasoning_effort":"low","reasoning":{"effort":"high"},
+                "messages":[{"role":"user","content":"hi"}]}"#);
+        let anth = chat_to_anthropic(&chat).unwrap();
+        assert_eq!(anth["thinking"]["budget_tokens"], json!(4096));
+    }
+
+    // -----------------------------------------------------------------
+    // summary 分段分隔（8c77bc88c）：ResponsesToChat
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn summary_parts_come_apart() {
+        let mut conv = ResponsesToChat::new("m", false, Default::default());
+        let mut reasoning = String::new();
+        let feed = |conv: &mut ResponsesToChat, ev: &str| -> String {
+            let mut said = String::new();
+            for f in conv.feed(ev) {
+                if let Some(rest) = f.strip_prefix("data: ") {
+                    if let Ok(v) = serde_json::from_str::<Value>(rest.trim()) {
+                        if let Some(d) =
+                            v.pointer("/choices/0/delta/reasoning_content").and_then(|x| x.as_str())
+                        {
+                            said.push_str(d);
+                        }
+                    }
+                }
+            }
+            said
+        };
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.output_item.added","output_index":0,
+                "item":{"type":"reasoning","id":"rs_1"}}"#,
+        ));
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":0}"#,
+        ));
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,
+                "delta":"**Planning** the query."}"#,
+        ));
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":1}"#,
+        ));
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,
+                "delta":"**Step 1.** Running it."}"#,
+        ));
+        assert_eq!(
+            reasoning,
+            "**Planning** the query.\n\n**Step 1.** Running it."
+        );
+        // 新 reasoning item 的第一段前面没有分隔
+        reasoning.clear();
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.output_item.added","output_index":1,
+                "item":{"type":"reasoning","id":"rs_2"}}"#,
+        ));
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.reasoning_summary_part.added","output_index":1,"summary_index":0}"#,
+        ));
+        reasoning.push_str(&feed(
+            &mut conv,
+            r#"{"type":"response.reasoning_summary_text.delta","output_index":1,"summary_index":0,
+                "delta":"fresh item"}"#,
+        ));
+        assert_eq!(reasoning, "fresh item");
     }
 }
