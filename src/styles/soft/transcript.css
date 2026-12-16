@@ -235,9 +235,17 @@
   gap: 8px;
 }
 
-/* The rotating outline light is a Classic flourish; the canvas card is still. */
+/* The light that travels clockwise round a running card (keyframes in
+   ../transcript.css). Soft cards have no border, so it is a touch wider. */
 :root[data-style="soft"] .event-list .activity-group.is-live::after {
-  content: none;
+  padding: 1.5px;
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: conic-gradient(
+    from var(--run),
+    transparent 0 70%,
+    var(--agent-ink, var(--accent)) 90%,
+    transparent 98%
+  );
 }
 
 /* Chevron (canvas 11px, 1.5 stroke) instead of the ▸ glyph. */
@@ -313,10 +321,6 @@
 
 :root[data-style="soft"] .activity-panel__summary .event-card__tool-diff .is-zero {
   display: none;
-}
-
-:root[data-style="soft"] .activity-group.is-live > .activity-panel > .activity-panel__summary > :last-child {
-  margin-left: auto;
 }
 
 /* Trace: no heading, the box itself is the frame. */
@@ -784,19 +788,12 @@
   color: var(--text-muted);
 }
 
-/* "N failed" sits with the other counts (+/−): same mono 10.5px, normal
-   weight, right after them, not pushed to the far edge in bold. */
+/* "N failed" sits with the other counts (+/−): same mono 10.5px, normal weight. */
 :root[data-style="soft"] .activity-panel__summary .activity-panel__failed.activity-panel__failed {
-  margin-left: 0;
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 10.5px;
   font-weight: 400;
   color: var(--red);
-}
-
-:root[data-style="soft"] .activity-panel__summary .activity-panel__failed + .tool-thumbs,
-:root[data-style="soft"] .activity-panel__summary .activity-panel__failed ~ .activity-panel__thumbs {
-  margin-left: auto;
 }
 
 /* ── Changed-files card, expanded (same language as the rail's 改动文件 list):

@@ -1387,9 +1387,20 @@
 }
 
 /* Failed steps in a fold, said in words (Tool call style "1 failed"). */
+.activity-panel__tail {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  margin-left: auto;
+}
+
+.activity-panel__tail:empty {
+  display: none;
+}
+
 .activity-panel__failed {
   flex: 0 0 auto;
-  margin-left: auto;
   color: var(--red);
   font-size: 11px;
   font-weight: 600;
@@ -1451,10 +1462,6 @@
 .activity-panel__body,
 .activity-kind__body {
   margin: 8px 0 2px;
-}
-
-.activity-panel .nine-dot-spinner.is-compact {
-  margin-left: 2px;
 }
 
 .activity-group {

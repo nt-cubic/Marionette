@@ -7,124 +7,57 @@ export const TRANSCRIPT_NEAR_BOTTOM_PX = 80;
 export const TRANSCRIPT_RESTICK_PX = 8;
 
 /**
- * Following a running turn (2026-12-16): the view is locked in place unless it
- * has a reason to move, and there are two.
- *
- * - `trip`: what arrived has eaten most of the room under the tail. One eased
- *   move gives the room back, then the view is locked again. Closing the last
- *   pixels at an ever lower speed made the page creep all the time.
- * - `flow`: text is streaming. Moving by each line is a staircase, so the view
- *   travels at the speed the content is produced at, averaged over a couple of
- *   seconds, and the room takes up the difference. When the text pauses the
- *   view stops where it is.
- *
- * While the turn runs the view never goes back; content that shrinks widens
- * the room instead. Once it is over the room has no purpose: one move
- * (`settle`) brings the last card down to sit right on the composer.
+ * Following the end of the list (2026-12-17): the last line always sits right
+ * on the composer. Content that arrives grows out from under that edge and the
+ * view follows it on a critically damped spring, so lines that keep coming
+ * make one continuous movement and a single card one eased one. The room
+ * under the content is therefore zero, with one exception: content that got
+ * shorter (a card folding) leaves the view where it is for a moment, because
+ * the next lines usually fill the gap; if they do not, the view glides back.
  */
 export type FollowState = {
   /** The list's scrollTop, unrounded. */
   at: number;
   /** px/s */
   velocity: number;
-  /** Content growth in px/s, averaged once and twice. */
-  rate: number;
-  smoothRate: number;
-  /** Tallest the content has been: a card that folds and opens again is not new text. */
-  natural: number;
-  /** Content height at the last step. */
-  last: number;
-  mode: "hold" | "trip" | "flow" | "settle";
-  /** Seconds since the content last grew. */
-  quiet: number;
+  /** Seconds the view has been showing empty room under the content. */
+  emptyFor: number;
 };
-
-/** Room kept under the tail while a turn runs. */
-export function followReserve(clientHeight: number): number {
-  return Math.max(60, Math.min(220, Math.round(clientHeight * 0.3)));
-}
 
 /** Most room the list may show under its content before the view goes back to it. */
 export function followRoomLimit(clientHeight: number): number {
   return Math.round(clientHeight * 0.75);
 }
 
-const FOLLOW_RATE_SECONDS = 2;
-/** Content growth (px/s) that counts as streaming text. Slower than this, travelling along looks like creeping. */
-const FLOW_ENTER = 40;
-const FLOW_LEAVE = 20;
-/** Share of the room that may fill up before a locked view moves. */
-const TRIP_AT = 0.6;
-/** Seconds a finished turn gets to add its footer and file card before the view settles. */
-const SETTLE_AFTER = 0.35;
+const FOLLOW_OMEGA = 8;
+const REFILL_WAIT = 0.25;
 
-/** Whether the view still has somewhere to go once the turn is over. */
+const followEnd = (natural: number, clientHeight: number) => Math.max(0, natural - clientHeight);
+
+/** Whether the last line sits on the composer already. */
 export function followAtRest(state: FollowState, natural: number, clientHeight: number): boolean {
-  return Math.abs(Math.max(0, natural - clientHeight) - state.at) <= 0.5;
+  return Math.abs(followEnd(natural, clientHeight) - state.at) <= 0.5 && state.velocity === 0;
 }
 
 export function stepFollow(
   state: FollowState,
-  input: { natural: number; clientHeight: number; dt: number; streaming: boolean },
+  input: { natural: number; clientHeight: number; dt: number },
 ): FollowState {
-  const { natural, clientHeight, dt, streaming } = input;
+  const { natural, clientHeight, dt } = input;
   if (dt <= 0) return state;
-  const mix = 1 - Math.exp(-dt / FOLLOW_RATE_SECONDS);
-  const grown = Math.max(0, natural - state.natural);
-  let rate = state.rate + (grown / dt - state.rate) * mix;
-  let smoothRate = state.smoothRate + (rate - state.smoothRate) * mix;
-  const quiet = natural - state.last > 0.5 ? 0 : state.quiet + dt;
-  const reserve = streaming ? followReserve(clientHeight) : 0;
-  const gap = natural + reserve - clientHeight - state.at;
-
-  let mode = state.mode;
-  if (mode === "flow") {
-    // A pause is longer than the wait for the next line or two.
-    const pause = Math.max(0.6, Math.min(1.6, 55 / Math.max(1, smoothRate)));
-    if (!streaming || quiet > pause || smoothRate < FLOW_LEAVE) {
-      mode = "hold";
-      if (quiet > pause) rate = smoothRate = 0;
-    }
-  } else if (streaming && smoothRate > FLOW_ENTER && gap > 0) {
-    mode = "flow";
+  const end = followEnd(natural, clientHeight);
+  const gap = end - state.at;
+  const emptyFor = gap < -0.5 ? state.emptyFor + dt : 0;
+  const pull = gap < 0 && emptyFor < REFILL_WAIT ? 0 : gap;
+  const velocity =
+    state.velocity + (FOLLOW_OMEGA * FOLLOW_OMEGA * pull - 2 * FOLLOW_OMEGA * state.velocity) * dt;
+  const at = state.at + velocity * dt;
+  // Land: never past the end, and no endless last pixel.
+  const passed = gap >= 0 ? at >= end : velocity < 0 && at <= end;
+  if (passed || (Math.abs(end - at) < 1 && Math.abs(velocity) < 12)) {
+    return { at: end, velocity: 0, emptyFor: 0 };
   }
-  if (mode === "hold" && gap > (streaming ? TRIP_AT * reserve : 0)) mode = "trip";
-  if (mode === "trip" && gap <= 0.5) mode = "hold";
-
-  if (streaming || gap >= 0 || state.at <= 0) {
-    if (mode === "settle") mode = "hold";
-  } else if (mode === "hold" && quiet >= SETTLE_AFTER) {
-    mode = "settle";
-  }
-
-  let want = 0;
-  let ease = 8;
-  if (mode === "settle") {
-    want = Math.min(-30, 5 * gap);
-  } else if (mode === "trip") {
-    want = Math.max(30, 4 * gap);
-  } else if (mode === "flow") {
-    ease = 3;
-    const deep = Math.max(0, gap / reserve);
-    // Ahead of the content: let go gradually instead of running on.
-    const ahead = Math.max(0, Math.min(1, 1 + gap / (0.5 * reserve)));
-    want = 0.8 * smoothRate * ahead + 0.4 * Math.max(0, gap - 12) * (1 + 4 * deep * deep);
-  }
-  let velocity = state.velocity + (want - state.velocity) * (1 - Math.exp(-ease * dt));
-  // Locked means locked, not slower and slower.
-  if (mode === "hold" && Math.abs(velocity) < 6) velocity = 0;
-  let at = state.at + velocity * dt;
-  if (mode === "trip" && at > state.at + gap) {
-    at = state.at + gap;
-    velocity = 0;
-    mode = "hold";
-  }
-  if (mode === "settle" && at <= Math.max(0, state.at + gap)) {
-    at = Math.max(0, state.at + gap);
-    velocity = 0;
-    mode = "hold";
-  }
-  return { at, velocity, rate, smoothRate, natural: state.natural + grown, last: natural, mode, quiet };
+  return { at, velocity, emptyFor };
 }
 
 /** A visible transcript unit plus the pixel offset into that unit. */

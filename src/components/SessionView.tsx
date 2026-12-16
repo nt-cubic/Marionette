@@ -84,7 +84,6 @@ import {
   distanceFromTranscriptBottom,
   isOwnScrollEvent,
   readerMovedUpUnreported,
-  followReserve,
   followRoomLimit,
   TRANSCRIPT_RESTICK_PX,
   readTranscriptScrollSnap,
@@ -3715,12 +3714,10 @@ function CleanPlaceholder({
   }, [cancelTranscriptNavigation, rememberScrollSnap]);
 
   /**
-   * Room under the last card while the view follows a turn (see stepFollow).
-   * It takes up the difference between the view's even movement and content
-   * that arrives in lines and cards, and what a folding card gives back. When
-   * the turn ends it stays: pulling the finished answer down would move it
-   * under the reader's eyes. Jump-to-bottom, switching dialogs or scrolling
-   * away clears it.
+   * Room under the last card for the moment after content got shorter (a card
+   * folded): the view stays where it is, then glides back to the end
+   * (see stepFollow). At rest there is none: the last card sits right on the
+   * composer.
    */
   const spareRef = useRef<HTMLDivElement>(null);
   const spareHeightRef = useRef(0);
@@ -3834,22 +3831,10 @@ function CleanPlaceholder({
   };
   /** Give the list enough room for the view to be at `at`. In coarse steps: it is below the edge, nobody sees it. */
   const makeRoom = (el: HTMLElement, natural: number, at: number) => {
-    const needed = Math.ceil(Math.max(0, at + el.clientHeight - natural - 1) / 64) * 64;
-    const reserve = viewRunningRef.current && natural > el.clientHeight / 2 ? followReserve(el.clientHeight) : 0;
-    setSpare(Math.max(needed, reserve));
+    setSpare(Math.ceil(Math.max(0, at + el.clientHeight - natural - 1) / 64) * 64);
   };
   const placeAt = (el: HTMLElement, natural: number, at: number) => {
-    const state = followRef.current;
-    followRef.current = {
-      at: Math.max(0, at),
-      velocity: 0,
-      rate: state?.rate ?? 0,
-      smoothRate: state?.smoothRate ?? 0,
-      natural,
-      last: natural,
-      mode: "hold",
-      quiet: state?.quiet ?? 0,
-    };
+    followRef.current = { at: Math.max(0, at), velocity: 0, emptyFor: 0 };
     makeRoom(el, natural, Math.max(0, at));
     writeOwnScroll(el, Math.max(0, at));
   };
@@ -3865,8 +3850,6 @@ function CleanPlaceholder({
       if (!clamped) {
         if (readerMovedUpUnreported(el, lastScrollTopRef.current)) return false;
         state.at = el.scrollTop;
-        state.natural += moved;
-        state.last += moved;
       }
     }
     makeRoom(el, natural, state.at);
@@ -3884,14 +3867,13 @@ function CleanPlaceholder({
     const now = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - followLastRef.current) / 1000));
     followLastRef.current = now;
-    const streaming = viewRunningRef.current;
-    const next = stepFollow(state, { natural, clientHeight: el.clientHeight, dt, streaming });
+    const next = stepFollow(state, { natural, clientHeight: el.clientHeight, dt });
     followRef.current = next;
     if (next.at !== state.at) {
       makeRoom(el, natural, next.at);
       writeOwnScroll(el, next.at);
     }
-    if (streaming || !followAtRest(next, natural, el.clientHeight)) followFrameRef.current = window.requestAnimationFrame(followFrame);
+    if (!followAtRest(next, natural, el.clientHeight)) followFrameRef.current = window.requestAnimationFrame(followFrame);
   });
   /**
    * Keep the end of the list in view. The first time, after a trip too long to
@@ -3906,7 +3888,6 @@ function CleanPlaceholder({
     const natural = contentHeight(el);
     const state = followRef.current;
     const still = prefersReducedMotion();
-    const reserve = viewRunningRef.current && !still ? followReserve(el.clientHeight) : 0;
     if (!state) {
       // Opening a dialog lands at its end. A reader coming back to the end of
       // a running turn is there already: go on from where they are.
@@ -3918,14 +3899,14 @@ function CleanPlaceholder({
       if (
         -gap > followRoomLimit(el.clientHeight) ||
         gap > el.clientHeight * 1.5 ||
-        ((gap > 0 || (gap < 0 && !viewRunningRef.current)) && (still || document.hidden || isRevealSettled()))
+        (still || document.hidden || isRevealSettled())
       ) {
-        placeAt(el, natural, natural + reserve - el.clientHeight);
+        placeAt(el, natural, natural - el.clientHeight);
       }
     }
     if (followFrameRef.current == null && !still) {
       const ahead = followRef.current!;
-      if (viewRunningRef.current || !followAtRest(ahead, natural, el.clientHeight)) {
+      if (!followAtRest(ahead, natural, el.clientHeight)) {
         followLastRef.current = performance.now();
         followFrameRef.current = window.requestAnimationFrame(followFrame);
       }
@@ -5202,7 +5183,6 @@ function CleanPlaceholder({
             const timeline = open && !live
               ? activityTimeline(unit.items, undefined, untilMs, startedAtMs)
               : null;
-            const liveIcon = <NineDotSpinner compact />;
             // The rail takes the ink of the agent that did the work: the
             // reply that closes this run, else the session's agent.
             let runAgentId = session.agentId;
@@ -5224,7 +5204,6 @@ function CleanPlaceholder({
                 open={open}
                 live={live}
                 agentId={runAgentId}
-                liveIcon={liveIcon}
                 cwd={session.cwd}
                 trace={live ? (
                   <LiveTrace>
@@ -5271,7 +5250,6 @@ function CleanPlaceholder({
                           summary={summarizeKindGroup(group)}
                           open={groupOpen}
                           live={false}
-                          liveIcon={liveIcon}
                           cwd={session.cwd}
                           onToggle={(isOpen) =>
                             toggleSetKey(setExpandedKindKeys, groupKey, isOpen)

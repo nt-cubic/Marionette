@@ -15,7 +15,6 @@ import {
   readerMovedUpUnreported,
   isNearTranscriptBottom,
   followAtRest,
-  followReserve,
   readTranscriptScrollSnap,
   rememberTranscriptScrollSnap,
   resetTranscriptScrollSnaps,
@@ -356,15 +355,15 @@ check("size maps survive a tab-key swap", () => {
 });
 
 /** Lines of 22px on an uneven beat, with an activity card opening and folding. */
-function followRun(beatMs: number, seconds: number) {
+function followRun(beatMs: number, seconds: number, card = 0) {
   const clientHeight = 650;
-  let state: FollowState = { at: 1000, velocity: 0, rate: 0, smoothRate: 0, natural: 1650, last: 1650, mode: "hold", quiet: 0 };
+  let state: FollowState = { at: 1000, velocity: 0, emptyFor: 0 };
   let text = 1650;
   let next = 300;
   let turn = 0;
-  let backwards = 0;
-  let hidden = 0;
   let room = 0;
+  let hidden = 0;
+  let backwards = 0;
   const speeds: number[] = [];
   for (let ms = 0; ms < seconds * 1000; ms += 1000 / 60) {
     if (ms > next) {
@@ -372,126 +371,58 @@ function followRun(beatMs: number, seconds: number) {
       turn += 1;
       next = ms + beatMs * [0.7, 1.4, 1, 0.8, 1.3][turn % 5]!;
     }
-    const natural = text + (ms % 6000 > 4500 ? 73 : 0);
+    const natural = text + (ms % 6000 > 4500 ? card : 0);
     const before = state.at;
-    state = stepFollow(state, { natural, clientHeight, dt: 1 / 60, streaming: true });
+    state = stepFollow(state, { natural, clientHeight, dt: 1 / 60 });
     if (state.at < before) backwards += 1;
-    hidden = Math.max(hidden, natural - clientHeight - state.at);
     room = Math.max(room, state.at + clientHeight - natural);
-    if (ms > 4000) speeds.push(state.velocity);
-  }
-  return { state, backwards, hidden, room, speeds, text };
-}
-
-check("following moves at one even speed: never back, never in steps, tail always in view", () => {
-  for (const beat of [120, 250]) {
-    const run = followRun(beat, 30);
-    assert.equal(run.backwards, 0);
-    assert.ok(run.hidden <= 0, `beat ${beat}: ${run.hidden}px of the tail below the edge`);
-    assert.ok(run.room < 650 * 0.65, `beat ${beat}: ${run.room}px empty`);
-    const mean = run.speeds.reduce((sum, v) => sum + v, 0) / run.speeds.length;
-    let jolt = 0;
-    for (let i = 6; i < run.speeds.length; i += 1) jolt = Math.max(jolt, Math.abs(run.speeds[i]! - run.speeds[i - 6]!));
-    assert.ok(Math.min(...run.speeds) > mean * 0.15, `beat ${beat}: stalled`);
-    assert.ok(jolt < Math.max(30, mean * 0.5), `beat ${beat}: ${jolt}px/s change within 0.1s at ${mean}px/s`);
-  }
-});
-
-/** Steps down through tool rows: [second, growth in px]. Returns when the view moved, and how fast. */
-function followRows(rows: readonly (readonly [number, number])[], seconds: number) {
-  const clientHeight = 650;
-  let natural = 1650;
-  let state: FollowState = { at: 1650 + followReserve(650) - 650, velocity: 0, rate: 0, smoothRate: 0, natural, last: natural, mode: "hold", quiet: 0 };
-  let due = 0;
-  let moving = 0;
-  let slow = 0;
-  let hidden = 0;
-  let moves = 0;
-  for (let i = 0; i < seconds * 60; i += 1) {
-    while (due < rows.length && i / 60 >= rows[due]![0]) natural += rows[due++]![1];
-    const before = state;
-    state = stepFollow(state, { natural, clientHeight, dt: 1 / 60, streaming: true });
-    if (state.at > before.at) {
-      moving += 1;
-      if (before.velocity === 0) moves += 1;
-      if (state.velocity < 12) slow += 1;
-    }
     hidden = Math.max(hidden, natural - clientHeight - state.at);
+    if (ms > 1500) speeds.push(state.velocity);
   }
-  return { state, natural, moving: moving / 60, slow: slow / 60, hidden, moves };
+  return { state, text, room, hidden, backwards, speeds };
 }
 
-check("a new card or tool row does not set the page creeping: locked, one move, locked", () => {
-  // One 44px row: there is room for it, nothing moves.
-  assert.equal(followRows([[1, 44]], 20).moving, 0);
-  // A row every three seconds: the page stands still nearly all the time.
-  const rows = followRows(Array.from({ length: 20 }, (_, i) => [1 + i * 3, 30] as const), 62);
-  assert.ok(rows.moving < 62 * 0.2, `moving for ${rows.moving}s of 62s`);
-  assert.ok(rows.moves <= 6, `${rows.moves} moves`);
-  assert.ok(rows.slow < 1, `${rows.slow}s of creeping`);
-  assert.ok(rows.hidden <= 0);
-  // A tall card: one move, over within 1.5s, and the room is back.
-  const card = followRows([[1, 170]], 12);
-  assert.equal(card.moves, 1);
-  assert.ok(card.moving < 1.5, `the move took ${card.moving}s`);
-  assert.ok(Math.abs(card.natural + followReserve(650) - 650 - card.state.at) < 1);
-});
-
-check("slow text does not drag the page along: it stands still between moves", () => {
-  for (const beat of [700, 1200, 2500]) {
-    const run = followRun(beat, 60);
+check("the last line always sits on the composer: no room under it, and streaming never stops and starts", () => {
+  for (const beat of [60, 120, 250]) {
+    const run = followRun(beat, 20);
+    assert.ok(run.room <= 0.5, `beat ${beat}: ${run.room}px of empty room`);
     assert.equal(run.backwards, 0);
-    assert.ok(run.hidden <= 0, `beat ${beat}: ${run.hidden}px hidden`);
-    const still = run.speeds.filter((v) => v === 0).length / run.speeds.length;
-    const creeping = run.speeds.filter((v) => v > 0 && v < 15).length / run.speeds.length;
-    assert.ok(still > 0.55, `beat ${beat}: still only ${still}`);
-    assert.ok(creeping < 0.03, `beat ${beat}: creeping ${creeping}`);
+    assert.ok(run.hidden < Math.max(45, (22 / beat) * 1000 * 0.4), `beat ${beat}: ${run.hidden}px behind`);
+    assert.ok(Math.min(...run.speeds) > 0, `beat ${beat}: stalled between lines`);
   }
 });
 
-check("when streaming text pauses the page stops, it does not coast on", () => {
-  let { state, text } = followRun(250, 12);
-  const at = state.at;
-  let stopped = -1;
-  for (let i = 0; i < 600; i += 1) {
-    state = stepFollow(state, { natural: text, clientHeight: 650, dt: 1 / 60, streaming: true });
-    if (stopped < 0 && state.velocity === 0) stopped = i / 60;
-  }
-  assert.ok(stopped >= 0 && stopped < 2.5, `stopped after ${stopped}s`);
-  assert.equal(state.velocity, 0);
-  assert.ok(state.at - at < 160);
-});
-
-check("a conversation that still fits does not move, and a finished turn comes to rest", () => {
+check("a card is one eased move that ends, not a creep", () => {
   const clientHeight = 650;
-  let state: FollowState = { at: 0, velocity: 0, rate: 0, smoothRate: 0, natural: 100, last: 100, mode: "hold", quiet: 0 };
-  for (let i = 0; i < 120; i += 1) {
-    state = stepFollow(state, { natural: 100 + i * 2, clientHeight, dt: 1 / 60, streaming: true });
+  let state: FollowState = { at: 1000, velocity: 0, emptyFor: 0 };
+  let moving = 0;
+  let creeping = 0;
+  for (let i = 0; i < 600; i += 1) {
+    const before = state.at;
+    state = stepFollow(state, { natural: 1820, clientHeight, dt: 1 / 60 });
+    if (state.at !== before) moving += 1 / 60;
+    if (state.velocity > 0 && state.velocity < 5) creeping += 1;
   }
-  assert.ok(state.natural < clientHeight - followReserve(clientHeight));
-  assert.equal(state.at, 0);
+  assert.equal(state.at, 1170);
+  assert.ok(moving < 1.3, `${moving}s`);
+  assert.ok(creeping <= 4, `${creeping} slow frames`);
+  assert.ok(followAtRest(state, 1820, clientHeight));
+});
 
-  const run = followRun(250, 20);
-  let rest = run.state;
-  let turns = 0;
-  for (let i = 0; i < 120; i += 1) {
-    const before = rest;
-    rest = stepFollow(rest, { natural: run.text, clientHeight, dt: 1 / 60, streaming: false });
-    if (Math.sign(rest.velocity) < 0 && before.velocity >= 0) turns += 1;
-  }
-  assert.equal(rest.velocity, 0);
-  assert.equal(turns, 1, "one move");
-  assert.ok(followAtRest(rest, run.text, clientHeight), "the last card sits on the composer, no empty room");
-  // A short conversation stays where it is, at the top.
-  let short: FollowState = { ...rest, at: 0, natural: 300, last: 300 };
-  for (let i = 0; i < 120; i += 1) short = stepFollow(short, { natural: 300, clientHeight, dt: 1 / 60, streaming: false });
+check("a card that folds: hold a moment, then back to the end; a short dialog stays at the top", () => {
+  const clientHeight = 650;
+  let state: FollowState = { at: 1000, velocity: 0, emptyFor: 0 };
+  const step = () => (state = stepFollow(state, { natural: 1550, clientHeight, dt: 1 / 60 }));
+  for (let i = 0; i < 12; i += 1) step();
+  assert.equal(state.at, 1000, "waits for the next lines first");
+  for (let i = 0; i < 90; i += 1) step();
+  assert.equal(state.at, 900);
+  // Lines that refill the gap at once: the view never goes back.
+  const refilled = followRun(60, 20, 40);
+  assert.equal(refilled.backwards, 0);
+  let short: FollowState = { at: 0, velocity: 0, emptyFor: 0 };
+  for (let i = 0; i < 60; i += 1) short = stepFollow(short, { natural: 300, clientHeight, dt: 1 / 60 });
   assert.equal(short.at, 0);
-  assert.ok(followAtRest(short, 300, clientHeight));
-  // A card that lands under the edge afterwards is brought into view.
-  for (let i = 0; i < 180; i += 1) {
-    rest = stepFollow(rest, { natural: run.text + 500, clientHeight, dt: 1 / 60, streaming: false });
-  }
-  assert.ok(Math.abs(rest.at + clientHeight - (run.text + 500)) < 1);
 });
 
 check("a chunk landing before the reader's scroll event does not pin them back", () => {

@@ -50,12 +50,10 @@ const STATUS_SETTLE_MS = 250;
 
 function FoldSummary({
   summary,
-  liveIcon,
   cwd,
   dwellMs = 0,
 }: {
   summary: ActivitySummary;
-  liveIcon?: ReactNode;
   cwd?: string | null;
   dwellMs?: number;
 }) {
@@ -91,14 +89,16 @@ function FoldSummary({
           />
         </span>
       ) : null}
-      {summary.diff ? <DiffBadge diff={summary.diff} /> : null}
-      {summary.failed ? <span className="activity-panel__failed">{summary.failed} failed</span> : null}
-      {liveIcon}
-      <ToolImageThumbs
-        srcs={summary.images}
-        cwd={cwd}
-        className="activity-panel__thumbs"
-      />
+      {/* What it came to, always at the far right. */}
+      <span className="activity-panel__tail">
+        <ToolImageThumbs
+          srcs={summary.images}
+          cwd={cwd}
+          className="activity-panel__thumbs"
+        />
+        {summary.diff ? <DiffBadge diff={summary.diff} /> : null}
+        {summary.failed ? <span className="activity-panel__failed">{summary.failed} failed</span> : null}
+      </span>
     </summary>
   );
 }
@@ -109,7 +109,6 @@ type FoldProps = {
   live?: boolean;
   /** Agent whose ink colours the live outline and trace bars. */
   agentId?: string | null;
-  liveIcon?: ReactNode;
   /** Session working directory for relative image paths. */
   cwd?: string | null;
   onToggle: (open: boolean) => void;
@@ -232,7 +231,6 @@ export function ActivityPanel({
   open,
   live = false,
   agentId,
-  liveIcon,
   cwd,
   onToggle,
   children,
@@ -254,7 +252,7 @@ export function ActivityPanel({
       >
         <FoldSummary
           summary={summary}
-          liveIcon={live ? liveIcon : null}
+         
           cwd={cwd}
           dwellMs={live ? STATUS_DWELL_MS : 0}
         />
@@ -367,7 +365,6 @@ export function ActivityKindGroup({
   summary,
   open,
   live = false,
-  liveIcon,
   cwd,
   onToggle,
   children,
@@ -379,7 +376,7 @@ export function ActivityKindGroup({
       open={fold.shown}
       onClick={fold.onClick}
     >
-      <FoldSummary summary={summary} liveIcon={live ? liveIcon : null} cwd={cwd} />
+      <FoldSummary summary={summary} cwd={cwd} />
       {fold.shown ? (
         <div ref={fold.body} className="activity-kind__body">
           {children}
