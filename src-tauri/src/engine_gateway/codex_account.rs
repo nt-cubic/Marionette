@@ -2748,7 +2748,7 @@ fn ws_plan(account: &Account, ver: &str, body: &Value) -> Option<WsPlan> {
     // 负载均衡 cookie（e74ffbfcd）：WS 握手同 HTTP 一样带上进程内 jar
     //（Go sendCodexCookies 也进 handshake）。应答侧的 Set-Cookie 只在 HTTP
     // 路径收（WS 帧里没有它）。
-    if let Some(cookies) = cookie_header_for() {
+    if let Some(cookies) = cookie_header_for(&codex_scope(account)) {
         headers.push(("Cookie".into(), cookies));
     }
     Some(WsPlan {
@@ -3399,9 +3399,13 @@ const RATE_HOLD_MOST: Duration = Duration::from_secs(8 * 24 * 3600);
 /// Go quotaRest（routing.go :262）：额度用尽且拒绝体没说何时恢复时的默认
 /// 休息时长（15 分钟）。
 const QUOTA_REST: Duration = Duration::from_secs(15 * 60);
-/// 单登录态的进程内键（Go codexHoldKey codex_held.go :44 用登录账号名；我们
-/// 只有一份 auth.json 登录，cookie jar / 429 hold 共用这个常量键）。
-const CODEX_SCOPE: &str = "codex";
+/// 登录级状态的账号键：单登录态每份 auth.json 是不同账号，cookie jar 与
+/// 429/过载 hold 跟着凭据走——切换账号不清掉的话，旧账号的限流会把新账号
+/// 也锁住、旧账号的负载均衡 cookie 还会发给新账号（Go codexHoldKey /
+/// codexTurnAccount 用账号身份，这里凭据未进日志，只拿 token 哈希做键）。
+fn codex_scope(account: &Account) -> String {
+    format!("codex:{}", hex(&Sha256::digest(account.token.as_bytes())))
+}
 /// hold 表条目上限（防御；Go 的 codexHolds 没有显式上限，我们单进程兜一个）。
 const HOLDS_KEPT: usize = 1024;
 
@@ -3418,12 +3422,13 @@ struct Held {
 
 #[derive(Default)]
 struct HoldBooks {
-    /// 模型级过载 hold（Go codexOverKey codex_held.go :112）。
+    /// 模型级过载 hold（Go codexOverKey codex_held.go :112）：
+    /// `账号键 / 模型`。
     over: HashMap<String, Held>,
-    /// 模型级过载阶梯（Go codexHolds.over 的 slowRun）。
+    /// 模型级过载阶梯（Go codexHolds.over 的 slowRun）：`账号键 / 模型`。
     over_runs: HashMap<String, (u32, std::time::Instant)>,
-    /// 登录级 429/额度 hold（Go noteCodexHold codex_held.go :64，key 恒
-    /// [`CODEX_SCOPE`]）。
+    /// 登录级 429/额度 hold（Go noteCodexHold codex_held.go :64）：
+    /// key = [`codex_scope`]。
     rate: HashMap<String, Held>,
 }
 
@@ -3434,13 +3439,12 @@ fn lock_holds() -> std::sync::MutexGuard<'static, HoldBooks> {
         .unwrap_or_else(|p| p.into_inner())
 }
 
-/// 模型级过载键（Go codexOverKey codex_held.go :112：who + "/" + model；单登录
-/// 态的 who 固定 [`CODEX_SCOPE`]）。
-fn over_key(model: &str) -> String {
+/// 模型级过载键（Go codexOverKey codex_held.go :112：who + "/" + model）。
+fn over_key(scope: &str, model: &str) -> String {
     if model.is_empty() {
         String::new()
     } else {
-        format!("{CODEX_SCOPE}/{model}")
+        format!("{scope}/{model}")
     }
 }
 
@@ -3457,8 +3461,8 @@ fn hold_jitter(key: &str, n: u32) -> f64 {
 
 /// Go overloadStep + overloadRestFor：过载后该歇多久。首次 30s、每再犯
 /// 翻倍、封顶 10 分钟，±20% 抖动；歇着又过载保持同档。
-fn note_overload_hold(model: &str, status: u16, body: &[u8]) {
-    let key = over_key(model);
+fn note_overload_hold(scope: &str, model: &str, status: u16, body: &[u8]) {
+    let key = over_key(scope, model);
     if key.is_empty() {
         return;
     }
@@ -3496,8 +3500,8 @@ fn note_overload_hold(model: &str, status: u16, body: &[u8]) {
 }
 
 /// 该模型现在是否被过载 hold 挡着；是就取回应答。
-fn overload_held(model: &str) -> Option<Held> {
-    let key = over_key(model);
+fn overload_held(scope: &str, model: &str) -> Option<Held> {
+    let key = over_key(scope, model);
     if key.is_empty() {
         return None;
     }
@@ -3513,8 +3517,8 @@ fn overload_held(model: &str) -> Option<Held> {
 }
 
 /// 答上来了：过载阶梯清零（Go codexOverloadAnswered codex_held.go :157）。
-fn overload_answered(model: &str) {
-    let key = over_key(model);
+fn overload_answered(scope: &str, model: &str) {
+    let key = over_key(scope, model);
     if key.is_empty() {
         return;
     }
@@ -3552,16 +3556,16 @@ fn resets_in_body(body: &[u8]) -> Option<Duration> {
 /// 记一次额度类休息（仅进程内；Go fallback.go :1825 quotaHeld + routing.go
 /// :2180 failQuota）：原拒绝体留着，hold 期间原样回给客户端；不落盘
 /// （单登录态没有账号池持久 rest）。
-fn record_account_rest(status: u16, body: &[u8], wait: Duration) {
+fn record_account_rest(scope: &str, status: u16, body: &[u8], wait: Duration) {
     if wait.is_zero() {
         return;
     }
     let wait = wait.min(RATE_HOLD_MOST);
     let until = std::time::Instant::now() + wait;
     let mut books = lock_holds();
-    if !books.rate.get(CODEX_SCOPE).is_some_and(|h| h.until > until) {
+    if !books.rate.get(scope).is_some_and(|h| h.until > until) {
         books.rate.insert(
-            CODEX_SCOPE.to_string(),
+            scope.to_string(),
             Held {
                 until,
                 status,
@@ -3578,23 +3582,23 @@ fn record_account_rest(status: u16, body: &[u8], wait: Duration) {
 /// （[`resets_in_body`]，沿用原 429 resets hold 的解析）→ 休到那时（封顶 8 天，
 /// [`RATE_HOLD_MOST`]）；没说的 → 默认 [`QUOTA_REST`] 15 分钟。**401 永不
 /// 休息**（调用方只对 codex_account_out 调，这里再守一道）。
-fn note_account_rest(status: u16, body: &[u8]) {
+fn note_account_rest(scope: &str, status: u16, body: &[u8]) {
     if status == 401 || status == 0 {
         return;
     }
     let wait = resets_in_body(body)
         .unwrap_or(QUOTA_REST)
         .min(RATE_HOLD_MOST);
-    record_account_rest(status, body, wait);
+    record_account_rest(scope, status, body, wait);
 }
 
 /// 该登录现在是否被额度/限速 hold 挡着（进程内）。返回原拒绝体。
-fn rate_held() -> Option<Held> {
+fn rate_held(scope: &str) -> Option<Held> {
     let mut books = lock_holds();
-    match books.rate.get(CODEX_SCOPE) {
+    match books.rate.get(scope) {
         Some(h) if std::time::Instant::now() < h.until => Some(h.clone()),
         Some(_) => {
-            books.rate.remove(CODEX_SCOPE);
+            books.rate.remove(scope);
             None
         }
         None => None,
@@ -3602,15 +3606,15 @@ fn rate_held() -> Option<Held> {
 }
 
 /// 成功应答清该登录的进程内 rest（Go servedCandidate → clearRest）。
-fn clear_account_rest() {
+fn clear_account_rest(scope: &str) {
     let mut books = lock_holds();
-    books.rate.remove(CODEX_SCOPE);
+    books.rate.remove(scope);
 }
 
 /// 当前是否被模型级过载 hold 或登录级额度 rest 挡住；调用方回原拒绝体 +
 /// Retry-After（Go writeCodexHeld/quotaHeld 的单账号半边）。
-fn account_resting(model: &str) -> Option<Held> {
-    overload_held(model).or_else(rate_held)
+fn account_resting(scope: &str, model: &str) -> Option<Held> {
+    overload_held(scope, model).or_else(|| rate_held(scope))
 }
 
 fn trim_holds(books: &mut HoldBooks) {
@@ -3749,15 +3753,16 @@ fn parse_set_cookie(line: &str) -> Option<(String, String, Option<std::time::Ins
 /// Go heardCodexCookies（codex_cookies.go，e74ffbfcd）：从上游应答收 cookie
 /// （只收 Codex 留的那批名字；本函数只在 open_upstream 调用——请求 URL 恒为
 /// base_url() 的 /responses，「只收 CodexBase 主机的应答」按构造成立）。
-/// 单登录态只有一个 jar（键 [`CODEX_SCOPE`]）。
-fn heard_codex_cookies(lines: Vec<&str>) {
+/// 每个登录一份 jar（键 [`codex_scope`]）——旧账号的负载均衡 cookie 绝不发给
+/// 新账号（Go 的 jar 是「一个账号的」，按账号身份分桶）。
+fn heard_codex_cookies(scope: &str, lines: Vec<&str>) {
     if lines.is_empty() {
         return;
     }
     let mut jars = lock_cookie_jars();
     let now = std::time::Instant::now();
     let jar = jars
-        .entry(CODEX_SCOPE.to_string())
+        .entry(scope.to_string())
         .or_insert_with(|| CookieJar {
             at: now,
             cookies: HashMap::new(),
@@ -3777,10 +3782,10 @@ fn heard_codex_cookies(lines: Vec<&str>) {
 
 /// Go sendCodexCookies（codex_cookies.go，e74ffbfcd）：jar 里还活着的 cookie
 /// 拼 `Cookie` 头；没有就 None（不设头）。
-fn cookie_header_for() -> Option<String> {
+fn cookie_header_for(scope: &str) -> Option<String> {
     let now = std::time::Instant::now();
     let mut jars = lock_cookie_jars();
-    let jar = jars.get_mut(CODEX_SCOPE)?;
+    let jar = jars.get_mut(scope)?;
     jar.at = now;
     jar.cookies.retain(|_, (_, expiry)| expiry.is_none_or(|e| now < e));
     let mut pairs: Vec<String> = jar
@@ -3827,12 +3832,13 @@ fn open_upstream(
 ) -> Result<ureq::Response, (u16, Vec<u8>)> {
     let url = format!("{}/responses", base_url().trim_end_matches('/'));
     let payload = serde_json::to_vec(body).unwrap_or_default();
+    let scope = codex_scope(account);
     let mut request = sign(super::outbound_agent().post(&url), account, ver, Some(body))
         .set("Content-Type", "application/json");
     // 负载均衡 cookie 回传（Go sendCodexCookies，e74ffbfcd）：进程内 jar
     // 里还活着的 cookie 跟着请求走——ChatGPT 前端用它们把客户端钉在
     // 一个负载均衡后端上（__oailb/__cflb），不回传一轮里每个请求都换后端。
-    if let Some(cookies) = cookie_header_for() {
+    if let Some(cookies) = cookie_header_for(&scope) {
         request = request.set("Cookie", &cookies);
     }
     // Go CodexCompressed：已带非 identity 编码的绝不二压（sign 从不设它，
@@ -3861,7 +3867,7 @@ fn open_upstream(
     };
     // Go heardCodexCookies：应答的 Set-Cookie 记进 jar（任何状态都收——
     // 4xx 应答也会换负载均衡 cookie）。
-    heard_codex_cookies(response.all("set-cookie"));
+    heard_codex_cookies(&scope, response.all("set-cookie"));
     let status = response.status();
     if status != 200 {
         let mut buf = Vec::new();
@@ -3902,7 +3908,8 @@ fn send_single(
     model: &str,
     translated: bool,
 ) -> Result<ByteStream, UpstreamFailure> {
-    if let Some(held) = account_resting(model) {
+    let scope = codex_scope(account);
+    if let Some(held) = account_resting(&scope, model) {
         let wait = held
             .until
             .saturating_duration_since(std::time::Instant::now())
@@ -3913,8 +3920,8 @@ fn send_single(
     }
     match open_stream(account, ver, body, translated) {
         Ok(r) => {
-            overload_answered(model);
-            clear_account_rest();
+            overload_answered(&scope, model);
+            clear_account_rest(&scope);
             Ok(r)
         }
         Err((status, err_body)) => {
@@ -3925,10 +3932,10 @@ fn send_single(
             let out = codex_account_out(status, &err_body);
             let overloaded = vendor_overloaded(status, &err_body);
             if out {
-                note_account_rest(status, &err_body);
+                note_account_rest(&scope, status, &err_body);
             }
             if overloaded {
-                note_overload_hold(model, status, &err_body);
+                note_overload_hold(&scope, model, status, &err_body);
             }
             if out {
                 Err(UpstreamFailure::Exhausted {
@@ -5822,6 +5829,27 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     }
 
     #[test]
+    fn switching_codex_login_drops_the_previous_accounts_holds_and_cookies() {
+        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
+        let a = fake_jwt(json!({ "exp": now_secs() + 3600, "who": "a" }));
+        write_codex_auth_full(&w, &a, "a@example.test", "plus", "acct-a");
+        let scope_a = codex_scope(&discover().expect("a signed in"));
+        heard_codex_cookies(&scope_a, vec!["__oailb=old; Max-Age=3600"]);
+        note_overload_hold(&scope_a, "gpt-6-luna", 529, b"overloaded");
+        note_account_rest(&scope_a, 429, b"rate limit");
+        assert!(overload_held(&scope_a, "gpt-6-luna").is_some());
+        assert!(rate_held(&scope_a).is_some());
+
+        let b = fake_jwt(json!({ "exp": now_secs() + 3600, "who": "b" }));
+        write_codex_auth_full(&w, &b, "b@example.test", "business", "acct-b");
+        let scope_b = codex_scope(&discover().expect("b signed in"));
+        assert_ne!(scope_a, scope_b, "a new login is a new account scope");
+        assert!(rate_held(&scope_b).is_none(), "old account's quota rest must not hold the new account");
+        assert!(overload_held(&scope_b, "gpt-6-luna").is_none(), "old account's overload must not hold the new account");
+        assert!(cookie_header_for(&scope_b).is_none(), "old account's cookies must not go out with the new account");
+    }
+
+    #[test]
     fn account_suffix_is_not_parsed_as_a_pin() {
         let mock = Mock::start();
         mock.route(
@@ -7215,6 +7243,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         let tok = valid_token();
         write_codex_auth_full(&w, &tok, "me@example.test", "pro", "acct-test");
+        let scope = codex_scope(&discover().expect("signed in"));
         let chat = json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]});
         // 第一次：单账号额度拒答 → 「订阅耗尽」429 映射。
         let (status, body) = reply_json(super::super::routes::route(
@@ -7231,7 +7260,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
             mock.last("/backend-api/codex/responses").0["authorization"],
             format!("Bearer {tok}")
         );
-        assert!(rate_held().is_some(), "quota refusal holds the single login");
+        assert!(rate_held(&scope).is_some(), "quota refusal holds the single login");
         // 进程内 hold 生效：第二次不打上游，回原拒绝体（不再造 exhausted 文案）。
         let (status, body) = reply_json(super::super::routes::route(
             &post("/v1/chat/completions", &chat),
@@ -7265,7 +7294,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         ));
         assert_eq!(status, 200);
         assert_eq!(mock.hits(), 2);
-        assert!(rate_held().is_none(), "success clears the in-memory rest");
+        assert!(rate_held(&scope).is_none(), "success clears the in-memory rest");
     }
 
     #[test]
@@ -7281,6 +7310,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        let scope = codex_scope(&discover().expect("signed in"));
         let luna = json!({"model":"codex/gpt-6-luna","stream":true,"input":"x"});
         let (status, body) = reply_json(super::super::routes::route(
             &post("/v1/responses", &luna),
@@ -7289,8 +7319,8 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert_eq!(status, 529);
         assert_eq!(body["error"]["message"], "server overloaded");
         assert_eq!(mock.hits(), 1);
-        assert!(overload_held("gpt-6-luna").is_some());
-        assert!(rate_held().is_none(), "overload is a model hold, not a quota rest");
+        assert!(overload_held(&scope, "gpt-6-luna").is_some());
+        assert!(rate_held(&scope).is_none(), "overload is a model hold, not a quota rest");
         // 同模型第二次：被模型级 hold 挡住，不打上游，回原 529 体。
         let (status, body) = reply_json(super::super::routes::route(
             &post("/v1/responses", &luna),
@@ -7328,8 +7358,8 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         ));
         assert_eq!(status, 500);
         assert_eq!(mock.hits(), 1);
-        assert!(overload_held("gpt-6-luna").is_none());
-        assert!(rate_held().is_none());
+        assert!(overload_held(&scope, "gpt-6-luna").is_none());
+        assert!(rate_held(&scope).is_none());
         let (status, _) = reply_json(super::super::routes::route(
             &post("/v1/responses", &luna),
             &gateway,
@@ -7353,6 +7383,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
         let req = json!({"model":"codex/gpt-6-luna","messages":[{"role":"user","content":"x"}]});
+        let scope = codex_scope(&discover().expect("signed in"));
         let (status, body) = reply_json(super::super::routes::route(
             &post("/v1/chat/completions", &req),
             &gateway,
@@ -7360,8 +7391,8 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert_eq!(status, 400);
         assert_eq!(body["error"]["message"], "invalid request");
         assert_eq!(mock.hits(), 1);
-        assert!(rate_held().is_none());
-        assert!(overload_held("gpt-6-luna").is_none());
+        assert!(rate_held(&scope).is_none());
+        assert!(overload_held(&scope, "gpt-6-luna").is_none());
         // 请求本身不对：不 hold，下一次照样打上游。
         let (status, _) = reply_json(super::super::routes::route(
             &post("/v1/chat/completions", &req),
@@ -7375,36 +7406,40 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     fn single_scope_cookie_jar_and_process_holds() {
         let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
         write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        let scope = codex_scope(&discover().expect("signed in"));
         // 负载均衡 cookie：只收 Codex 留的那批名字，拼 Cookie 头。
-        heard_codex_cookies(vec![
-            "__oailb=abc; Max-Age=3600",
-            "__cf_bm=zzz; Max-Age=3600",
-            "not_kept=skip; Max-Age=3600",
-        ]);
-        let cookies = cookie_header_for().expect("cookie jar keeps Codex cookies");
+        heard_codex_cookies(
+            &scope,
+            vec![
+                "__oailb=abc; Max-Age=3600",
+                "__cf_bm=zzz; Max-Age=3600",
+                "not_kept=skip; Max-Age=3600",
+            ],
+        );
+        let cookies = cookie_header_for(&scope).expect("cookie jar keeps Codex cookies");
         assert!(cookies.contains("__oailb=abc"), "{cookies}");
         assert!(cookies.contains("__cf_bm=zzz"), "{cookies}");
         assert!(!cookies.contains("not_kept"), "{cookies}");
 
         // 过载 hold 是模型级：一个模型被 hold 不挡另一个模型。
-        note_overload_hold("gpt-6-luna", 529, b"overloaded");
-        assert!(overload_held("gpt-6-luna").is_some());
-        assert!(overload_held("gpt-6-sol").is_none());
-        overload_answered("gpt-6-luna");
-        assert!(overload_held("gpt-6-luna").is_none());
+        note_overload_hold(&scope, "gpt-6-luna", 529, b"overloaded");
+        assert!(overload_held(&scope, "gpt-6-luna").is_some());
+        assert!(overload_held(&scope, "gpt-6-sol").is_none());
+        overload_answered(&scope, "gpt-6-luna");
+        assert!(overload_held(&scope, "gpt-6-luna").is_none());
 
         // 额度 rest 是登录级（单账号进程内）：留存原拒绝体，成功清掉。
         let refusal = br#"{"error":{"code":"usage_limit_reached","message":"limit"}}"#;
-        note_account_rest(429, refusal);
-        let held = rate_held().expect("quota rest");
+        note_account_rest(&scope, 429, refusal);
+        let held = rate_held(&scope).expect("quota rest");
         assert_eq!(held.status, 429);
         assert_eq!(held.body, refusal);
-        clear_account_rest();
-        assert!(rate_held().is_none());
+        clear_account_rest(&scope);
+        assert!(rate_held(&scope).is_none());
 
         // 401 永不 rest。
-        note_account_rest(401, refusal);
-        assert!(rate_held().is_none());
+        note_account_rest(&scope, 401, refusal);
+        assert!(rate_held(&scope).is_none());
         // 进程内 hold 不落任何文件。
         assert!(!w.dir.join("magpie").join("codex-account-rests.json").exists());
     }
@@ -7413,8 +7448,9 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
     fn quota_rest_honours_resets_in_memory_only() {
         let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
         write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
-        note_account_rest(429, br#"{"error":{"resets_in_seconds":120}}"#);
-        let held = rate_held().expect("rest");
+        let scope = codex_scope(&discover().expect("signed in"));
+        note_account_rest(&scope, 429, br#"{"error":{"resets_in_seconds":120}}"#);
+        let held = rate_held(&scope).expect("rest");
         let secs = held.retry_after_secs.expect("retry-after");
         assert!(
             (100..=125).contains(&secs),
@@ -7422,11 +7458,11 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
         // 模拟进程重启：进程内表清空后就没有 hold 了（不写持久文件）。
         reset_for_tests();
-        assert!(rate_held().is_none(), "rest is in-memory only");
+        assert!(rate_held(&scope).is_none(), "rest is in-memory only");
         // 没说何时恢复 → 默认 quotaRest 15 分钟。
         let refusal = br#"{"error":{"code":"usage_limit_reached","message":"You've reached your usage limit"}}"#;
-        note_account_rest(429, refusal);
-        let secs = rate_held().unwrap().retry_after_secs.unwrap();
+        note_account_rest(&scope, 429, refusal);
+        let secs = rate_held(&scope).unwrap().retry_after_secs.unwrap();
         assert!((800..=920).contains(&secs), "quotaRest ~ 15min, got {secs}");
         // 不落盘、不留临时文件。
         for ent in std::fs::read_dir(w.dir.join("magpie")).unwrap() {
@@ -7447,6 +7483,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         );
         let (gateway, w) = world(r#"{"providers":[]}"#, &mock.base);
         write_codex_auth_full(&w, &valid_token(), "me@example.test", "pro", "acct-test");
+        let scope = codex_scope(&discover().expect("signed in"));
         let req = json!({"model":"codex/gpt-6-luna","stream":true,"input":"x"});
         let (status, body) = reply_json(super::super::routes::route(
             &post("/v1/responses", &req),
@@ -7455,8 +7492,8 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert_eq!(status, 401);
         assert_eq!(body["error"]["message"], "token expired");
         assert_eq!(mock.hits(), 1);
-        assert!(rate_held().is_none(), "401 never rests");
-        assert!(overload_held("gpt-6-luna").is_none(), "401 never holds");
+        assert!(rate_held(&scope).is_none(), "401 never rests");
+        assert!(overload_held(&scope, "gpt-6-luna").is_none(), "401 never holds");
         assert!(!w.dir.join("magpie").join("codex-account-rests.json").exists());
         // 401 不 hold：下一次照样打上游（不静默吞成别的错误）。
         let (status, _) = reply_json(super::super::routes::route(
