@@ -40,6 +40,9 @@
 //                 through Marionette's own `marionette_delegate_task` tool
 //   wake          the script for the next prompt that carries none — that is
 //                 the host event saying the delegated worker is done
+//   say           the whole reply, verbatim, in one chunk
+//   relay         scripts for the next prompts that another dialog sent here
+//                 (`src-tauri/src/links.rs`), used one after the other
 //
 // The reply ends with its own marker, `[<marker>] END`, so a scenario can
 // still assert that the whole body arrived exactly once.
@@ -129,9 +132,20 @@ async function callHostTool(sessionId, name, args) {
 /** sessionId -> { cancel(): void } for the prompt currently in flight. */
 const inFlight = new Map();
 
+/** sessionId -> scripts for prompts relayed from another dialog. */
+const relayScripts = new Map();
+const isRelayed = (prompt) =>
+  Array.isArray(prompt) &&
+  prompt.some((block) => String(block?.text ?? "").includes("<marionette-conversation-"));
+
 async function runPrompt(id, params) {
   const sessionId = params.sessionId;
-  let script = readDirective(params.prompt);
+  // A relayed round quotes the other dialog's prompt, directive included.
+  const relayed = isRelayed(params.prompt);
+  let script = relayed
+    ? (relayScripts.get(sessionId)?.shift() ?? { say: "no relay script left" })
+    : readDirective(params.prompt);
+  if (Array.isArray(script.relay)) relayScripts.set(sessionId, script.relay);
   if (Object.keys(script).length === 0 && wakeScripts.has(sessionId)) {
     script = wakeScripts.get(sessionId);
     wakeScripts.delete(sessionId);
@@ -296,6 +310,14 @@ async function runPrompt(id, params) {
     if (script.delegate) {
       const answer = await callHostTool(sessionId, "marionette_delegate_task", script.delegate).catch(String);
       log(`delegate session=${sessionId} answer=${answer.slice(0, 400)}`);
+    }
+    if (typeof script.say === "string") {
+      if (delayMs > 0) await sleepUnlessCancelled(delayMs);
+      if (cancelled) throw new Error("cancelled");
+      sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: script.say } });
+      reply(id, { stopReason: "end-turn" });
+      log(`respond id=${id} session=${sessionId} relayed=${relayed} say=${JSON.stringify(script.say)}`);
+      return;
     }
     if (typeof script.body === "string") {
       await runBodyScript();

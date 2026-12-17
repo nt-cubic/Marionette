@@ -947,11 +947,11 @@ const OPS: Record<string, Op> = {
     return "parking";
   },
   /** Open a dialog the way a relaunch would: restore snapshot, then reload. */
-  open: ({ sessionId, projectId }) => {
+  open: ({ sessionId, projectId, tabs }) => {
     if (typeof sessionId !== "string" || typeof projectId !== "string") {
       throw new Error("open: sessionId and projectId are required");
     }
-    saveUiRestore({ sessionId, projectId, openSessionIds: [sessionId] });
+    saveUiRestore({ sessionId, projectId, openSessionIds: Array.isArray(tabs) ? tabs.map(String) : [sessionId] });
     setTimeout(() => window.location.reload(), 100);
     return "reloading";
   },
@@ -989,6 +989,48 @@ const OPS: Record<string, Op> = {
   mergeBack: async ({ sessionId }) => {
     if (typeof sessionId !== "string") throw new Error("mergeBack: sessionId is required");
     await requestMergeBack(sessionId);
+    return true;
+  },
+  prefill: async ({ text }) => {
+    window.dispatchEvent(new CustomEvent<string>(SPEC_ACTION_EVENT, { detail: String(text) }));
+    await sleep(200);
+    composerArea()?.focus();
+    const at = window.getSelection();
+    const area = composerArea();
+    if (at && area) {
+      at.selectAllChildren(area);
+      at.collapseToEnd();
+      area.dispatchEvent(new KeyboardEvent("keyup", { key: "End", bubbles: true }));
+    }
+    return true;
+  },
+  /** Click the last visible match, through the real UI. */
+  click: async ({ selector, text }) => {
+    const target = await waitFor(() => {
+      const all = [...document.querySelectorAll<HTMLElement>(String(selector))].filter(
+        (el) => el.offsetParent !== null && (!text || (el.textContent ?? "").includes(String(text))),
+      );
+      return all[all.length - 1] ?? null;
+    }, 8000);
+    if (!target) throw new Error(`click: nothing visible matches ${String(selector)} ${String(text ?? "")}`);
+    target.click();
+    return target.textContent;
+  },
+  textOf: ({ selector }) =>
+    [...document.querySelectorAll<HTMLElement>(String(selector))].map((el) => el.innerText),
+  boxes: ({ selector }) =>
+    [...document.querySelectorAll<HTMLElement>(String(selector))].map((el) => {
+      const box = el.getBoundingClientRect();
+      return [el.className.slice(0, 60), Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)];
+    }),
+  /** Paste plain text into the composer on screen. */
+  paste: ({ text }) => {
+    const area = composerArea();
+    if (!area) throw new Error("paste: no composer");
+    area.focus();
+    const data = new DataTransfer();
+    data.setData("text/plain", String(text));
+    area.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     return true;
   },
   invoke: ({ cmd, args }) => {

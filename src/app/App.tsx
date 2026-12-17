@@ -18,6 +18,7 @@ import {
   sealOpenAssistantReplies,
   sessionNoticeEvent,
   turnEndedSilently,
+  metaFromLastUser,
   userMessageEvent,
 } from "../lib/acpTranscript";
 import {
@@ -72,6 +73,8 @@ import {
 import { TELEGRAM_COMMAND_EVENT, telegramRemoteResult, type TelegramCommand } from "../lib/api";
 import { invalidateBridgeModels } from "../lib/bridge";
 import { useLatestCallback } from "../lib/useLatestCallback";
+import { noteAsk, type PreparedSend } from "../lib/links";
+import { useConversationLinks } from "./useConversationLinks";
 import { getCachedAgentVersions } from "../lib/agentVersionCache";
 import { buildDiagnosticUiState, type DiagnosticUiState } from "../lib/diagnostics";
 import { lastCapturedUiError } from "../lib/diagnosticCapture";
@@ -1116,7 +1119,7 @@ function AppMain() {
   >({});
   /** Drop a re-entry segment's bookkeeping (timer included) — turn boundary, send, or teardown. */
   /** Set below, once the session setters exist (see `turn/start`). */
-  const hostTurnStartedRef = useRef<(sessionId: string) => void>(() => undefined);
+  const hostTurnStartedRef = useRef<(sessionId: string, data: unknown) => void>(() => undefined);
   const disarmAgentReentry = useCallback((sessionId: string) => {
     const armed = agentReentryRef.current[sessionId];
     if (!armed) return;
@@ -1192,6 +1195,7 @@ function AppMain() {
         remote?: boolean;
         /** S1: queued WITHOUT barging into the live turn — flush at its natural end. */
         waitForTurn?: boolean;
+        relay?: PreparedSend;
       }>
     >
   >(new Map());
@@ -3278,7 +3282,7 @@ function AppMain() {
 
       // Marionette prompted this agent itself (a finished worker woke it).
       if (payload.sessionId && payload.method === "turn/start") {
-        hostTurnStartedRef.current(payload.sessionId);
+        hostTurnStartedRef.current(payload.sessionId, payload.data);
         return;
       }
 
@@ -8131,15 +8135,21 @@ function AppMain() {
     [currentSession?.id, handleCreateChatSession, pushDebug],
   );
 
-  const setSessionStatusById = useCallback((sessionId: string, status: Session["status"]) => {    setAvailableSessions((current) =>
+  const setSessionStatusById = useCallback((sessionId: string, status: Session["status"]) => {
+    const apply = (current: Session[]) =>
       current.map((session) => {
         if (session.id !== sessionId) return session;
         if (status === "exited" || status === "error") {
           return { ...session, status, processId: null };
         }
         return { ...session, status };
-      })
-    );
+      });
+    setAvailableSessions(apply);
+    // A page coming back from suspension works through whole turns between two
+    // renders. The next event in that batch must see this status: judged by the
+    // last render, a turn that just started still read as finished, its chunks
+    // armed a re-entry and the dialog stayed "running" for good.
+    sessionsRef.current = apply(sessionsRef.current);
     // Cross-window (detached) + disk SSOT — list_sessions must match the live turn
     // so a torn-off window shows Interrupt instead of Send mid-reply.
     void broadcastSessionPatch({ sessionId, status });
@@ -8183,7 +8193,7 @@ function AppMain() {
   armAgentReentryRef.current = armAgentReentry;
 
   /** What `performSend` sets up for a turn, for a prompt the backend sent. */
-  hostTurnStartedRef.current = (sessionId: string) => {
+  hostTurnStartedRef.current = (sessionId: string, data: unknown) => {
     disarmAgentReentry(sessionId);
     streamSuppressedRef.current.delete(sessionId);
     cancelScheduledDesktopNotify(sessionId);
@@ -8192,6 +8202,19 @@ function AppMain() {
     grokTurnUsageRef.current[sessionId] = emptyGrokTurnUsage();
     const session = sessionsRef.current.find((row) => row.id === sessionId);
     if (session) startTurnBaseline(sessionId, session.projectId);
+    // Delivered by `links.rs`: the prompt has a card, like one sent by hand.
+    const { text, relay } = (data ?? {}) as Partial<PreparedSend>;
+    if (text && relay) {
+      // Same process, same settings as the prompt before it.
+      const rail = shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS;
+      const card = userMessageEvent(sessionId, text, {
+        ...metaFromLastUser(rail, sessionId),
+        sentAt: new Date(turnSentAtRef.current[sessionId]!).toISOString(),
+        relay,
+      });
+      updateSessionEvents(sessionId, (current) => [...current, card], { publish: true });
+      void flushSessionTranscript(sessionId);
+    }
     setSessionStatusById(sessionId, "running");
   };
 
@@ -10859,6 +10882,8 @@ function AppMain() {
       remote?: boolean;
       /** S1「等回合结束」：排队但不打断当前回合，等它自然收尾后由 drain 送出。 */
       waitForTurn?: boolean;
+      /** From another dialog: the card shows `composed`, the agent gets the framed text. */
+      relay?: PreparedSend;
     },
   ) => {
     try {
@@ -10967,6 +10992,7 @@ function AppMain() {
           composerSnap,
           remote: options?.remote,
           waitForTurn: options?.waitForTurn === true,
+          relay: options?.relay,
         });
         pendingSendsRef.current.set(sid, queue);
         // Shelf order is recency-only: bump lastActiveAt only when the user sends.
@@ -11037,7 +11063,10 @@ function AppMain() {
         ...(sendMetaRef.current ?? {}),
         attachments: imageAttachments.length > 0 ? imageAttachments : undefined,
         sentAt: new Date(turnSentAtRef.current[sid] ?? Date.now()).toISOString(),
+        ...(options?.relay ? { relay: options.relay.relay } : {}),
       });
+      // A round handed to a watcher is not the user changing the subject.
+      if (options?.relay?.relay.kind !== "round") noteAsk(sid, composed);
       updateSessionEvents(sid, (current) => [...current, um], { publish: true });
       // The prompt goes to disk now, not 450ms later: a page that dies inside
       // the debounce window would otherwise come back to a reply with no
@@ -11187,7 +11216,7 @@ function AppMain() {
       // The reconnect send already carries the whole transcript — then the
       // handoff shrinks to a pointer instead of repeating the same context.
       const willInjectHistory = acpNeedsHistoryRef.current.has(sid);
-      let promptText = withHandoffAttachment(handoff, composed, {
+      let promptText = withHandoffAttachment(handoff, options?.relay?.wire ?? composed, {
         compact: willInjectHistory,
       });
       if (handoff) {
@@ -11344,6 +11373,7 @@ function AppMain() {
           composerSnap,
           remote: options?.remote,
           waitForTurn: options?.waitForTurn === true,
+          relay: options?.relay,
         });
         pendingSendsRef.current.set(sid, queue);
         setQueuedStripTick((t) => t + 1);
@@ -11633,7 +11663,7 @@ function AppMain() {
           next.composed,
           next.imageAttachments,
           next.composerSnap,
-          { flushQueued: true, remote: next.remote },
+          { flushQueued: true, remote: next.remote, relay: next.relay },
         );
       } finally {
         flushingSendRef.current.delete(sessionId);
@@ -12103,6 +12133,71 @@ function AppMain() {
     }),
   };
 
+  /** A dialog beside `source` whose job is to look at it. */
+  const createWatcherBeside = async (source: Session, agentId: string) => {
+    const label = t("links.newLabel", { label: source.label });
+    const created =
+      source.projectId === CHAT_PROJECT_ID
+        ? await createChatSession(agentId, label, source.cwd || null)
+        : await createSessionApi(source.projectId, agentId);
+    if (!created) return null;
+    // Model and effort as last used with this agent. Permissions are not
+    // carried over: a reviewer has no business inheriting a bypass.
+    const last = getLastUsedDefaults(agentId);
+    const prefs: SessionComposerPrefs = last
+      ? {
+          preferredModel: last.modelId,
+          preferredEffort: last.effort,
+          preferredEffortId: last.effortId,
+        }
+      : {};
+    const row: Session = { ...created, label, labelSource: "manual", ...prefs };
+    void updateSessionLabel(row.id, label, "manual").catch(() => undefined);
+    if (last) void updateSessionPrefs(row.id, prefs).catch(() => undefined);
+    // `ensureAcpReady` reads the ref; the state commit comes a render later.
+    sessionsRef.current = [row, ...sessionsRef.current];
+    setAvailableSessions((current) => [row, ...current.filter((s) => s.id !== row.id)]);
+    if (window.innerWidth >= 1100) {
+      const tree =
+        leafCount(splitStateRef.current) > 1
+          ? splitStateRef.current
+          : migrateFromFlat(openSessionIdsRef.current, currentSessionIdRef.current);
+      const pane = paneOfSession(tree, source.id)?.id ?? tree.focusedPaneId;
+      const next = splitPane(tree, pane, "right", row.id, { maxLeaves: MAX_PANES });
+      if (next === tree) openSession(row);
+      else commitSplit(next);
+    } else {
+      openSession(row);
+    }
+    const caps = await ensureAcpReady(row.id);
+    // Only a real read-only mode. Plan modes end in an approval card, which is
+    // not what a reviewer is for.
+    const readOnly = caps?.modes.find((mode) => /read[-_ ]?only|只读/i.test(`${mode.id} ${mode.label}`));
+    if (readOnly) persistComposerPrefs(row.id, { preferredMode: readOnly.id });
+    return { session: row, readOnly: Boolean(readOnly) };
+  };
+
+  const conversationLinks = useConversationLinks({
+    mainWindow: !IS_DETACHED_WINDOW,
+    sessions: availableSessions,
+    agents: availableAgents,
+    visibleIds: visibleIdsFromTree(splitStateRef.current),
+    openIds: openSessionIdsRef.current,
+    eventsOf: (id) => eventsBySessionRef.current.get(id) ?? EMPTY_EVENTS,
+    isStaffChat: isStaffChatSession,
+    open: openSession,
+    createWatcher: createWatcherBeside,
+    send: async (sid, prepared) => {
+      // The card must land on the dialog's history, not on an empty rail.
+      await loadSessionTranscriptRef.current(sid);
+      await performSend(sid, prepared.text, [], undefined, {
+        remote: true,
+        waitForTurn: true,
+        relay: prepared,
+      });
+    },
+  });
+
   const renderConversation = (session: Session) => {
     void eventsTick[session.id];
     const events = eventsBySessionRef.current.get(session.id) ?? EMPTY_EVENTS;
@@ -12265,6 +12360,13 @@ function AppMain() {
           onSessionStatusChange={handleSessionStatusChange}
           onEditResend={(anchor, text) => void handleEditResend(anchor, text)}
           onForkReply={(anchor) => void handleForkFromReply(session.id, anchor)}
+          onShareReply={
+            conversationLinks.canShare(session)
+              ? (text, at) => conversationLinks.openMenu(session, at, text)
+              : undefined
+          }
+          sendBack={conversationLinks.sendBackFor(session)}
+          onOpenRelaySource={conversationLinks.openById}
           quotePins={quotePinsById[session.id] ?? []}
           onQuotePinsChange={(pins) => {
             setQuotePinsById((current) => ({ ...current, [session.id]: pins }));
@@ -12368,6 +12470,7 @@ function AppMain() {
           }}
         />
         </div>
+        {conversationLinks.stripsFor(session)}
         <div className="composer-slot">
         <div className="composer-slot__notices">
         {queuedSends.length > 0 && (() => {
@@ -12514,6 +12617,8 @@ function AppMain() {
             persistComposerPrefs(session.id, patch);
           }}
           onAgentChange={(id) => void handleAgentChange(id, session.id)}
+          conversations={conversationLinks.conversationsFor(session)}
+          onPasteText={(text) => conversationLinks.notePaste(session, text)}
           onInterrupt={() => void cancelLiveTurn(session.id, { announce: true })}
           onSend={(text, droppedPaths, imageAttachments, opts, _sessionId, sendIntent) =>
             void handleSend(text, droppedPaths, imageAttachments, opts, session.id, sendIntent)
@@ -12621,6 +12726,7 @@ function AppMain() {
         onTabDragEnd={IS_DETACHED_WINDOW ? undefined : handleTabDragEnd}
         ghostHint={tabGhostHint}
         onOpenBeside={IS_DETACHED_WINDOW ? undefined : handleOpenBeside}
+        onWatch={IS_DETACHED_WINDOW ? undefined : conversationLinks.openMenu}
         onSurfaceTabDragPreview={IS_DETACHED_WINDOW ? undefined : handleSurfaceTabDragPreview}
         onSurfaceTabDragEnd={IS_DETACHED_WINDOW ? undefined : handleSurfaceTabDragEnd}
         onSurfaceTabPopOut={IS_DETACHED_WINDOW ? undefined : (tabId) => detachSurfaceTab(tabId)}
@@ -12853,6 +12959,7 @@ function AppMain() {
         </aside>
 
         <ToastStack />
+        {conversationLinks.menuNode}
         {paletteOpen && (
           <CommandPalette
             sessions={projectOnlySessions.filter(
@@ -12946,6 +13053,21 @@ function AppMain() {
                       primary: true,
                       group: "create" as const,
                       run: () => void createSessionForProject(currentProjectId),
+                    },
+                  ]
+                : []),
+              ...(currentSession && conversationLinks.canShare(currentSession)
+                ? [
+                    {
+                      id: "watch-conversation",
+                      label: t("links.paletteWatch"),
+                      hint: t("links.paletteWatchHint"),
+                      group: "create" as const,
+                      run: () =>
+                        conversationLinks.openMenu(currentSession, {
+                          x: window.innerWidth / 2 - 110,
+                          y: window.innerHeight / 3,
+                        }),
                     },
                   ]
                 : []),

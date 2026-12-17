@@ -242,6 +242,21 @@
   font-size: 12px;
 }
 
+/* One 30px row in a narrow split too: the model hub gives way, never the
+   send button (it used to wrap out under the composer's edge). */
+:root[data-style="soft"] .composer.is-compact .composer__toolbar.composer__toolbar {
+  flex-wrap: nowrap;
+}
+
+:root[data-style="soft"] .composer.is-compact .composer__toolbar :is(.composer-tool, .composer-menu-anchor) {
+  flex: 0 0 auto;
+}
+
+:root[data-style="soft"] .composer.is-compact .composer__toolbar .composer-menu-anchor--hub {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 :root[data-style="soft"] .composer .composer__controls,
 :root[data-style="soft"] .composer .composer__actions {
   gap: 2px;

@@ -219,6 +219,14 @@ const suggestionsEnabledCached = (): boolean => {
   return suggestionsEnabledCache;
 };
 
+/** A dialog the @ menu can attach as a session reference. */
+export type ComposerConversation = SessionReferenceTarget & { label: string; agentLabel: string };
+
+/** Outlives the component: switching dialogs remounts it, and a prefill lands once. */
+const appliedPrefillTokens = new Set<number>();
+
+const NO_CONVERSATIONS: readonly ComposerConversation[] = [];
+
 type ComposerProps = {
   agent: AgentConfig;
   agents: AgentConfig[];
@@ -253,6 +261,10 @@ type ComposerProps = {
   /** Persist model/mode/effort after a successful local change. */
   onSessionPrefsChange?: (prefs: SessionComposerPrefs) => void;
   onAgentChange: (agentId: string) => void;
+  /** Other dialogs, the likeliest first. */
+  conversations?: readonly ComposerConversation[];
+  /** Plain text was pasted (the owner may know which dialog it came from). */
+  onPasteText?: (text: string) => void;
   onInterrupt: () => void;
   /**
    * `droppedPaths` are the exact absolute paths the OS reported on drop.
@@ -768,6 +780,8 @@ export function Composer({
   sessionPrefs = null,
   onSessionPrefsChange,
   onAgentChange,
+  conversations = NO_CONVERSATIONS,
+  onPasteText,
   onInterrupt,
   onRestartAgentSession,
   onSend,
@@ -1000,7 +1014,6 @@ export function Composer({
   const warmedThisFocusRef = useRef(false);
   // Ignore stale getSessionCapabilities responses (starting→null overwriting ready).
   const loadSeq = useRef(0);
-  const appliedPrefillToken = useRef(0);
   /** Restore disk prefs once per (session, agent) after caps are known. */
   const prefsRestoredKey = useRef("");
   /**
@@ -1085,8 +1098,8 @@ export function Composer({
   // Handoff / external prefill — never auto-send.
   useEffect(() => {
     if (!prefillText || !prefillToken) return;
-    if (appliedPrefillToken.current === prefillToken) return;
-    appliedPrefillToken.current = prefillToken;
+    if (appliedPrefillTokens.has(prefillToken)) return;
+    appliedPrefillTokens.add(prefillToken);
     setDraft(prefillText);
   }, [prefillText, prefillToken]);
 
@@ -2642,6 +2655,7 @@ export function Composer({
             return;
           }
         }
+        onPasteText?.(pastedText);
 
         const field = event.currentTarget;
         const domState = getEditorState(field);
@@ -2804,7 +2818,7 @@ export function Composer({
         }
       })();
     },
-    [addSessionReference, flash, insertDroppedPaths, t],
+    [addSessionReference, flash, insertDroppedPaths, onPasteText, t],
   );
 
   const pathsFromDataTransfer = (dt: DataTransfer | null): string[] => {
@@ -3643,8 +3657,22 @@ export function Composer({
       delegateToken.raw,
     );
   }, [routingSnapshot, agents, recentSubagents, delegateToken]);
+  const conversationMatches = useMemo(() => {
+    if (!delegateToken) return NO_CONVERSATIONS;
+    const query = delegateToken.raw.replace(/^@/, "").trim().toLowerCase();
+    return conversations
+      .filter((c) => !query || `${c.label} ${c.agentLabel}`.toLowerCase().includes(query))
+      .slice(0, query ? 6 : 3);
+  }, [conversations, delegateToken]);
+  const mentionCount = delegateMatches.length + conversationMatches.length;
+  // Dialogs sit on top, where they get seen, at negative indexes: 0 stays the
+  // first agent, so `@` + Enter still does what it always did.
+  const mentionIndex =
+    delegateMatches.length === 0 && delegateIndex >= 0
+      ? -conversationMatches.length
+      : Math.max(-conversationMatches.length, delegateIndex);
   const showDelegateMenu =
-    !staffMode && delegateToken != null && !showSlashMenu && delegateMatches.length > 0;
+    !staffMode && delegateToken != null && !showSlashMenu && mentionCount > 0;
 
   useEffect(() => {
     if (!delegateToken) return;
@@ -3712,6 +3740,17 @@ export function Composer({
     },
     [delegateToken, draft],
   );
+
+  /** The @ token becomes a reference chip; the words around it stay. */
+  const pickConversation = (target: ComposerConversation) => {
+    if (!delegateToken) return;
+    lastDomTextRef.current = null;
+    pendingCaretRef.current = { start: delegateToken.start, end: delegateToken.start };
+    setDraft(draft.slice(0, delegateToken.start) + draft.slice(delegateToken.end));
+    setCaret(delegateToken.start);
+    addSessionReference(target);
+    requestAnimationFrame(() => editorRef.current?.focus());
+  };
 
   const pinCandidateAsDefault = useCallback(
     async (candidate: SubagentCandidate) => {
@@ -3986,6 +4025,27 @@ export function Composer({
         )}
         {showDelegateMenu && (
           <div className="composer-slash composer-mention" role="listbox" aria-label={t("palette.delegationRouting")}>
+            {conversationMatches.length > 0 && (
+              <div className="composer-slash__hint">{t("links.mentionSection")}</div>
+            )}
+            {conversationMatches.map((c, i) => {
+              const at = i - conversationMatches.length;
+              return (
+                <button
+                  key={c.sessionId}
+                  type="button"
+                  role="option"
+                  aria-selected={at === mentionIndex}
+                  className={at === mentionIndex ? "composer-slash__item is-active" : "composer-slash__item"}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setDelegateIndex(at)}
+                  onClick={() => pickConversation(c)}
+                >
+                  <span className="composer-slash__name">{c.label}</span>
+                  <span className="composer-slash__desc">{c.agentLabel}</span>
+                </button>
+              );
+            })}
             {delegateMatches.map((c, i) => {
               const prevSection = i > 0 ? delegateMatches[i - 1]?.section : null;
               const showSectionHead = c.section !== prevSection;
@@ -4005,9 +4065,9 @@ export function Composer({
                   )}
                   <div
                     role="option"
-                    aria-selected={i === delegateIndex}
+                    aria-selected={i === mentionIndex}
                     className={
-                      i === delegateIndex
+                      i === mentionIndex
                         ? "composer-slash__item composer-mention__item is-active"
                         : "composer-slash__item composer-mention__item"
                     }
@@ -4170,12 +4230,12 @@ export function Composer({
             if (showDelegateMenu && !composingRef.current) {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
-                setDelegateIndex((i) => Math.min(delegateMatches.length - 1, i + 1));
+                setDelegateIndex(Math.min(delegateMatches.length - 1, mentionIndex + 1));
                 return;
               }
               if (event.key === "ArrowUp") {
                 event.preventDefault();
-                setDelegateIndex((i) => Math.max(0, i - 1));
+                setDelegateIndex(Math.max(-conversationMatches.length, mentionIndex - 1));
                 return;
               }
               if (
@@ -4186,8 +4246,10 @@ export function Composer({
                 !event.shiftKey
               ) {
                 event.preventDefault();
-                const c = delegateMatches[delegateIndex];
+                const c = delegateMatches[mentionIndex];
+                const other = conversationMatches[mentionIndex + conversationMatches.length];
                 if (c) pickDelegate(c);
+                else if (other) pickConversation(other);
                 return;
               }
               if (event.key === "Escape") {

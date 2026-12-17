@@ -26,6 +26,7 @@ import { zh as zhFeExport } from "./parts/fe-export.zh";
 import { zh as zhFeUpdate } from "./parts/fe-update.zh";
 import { zh as zhFeUsagedash } from "./parts/fe-usagedash.zh";
 import { zh as zhFeFind } from "./parts/fe-find.zh";
+import { zh as zhFeLinks } from "./parts/fe-links.zh";
 import { zh as zhFeAllplugins } from "./parts/fe-allplugins.zh";
 import { zh as zhFeRail } from "./parts/fe-rail.zh";
 import { zh as zhFeV2Shelf } from "./parts/fe-v2shelf.zh";
@@ -78,6 +79,7 @@ export const zh = {
   ...zhFeUpdate,
   ...zhFeUsagedash,
   ...zhFeFind,
+  ...zhFeLinks,
   ...zhFeAllplugins,
   ...zhFeRail,
   ...zhFeV2Shelf,

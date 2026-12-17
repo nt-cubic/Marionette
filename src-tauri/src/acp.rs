@@ -2930,7 +2930,7 @@ impl AcpService {
         image_paths: Vec<String>,
         file_paths: Vec<String>,
     ) -> Result<Value, String> {
-        self.send_prompt_from(session_id, text, image_paths, file_paths, false)
+        self.send_prompt_from(session_id, text, image_paths, file_paths, None)
     }
 
     /// A prompt Marionette itself sends (a finished worker waking its parent,
@@ -2938,7 +2938,28 @@ impl AcpService {
     /// `turn/start`; without it the dialog kept looking idle until the agent
     /// happened to write text.
     pub fn send_host_prompt(&self, session_id: &str, text: String) -> Result<Value, String> {
-        self.send_prompt_from(session_id, text, Vec::new(), Vec::new(), true)
+        self.send_relayed_prompt(session_id, text, json!({}))
+    }
+
+    /// A host prompt whose `turn/start` also carries the card the page shows
+    /// for it (`links.rs`: `{ text, relay }`). Same event, same queue, so the
+    /// card is journaled and lands before the answer.
+    pub fn send_relayed_prompt(
+        &self,
+        session_id: &str,
+        text: String,
+        mut start: Value,
+    ) -> Result<Value, String> {
+        start["source"] = json!("host");
+        self.send_prompt_from(session_id, text, Vec::new(), Vec::new(), Some(start))
+    }
+
+    /// Alive, and already given a prompt in this process. Before that the page
+    /// still owes the agent this dialog's history.
+    pub fn is_primed(&self, session_id: &str) -> bool {
+        self.process(session_id)
+            .map(|p| p.memory_card_sent.load(Ordering::Relaxed))
+            .unwrap_or(false)
     }
 
     fn send_prompt_from(
@@ -2947,8 +2968,9 @@ impl AcpService {
         text: String,
         image_paths: Vec<String>,
         file_paths: Vec<String>,
-        host: bool,
+        host_start: Option<Value>,
     ) -> Result<Value, String> {
+        let host = host_start.is_some();
         let process = self.process(session_id)?;
         // Fail closed before anything else: a codex session bound to an engine
         // model must never reach the agent on its native provider.
@@ -3053,13 +3075,13 @@ impl AcpService {
             prompt_params["_meta"] = json!({ "marionette.attachments": file_paths });
         }
         // Queued before the write: the answer's events must come after it.
-        if host {
+        if let Some(start) = host_start {
             let _ = queue_event(
                 session_id,
                 UiEvent {
                     kind: "status".to_string(),
                     method: Some("turn/start".to_string()),
-                    data: json!({ "source": "host" }),
+                    data: start,
                 },
             );
         }
@@ -9476,6 +9498,13 @@ fn emit_now(app: &AppHandle, session_id: &str, event: UiEvent) -> Duration {
     // Chief durable event tee（M0）：被 Chief 驱动的会话在这里整流落盘。
     // 未注册的会话一次 map miss 即返回；文件 IO 在 tee 自己的 writer 线程。
     crate::chief::tee::observe(
+        session_id,
+        &event.kind,
+        event.method.as_deref(),
+        &event.data,
+    );
+    // Conversation links: one atomic load when none exist.
+    crate::links::observe(
         session_id,
         &event.kind,
         event.method.as_deref(),

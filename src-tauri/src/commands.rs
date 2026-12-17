@@ -1105,6 +1105,7 @@ pub fn delete_session(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let _trace = crate::debug_log::CmdTrace::new("delete_session");
+    crate::links::forget_session(&session_id);
     crate::acp::unregister_parent_session(&session_id);
     crate::acp::set_detached_visible(&session_id, false);
     // Belt-and-suspenders: deleting a session must never leave an orphan ACP
@@ -2547,6 +2548,9 @@ pub fn send_acp_prompt(
     }
     if silent_turn {
         crate::desktop_notify::mark_silent_turn(&session_id);
+    }
+    if probe_turn || silent_turn {
+        crate::links::note_silent(&session_id);
     }
     let result = state.acp.send_prompt(
         &session_id,

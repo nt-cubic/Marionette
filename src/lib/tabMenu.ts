@@ -17,6 +17,7 @@ export type TabMenuRowId =
   | "open-right"
   | "open-bottom"
   | "popout"
+  | "watch"
   | "toggle-group";
 
 export type TabMenuRow = {
@@ -37,6 +38,8 @@ export type TabMenuContext = {
   canSplit: boolean;
   /** Tab can be torn off into its own window. */
   canPopOut: boolean;
+  /** Tab is a conversation another one can watch. */
+  canWatch?: boolean;
 };
 
 export function tabMenuRows(ctx: TabMenuContext): TabMenuRow[] {
@@ -57,6 +60,9 @@ export function tabMenuRows(ctx: TabMenuContext): TabMenuRow[] {
   }
   if (ctx.canPopOut) {
     rows.push({ id: "popout", danger: false, separatorBefore: !ctx.canSplit });
+  }
+  if (ctx.canWatch) {
+    rows.push({ id: "watch", danger: false, separatorBefore: true });
   }
   return rows;
 }

@@ -45,6 +45,7 @@ mod git_service;
 mod grok_dialect;
 mod handoff;
 mod http_client;
+mod links;
 mod loc;
 mod memory;
 mod memos;
@@ -356,6 +357,7 @@ fn main() {
             // Chief（远程首席助理）：启动恢复（失联任务标 interrupted）+
             // 心跳线程。mode=off 时心跳第一行即返回，零开销。
             chief::commands::bootstrap_chief(app.handle());
+            links::start(app.handle());
             // M0 真机探针：MARIONETTE_CHIEF_PROBE="agentId|cwd|prompt" 时
             // 自动跑一轮后端驱动探针（报告写 dev.log）；未设 = 零行为。
             chief::probe::maybe_run_env_probe(app.handle().clone());
@@ -889,6 +891,13 @@ fn main() {
             browser::browser_viewport_reset,
             browser::browser_permission_respond,
             browser::browser_handoff_respond,
+            links::links_list,
+            links::link_create,
+            links::link_update,
+            links::link_remove,
+            links::link_take_pending,
+            links::link_prepare_send,
+            links::link_note_ask,
             delegation::delegation_enabled,
             delegation::set_delegation_enabled,
             delegation_routing::delegation_routing_settings,

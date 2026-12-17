@@ -43,6 +43,7 @@
 
 | 位置 | 性质 |
 |---|---|
+| [`research/research-multi-session-collab.md`](./research/research-multi-session-collab.md) | **调研（2026-12-17）**：多对话协作——T3 Code / Codeg / Orca / hcom / Friday / Claude agent teams 与 `/goal` 的做法对照，Marionette 缺的「@ 对话、送到另一个对话、跟随、做到达标」及推荐顺序 |
 | [`research/t3code-feature-audit.md`](./research/t3code-feature-audit.md) | **Cross-project audit (2026-11-27, second pass)** - latest official-source review, T3-only UX inventory, Marionette gap analysis, corrections to stale claims, adopt/adapt/defer/reject decisions, source map, and roadmap |
 | [`research/research-t3code-subagents.md`](./research/research-t3code-subagents.md) | **Research (2026-11-30)**: T3 native/delegated subagent context, bounded result delivery, concurrency, prompt cache, and quota impact; source evidence plus cross-harness agent analysis |
 | [`research/research-t3code-delegation-routing.md`](./research/research-t3code-delegation-routing.md) | **调研与设计草案（2026-11-30）**。T3 Code 能力发现与执行校验、DeepSeek 派 Claude 的路径、可派范围、额度和优先级 |
@@ -67,6 +68,7 @@
 
 | 位置 | 性质 |
 |---|---|
+| [`plans/plan-session-links.md`](./plans/plan-session-links.md) | **已落地（2026-12-17）**：对话互看——发到 / 跟着看 / 做到达标的交互、投递规则与前后端契约 |
 | [`plans/plan-text-feel.md`](./plans/plan-text-feel.md) | **提案（2026-12-10）**：对话手感包——发送上移、流式帧合并/解析降频、贴底瞬时滚动、块状光标、数字/状态词滚轮（odometer）、思考中扫描光；明确不换渲染栈、不做界面整体缩放 |
 | [`plans/plan-project-library.md`](./plans/plan-project-library.md) | **方案（2026-12-04）**：项目库（左栏只放装载的项目，在跑的临时出现，14 天迁移）+ 标签栏按项目分组（Edge 式凹陷分组、可折叠、不给项目配色）；施工包 PL1–PL5，与 Soft 主题方案 WP5/WP17 的文件冲突说明。画布见 Soft 画布 `W · 项目库 ①②`。 |
 | [plans/plan-github-maintenance.md](./plans/plan-github-maintenance.md) | **路线图（草案，2026-11-18）**：GitHub Issue / PR 自动 triage、隔离复现、draft PR 修复和 PR 维护循环；明确只读起步、外部文本数据化、不自动 merge/release。 |

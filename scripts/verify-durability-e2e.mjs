@@ -217,6 +217,10 @@ Add-Type -Namespace Win32 -Name Native -MemberDefinition @'
 public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool IsIconic(System.IntPtr hWnd);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool GetWindowRect(System.IntPtr hWnd, int[] rect);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool PrintWindow(System.IntPtr hWnd, System.IntPtr hdc, int flags);
 '@
 if ($Action -eq 'handle') {
   $procs = Get-CimInstance Win32_Process -Filter "Name='marionette.exe'" | Where-Object { $_.ExecutablePath -eq $Expect }
@@ -229,16 +233,29 @@ if ($Action -eq 'handle') {
 $h = [System.IntPtr]::new($Handle)
 if ($Action -eq 'minimize') { [void][Win32.Native]::ShowWindowAsync($h, 7) }
 elseif ($Action -eq 'restore') { [void][Win32.Native]::ShowWindowAsync($h, 4) }
+elseif ($Action -eq 'shot') {
+  Add-Type -AssemblyName System.Drawing
+  $r = New-Object int[] 4
+  [void][Win32.Native]::GetWindowRect($h, $r)
+  $bmp = New-Object System.Drawing.Bitmap ($r[2] - $r[0]), ($r[3] - $r[1])
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $hdc = $g.GetHdc()
+  [void][Win32.Native]::PrintWindow($h, $hdc, 2)
+  $g.ReleaseHdc($hdc)
+  $bmp.Save($Expect)
+  Write-Output "shot $Expect"
+  exit 0
+}
 else { throw "unknown action $Action" }
 Start-Sleep -Milliseconds 400
 Write-Output ("iconic=" + [Win32.Native]::IsIconic($h))
 `,
 );
 
-const winops = (action) => {
+const winops = (action, out = "") => {
   const result = spawnSync(
     "powershell",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", winopsPath, "-Action", action, "-Handle", String(mainWindowHandle), "-Expect", exe],
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", winopsPath, "-Action", action, "-Handle", String(mainWindowHandle), "-Expect", action === "shot" ? out : exe],
     { encoding: "utf8" },
   );
   if (result.status !== 0) throw new Error(`winops ${action} failed: ${result.stderr.trim()}`);
@@ -635,6 +652,153 @@ async function scenarioWorkerWakesParent() {
     problems.push(`the worker's answer came back as ${JSON.stringify(result?.summary ?? null)}`);
   }
   return { problems, detail: `status=${sessionStatus()}; running while awake=${awake.running}` };
+}
+
+const relayRows = (id, kind) => readRows(id).filter((row) => row.type === "user_message" && row.relay?.kind === kind);
+
+/** `--shots <dir>`: what the window looks like at this point, for a human. */
+const shoot = (name) => {
+  const dir = flag("--shots");
+  if (!dir) return;
+  fs.mkdirSync(dir, { recursive: true });
+  note(`      ${winops("shot", path.join(dir, `${name}.png`))}`);
+};
+
+async function scenarioConversationLinks() {
+  note("S9: one dialog watches another, then the two go back and forth until it passes");
+  const problems = [];
+  // Both as tabs once, then switch the way a person does: the page stays alive.
+  const before = clientOf("main").bootId;
+  await command("main", "open", { sessionId, projectId: "demo-app", tabs: [sessionId, otherSessionId] });
+  await waitBootChange("main", before);
+  await sleep(3000);
+  const open = async (id) => {
+    await command("main", "click", { selector: ".session-row__select", text: id === sessionId ? "E2E durability" : "E2E other" });
+    await sleep(800);
+  };
+  const said = (text, n = 1) => waitUntil(() => count(agentLog(), `say=${JSON.stringify(text)}`) >= n, 20_000, `the agent to say ${text}`);
+
+  await open(otherSessionId);
+  await command("main", "send", {
+    text: directive({
+      say: "S9 watcher ready",
+      relay: [
+        { say: "S9 first look: the check is missing." },
+        { say: "S9 still missing.\n\n判定：要改" },
+        { say: "S9 all good now.\n\n判定：达标" },
+      ],
+    }),
+  });
+  await said("S9 watcher ready");
+  await waitSettled(otherSessionId);
+  await open(sessionId);
+  const firstAnswer = "S9 part one is written, with the upload path and the retry loop in place.";
+  await command("main", "send", {
+    text: directive({ say: firstAnswer, relay: [{ say: "S9 fixed the missing check.", delayMs: 800 }] }),
+  });
+  await said(firstAnswer);
+  await waitSettled();
+
+  // Pasting what the other dialog said is the moment to offer the link.
+  await open(otherSessionId);
+  await sleep(800);
+  await command("main", "paste", { text: firstAnswer });
+  await sleep(600);
+  if ((await command("main", "textOf", { selector: ".link-strip--hint" })).length !== 1) {
+    problems.push("pasting the other dialog's reply did not offer to follow it");
+  }
+  shoot("paste-hint");
+  await open(sessionId);
+  await sleep(800);
+  await command("main", "click", { selector: ".event-card__share" });
+  await sleep(400);
+  shoot("menu");
+  await command("main", "click", { selector: ".send-to-menu__row .send-to-menu__follow" });
+  await said("S9 first look: the check is missing.");
+  await waitSettled(otherSessionId);
+  const firstRound = relayRows(otherSessionId, "round");
+  if (firstRound.length !== 1) problems.push(`the first round landed ${firstRound.length}x in the watcher`);
+  if (!String(firstRound[0]?.text ?? "").includes(firstAnswer)) problems.push("the first round does not carry the reply");
+  shoot("source-watched");
+  await open(otherSessionId);
+  await sleep(800);
+  shoot("watcher");
+
+  const [link] = await command("main", "invoke", { cmd: "links_list", args: {} });
+  await command("main", "invoke", { cmd: "link_update", args: { id: link.id, patch: { auto: true, goal: "the check exists" } } });
+  await open(sessionId);
+  await sleep(500);
+  await command("main", "send", { text: directive({ say: "S9 part two is written.", delayMs: 2500, relay: [{ say: "S9 fixed the missing check.", delayMs: 800 }] }) });
+  await sleep(700);
+  // Nobody looks at the window for the rest of the loop.
+  note(`      ${winops("minimize")} (window minimized; the loop runs on its own)`);
+  await said("S9 all good now.\n\n判定：达标");
+  await sleep(1500);
+  note(`      ${winops("restore")} (window restored)`);
+  await waitSettled();
+  await waitSettled(otherSessionId);
+
+  const [after] = await command("main", "invoke", { cmd: "links_list", args: {} });
+  if (after.auto || after.stopReason !== "done") problems.push(`the loop ended as auto=${after.auto} reason=${after.stopReason}`);
+  const rounds = relayRows(otherSessionId, "round").length;
+  const feedback = relayRows(sessionId, "feedback").length;
+  if (rounds !== 3) problems.push(`the watcher was shown ${rounds} rounds, expected 3`);
+  if (feedback !== 1) problems.push(`the source got ${feedback} remarks, expected 1`);
+  for (const id of [sessionId, otherSessionId]) {
+    if (sessionStatus(id) === "running") problems.push(`${id} is still marked running`);
+  }
+  shoot("source-after-loop");
+  await open(otherSessionId);
+  await sleep(800);
+  shoot("watcher-done");
+  return { problems, detail: `rounds=${rounds} feedback=${feedback} reason=${after.stopReason}` };
+}
+
+async function scenarioNewWatcher() {
+  note("S10: a reply is handed to a brand-new AI that opens beside it");
+  const problems = [];
+  const before = clientOf("main").bootId;
+  await command("main", "open", { sessionId, projectId: "demo-app", tabs: [sessionId, otherSessionId] });
+  await waitBootChange("main", before);
+  await sleep(3000);
+  const answer = "S10 the importer is written and the tests are green.";
+  await command("main", "send", { text: directive({ say: answer }) });
+  await waitUntil(() => agentLog().includes(`say=${JSON.stringify(answer)}`), 20_000, "the agent to answer S10");
+  await waitSettled();
+
+  await command("main", "invoke", { cmd: "links_list", args: {} }).then(async (links) => {
+    for (const link of links) await command("main", "invoke", { cmd: "link_remove", args: { id: link.id } });
+  });
+  await command("main", "prefill", { text: "@" });
+  await sleep(600);
+  const mentions = await command("main", "textOf", { selector: ".composer-slash__name" });
+  if (!mentions.some((name) => name.includes("E2E other"))) problems.push(`@ does not offer the other dialog: ${JSON.stringify(mentions)}`);
+  shoot("mention");
+  await command("main", "prefill", { text: " " });
+
+  await command("main", "click", { selector: ".event-card__share" });
+  await command("main", "click", { selector: ".send-to-menu__list > .send-to-menu__main", text: "E2E Fake Agent" });
+  const known = new Set([sessionId, otherSessionId]);
+  let watcher = null;
+  await waitUntil(() => {
+    try {
+      watcher = JSON.parse(fs.readFileSync(indexPath, "utf8")).find((row) => !known.has(row.id) && row.agentId === agentId);
+    } catch {
+      return false; // caught the index between its two renames
+    }
+    return watcher && relayRows(watcher.id, "round").length > 0;
+  }, 40_000, "the new watcher to be handed the round");
+  await waitSettled(watcher.id);
+  await sleep(1000);
+  shoot("new-watcher");
+  const layout = await command("main", "boxes", { selector: ".composer-slot, .composer, .composer__toolbar, button.send-button--send" });
+  if (flag("--shots")) note(`      ${JSON.stringify(layout)}`);
+  const [round] = relayRows(watcher.id, "round");
+  if (!round.text.includes(answer)) problems.push("the first round does not carry the reply");
+  if (!assistantText(watcher.id)) problems.push("the watcher never answered");
+  const panes = (await command("main", "textOf", { selector: ".event-list" })).length;
+  if (panes !== 2) problems.push(`${panes} dialogs on screen, expected the two side by side`);
+  return { problems, detail: `label=${watcher.label} panes=${panes} status=${sessionStatus(watcher.id)}` };
 }
 
 async function scenarioTearOffAndMergeBack() {
@@ -1040,6 +1204,8 @@ const scenarios = [
   ["S6", scenarioBackgroundDialogAfterReload],
   ["S7", scenarioReloadRightAfterSend],
   ["S8", scenarioWorkerWakesParent],
+  ["S9", scenarioConversationLinks],
+  ["S10", scenarioNewWatcher],
 ].filter(([name]) => !only || only.has(name));
 
 // ── run ──────────────────────────────────────────────────────────────────────

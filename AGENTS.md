@@ -2066,6 +2066,29 @@ scripts/verify-delegate-kit.mts`。
   判定**（在排队不算失踪）。桌面通知/Telegram 接同一真相是后续批次，别
   在消费点再拼一套状态词。
 
+## 对话互看（conversation links，2026-12-17）
+
+行为见 `docs/CURRENT.md`「对话互看」，契约见 `docs/plans/plan-session-links.md`。改前先记：
+
+- **两条发送路径，按「谁触发的」分**：用户亲手点的（发到 / 发回 / 现在看 / 新看客的第一轮）走前端
+  `performSend`（冷启动、历史注入、模型 fail-closed、排队全在那里）；自动的走后端
+  `src-tauri/src/links.rs` → `acp::send_relayed_prompt`，因为主窗最小化时页面被挂起。别把自动投递搬到前端。
+- **后端只送给 `is_primed` 的对话**（进程活着、空闲、本进程已经收过一条 prompt）：模型 / 权限 / 历史都是第一条
+  prompt 时由前端落实的，没有它就送等于用默认模型发。其余积在 `pendingRounds`，绝不自动唤起进程。
+- **转录里的 `text` 是给人看的正文，抬头只在线上**：`user_message.relay`（`parseRelay` 校验）标来源；
+  后端投递靠 `turn/start` 的 `{text, relay}` 让前端补卡。新增转录字段要同时过 `transcript.ts` 的白名单。
+- **转来的正文一律过 `inert()`**，否则对方的回答能自己闭合 `<marionette-conversation-*>` 标签变成指令。
+- **判定词是契约**：`判定：继续 / 要改 / 等你定 / 达标` 写在 `rounds_wire`、由 `split_verdict` 解析，两处一起改；
+  认不出 = 停下来，不猜。
+- **自动投递不动读者的滚动位置**：`latestPromptKey` 跳过带 `relay` 的卡；`currentTurnStartedAt` 仍要算它。
+- 前端全部逻辑在 `src/app/useConversationLinks.tsx`，`App.tsx` 只给依赖和接线，别往 App 里加状态。
+- 回归：`cargo test --bin marionette links::` + `verify-session-links.mts` + `verify-tab-menu.mts` +
+  `node scripts/verify-durability-e2e.mjs --only S9,S10 [--shots <目录>]`（S9 粘贴提示 → 跟看 → 最小化后自动来回；
+  S10 新开一个 AI 并排来看、`@` 菜单里的对话）。
+- **`setSessionStatusById` 同步写 `sessionsRef`**：页面从挂起恢复时，两次渲染之间会处理完整个回合，后一条事件
+  必须看到前一条刚写的状态。只改 state 的话，后端发起的回合会被误判成「再次进入」，对话永远停在运行中。
+- **`@` 菜单里对话排在最上面、下标为负**：0 永远是第一个 agent，`@` + 回车的老习惯不变。
+
 ## 上游移植管线（2026-11-17，M1+M4 落地）
 
 magpie 种子随上游膨胀（seed raw 38→66MB；v0.1.2597→4232 两周 +7.6MB packed；上游

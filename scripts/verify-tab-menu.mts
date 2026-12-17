@@ -40,6 +40,18 @@ check("a grouped tab closes itself, its siblings and the whole group", () => {
   assert.ok(rows.every((row) => row.danger));
 });
 
+check("a conversation offers to be watched, after the window rows", () => {
+  const rows = tabMenuRows({
+    tabId: "sA",
+    group: null,
+    canSplit: true,
+    canPopOut: true,
+    canWatch: true,
+  });
+  assert.equal(rows.at(-1)?.id, "watch");
+  assert.equal(rows.at(-1)?.danger, false);
+});
+
 check("close-others never leaves the group", () => {
   assert.deepEqual(
     closeOthersIds({ tabId: "sA", group: projectGroup }),

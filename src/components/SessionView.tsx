@@ -1,4 +1,4 @@
-import { BarChart3, Check, ChevronDown, ChevronUp, CircleX, Columns2, Copy, ExternalLink, FileText, Folder, FolderX, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Pin, Plus, Rows2, Search, Split, Square, SquareArrowOutUpRight, UsersRound, X, FileDiff } from "lucide-react";
+import { BarChart3, Check, ChevronDown, ChevronUp, CircleX, Columns2, Copy, ExternalLink, Eye, FileText, Folder, FolderX, Globe, Inbox, Merge, MessageSquareQuote, Pencil, Pin, Plus, Rows2, Search, Split, Square, SquareArrowOutUpRight, UsersRound, X, FileDiff } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -110,6 +110,8 @@ import type { AgentConfig, Project, Session, SessionEvent, SessionStatus } from 
 import { documentSurfaceTabId } from "../lib/workspaceSurface";
 import { MEMO_TAB_ID } from "../lib/splitWorkspace";
 import { closeOthersIds, groupMenuRows, tabMenuRows } from "../lib/tabMenu";
+import { linksUsedBefore } from "../lib/links";
+import { RelayCard } from "./links/RelayCard";
 import {
   groupForTab,
   groupTabs,
@@ -176,6 +178,11 @@ type SessionViewProps = {
   onEditResend?: (anchor: UserMessageAnchor, newText: string) => void | Promise<void>;
   /** Fork: copy this dialog up to that reply into a new session. */
   onForkReply?: (anchor: ForkAnchor) => void;
+  /** Hand a reply to another dialog, or get one to watch this one. */
+  onShareReply?: (text: string, at: { x: number; y: number }) => void;
+  /** This dialog watches another: send a remark back to it. */
+  sendBack?: { label: string; run: (text: string) => void } | null;
+  onOpenRelaySource?: (sessionId: string) => void;
   /** Last ACP activity ms for this session (heartbeat / stale). */
   lastActivityAt?: number | null;
   /** Codex goal snapshot from `_meta.jetbrains.air.goal` (null = none). */
@@ -288,6 +295,7 @@ export function SessionTabs({
   onTabDragEnd,
   ghostHint,
   onOpenBeside,
+  onWatch,
   titlebarDragRegion = false,
   memoTab,
   councilTab,
@@ -351,6 +359,8 @@ export function SessionTabs({
   ghostHint?: string;
   /** Split this tab to the right or below its pane. Hidden in detachedMode. */
   onOpenBeside?: (session: Session, edge: DropEdge) => void;
+  /** Find another AI to watch this conversation. */
+  onWatch?: (session: Session, at: { x: number; y: number }) => void;
   /** Titlebar mount: empty strip area drags the window (data-tauri-drag-region). */
   titlebarDragRegion?: boolean;
   /** Memo Box pseudo-tab. It can move between panes or pop out. */
@@ -1176,6 +1186,7 @@ export function SessionTabs({
       canPopOut?: boolean;
       onSplit?: (edge: OpenBesideEdge) => void;
       onPopOut?: () => void;
+      onWatch?: () => void;
     } = {},
   ) => {
     event.preventDefault();
@@ -1188,6 +1199,7 @@ export function SessionTabs({
       group: group ? { key: group.key, label: group.label, tabIds: group.tabIds } : null,
       canSplit: Boolean(actions.canSplit && actions.onSplit),
       canPopOut: Boolean(actions.canPopOut && actions.onPopOut),
+      canWatch: Boolean(actions.onWatch),
     });
     const items: TabMenuItem[] = rows.map((row) => {
       switch (row.id) {
@@ -1239,6 +1251,14 @@ export function SessionTabs({
             icon: <Rows2 size={13} aria-hidden />,
             separatorBefore: row.separatorBefore,
             run: () => actions.onSplit?.("bottom"),
+          };
+        case "watch":
+          return {
+            key: row.id,
+            label: t("links.tabWatch"),
+            icon: <Eye size={13} aria-hidden />,
+            separatorBefore: row.separatorBefore,
+            run: () => actions.onWatch?.(),
           };
         default:
           return {
@@ -1333,6 +1353,9 @@ export function SessionTabs({
               : undefined,
             onPopOut: onTabPopOut
               ? () => void onTabPopOut(openSession, false)
+              : undefined,
+            onWatch: onWatch
+              ? () => onWatch(openSession, { x: e.clientX, y: e.clientY })
               : undefined,
           });
         }}
@@ -1873,6 +1896,9 @@ export function SessionView({
   updateBusy = false,
   onEditResend,
   onForkReply,
+  onShareReply,
+  sendBack = null,
+  onOpenRelaySource,
   lastActivityAt = null,
   goal = null,
   quotePins = [],
@@ -2005,6 +2031,9 @@ export function SessionView({
             updateBusy={updateBusy}
             onEditResend={onEditResend}
             onForkReply={onForkReply}
+            onShareReply={onShareReply}
+            sendBack={sendBack}
+            onOpenRelaySource={onOpenRelaySource}
             lastActivityAt={lastActivityAt}
             longRunning={goal?.status === "active"}
             quotePins={quotePins}
@@ -2888,6 +2917,9 @@ function CleanPlaceholder({
   updateBusy = false,
   onEditResend,
   onForkReply,
+  onShareReply,
+  sendBack = null,
+  onOpenRelaySource,
   lastActivityAt = null,
   longRunning = false,
   quotePins = [],
@@ -2926,6 +2958,9 @@ function CleanPlaceholder({
   updateBusy?: boolean;
   onEditResend?: (anchor: UserMessageAnchor, newText: string) => void | Promise<void>;
   onForkReply?: (anchor: ForkAnchor) => void;
+  onShareReply?: (text: string, at: { x: number; y: number }) => void;
+  sendBack?: { label: string; run: (text: string) => void } | null;
+  onOpenRelaySource?: (sessionId: string) => void;
   lastActivityAt?: number | null;
   /** Long-running work (persistent goal): quiet is expected, do not cry stuck early. */
   longRunning?: boolean;
@@ -3967,7 +4002,10 @@ function CleanPlaceholder({
   const latestPromptKey = useMemo(() => {
     for (let index = events.length - 1; index >= 0; index -= 1) {
       const event = events[index]!;
-      if (event.type === "user_message" && !event.synthetic) return event.messageId ?? event.createdAt;
+      // A round delivered on its own is the agent's doing, not the reader's.
+      if (event.type === "user_message" && !event.synthetic && !event.relay) {
+        return event.messageId ?? event.createdAt;
+      }
     }
     return "";
   }, [events]);
@@ -3988,6 +4026,16 @@ function CleanPlaceholder({
     return 0;
   }, [events]);
   const footerSettleRef = useRef(new Map<string, number>());
+  /** Until it has been used once, the newest reply spells the button out. */
+  const nameShareButton = Boolean(onShareReply) && !linksUsedBefore();
+  const wantLastReply = nameShareButton || Boolean(sendBack);
+  const lastReply = useMemo(
+    () =>
+      wantLastReply
+        ? [...events].reverse().find((event) => event.type === "assistant_message")
+        : undefined,
+    [events, wantLastReply],
+  );
   const footerState = (key: string, createdAt: string, stamped: boolean): "hidden" | "arriving" | "shown" => {
     const inRunningTurn = viewRunning && !stamped && (Date.parse(createdAt) || 0) >= currentTurnStartedAt;
     const settled = footerSettleRef.current;
@@ -4458,7 +4506,11 @@ function CleanPlaceholder({
             ) : event.type === "tool_call" ? (
               toolKindVerb(toolKind ?? "other")
             ) : event.type === "user_message" ? (
-              event.synthetic === "delegate_goal" ? t("session.delegateGoal") : youLabel
+              event.synthetic === "delegate_goal"
+                ? t("session.delegateGoal")
+                : event.relay
+                  ? t("links.relayed")
+                  : youLabel
             ) : event.type === "assistant_message" ? (
               isAssistantNotice(event.text) ? "Notification" : "Reply"
             ) : event.type === "notice" ? (
@@ -4816,7 +4868,7 @@ function CleanPlaceholder({
           }
 
           const isUser = event.type === "user_message";
-          const editableUser = isUser && event.synthetic !== "delegate_goal";
+          const editableUser = isUser && event.synthetic !== "delegate_goal" && !event.relay;
           // Reply footer numbers: this turn's generation time and output tokens
           // (only when the agent reported them; never invented).
           const replyDurationMs =
@@ -5012,6 +5064,16 @@ function CleanPlaceholder({
                         />
                       )}
                     {(() => {
+                      if (event.type === "user_message" && event.relay) {
+                        const from = event.relay.fromSessionId;
+                        return (
+                          <RelayCard
+                            relay={event.relay}
+                            text={event.text}
+                            onOpenSource={onOpenRelaySource ? () => onOpenRelaySource(from) : undefined}
+                          />
+                        );
+                      }
                       const displayBody =
                         isUser && typeof body === "string"
                           ? stripForceWebSearchPrefix(body)
@@ -5135,6 +5197,39 @@ function CleanPlaceholder({
                               </div>
                             ) : (
                               <span className="event-card__footer-spacer" />
+                            )}
+                            {closing && sendBack && event === lastReply && event.text.trim() && (
+                              <button
+                                type="button"
+                                className="pill-action event-card__send-back"
+                                title={t("links.sendBack", { label: sendBack.label })}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => sendBack.run(event.text)}
+                              >
+                                <span>{t("links.sendBack", { label: sendBack.label })}</span>
+                              </button>
+                            )}
+                            {closing && onShareReply && event.text.trim() && (
+                              <button
+                                type="button"
+                                className={
+                                  nameShareButton && event === lastReply
+                                    ? "pill-action event-card__share"
+                                    : "pill-action pill-action--icon event-card__share"
+                                }
+                                title={t("links.footerSendTitle")}
+                                aria-label={t("links.footerSendTitle")}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={(e) => {
+                                  const box = e.currentTarget.getBoundingClientRect();
+                                  onShareReply(event.text, { x: box.left, y: box.bottom + 4 });
+                                }}
+                              >
+                                <Eye size={13} aria-hidden />
+                                {nameShareButton && event === lastReply && (
+                                  <span>{t("links.footerSend")}</span>
+                                )}
+                              </button>
                             )}
                             {onForkReply && (
                               <button

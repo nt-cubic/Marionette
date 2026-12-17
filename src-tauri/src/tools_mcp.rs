@@ -244,6 +244,9 @@ fn merge_delegate_kit(base: Value, session_id: &str) -> Value {
             list.push(submit);
         }
     }
+    if crate::links::source_for(session_id).is_some() {
+        list.push(crate::links::tool_schema());
+    }
     Value::Array(list)
 }
 
@@ -1455,6 +1458,9 @@ fn dispatch(app: &AppHandle, session_id: &str, name: &str, args: &Value) -> Resu
     // marionette_models_list 与 chief 控制面有意共享名字（只读列表，
     // 两边各挂各的实现），chief 会话已在上面早退，走到这里的普通会话
     // 由派活面接管这两个名字。
+    if name == crate::links::READ_TOOL {
+        return crate::links::dispatch(app, session_id, args);
+    }
     if crate::delegation::is_delegate_tool(name) {
         return crate::delegation::dispatch(app, session_id, name, args);
     }

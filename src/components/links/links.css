@@ -1,0 +1,377 @@
+/* Conversation links: strips above the composer, the send menu and relay cards.
+   3px radius, 1px edge, no shadow (the menu keeps .split-beside-menu's own).
+   Colors come from the shared tokens; no animation. */
+
+.link-strip-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.link-strip {
+  --link-bar: 12px;
+  --link-text: 23px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  min-width: 0;
+  padding: 0 8px 0 var(--link-text);
+  border-top: 1px solid var(--hairline);
+  color: var(--text);
+  font-size: 12px;
+}
+
+:root[data-style="soft"] .link-strip {
+  --link-bar: 18px;
+  --link-text: 35px;
+}
+
+.link-strip::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: var(--link-bar);
+  width: 3px;
+  background: var(--accent);
+}
+
+.link-strip.is-paused::before {
+  opacity: 0.4;
+}
+
+.link-strip button,
+.link-popover button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-strip button:focus-visible,
+.link-popover button:focus-visible,
+.link-popover input:focus-visible,
+.link-relay__source:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.link-strip__source {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 500;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-strip__source:hover {
+  color: var(--text-strong);
+}
+
+/* The status is the first thing to give way in a narrow pane. */
+.link-strip__status {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.link-strip__status.is-warn {
+  color: var(--tone-warn);
+}
+
+.link-strip__status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-strip__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.link-strip__text-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.link-strip__text-btn:hover {
+  background: var(--panel-soft);
+  color: var(--text-strong);
+}
+
+.link-strip__text-btn.is-accent {
+  color: var(--accent);
+}
+
+.link-strip__text-btn.is-accent:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.link-strip__icon-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius);
+  color: var(--text-faint);
+}
+
+.link-strip__icon-btn:hover {
+  background: var(--panel-soft);
+  color: var(--text);
+}
+
+.link-strip--watchers {
+  gap: 12px;
+}
+
+.link-strip__watcher {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.link-strip__watcher:hover {
+  color: var(--text-strong);
+}
+
+.link-strip__watcher.is-paused {
+  opacity: 0.55;
+}
+
+.link-strip__hint-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The "auto-send back" plan popover sits above the strip. */
+.link-popover {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 12px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 260px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+}
+
+:root[data-style="soft"] .link-popover {
+  left: 18px;
+}
+
+.link-popover__goal {
+  box-sizing: border-box;
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-muted);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.link-popover__goal::placeholder {
+  color: var(--text-faint);
+}
+
+.link-popover__rounds {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.link-popover__rounds-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.link-popover__step {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.link-popover__step:hover:not(:disabled) {
+  background: var(--panel-soft);
+}
+
+.link-popover__step:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.link-popover__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.link-popover__start {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--panel-raised);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Send-to menu: same .split-beside-menu material, custom rows. */
+.split-beside-menu.send-to-menu {
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px;
+}
+
+.send-to-menu__title {
+  padding: 4px 8px;
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.send-to-menu__list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.send-to-menu__list.is-scroll {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+/* The focused row already has the menu's own fill. */
+.split-beside-menu.send-to-menu button:focus-visible {
+  outline: none;
+}
+
+.send-to-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.split-beside-menu.send-to-menu button {
+  width: auto;
+  min-width: 0;
+}
+
+.split-beside-menu.send-to-menu .send-to-menu__main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  min-width: 0;
+}
+
+.send-to-menu__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send-to-menu__agent {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.split-beside-menu.send-to-menu .send-to-menu__follow {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0 6px;
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* A "you" card relayed from another conversation. */
+.link-relay {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.link-relay__title {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.link-relay__source {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-relay__source:hover {
+  color: var(--text-strong);
+}
+
+.link-relay__auto {
+  color: var(--text-faint);
+}

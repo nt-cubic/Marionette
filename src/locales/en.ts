@@ -26,6 +26,7 @@ import { en as enFeExport } from "./parts/fe-export.en";
 import { en as enFeUpdate } from "./parts/fe-update.en";
 import { en as enFeUsagedash } from "./parts/fe-usagedash.en";
 import { en as enFeFind } from "./parts/fe-find.en";
+import { en as enFeLinks } from "./parts/fe-links.en";
 import { en as enFeAllplugins } from "./parts/fe-allplugins.en";
 import { en as enFeRail } from "./parts/fe-rail.en";
 import { en as enFeV2Shelf } from "./parts/fe-v2shelf.en";
@@ -78,6 +79,7 @@ export const en = {
   ...enFeUpdate,
   ...enFeUsagedash,
   ...enFeFind,
+  ...enFeLinks,
   ...enFeAllplugins,
   ...enFeRail,
   ...enFeV2Shelf,

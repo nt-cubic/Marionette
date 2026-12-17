@@ -1497,6 +1497,8 @@ export function userMessageEvent(
     sentAt?: string;
     /** True while waiting for the live turn to be cancelled before this prompt is wired. */
     queued?: boolean;
+    /** The text came from another dialog. */
+    relay?: import("./links").RelayMeta;
   },
 ): SessionEvent {
   const { attachments, queued, ...rest } = meta ?? {};

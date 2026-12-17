@@ -1,3 +1,4 @@
+import type { RelayMeta } from "./links";
 import { cleanAssistantText, stripSectionMarkers } from "./markdownText";
 import { renderToolCompactText } from "./acpTranscript";
 import type { SessionEvent } from "./types";
@@ -108,6 +109,21 @@ function parseTurnStats(raw: unknown): import("./types").TurnStats | null {
   return Object.keys(stats).length > 0 ? stats : null;
 }
 
+function parseRelay(raw: unknown): RelayMeta | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== "send" && r.kind !== "round" && r.kind !== "feedback") return null;
+  if (typeof r.fromSessionId !== "string") return null;
+  return {
+    kind: r.kind,
+    fromSessionId: r.fromSessionId,
+    fromLabel: typeof r.fromLabel === "string" ? r.fromLabel : r.fromSessionId,
+    ...(typeof r.fromAgentId === "string" ? { fromAgentId: r.fromAgentId } : {}),
+    ...(typeof r.rounds === "number" ? { rounds: r.rounds } : {}),
+    ...(r.auto === true ? { auto: true } : {}),
+  };
+}
+
 /** Best-effort revive of JSONL rows written by write_transcript. */
 export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
   const out: SessionEvent[] = [];
@@ -158,6 +174,7 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
         ...(type === "user_message" && e.synthetic === "delegate_goal"
           ? { synthetic: "delegate_goal" }
           : {}),
+        ...(type === "user_message" && parseRelay(e.relay) ? { relay: parseRelay(e.relay)! } : {}),
       } as SessionEvent);
       continue;
     }

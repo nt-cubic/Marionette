@@ -225,6 +225,8 @@ export type SessionEvent =
       createdAt: string;
       /** Synthetic context card; it was not typed in this session's composer. */
       synthetic?: "delegate_goal";
+      /** Came from another dialog (`lib/links.ts`), not from this composer. */
+      relay?: import("./links").RelayMeta;
       /**
        * When this prompt actually went over the wire. A queued follow-up waits
        * for the live turn's slot, so this is later than `createdAt` — it is the
