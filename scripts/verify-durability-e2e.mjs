@@ -832,7 +832,7 @@ async function scenarioShelfFamily() {
   await sleep(400);
   const summary = await command("main", "textOf", { selector: ".shelf-family__sum" });
   if ((await nested()).length !== 0) problems.push("folding left worker rows behind");
-  if (summary.join() !== "1 running") problems.push(`folded summary: ${JSON.stringify(summary)}`);
+  if (!/^1\s*(running|个在跑)$/.test(summary.join())) problems.push(`folded summary: ${JSON.stringify(summary)}`);
   const marks = (await command("main", "boxes", { selector: ".shelf-family__link" })).length;
   if (marks !== 2) problems.push(`${marks} link marks, expected one on each linked dialog`);
   shoot("family-folded");

@@ -1158,6 +1158,10 @@ pub(crate) fn invalidate_account_caches() {
     let mut state = lock_state();
     state.cache = None;
     state.backoff_until = None;
+    // The scratch carries the previous account's project/tier and refused-tier
+    // memory. Keep it and the next catalog fetch would ask Google under the old
+    // account's entitlement (400s / fallback models) until the 1h tier TTL ends.
+    state.scratch = Scratch::default();
 }
 
 #[cfg(test)]
@@ -2159,6 +2163,29 @@ mod tests {
             ]
         })
         .to_string()
+    }
+
+    #[test]
+    fn account_invalidation_drops_the_cached_project_and_tier_refusals() {
+        let (_gateway, _w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9");
+        {
+            let mut state = lock_state();
+            state.scratch.project = Some(Project {
+                id: "old-account-project".into(),
+                tier: "old-tier".into(),
+                paid: "g1-pro-tier".into(),
+                at: Some(Instant::now()),
+            });
+            state
+                .scratch
+                .refused
+                .insert("old-account-project\0old-tier".into(), Instant::now());
+        }
+        invalidate_account_caches();
+        let state = lock_state();
+        assert!(state.cache.is_none());
+        assert!(state.scratch.project.is_none(), "old account's project/tier must not survive a switch");
+        assert!(state.scratch.refused.is_empty(), "old account's refused tiers must not survive a switch");
     }
 
     #[test]

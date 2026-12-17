@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, ChevronRight, Image as ImageIcon, Plus, RefreshCw, Search, X } from "lucide-react";
@@ -108,8 +108,11 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
   // 订阅详情的「登录」：在自己的窗口里完成，回来自动刷新一次。
   const [loginBusy, setLoginBusy] = useState<string | null>(null);
   const [loginNote, setLoginNote] = useState<Record<string, string>>({});
+  const loginReturnCleanupRef = useRef<(() => void) | null>(null);
   const t = useT();
   const soft = useSoftStyle();
+
+  useEffect(() => () => loginReturnCleanupRef.current?.(), []);
 
   useEffect(() => { if (!dirty) setDraft(preferences); }, [preferences, dirty]);
 
@@ -298,8 +301,44 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
       [family]: result?.started ? t("models.familyLoginStarted") : result?.message || t("models.familyLoginFailed"),
     }));
     setLoginBusy(null);
-    if (result?.started) window.setTimeout(() => void refresh(), 8000);
+    if (result?.started) {
+      refreshAfterReturning();
+      window.setTimeout(() => void refresh(), 8000);
+    }
   }
+  /** A browser / console sign-in can take longer than the fixed refresh timers.
+   *  Refresh shortly after the user comes back to the app (debounced) for a few
+   *  minutes, so a completed switch shows the new account without a manual click. */
+  const refreshAfterReturning = useCallback(() => {
+    loginReturnCleanupRef.current?.();
+    let timer: number | null = null;
+    const schedule = () => {
+      if (timer != null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void refresh();
+      }, 1200);
+    };
+    const stop = () => {
+      window.removeEventListener("focus", schedule);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (timer != null) window.clearTimeout(timer);
+      timer = null;
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") schedule();
+    };
+    window.addEventListener("focus", schedule);
+    document.addEventListener("visibilitychange", onVisible);
+    const expiry = window.setTimeout(() => {
+      if (loginReturnCleanupRef.current === stop) loginReturnCleanupRef.current = null;
+      stop();
+    }, 5 * 60 * 1000);
+    loginReturnCleanupRef.current = () => {
+      window.clearTimeout(expiry);
+      stop();
+    };
+  }, [refresh]);
   /** 四族统一的「切换账号」：同一时间只保留一个登录账号——先登出当前账号，
    *  再打开官方登录窗口换另一个（Antigravity 走浏览器重新授权）。 */
   async function switchFamilyAccount(family: SubscriptionFamily) {
@@ -313,6 +352,7 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
         [family]: outcome?.message || t("models.familyLoginFailed"),
       }));
       if (outcome?.started) {
+        refreshAfterReturning();
         window.setTimeout(() => void refresh(), 8000);
         window.setTimeout(() => void refresh(), 24000);
       }
