@@ -78,6 +78,7 @@
 | `verify-background-tasks.mts` | `npx tsx scripts/verify-background-tasks.mts` | 后台任务面板聚合：需要你置顶、跑动中次之、已结束沉底；完成/失败委托不进列表、结束终端保留退出码；key 跨重建稳定；空输入不渲染 |
 | `verify-delegate-kit.mts` | `npx tsx scripts/verify-delegate-kit.mts` | AI 自主派活（第一期拆门）：agent-delegate 行状态映射（waiting_user→需要你）/终态 10 分钟退场/点击 worker 优先；fe-delegate 片段对键集与 {agent}{title} 占位符；agent-worker 归后端驱动家族（挂起/压制豁免 + tee 回填）；父对话卡片规则 lib/delegateCards.ts（task.progress 不是卡——额度午休不得被画成失败、运行卡/结果卡各只落一次、failed/cancelled 的 error 留空只显示本地化状态、有存档点才带回滚依据，2026-11-23） |
 | `verify-split-workspace.mts` | `npx tsx scripts/verify-split-workspace.mts` | 分屏树：拆/并/关标签、上下拆、1\|1\|1 均分、1\|2 / 2×2、第 5 叶降级、命中测试、撕窗领养进格、屏幕坐标换算；surface 窗格标签（2026-11-18）：tab 编解码、openSessionIds/visible 只数会话、纯 surface 树合法不触发占位、恢复闸门丢 browser 保 memo/document；浏览器页签（2026-12-08）：`browser:<pageId>` kind、`activate:false` 静默加页、`closeTabs` 批量关闭与占位聊天判据 |
+| `verify-shelf-family.mts` | `npx tsx scripts/verify-shelf-family.mts` | 侧栏主从对话：缩进归属、默认展开与折叠、成环与父对话不在时的去处 |
 | `verify-session-links.mts` | `npx tsx scripts/verify-session-links.mts` | 对话互看的前端半边：谁能看谁（不成环）、粘贴来源识别、转来的卡片过转录往返 |
 | `verify-tab-groups.mts` | `npx tsx scripts/verify-tab-groups.mts` | 项目标签组：按项目/聊天/其他归组、组顺序稳定与拖动优先、组内顺序、折叠/键盘顺序、LRU 自动折叠；浏览器固定组（2026-12-08）：`group:browser` 组头/顺序/可折叠，无项目库时 session/document 走 headless flat 组、浏览器组仍有组头 |
 | `verify-composer-compact-toolbar.mts` | `npx tsx scripts/verify-composer-compact-toolbar.mts` | 输入框过窄时底栏芯片收成贴边同款 hub：composer 自身 ≤580px（贴边始终）、≥640px 摊开；容器查询第一帧就收、JS 回差拖分屏条不闪 |

@@ -60,7 +60,8 @@ for (const script of scripts) {
   const ok = run.status === 0 && !run.error;
   console.log(`\n[verify] ${ok ? "PASS" : "FAIL"} ${script}`);
   if (run.error) console.error(`[verify] spawn error: ${run.error.message}`);
-  if (!ok) failed.push(script);
+  // The code tells a failed assertion (1) from a process that never ran.
+  if (!ok) failed.push(`${script} (exit ${run.status ?? run.signal})`);
 }
 
 console.log(`\n[verify] ${scripts.length - failed.length}/${scripts.length} scripts passed.`);

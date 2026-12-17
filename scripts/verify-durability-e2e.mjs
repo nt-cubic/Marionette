@@ -28,6 +28,10 @@
  *       already be on disk when the page is back
  *   S8  a delegated worker finishes and Marionette wakes its parent, which
  *       runs tools without saying a word: the dialog must show it running
+ *   S9  one dialog watches another and they go back and forth, minimized
+ *   S10 a reply is handed to a brand-new AI that opens beside it
+ *   S11 workers sit indented under the dialog that sent them while they run,
+ *       and fold to a count on it
  *
  * Every turn is also checked for its prompt row: a reply that comes home with
  * no question above it counts as a loss.
@@ -233,6 +237,7 @@ if ($Action -eq 'handle') {
 $h = [System.IntPtr]::new($Handle)
 if ($Action -eq 'minimize') { [void][Win32.Native]::ShowWindowAsync($h, 7) }
 elseif ($Action -eq 'restore') { [void][Win32.Native]::ShowWindowAsync($h, 4) }
+elseif ($Action -eq 'state') { }
 elseif ($Action -eq 'shot') {
   Add-Type -AssemblyName System.Drawing
   $r = New-Object int[] 4
@@ -259,9 +264,35 @@ const winops = (action, out = "") => {
     { encoding: "utf8" },
   );
   if (result.status !== 0) throw new Error(`winops ${action} failed: ${result.stderr.trim()}`);
+  if (action === "minimize") meantToBeMinimized = true;
+  if (action === "restore") meantToBeMinimized = false;
   return result.stdout.trim();
 };
 let mainWindowHandle = 0;
+let meantToBeMinimized = false;
+
+/**
+ * Someone using this desk put the test window away: its page is suspended and
+ * answers nothing, which reads exactly like a hang. Never pop it back up over
+ * their work — stop the run and say why.
+ */
+const stopIfPutAway = () => {
+  if (meantToBeMinimized || !mainWindowHandle) return;
+  if (!/iconic=True/i.test(winops("state"))) return;
+  console.error("the test window was minimized by someone: stopping here, nothing is proven either way");
+  stop(app, "app");
+  process.exit(3);
+};
+const whileWaiting = () => {
+  const timer = setInterval(() => {
+    try {
+      stopIfPutAway();
+    } catch {
+      // The window is gone: the wait itself reports that.
+    }
+  }, 8000);
+  return () => clearInterval(timer);
+};
 
 // ── control server (polled by src/e2e/harness.ts) ───────────────────────────
 /** client name -> { bootId, queue, waiter, pending, counter, onlineWaiters } */
@@ -380,12 +411,15 @@ const control = http.createServer((request, response) => {
 function command(name, op, args = {}, timeoutMs = 60_000) {
   const state = clientOf(name);
   const id = ++state.counter;
+  const stopWatching = whileWaiting();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
+      stopWatching();
       state.pending.delete(id);
       reject(new Error(`${name}:${op} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     state.pending.set(id, (message) => {
+      stopWatching();
       clearTimeout(timer);
       if (message.ok) resolve(message.result);
       else reject(new Error(`${name}:${op} failed: ${String(message.result)}`));
@@ -411,12 +445,17 @@ const waitOnline = (name, timeoutMs = 60_000) =>
 
 const waitBootChange = async (name, previousBootId, timeoutMs = 90_000) => {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const state = clientOf(name);
-    if (state.bootId && state.bootId !== previousBootId) return state.bootId;
-    await sleep(200);
+  const stopWatching = whileWaiting();
+  try {
+    while (Date.now() < deadline) {
+      const state = clientOf(name);
+      if (state.bootId && state.bootId !== previousBootId) return state.bootId;
+      await sleep(200);
+    }
+    throw new Error(`${name} did not reload within ${timeoutMs}ms`);
+  } finally {
+    stopWatching();
   }
-  throw new Error(`${name} did not reload within ${timeoutMs}ms`);
 };
 
 // ── assertions read the profile on disk ──────────────────────────────────────
@@ -754,6 +793,57 @@ async function scenarioConversationLinks() {
   return { problems, detail: `rounds=${rounds} feedback=${feedback} reason=${after.stopReason}` };
 }
 
+async function scenarioShelfFamily() {
+  note("S11: delegated workers sit under their parent in the shelf");
+  const problems = [];
+  // S10 leaves the focus on the dialog it opened beside this one.
+  const before = clientOf("main").bootId;
+  await command("main", "open", { sessionId, projectId: "demo-app", tabs: [sessionId] });
+  await waitBootChange("main", before);
+  await sleep(3000);
+  const nested = () => command("main", "textOf", { selector: ".session-row.is-nested strong" });
+  const worker = (n, delayMs) => ({
+    title: `S11 worker ${n}`,
+    goal: `Say it. ${directive({ marker: `S11W${n}`, delayMs, chunks: 2, intervalMs: 100 })}`,
+    target: { agentId },
+  });
+  await command("main", "invoke", { cmd: "links_list", args: {} }).then(async (links) => {
+    for (const link of links) await command("main", "invoke", { cmd: "link_remove", args: { id: link.id } });
+  });
+  await command("main", "invoke", { cmd: "link_create", args: { sourceId: sessionId, watcherId: otherSessionId, readOnly: false } });
+  for (const [n, delayMs] of [[1, 500], [2, 14_000]]) {
+    await command("main", "send", { text: directive({ marker: `S11P${n}`, chunks: 1, delegate: worker(n, delayMs), wake: { marker: `S11B${n}`, chunks: 1 } }) });
+    await waitUntil(() => agentResponded(`S11P${n}`), 20_000, `the parent to hand out worker ${n}`);
+    if (n === 1) await waitUntil(() => agentResponded("S11B1"), 60_000, "the parent to hear back from worker 1");
+    await waitSettled();
+  }
+  let open = [];
+  for (let i = 0; i < 40 && open.length === 0; i += 1) {
+    await sleep(250); // the worker's process is still starting
+    open = await nested();
+  }
+  if (open.join() !== "S11 worker 2") problems.push(`only the running worker should show: ${JSON.stringify(open)}`);
+  await command("main", "click", { selector: ".shelf-family__more" });
+  await sleep(400);
+  const all = await nested();
+  if (!all.includes("S11 worker 1")) problems.push(`"more" did not bring the finished worker: ${JSON.stringify(all)}`);
+  shoot("family-open");
+  await command("main", "click", { selector: ".shelf-family__fold" });
+  await sleep(400);
+  const summary = await command("main", "textOf", { selector: ".shelf-family__sum" });
+  if ((await nested()).length !== 0) problems.push("folding left worker rows behind");
+  if (summary.join() !== "1 running") problems.push(`folded summary: ${JSON.stringify(summary)}`);
+  const marks = (await command("main", "boxes", { selector: ".shelf-family__link" })).length;
+  if (marks !== 2) problems.push(`${marks} link marks, expected one on each linked dialog`);
+  shoot("family-folded");
+  await waitUntil(() => agentResponded("S11B2"), 60_000, "the parent to hear back from worker 2");
+  await waitSettled();
+  await command("main", "click", { selector: ".shelf-family__fold" });
+  await sleep(400);
+  if ((await nested()).length < 2) problems.push("unfolding did not bring the workers back");
+  return { problems, detail: `open=${open.length} folded="${summary.join()}" marks=${marks}` };
+}
+
 async function scenarioNewWatcher() {
   note("S10: a reply is handed to a brand-new AI that opens beside it");
   const problems = [];
@@ -869,7 +959,11 @@ async function scenarioTurnWhilePageIsAway() {
   await command("main-parked", "return", {}, 5_000).catch(() => undefined);
   await waitBootChange("main", before);
   note("      app page is back; it has to catch up on the whole turn");
-  await waitSettled(120_000);
+  // A page that has only just loaded has not written anything yet, which looks
+  // exactly like "settled": wait for the turn's end first. Never arriving is a
+  // loss, and the checks below say so.
+  await waitUntil(() => assistantText().includes("[S5]") && readRows().filter((row) => row.type === "tool_call").length >= tools, 60_000, "the S5 turn to reach the transcript").catch(() => undefined);
+  await waitSettled(sessionId, 120_000);
   await sleep(1500);
   const { problems, status } = checkTurn("S5", 5);
   const toolRows = readRows().filter((row) => row.type === "tool_call").length;
@@ -1206,6 +1300,7 @@ const scenarios = [
   ["S8", scenarioWorkerWakesParent],
   ["S9", scenarioConversationLinks],
   ["S10", scenarioNewWatcher],
+  ["S11", scenarioShelfFamily],
 ].filter(([name]) => !only || only.has(name));
 
 // ── run ──────────────────────────────────────────────────────────────────────

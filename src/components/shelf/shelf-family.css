@@ -1,0 +1,80 @@
+/* Workers under the dialog that sent them. The fold sits in the gutter left of
+   the row's dot, so a parent's dot and title stay aligned with its siblings. */
+.project-tree .shelf-family__fold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  z-index: 1;
+  display: grid;
+  width: 20px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  color: var(--text-faint);
+  background: transparent;
+  cursor: pointer;
+}
+
+.project-tree .shelf-family__fold:hover {
+  color: var(--text);
+}
+
+.project-tree .shelf-family__fold:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* A chat row has no gutter of its own outside the soft theme. */
+:root:not([data-style="soft"]) .project-tree .chat-row.has-family {
+  padding-left: 16px;
+}
+
+:root .project-tree .session-row.session-row.is-nested.is-nested:not(.session-row--empty),
+:root .project-tree .chat-row.chat-row.is-nested.is-nested {
+  padding-left: 16px;
+}
+
+.shelf-family__sum {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shelf-family__sum.is-waiting {
+  color: var(--yellow);
+}
+
+.shelf-family__link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-faint);
+}
+
+/* Link mark, count and status dot share the row's tail: one baseline, one gap. */
+.project-tree .session-row__time:has(> .shelf-family__link, > .shelf-family__sum) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.project-tree .shelf-family__more {
+  display: block;
+  width: auto;
+  height: 24px;
+  margin: 0 6px;
+  padding: 0 10px 0 60px;
+  border: 0;
+  color: var(--text-faint);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+}
+
+.project-tree .shelf-family__more:hover {
+  color: var(--text);
+}

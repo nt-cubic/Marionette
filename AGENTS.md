@@ -50,7 +50,7 @@ AGENTS.md 只留全局规矩与排查入口；各主题的红线在 `docs/agents
 | src-tauri/src/model_bridge.rs、engine.rs、credentials.rs、model_sources.rs、src/lib/bridgeRouting.ts、capabilityDrift.ts、ModelSettingsDialog | [`docs/agents/model-bridge.md`](docs/agents/model-bridge.md) — 跨用桥、模型设置、来源与凭据（Marionette 侧） |
 | src-tauri/src/engine_gateway/*、tools/magpie-seed、tools/import-magpie.ps1、scripts/verify-engine-contract.mts、proxy.rs | [`docs/agents/engine-gateway.md`](docs/agents/engine-gateway.md) — 引擎网关与上游移植：magpie 种子、合同套件、Antigravity 对话桥、代理 |
 | src-tauri/src/acp.rs 的 per-agent spawn 分支、acp_config.rs、acp_capabilities.rs、dsh_bridge.rs、zcode_mcp_bridge.rs、antigravity_*.rs、parsers/* | [`docs/agents/agent-adapters.md`](docs/agents/agent-adapters.md) — 各 agent 适配：Antigravity、Codex、DeepSeek Harness、ZCode |
-| src-tauri/src/council/*、chief/*、delegation.rs、links.rs、src/app/useConversationLinks.tsx | [`docs/agents/collaboration.md`](docs/agents/collaboration.md) — 多 agent 协作：圆桌、远程助理 / 员工、AI 派活、对话互看 |
+| src-tauri/src/council/*、chief/*、delegation.rs、links.rs、src/app/useConversationLinks.tsx、src/lib/shelfFamily.ts | [`docs/agents/collaboration.md`](docs/agents/collaboration.md) — 多 agent 协作：圆桌、远程助理 / 员工、AI 派活、对话互看 |
 | src-tauri/src/plugins.rs、plugin_host.rs、tools_mcp.rs、context_inventory.rs、UniversalPluginsSection | [`docs/agents/plugins.md`](docs/agents/plugins.md) — 共通插件层、MCP 与技能 |
 
 原 AGENTS.md 各节去向：

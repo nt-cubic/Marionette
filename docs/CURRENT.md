@@ -604,8 +604,9 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 
 - **Worker prompt visibility (2026-11-28):** the exact `goal` sent to an AI-delegated worker is persisted and rendered as the first non-editable You card in that worker session; the parent AI-delegation card keeps the short task title while its expanded stream carries the same sent text.
 - **体验形态**：父对话里亮「AI 派活」卡片（复用 @ 委托卡渲染，带芯片标识，内嵌子会话
-  实时流）；子任务是顶层普通会话（`origin="agent-worker"`，侧栏带「AI 派活」角标，
-  可点开/接管/追问）；父 AI 派完即睡（守则明写禁轮询），子任务完成时系统以
+  实时流）；子任务是顶层普通会话（`origin="agent-worker"`，
+  可点开/接管/追问），在侧栏缩进在派它的对话下面：有活在跑或等你时自动展开，只露这几个；做完收成
+  「N 个」，折叠时显示「N 个在跑 / 等你」，手动开合优先。派活的对话被删或归档后，已结束的子对话不上侧栏；父 AI 派完即睡（守则明写禁轮询），子任务完成时系统以
   `[HOST EVENT]` 消息唤醒父会话收结果（忙时排队、空闲即投；父进程不在就留着，
   重新打开的下一拍补投——不自动花钱唤起没打开的会话）。
 - **Limits (2026-11-30):** a task always stays in the parent project. The default active-child count is unlimited (0); an optional per-parent cap and per-agent model-call/reported-USD budgets live in subagent routing. Workers still cannot recursively delegate by default.

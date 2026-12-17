@@ -9,6 +9,7 @@
 - 员工工作台 / 工作卡（2026-11-30，体验 P0）
 - AI 自主派活 / agent-to-agent delegation（2026-11-22，第一期「拆门」）
 - 对话互看（conversation links，2026-12-17）
+- 侧栏里的主从对话（2026-12-17）
 
 ## Council 多模型协作(2026-10-31,M1–M5)
 
@@ -280,3 +281,13 @@ scripts/verify-delegate-kit.mts`。
   必须看到前一条刚写的状态。只改 state 的话，后端发起的回合会被误判成「再次进入」，对话永远停在运行中。
 - **`@` 菜单里对话排在最上面、下标为负**：0 永远是第一个 agent，`@` + 回车的老习惯不变。
 
+## 侧栏里的主从对话（2026-12-17）
+
+- **规则只在 `src/lib/shelfFamily.ts`**（纯函数，文件头是完整红线），画法在 `components/shelf/`；
+  `ProjectShelf` 只调用。数据用现成的 `lineage`，后端没有改动。
+- **子对话仍然不算用户的对话**：`isDelegatedWorkerSession` 在 Ctrl K、搜索、状态计数里照旧排除它们，
+  只有侧栏经 `workerSessions`（仅 `agent-worker`）画在父对话下面。员工的 worker 与 `@` 子代理不进侧栏。
+- **不能淹没侧栏**：默认只在有活在跑 / 等你时展开，且只露这几行。别改成默认全展开——老用户攒着的旧子对话
+  会一次全冒出来。
+- 互看的两个对话保持平级，只有一枚链接图标（`LinkMark`），别和派活的缩进混用。
+- 回归：`verify-shelf-family.mts` + `verify-durability-e2e.mjs --only S11 [--shots <目录>]`。

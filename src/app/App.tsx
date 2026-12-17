@@ -5858,6 +5858,12 @@ function AppMain() {
     [availableSessions],
   );
 
+  /** Drawn under their parent in the shelf only (lib/shelfFamily.ts). */
+  const workerSessions = useMemo(
+    () => availableSessions.filter((session) => session.origin === "agent-worker"),
+    [availableSessions],
+  );
+
   const [acpTerminals, setAcpTerminals] = useState<AcpTerminalRow[]>([]);
   const [backgroundTick, setBackgroundTick] = useState(0);
   useEffect(() => {
@@ -11346,6 +11352,11 @@ function AppMain() {
     return { session: row, readOnly: Boolean(readOnly) };
   };
 
+  const needsYouKey = [permissionPrompt, askPrompt, planApproval]
+    .flatMap((prompt) => (prompt?.sessionId ? [prompt.sessionId] : []))
+    .join("|");
+  const needsYouIds = useMemo(() => needsYouKey.split("|").filter(Boolean), [needsYouKey]);
+
   const conversationLinks = useConversationLinks({
     mainWindow: !IS_DETACHED_WINDOW,
     sessions: availableSessions,
@@ -12102,6 +12113,8 @@ function AppMain() {
             onOpenPalette={shelfStable.onOpenPalette}
             onExportSession={shelfStable.onExportSession}
             sessionPresentationSignals={shelfStable.sessionPresentationSignals}
+            needsYouIds={needsYouIds}
+            workerSessions={workerSessions}
             onSetSessionPresentation={shelfStable.onSetSessionPresentation}
             memoCount={memoCount}
             onOpenMemo={activateMemoSurface}

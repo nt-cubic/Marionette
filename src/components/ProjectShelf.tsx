@@ -8,7 +8,10 @@ import { t, useLocale, useT, type DictKey } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
 import { type ThemeMode } from "../lib/theme";
 import type { Scheme, Style } from "../lib/appearance";
-import { collapsedShelfSessions, pinStamp, sortSessionsNewestFirst } from "../lib/sessionOrder";
+import { pinStamp, sortSessionsNewestFirst } from "../lib/sessionOrder";
+import { loadFamilyFolds, saveFamilyFolds, shelfRows, workerTitle, type ShelfFamily, type ShelfRow } from "../lib/shelfFamily";
+import { useLinks } from "../lib/links";
+import { FamilyFold, FamilySummary, LinkMark } from "./shelf/ShelfFamily";
 import {
   DEFAULT_SESSION_QUIET_MS,
   isSessionHiddenFromShelf,
@@ -22,6 +25,7 @@ import { suspendControl } from "../lib/sessionSuspend";
 import { showToast } from "../lib/toast";
 import { loadCollapsedProjectIds, saveCollapsedProjectIds } from "../lib/uiRestore";
 import {
+  CHAT_PROJECT_ID,
   setProjectShelf,
   engineCheckUpdate,
   engineEnable,
@@ -410,6 +414,10 @@ type ProjectShelfProps = {
    * read-only (no settle/snooze/archive actions are rendered).
    */
   sessionPresentationSignals?: (sessionId: string) => SessionPresentationSignals | undefined;
+  /** Dialogs with an approval / question / plan card up right now. */
+  needsYouIds?: readonly string[];
+  /** Dialogs created by AI delegation; drawn under the dialog that sent them. */
+  workerSessions?: readonly Session[];
   /** Persist a shelf-only presentation state. Must never stop the agent process. */
   onSetSessionPresentation?: (
     sessionId: string,
@@ -566,6 +574,8 @@ export function ProjectShelf({
   onDeleteSession,
   onToggleSessionPin,
   sessionPresentationSignals,
+  needsYouIds,
+  workerSessions,
   onSetSessionPresentation,
   presentationQuietMs = DEFAULT_SESSION_QUIET_MS,
   onDeleteProject,
@@ -1424,6 +1434,63 @@ export function ProjectShelf({
   );
 
   const searching = Boolean(query.trim()) || activeStatusFilter != null;
+
+  // Workers under the dialog that sent them: lib/shelfFamily.ts.
+  const needsYou = useMemo(() => new Set(needsYouIds ?? []), [needsYouIds]);
+  const [familyFolds, setFamilyFolds] = useState<ReadonlyMap<string, boolean>>(loadFamilyFolds);
+  const [openedFamilies, setOpenedFamilies] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleFamily = (id: string, folded: boolean) => {
+    const next = new Map(familyFolds);
+    next.delete(id); // re-add at the end: the oldest choices are trimmed first
+    next.set(id, folded);
+    saveFamilyFolds(next);
+    setFamilyFolds(next);
+  };
+  const shelfWorkers = useMemo(() => {
+    const byProject = new Map<string, Session[]>();
+    for (const worker of sortSessionsNewestFirst([...(workerSessions ?? [])])) {
+      byProject.set(worker.projectId, [...(byProject.get(worker.projectId) ?? []), worker]);
+    }
+    return byProject;
+  }, [workerSessions]);
+  const rowsFor = (projectId: string, sorted: readonly Session[], preview: number) =>
+    shelfRows({
+      sessions: sorted,
+      workers: shelfWorkers.get(projectId) ?? [],
+      preview: searching ? Infinity : preview,
+      unread: unreadDone,
+      needsYou,
+      currentId: currentSessionId,
+      folds: familyFolds,
+      opened: openedFamilies,
+      filtering: searching,
+    });
+  const renderMoreRow = (row: Extract<ShelfRow, { kind: "more" }>) => (
+    <button
+      key={`${row.parentId}:more`}
+      type="button"
+      className="shelf-family__more"
+      onClick={() => setOpenedFamilies((current) => new Set(current).add(row.parentId))}
+    >
+      {t("shelf.familyMore", { n: row.count })}
+    </button>
+  );
+  const links = useLinks();
+  const linkTitles = useMemo(() => {
+    const label = new Map(presentationSessions.map((s) => [s.id, s.label]));
+    const lines = new Map<string, string[]>();
+    const add = (id: string, line: string) => lines.set(id, [...(lines.get(id) ?? []), line]);
+    for (const link of links) {
+      const source = label.get(link.sourceId);
+      const watcher = label.get(link.watcherId);
+      if (source == null || watcher == null) continue;
+      add(link.watcherId, t("shelf.linkWatching", { name: source }));
+      add(link.sourceId, t("shelf.linkWatched", { name: watcher }));
+    }
+    return new Map([...lines].map(([id, parts]) => [id, parts.join("\n")]));
+    // `locale` stands in for `t`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [links, presentationSessions, locale]);
   const visibleChatSessions = useMemo(() => {
     const visible = chatSessions.filter((session) => !isHiddenByPresentation(session));
     if (!searching) return visible;
@@ -1440,11 +1507,11 @@ export function ProjectShelf({
     [visibleChatSessions],
   );
   const chatPreviewCount = soft ? SOFT_CHAT_PREVIEW : SESSION_LIST_PREVIEW;
-  const chatRows =
-    searching || chatsExpanded
-      ? sortedChatSessions
-      : sortedChatSessions.slice(0, chatPreviewCount);
-  const hiddenChatCount = Math.max(0, sortedChatSessions.length - chatRows.length);
+  const {
+    rows: chatRows,
+    topCount: chatTopCount,
+    hiddenTop: hiddenChatCount,
+  } = rowsFor(CHAT_PROJECT_ID, sortedChatSessions, chatsExpanded ? Infinity : chatPreviewCount);
   const visibleMemoSessions = useMemo(() => {
     const visible = memoSessions.filter((session) => !isHiddenByPresentation(session));
     if (!searching) return visible;
@@ -1555,7 +1622,7 @@ export function ProjectShelf({
   };
 
   /** One chat-row, shared by the 聊天 section and the 收纳盒 dialog group. */
-  const renderChatRow = (session: Session) => {
+  const renderChatRow = (session: Session, nested = false, family: ShelfFamily | null = null) => {
     const busy = sessionIsBusy(session.status);
     const isActive = session.id === currentSessionId;
     const isRenaming = renamingId === session.id;
@@ -1581,6 +1648,8 @@ export function ProjectShelf({
       <div
         className={[
           "chat-row",
+          nested ? "is-nested" : "",
+          family ? "has-family" : "",
           isActive ? "is-active" : "",
           busy ? "is-running" : "",
           `is-${session.status}`,
@@ -1600,6 +1669,7 @@ export function ProjectShelf({
           setConfirmDeleteId((cur) => (cur === session.id ? null : cur));
         }}
       >
+        {family && <FamilyFold family={family} label={session.label} onToggle={() => toggleFamily(session.id, !family.folded)} />}
         {isRenaming ? (
           <form
             className="chat-row__rename"
@@ -1641,15 +1711,17 @@ export function ProjectShelf({
             {chatDot}
             <span className="chat-row__content" title={session.label}>
               {pinned && <PinnedMark className="chat-row__pin" />}
-              <strong>{session.label}</strong>
+              <strong>{nested ? workerTitle(session.label) : session.label}</strong>
             </span>
+            <LinkMark title={linkTitles.get(session.id)} />
+            {family && <FamilySummary family={family} />}
             {session.origin === "chief" && (
               <span className="shelf-origin-chip">{t("shelf.chiefOrigin")}</span>
             )}
             {session.origin === "chief-worker" && (
               <span className="shelf-origin-chip">{t("shelf.chiefWorkerOrigin")}</span>
             )}
-            {session.origin === "agent-worker" && (
+            {session.origin === "agent-worker" && !nested && (
               <span className="shelf-origin-chip">{t("shelf.agentWorkerOrigin")}</span>
             )}
             {presentationState === "snoozed" && (
@@ -1857,14 +1929,13 @@ export function ProjectShelf({
             : [];
           const derivedShelf = temporary
             ? {
-                projectSessions: sortSessionsNewestFirst(temporarySessions),
-                visibleSessions: sortSessionsNewestFirst(temporarySessions),
-                hiddenSessionCount: 0,
+                projectSessions: temporarySessions,
+                ...rowsFor(project.id, sortSessionsNewestFirst(temporarySessions), Infinity),
               }
             : memoPerProject(
             projectShelfCacheRef.current,
             project.id,
-            [filtered.sessionsByProject, shelfSessions, unreadDone, sessionsExpandedByProject, searching, activeStatusFilter, Math.floor(Date.now() / 60000), locale],
+            [filtered.sessionsByProject, shelfSessions, unreadDone, sessionsExpandedByProject, searching, activeStatusFilter, needsYou, currentSessionId, shelfWorkers, familyFolds, openedFamilies, Math.floor(Date.now() / 60000), locale],
             () => {
               const rawSessions = activeStatusFilter
                 ? // ç¶æè¿æ»¤ä¸åä¸å° = æ²¡æå¹éï¼é¡¹ç®è¡ç½®ç°ãä¸åä¼è¯ï¼ï¼æç´¢ä¸
@@ -1873,17 +1944,11 @@ export function ProjectShelf({
                 : shelfSessions.filter((session) => session.projectId === project.id);
               // Pinned first, then recency — click-to-select must not jump the row.
               const projectSessions = sortSessionsNewestFirst(rawSessions);
-              const sessionsFullyExpanded = searching || sessionsExpandedByProject.has(project.id);
-              const shouldCollapseSessions =
-                !sessionsFullyExpanded && projectSessions.length > SESSION_LIST_PREVIEW;
-              const visibleSessions = shouldCollapseSessions
-                ? collapsedShelfSessions(projectSessions, SESSION_LIST_PREVIEW, unreadDone)
-                : projectSessions;
-              const hiddenSessionCount = Math.max(0, projectSessions.length - visibleSessions.length);
-              return { projectSessions, visibleSessions, hiddenSessionCount };
+              const preview = sessionsExpandedByProject.has(project.id) ? Infinity : SESSION_LIST_PREVIEW;
+              return { projectSessions, ...rowsFor(project.id, projectSessions, preview) };
             },
           );
-          const { projectSessions, visibleSessions, hiddenSessionCount } = derivedShelf;
+          const { projectSessions, rows: shownRows, topCount, hiddenTop: hiddenSessionCount } = derivedShelf;
           const projectExpanded = temporary ? true : isProjectExpanded(project.id);
           const filteredOutByStatus = activeStatusFilter != null && projectSessions.length === 0;
           const isLeaving = leavingProjectIds.has(project.id);
@@ -2063,7 +2128,9 @@ export function ProjectShelf({
                   {projectSessions.length === 0 && !activeStatusFilter && (
                     <div className="session-row session-row--empty">{t("v2shelf.noSessions")}</div>
                   )}
-                  {visibleSessions.map((session) => {
+                  {shownRows.map((row) => {
+                    if (row.kind === "more") return renderMoreRow(row);
+                    const { session, nested, family } = row;
                     const busy = sessionIsBusy(session.status);
                     const isRenaming = renamingId === session.id;
                     const pinned = pinStamp(session) != null;
@@ -2094,6 +2161,8 @@ export function ProjectShelf({
                       <div
                         className={[
                           "session-row",
+                          nested ? "is-nested" : "",
+                          family ? "has-family" : "",
                           session.id === currentSessionId ? "is-active" : "",
                           `is-${session.status}`,
                           pinned ? "is-pinned" : "",
@@ -2118,6 +2187,9 @@ export function ProjectShelf({
                           setBesideMenu({ session, x: event.clientX, y: event.clientY });
                         }}
                       >
+                        {family && (
+                          <FamilyFold family={family} label={session.label} onToggle={() => toggleFamily(session.id, !family.folded)} />
+                        )}
                         {isRenaming ? (
                           <form
                             className="session-row__rename"
@@ -2161,16 +2233,18 @@ export function ProjectShelf({
                             {statusMark}
                             <span className="session-row__content">
                               {pinned && <PinnedMark className="session-row__pin" />}
-                              <strong>{session.label}</strong>
+                              <strong>{nested ? workerTitle(session.label) : session.label}</strong>
                             </span>
                             <span className="session-row__time">
+                              <LinkMark title={linkTitles.get(session.id)} />
+                              {family && <FamilySummary family={family} />}
                               {session.origin === "chief" && (
                                 <span className="shelf-origin-chip">{t("shelf.chiefOrigin")}</span>
                               )}
                               {session.origin === "chief-worker" && (
                                 <span className="shelf-origin-chip">{t("shelf.chiefWorkerOrigin")}</span>
                               )}
-                              {session.origin === "agent-worker" && (
+                              {session.origin === "agent-worker" && !nested && (
                                 <span className="shelf-origin-chip">{t("shelf.agentWorkerOrigin")}</span>
                               )}
                               {presentationState === "snoozed" && (
@@ -2219,7 +2293,7 @@ export function ProjectShelf({
                   )}
                   {!searching &&
                     sessionsExpandedByProject.has(project.id) &&
-                    projectSessions.length > SESSION_LIST_PREVIEW && (
+                    topCount > SESSION_LIST_PREVIEW && (
                       <div className="shelf-clip shelf-clip--sessions shelf-clip--expanded">
                         <button
                           className="shelf-clip__more"
@@ -2301,9 +2375,11 @@ export function ProjectShelf({
           <div
             className={`chat-list custom-scrollbar scrollbar-autohide${chatsExpanded ? " is-expanded" : ""}`}
             aria-label={t("v2shelf.chatListAria")}
-            style={{ ["--chat-list-preview" as string]: String(chatPreviewCount) }}
+            style={{ ["--chat-list-preview" as string]: String(searching ? chatPreviewCount : Math.max(chatPreviewCount, chatRows.length)) }}
           >
-            {chatRows.map(renderChatRow)}
+            {chatRows.map((row) =>
+              row.kind === "more" ? renderMoreRow(row) : renderChatRow(row.session, row.nested, row.family),
+            )}
           </div>
           {hiddenChatCount > 0 && (
             <button
@@ -2315,7 +2391,7 @@ export function ProjectShelf({
               {t("shelf.more")}
             </button>
           )}
-          {!searching && chatsExpanded && sortedChatSessions.length > chatPreviewCount && (
+          {!searching && chatsExpanded && chatTopCount > chatPreviewCount && (
             <button
               className="shelf-clip__more shelf-clip__more--faint"
               type="button"
@@ -2343,7 +2419,7 @@ export function ProjectShelf({
             aria-label={t("shelf.memoChats")}
             style={{ ["--chat-list-preview" as string]: String(SESSION_LIST_PREVIEW) }}
           >
-            {sortSessionsNewestFirst(visibleMemoSessions).map(renderChatRow)}
+            {sortSessionsNewestFirst(visibleMemoSessions).map((session) => renderChatRow(session))}
           </div>
         </section>
       )}
@@ -2360,7 +2436,7 @@ export function ProjectShelf({
             <span className="shelf-status__count">{snoozedSessions.length}</span>
           </div>
           <div className="chat-list custom-scrollbar scrollbar-autohide">
-            {sortSessionsNewestFirst(snoozedSessions).map(renderChatRow)}
+            {sortSessionsNewestFirst(snoozedSessions).map((session) => renderChatRow(session))}
           </div>
         </section>
       )}
@@ -2374,7 +2450,7 @@ export function ProjectShelf({
             <span className="shelf-status__count">{archivedSessions.length}</span>
           </div>
           <div className="chat-list custom-scrollbar scrollbar-autohide">
-            {sortSessionsNewestFirst(archivedSessions).map(renderChatRow)}
+            {sortSessionsNewestFirst(archivedSessions).map((session) => renderChatRow(session))}
           </div>
         </section>
       )}

@@ -341,7 +341,8 @@ export type ShelfChatSplit = {
 };
 
 /**
- * Worker conversations are an implementation detail of a parent task. They
+ * Worker conversations are an implementation detail of a parent task (the
+ * shelf draws them indented under it, see lib/shelfFamily.ts). They
  * can still be opened from the task card or background row, but they must not
  * occupy the user's normal thread list (T3 Code hides subagent threads the
  * same way).
