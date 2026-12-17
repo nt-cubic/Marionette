@@ -654,8 +654,9 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 
 ## 工程入口
 
-- 前端：`src/`
-- 后端：`src-tauri/src/`
+- 前端：`src/`（`src/app/App.tsx` 只接线；关注点模块：`src/app/acp/acpInbox.ts` 事件投递、`src/app/acp/turnBook.ts` 回合记账、`src/app/usePromptCards.ts` 审批卡、`src/app/useConversationLinks.tsx` 对话互看；标签条 `src/components/SessionTabs.tsx`、对话流主体 `src/components/TranscriptView.tsx`）
+- 后端：`src-tauri/src/`（`acp.rs` + `acp_emit.rs` UI 投递层 + `acp_config.rs` 配置与档位 + `acp_tests.rs`；`commands.rs` 入口 + `commands_{agents,sessions,acp,workspace,models,council}.rs`）
+- 改代码前读什么：根目录 `AGENTS.md` 的索引 → `docs/agents/<主题>.md`
 - 启动：`start-marionette.bat`（根目录唯一的 GUI 入口；`install.ps1` 是发布资产，不算入口）/ `npm run tauri dev`
 - 便携构建：`tools/build-portable.bat` → `release/<版本号>/Marionette.exe`（默认 Rust 进程内引擎）
 - Magpie 回退源码：`MARIONETTE_ENGINE=magpie` + `tools\import-magpie.ps1`（仅一个发布周期）

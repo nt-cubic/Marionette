@@ -68,7 +68,8 @@ export interface SessionRailsEnv {
   }) => void>;
   bumpEventsTick: (ids: string[]) => void;
   delegateMetaRef: MutableRefObject<Map<string, { parentId: string }>>;
-  turnStartedAtRef: MutableRefObject<Record<string, number>>;
+  /** acp/turnBook.ts `startedAt`: the first chunk of a turn stamps it here. */
+  turnStartedAt: Record<string, number>;
   sendMetaRef: MutableRefObject<SendMeta>;
   /** 会话的转录头部是否仍截断未加载（尾部优先加载）。 */
   isHeadTruncated: (sessionId: string) => boolean;
@@ -316,9 +317,9 @@ export function useSessionRails(env: SessionRailsEnv) {
         newLast?.type === "assistant_message" &&
         newLast.sessionId === sid &&
         (prevLast?.type !== "assistant_message" || prevLast.sessionId !== sid) &&
-        !env.turnStartedAtRef.current[sid]
+        !env.turnStartedAt[sid]
       ) {
-        env.turnStartedAtRef.current[sid] = Date.now();
+        env.turnStartedAt[sid] = Date.now();
         env.sendMetaRef.current = null;
       }
     }

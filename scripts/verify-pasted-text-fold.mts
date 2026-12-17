@@ -30,7 +30,8 @@ import {
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const composer = readFileSync(join(root, "src/components/Composer.tsx"), "utf8");
 const api = readFileSync(join(root, "src/lib/api.ts"), "utf8");
-const commands = readFileSync(join(root, "src-tauri/src/commands.rs"), "utf8");
+// Pasted-text staging lives with the other ACP attachment commands.
+const commands = readFileSync(join(root, "src-tauri/src/commands_acp.rs"), "utf8");
 const mainRs = readFileSync(join(root, "src-tauri/src/main.rs"), "utf8");
 const zh = readFileSync(join(root, "src/locales/parts/fe-composer.zh.ts"), "utf8");
 const en = readFileSync(join(root, "src/locales/parts/fe-composer.en.ts"), "utf8");

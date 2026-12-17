@@ -47,13 +47,6 @@ import {
   showsAgentWorking,
 } from "../lib/agentReentry";
 import {
-  beginRevealCatchUp,
-  CATCH_UP_FALLBACK_END_MS,
-  endRevealCatchUpSoon,
-  extendRevealCatchUp,
-  isRevealSettled,
-} from "../lib/revealCatchUp";
-import {
   chunkKindFromRole,
   flushShadowsIntoPaintSet,
   paintSet,
@@ -75,10 +68,22 @@ import { invalidateBridgeModels } from "../lib/bridge";
 import { useLatestCallback } from "../lib/useLatestCallback";
 import { noteAsk, type PreparedSend } from "../lib/links";
 import { useConversationLinks } from "./useConversationLinks";
+import { startAcpInbox } from "./acp/acpInbox";
+import { applyPromptEvent, dropPromptCardsForSession, usePromptCards } from "./usePromptCards";
+import {
+  CANCEL_ACK_GRACE_MS,
+  createTurnBook,
+  forgetTurn,
+  isTurnCompleteMethod,
+  releaseTurnSlotWaiters,
+  TURN_SLOT_WAIT_MS,
+  turnStopReason,
+  waitForTurnSlot,
+} from "./acp/turnBook";
 import { getCachedAgentVersions } from "../lib/agentVersionCache";
 import { buildDiagnosticUiState, type DiagnosticUiState } from "../lib/diagnostics";
 import { lastCapturedUiError } from "../lib/diagnosticCapture";
-import { addProject, appendDebugLog, loadTranscriptPageStrict, settleStaleSessions, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, respondAcpPermission, respondAcpPlanApproval, respondAcpQuestion, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type PlanApprovalDecision, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
+import { addProject, appendDebugLog, loadTranscriptPageStrict, settleStaleSessions, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
 import {
   bindDetachedWindowReaper,
   DETACHED_HIDDEN_EVENT,
@@ -131,7 +136,6 @@ import {
   mergeUsageFromText,
   parseGrokCallUsage,
   usageLimitCommandForAgent,
-  type GrokTurnUsage,
   type SessionUsageState,
 } from "../lib/usage";
 import { runUsageProbe } from "../lib/usageRefresh";
@@ -268,12 +272,9 @@ import {
 import { parseAvailableCommandsUpdate } from "../lib/slashCommands";
 import type { PlanEntry } from "../lib/acpPlan";
 import { parseAcpPlanUpdate } from "../lib/acpPlan";
-import { extractPermissionPlanMarkdown } from "../lib/permissionPlan";
 import {
   askPromptEvent,
   expirePendingPrompts,
-  patchPromptEvent,
-  planDecisionLabel,
   planPromptEvent,
   promptCardOnRail,
   sessionHidesComposer,
@@ -348,8 +349,6 @@ import {
   flushQuestionAttachmentFollowUps,
   forgetQuestionAttachmentDrafts,
   forgetQuestionAttachmentFollowUps,
-  sendQuestionAttachmentFollowUp,
-  type QuestionAttachmentFollowUp,
 } from "../lib/questionAttachments";
 import { parseLaunchHandoffPayload, type LaunchHandoff } from "../lib/launchHandoff";
 import { useWorkspaceAreaFocus } from "../lib/areaFocus";
@@ -428,8 +427,7 @@ import type { AcpTerminalRow } from "../lib/api";
 import { Composer, transferEmptyDraft } from "../components/Composer";
 import { isAcpTranscriptMethod, parseCodexGoalSnapshot, type CodexGoalSnapshot } from "../lib/acpMeta";
 import { ContextPanel } from "../components/ContextPanel";
-import { PermissionDialog, type PermissionPrompt } from "../components/PermissionDialog";
-import { type PlanApprovalPrompt } from "../components/PlanApprovalCard";
+import { PermissionDialog } from "../components/PermissionDialog";
 import { UnifiedDiffView } from "../components/UnifiedDiffView";
 import { ProjectShelf } from "../components/ProjectShelf";
 import { CommandPalette } from "../components/CommandPalette";
@@ -454,7 +452,6 @@ import {
 } from "../components/SplitWorkspace";
 import { SplitDropOverlay } from "../components/SplitDropOverlay";
 import { WindowControls } from "../components/WindowControls";
-import { parseAskQuestionPrompt } from "../lib/askQuestion";
 import { initScrollbarAutoHide } from "../lib/scrollbarAutoHide";
 import { applyLocale, getLocale, nextLocale, useLocale, useT } from "../lib/i18n";
 import { showToast, dismissToast } from "../lib/toast";
@@ -573,81 +570,6 @@ function asIdleOnLoad(session: Session): Session {
   return { ...session, status: "exited", processId: null };
 }
 
-/**
- * How long an agent may stay silent after `session/cancel` before we call the
- * turn unrecoverable. Cancel gets no reply, so renewed output is the only ack;
- * most agents react quickly; Antigravity can take about nine seconds.
- */
-// Antigravity 1.5.0 measured 9.2s between session/cancel and the old prompt's
-// JSON-RPC response. A 6s watchdog declared a healthy cancel wedged, and the
-// follow-up raced the still-unwinding turn. Wait past the measured tail before
-// replacing a process; faster agents still clear this on their first event.
-const CANCEL_ACK_GRACE_MS = 15_000;
-
-/**
- * How long a `session/prompt` refused by the ACP concurrency gate waits for the
- * occupying turn to end before retrying once. Generous on purpose: the turn in
- * flight may be one the UI never saw start (a hidden slash replay), and giving
- * up early is what produced the bogus "Agent 错误: a turn is already in flight".
- */
-const TURN_SLOT_WAIT_MS = 120_000;
-
-/** Wake every send parked on `sessionId`'s turn slot (see `waitForTurnSlot`). */
-function releaseTurnSlotWaiters(
-  waiters: Map<string, Set<() => void>>,
-  sessionId: string
-) {
-  const list = waiters.get(sessionId);
-  if (!list?.size) return;
-  waiters.delete(sessionId);
-  for (const wake of list) wake();
-}
-
-/**
- * Resolve once `sessionId` reports a turn boundary (`turn/complete` or process
- * end), or `false` when `timeoutMs` passes first — a turn that never ends must
- * not park the send forever.
- */
-function waitForTurnSlot(
-  waiters: Map<string, Set<() => void>>,
-  sessionId: string,
-  timeoutMs: number
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const list = waiters.get(sessionId) ?? new Set<() => void>();
-    function finish(freed: boolean) {
-      if (settled) return;
-      settled = true;
-      list.delete(wake);
-      if (list.size === 0 && waiters.get(sessionId) === list) {
-        waiters.delete(sessionId);
-      }
-      resolve(freed);
-    }
-    function wake() {
-      finish(true);
-    }
-    list.add(wake);
-    waiters.set(sessionId, list);
-    setTimeout(() => finish(false), timeoutMs);
-  });
-}
-
-/**
- * True turn boundary (Codeg-aligned). Generic `rpc/response` is used for
- * set_config / model / mode / probes and must NOT end a turn.
- */
-function isTurnCompleteMethod(method: string | null | undefined): boolean {
-  return method === "turn/complete";
-}
-
-function turnStopReason(data: unknown): string {
-  if (!data || typeof data !== "object") return "end_turn";
-  const d = data as Record<string, unknown>;
-  const raw = d.stopReason ?? d.stop_reason;
-  return typeof raw === "string" && raw.trim() ? raw.trim() : "end_turn";
-}
 
 /**
  * Close out tools that never received a terminal status (stuck in_progress).
@@ -1049,20 +971,8 @@ function AppMain() {
   // Turn/complete reads the last context reading for the usage ledger; state is stale in that closure.
   const sessionUsageByIdRef = useRef(sessionUsageById);
   sessionUsageByIdRef.current = sessionUsageById;
-  /**
-   * Usage-ledger live inputs (2026-11-09): whether this turn's context reading
-   * was actually live-updated (usage_update / Grok per-call — a frozen seeded
-   * value must not enter the occupancy chart), compactions observed mid-turn
-   * (ACP compaction_update completed), Grok's previous turn-cost snapshot
-   * (costUsdTicks is session-lifetime; the ledger records the delta), the last
-   * recorded turn end (agent re-entry digest dedupe), and the turn's pending
-   * git finalize promise (its rows back-fill git-truth edit lines).
-   */
-  const ctxFreshTurnRef = useRef<Record<string, boolean>>({});
-  const turnCompactionsRef = useRef<Record<string, number>>({});
-  const grokPrevCostUsdRef = useRef<Record<string, number>>({});
-  const ledgerLastRecordRef = useRef<Record<string, number>>({});
-  const turnFinalizeRef = useRef<Record<string, Promise<Array<{ add: number | null; del: number | null }> | null>>>({});
+  /** Per-session bookkeeping of the live turn (start, first chunk, end, cancel, probes): acp/turnBook.ts. */
+  const [turns] = useState(createTurnBook);
   /** Per-session ACP-advertised slash commands (`available_commands_update`). */
   const [slashCommandsById, setSlashCommandsById] = useState<Record<string, AvailableCommand[]>>({});
   /**
@@ -1098,48 +1008,17 @@ function AppMain() {
     modeLabel?: string;
     effortLabel?: string;
   } | null>(null);
-  /** When the current turn's first assistant_message chunk arrived (for duration tracking). */
-  const turnStartedAtRef = useRef<Record<string, number>>({});
-  /** When the current turn's prompt was handed to ACP (for TTFT). */
-  const turnSentAtRef = useRef<Record<string, number>>({});
-  /** Per-turn Grok `response_completed` accumulation (one per model call). */
-  const grokTurnUsageRef = useRef<Record<string, GrokTurnUsage>>({});
   /** Fresh ACP process needs local transcript injected once (no session/load yet). */
   const acpNeedsHistoryRef = useRef<Set<string>>(new Set());
-  /** When each session's turn last actually finished (`turn/complete` / process end). */
-  const turnEndedAtRef = useRef<Record<string, number>>({});
-  /**
-   * Re-entry segments（再次进入对话）: the agent resumed on its own after
-   * `turn/complete` (a background command came back). Keyed by session;
-   * the timer ends the segment on quiet because several adapters never send
-   * a boundary for it (see lib/agentReentry.ts).
-   */
-  const agentReentryRef = useRef<
-    Record<string, { startedAt: number; lastAt: number; timer: ReturnType<typeof setTimeout> }>
-  >({});
   /** Drop a re-entry segment's bookkeeping (timer included) — turn boundary, send, or teardown. */
   /** Set below, once the session setters exist (see `turn/start`). */
   const hostTurnStartedRef = useRef<(sessionId: string, data: unknown) => void>(() => undefined);
   const disarmAgentReentry = useCallback((sessionId: string) => {
-    const armed = agentReentryRef.current[sessionId];
+    const armed = turns.reentry[sessionId];
     if (!armed) return;
     if (armed.timer) clearTimeout(armed.timer);
-    delete agentReentryRef.current[sessionId];
+    delete turns.reentry[sessionId];
   }, []);
-  /**
-   * Sessions whose `session/cancel` went unanswered. Cancel is a fire-and-forget
-   * notification, so an agent wedged inside a tool or a model call never reads
-   * it — the process is unrecoverable from that point and the next send has to
-   * replace it rather than write into a pipe nobody drains.
-   */
-  const cancelIgnoredRef = useRef<Set<string>>(new Set());
-  /**
-   * After the user interrupts, late agent_message / thought chunks must not
-   * append onto the sealed "**Interrupted.**" card (or open a new Thought).
-   * Cleared on turn/complete, process end, or the next send.
-   */
-  const streamSuppressedRef = useRef<Set<string>>(new Set());
-  const cancelWatchdogsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const transcriptSaveTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const transcriptLoadedRef = useRef<Set<string>>(new Set());
   /** 转录装载进行中的 promise；事件入口等它完成后再把事件叠到转录上。 */
@@ -1217,11 +1096,6 @@ function AppMain() {
   const lastClosedTabsRef = useRef<string[]>(loadClosedTabs());
   const flushingSendRef = useRef<Set<string>>(new Set());
   /**
-   * Sends parked on a session's single ACP turn slot — see
-   * `sendPromptWithTurnWait`. Woken by the acp-event listener on turn boundary.
-   */
-  const turnSlotWaitersRef = useRef<Map<string, Set<() => void>>>(new Map());
-  /**
    * 2026-10-18 B/C 实例「发消息石沉大海」:prompt 已写入、agent 一字不回,
    * 既无错误也无状态变化,用户只能重启。发送后 60 秒内该会话没有任何
    * acp-event 到达,就往对话流追加一条可见告警(不自动取消,停止按钮
@@ -1260,18 +1134,6 @@ function AppMain() {
     }, 60_000);
     sendSilenceTimersRef.current.set(sessionId, timer);
   };
-  /**
-   * Sessions whose live turn is a silent prompt (`sendSilentPrompt`). Consumed
-   * on turn/complete so that turn's invisible end stays quiet.
-   */
-  const silentTurnRef = useRef<Set<string>>(new Set());
-  /**
-   * Sessions whose live turn is a usage probe (`/status` / `/usage` sent by the
-   * usage panel refresh). Consumed on turn/complete: no chime / desktop notice,
-   * and no after-turn usage re-probe (the probe itself just delivered fresh
-   * data — re-probing made every refresh click fire twice).
-   */
-  const probeTurnRef = useRef<Set<string>>(new Set());
   /** Set each render so turn/complete can drain the queue without stale closures. */
   const drainQueuedSendRef = useRef<(sessionId: string) => void>(() => undefined);
   /**
@@ -1412,12 +1274,6 @@ function AppMain() {
   /** Current git branch for the active project (null = none / unknown). */
   const [gitBranch, setGitBranch] = useState<string | null>(null);
   const [diffPreview, setDiffPreview] = useState<{ path: string; text: string } | null>(null);
-  const [permissionPrompt, setPermissionPrompt] = useState<PermissionPrompt | null>(null);
-  const [permissionBusy, setPermissionBusy] = useState(false);
-  const [askPrompt, setAskPrompt] = useState<AskQuestionPrompt | null>(null);
-  const [askBusy, setAskBusy] = useState(false);
-  const [planApproval, setPlanApproval] = useState<PlanApprovalPrompt | null>(null);
-  const [planApprovalBusy, setPlanApprovalBusy] = useState(false);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [appUpdateBusy, setAppUpdateBusy] = useState(false);
   const [appUpdatePhase, setAppUpdatePhase] = useState<"download" | "restart" | null>(null);
@@ -1936,7 +1792,7 @@ function AppMain() {
     pushDebugRef,
     bumpEventsTick,
     delegateMetaRef,
-    turnStartedAtRef,
+    turnStartedAt: turns.startedAt,
     sendMetaRef,
     isHeadTruncated,
     ensureHeadForPersist,
@@ -2151,6 +2007,24 @@ function AppMain() {
     });
   }, []);
   pushDebugRef.current = pushDebug;
+  // Permission / question / plan cards and the user's answers: app/usePromptCards.ts.
+  const promptCards = usePromptCards({ pushDebug, updateSessionEvents });
+  const {
+    permissionPrompt,
+    permissionBusy,
+    askPrompt,
+    askBusy,
+    planApproval,
+    planApprovalBusy,
+    setPermissionPrompt,
+    setAskPrompt,
+    setPlanApproval,
+    handlePermissionChoose,
+    handleAskSubmit,
+    handleAskDecline,
+    handlePlanApproval,
+    handlePlanPermissionChoose,
+  } = promptCards;
 
   /** Apply an ACP-provided conversation title without overriding a manual rename. */
   const applyAgentSessionTitle = useCallback((sessionId: string, rawTitle: string) => {
@@ -3209,8 +3083,6 @@ function AppMain() {
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    let disposed = false;
-    let unlistenAcp: (() => void) | undefined;
 
     // Full per-event handler. Runs from flushAcpInbox in batches — never
     // straight from the Tauri listener (see the batching block after the body).
@@ -3255,11 +3127,11 @@ function AppMain() {
       // wire slot safe for the queued follow-up.
       if (payload.sessionId && payload.method === "session/cancel/ack") {
         const sid = payload.sessionId;
-        const watchdog = cancelWatchdogsRef.current.get(sid);
+        const watchdog = turns.cancelWatchdogs.get(sid);
         if (watchdog) clearTimeout(watchdog);
-        cancelWatchdogsRef.current.delete(sid);
-        cancelIgnoredRef.current.delete(sid);
-        releaseTurnSlotWaiters(turnSlotWaitersRef.current, sid);
+        turns.cancelWatchdogs.delete(sid);
+        turns.cancelIgnored.delete(sid);
+        releaseTurnSlotWaiters(turns.slotWaiters, sid);
         pushDebug({
           sessionId: sid,
           level: "info",
@@ -3301,9 +3173,9 @@ function AppMain() {
           payload.method === "turn/complete" &&
           (payload.data as { source?: unknown } | null)?.source === "session/cancel";
         if (!cancelStillUnwinding) {
-          releaseTurnSlotWaiters(turnSlotWaitersRef.current, payload.sessionId);
+          releaseTurnSlotWaiters(turns.slotWaiters, payload.sessionId);
         }
-        turnEndedAtRef.current[payload.sessionId] = Date.now();
+        turns.endedAt[payload.sessionId] = Date.now();
         if (payload.method === "process/ended" || payload.method === "process/stopped") {
           // The goal lived in that process; a stale "active" strip would lie
           // until the next spawn republishes it.
@@ -3317,7 +3189,7 @@ function AppMain() {
         // for the continuation let the normal turn/complete path below seal
         // and notify (it already sees status "running" from the arm).
         disarmAgentReentry(payload.sessionId);
-        cancelIgnoredRef.current.delete(payload.sessionId);
+        turns.cancelIgnored.delete(payload.sessionId);
         // Keep suppressing late Thinking/Reply until a queued follow-up is
         // actually wired — cancel emits turn/complete immediately, before
         // drain creates the next You card. Process death drops the queue.
@@ -3326,9 +3198,9 @@ function AppMain() {
           payload.method !== "process/stopped" &&
           (pendingSendsRef.current.get(payload.sessionId) ?? []).length > 0;
         if (!keepSuppressed) {
-          streamSuppressedRef.current.delete(payload.sessionId);
+          turns.streamSuppressed.delete(payload.sessionId);
         }
-        turnFinalizeRef.current[payload.sessionId] = finalizeTurnFileChangesRef.current(payload.sessionId);
+        turns.finalize[payload.sessionId] = finalizeTurnFileChangesRef.current(payload.sessionId);
         // Finalize @-delegate child when its turn ends.
         if (delegateMetaRef.current.has(payload.sessionId)) {
           if (payload.method === "process/ended" || payload.method === "process/stopped") {
@@ -3403,7 +3275,7 @@ function AppMain() {
         // ctx-fresh (frozen seeded values must not enter the occupancy chart).
         const liveCtx = extractUsageFromAcpData(payload.data);
         if (liveCtx && liveCtx.contextUsed != null) {
-          ctxFreshTurnRef.current[payload.sessionId] = true;
+          turns.ctxFresh[payload.sessionId] = true;
         }
         setSessionUsageById((current) => {
           const prev = current[payload.sessionId];
@@ -3417,7 +3289,7 @@ function AppMain() {
         // compaction_update (stable ACP since v1.25; we advertise session.compaction):
         // count completions for the turn's ledger entry. No summary text is kept.
         if (update && getSessionUpdateKind(update) === "compaction_update" && (update as { status?: unknown }).status === "completed") {
-          turnCompactionsRef.current[payload.sessionId] = (turnCompactionsRef.current[payload.sessionId] ?? 0) + 1;
+          turns.compactions[payload.sessionId] = (turns.compactions[payload.sessionId] ?? 0) + 1;
         }
         const title = extractAcpSessionTitle(payload.data);
         if (title) applyAgentSessionTitle(payload.sessionId, title);
@@ -3453,15 +3325,15 @@ function AppMain() {
           // User hit Interrupt: drop late Thinking/Reply so they cannot glue
           // onto the sealed Interrupted notification. Tool status still lands.
           const streamSuppressed =
-            streamSuppressedRef.current.has(payload.sessionId) &&
+            turns.streamSuppressed.has(payload.sessionId) &&
             (extracted.role === "assistant" || extracted.role === "thought");
           if (!streamSuppressed) {
             // 再次进入对话: the agent is producing again while Marionette
             // considers the session idle (post-turn background continuation).
             // Arm on text, thoughts or a new tool call; once armed, any
             // transcript chunk (tool status included) refreshes the quiet timer.
-            const reentryArmed = agentReentryRef.current[payload.sessionId];
-            const probeTurn = probeTurnRef.current.has(payload.sessionId);
+            const reentryArmed = turns.reentry[payload.sessionId];
+            const probeTurn = turns.probe.has(payload.sessionId);
             if (reentryArmed) {
               if (
                 !probeTurn &&
@@ -3485,7 +3357,7 @@ function AppMain() {
               if (
                 shouldArmAgentReentry(
                   sess?.status,
-                  turnEndedAtRef.current[payload.sessionId] ?? null,
+                  turns.endedAt[payload.sessionId] ?? null,
                 )
               ) {
                 armAgentReentryRef.current(payload.sessionId);
@@ -3516,7 +3388,7 @@ function AppMain() {
                 isRuntimeMetadataOnly(extracted.text) ||
                 (/^\s*\*{0,2}Model\*{0,2}:/i.test(extracted.text) &&
                   /\n\s*\*{0,2}Directory\*{0,2}:/i.test(extracted.text));
-              const probeTurn = probeTurnRef.current.has(payload.sessionId);
+              const probeTurn = turns.probe.has(payload.sessionId);
               if (!isRuntimeStatusOnly && !probeTurn) {
                 const sid = payload.sessionId;
                 const kind = chunkKindFromRole(extracted.role);
@@ -3542,14 +3414,14 @@ function AppMain() {
         const call = parseGrokCallUsage(payload.data);
         if (call) {
           const sid = payload.sessionId;
-          grokTurnUsageRef.current[sid] = mergeGrokCallUsage(
-            grokTurnUsageRef.current[sid],
+          turns.grokUsage[sid] = mergeGrokCallUsage(
+            turns.grokUsage[sid],
             call
           );
-          const tokens = grokTurnUsageToTurnTokens(grokTurnUsageRef.current[sid]);
+          const tokens = grokTurnUsageToTurnTokens(turns.grokUsage[sid]);
           if (tokens) {
             // Grok's per-call numbers ARE a live context reading for this turn.
-            ctxFreshTurnRef.current[sid] = true;
+            turns.ctxFresh[sid] = true;
             setSessionUsageById((current) => ({
               ...current,
               [sid]: applyGrokLiveContext(current[sid], tokens),
@@ -3607,15 +3479,15 @@ function AppMain() {
         // anything. extractTurnTokens skips that snapshot and reads the
         // sibling per-turn fields as a fallback.
         const grokAccum = grokTurnUsageToTurnTokens(
-          grokTurnUsageRef.current[payload.sessionId]
+          turns.grokUsage[payload.sessionId]
         );
         const promptTokens = extractTurnTokens(payload.data);
         const usedGrokAccum = grokAccum != null;
         const turnTokens = grokAccum ?? promptTokens;
-        delete grokTurnUsageRef.current[payload.sessionId];
-        const firstChunkAt = turnStartedAtRef.current[payload.sessionId] ?? null;
-        const sentAt = turnSentAtRef.current[payload.sessionId] ?? null;
-        delete turnSentAtRef.current[payload.sessionId];
+        delete turns.grokUsage[payload.sessionId];
+        const firstChunkAt = turns.startedAt[payload.sessionId] ?? null;
+        const sentAt = turns.sentAt[payload.sessionId] ?? null;
+        delete turns.sentAt[payload.sessionId];
         const endedAt = Date.now();
         const decodeMs = measureTurnDecodeMs(
           eventsBySessionRef.current.get(payload.sessionId) ?? [],
@@ -3645,8 +3517,8 @@ function AppMain() {
           const turnCostUsd = extractTurnCostUsd(payload.data);
           let reportedUsd: number | null = null;
           if (turnCostUsd != null) {
-            const prevCost = grokPrevCostUsdRef.current[payload.sessionId];
-            grokPrevCostUsdRef.current[payload.sessionId] = turnCostUsd;
+            const prevCost = turns.grokPrevCostUsd[payload.sessionId];
+            turns.grokPrevCostUsd[payload.sessionId] = turnCostUsd;
             reportedUsd = Math.max(0, turnCostUsd - (prevCost ?? 0));
           }
           // DeepSeek peak (UTC+8 weekday windows) — only turns whose cost the agent
@@ -3661,10 +3533,10 @@ function AppMain() {
                 }
               : null;
           // A context reading counts only when live-updated during THIS turn.
-          const ctxFresh = ctxFreshTurnRef.current[payload.sessionId] ?? false;
-          delete ctxFreshTurnRef.current[payload.sessionId];
-          const compactions = turnCompactionsRef.current[payload.sessionId] ?? 0;
-          delete turnCompactionsRef.current[payload.sessionId];
+          const ctxFresh = turns.ctxFresh[payload.sessionId] ?? false;
+          delete turns.ctxFresh[payload.sessionId];
+          const compactions = turns.compactions[payload.sessionId] ?? 0;
+          delete turns.compactions[payload.sessionId];
           const ledgerEntry = {
             agentId: ledgerSession?.agentId,
             modelId:
@@ -3682,7 +3554,7 @@ function AppMain() {
               stats: turnStats,
               sentAt,
               endedAt,
-              sinceMs: ledgerLastRecordRef.current[payload.sessionId] ?? null,
+              sinceMs: turns.ledgerLastRecord[payload.sessionId] ?? null,
             }),
             ctx: ledgerUsage
               ? { used: ledgerUsage.contextUsed ?? null, size: ledgerUsage.contextSize ?? null }
@@ -3702,12 +3574,12 @@ function AppMain() {
             peak,
           };
           recordTurnUsage(ledgerEntry);
-          ledgerLastRecordRef.current[payload.sessionId] = endedAt;
+          turns.ledgerLastRecord[payload.sessionId] = endedAt;
           appendTurnSessionRow(ledgerSession?.id ?? payload.sessionId, ledgerEntry);
           // Git-truth edit lines: the turn finalize diff (started at turn end)
           // resolves after this point; its rows overwrite the tool-text estimate.
-          void turnFinalizeRef.current[payload.sessionId]?.then((rows) => {
-            delete turnFinalizeRef.current[payload.sessionId];
+          void turns.finalize[payload.sessionId]?.then((rows) => {
+            delete turns.finalize[payload.sessionId];
             if (!rows || rows.length === 0) return;
             applyTurnGitEdits(ledgerSession?.id ?? payload.sessionId, endedAt, {
               ops: rows.length,
@@ -3728,7 +3600,7 @@ function AppMain() {
               : null;
         if (startedAt) {
           const durationMs = Date.now() - startedAt;
-          delete turnStartedAtRef.current[payload.sessionId];
+          delete turns.startedAt[payload.sessionId];
           updateSessionEvents(payload.sessionId, (current) => {
             const sid = payload.sessionId;
             let next = current;
@@ -3808,7 +3680,7 @@ function AppMain() {
         let turnedIdle = false;
         {
           const prev = sessionsRef.current.find((s) => s.id === payload.sessionId);
-          const probeTurn = probeTurnRef.current.has(payload.sessionId);
+          const probeTurn = turns.probe.has(payload.sessionId);
           if (probeTurn && prev && prev.status !== "exited" && prev.status !== "error") {
             // A hidden usage probe (/status, /usage) is not a user turn. A late
             // status chunk can arm re-entry just before this boundary; the
@@ -3843,8 +3715,8 @@ function AppMain() {
         // WebView2 is suspended). Here we only maintain frontend-only state:
         // consume silent/probe bookkeeping and mark a genuinely unseen reply.
         cancelScheduledDesktopNotify(payload.sessionId);
-        const silentTurnEnded = silentTurnRef.current.delete(payload.sessionId);
-        const probeTurnEnded = probeTurnRef.current.delete(payload.sessionId);
+        const silentTurnEnded = turns.silent.delete(payload.sessionId);
+        const probeTurnEnded = turns.probe.delete(payload.sessionId);
         if (wasRunning && stopReason !== "cancelled" && !silentTurnEnded && !probeTurnEnded) {
           const isDelegateChild = delegateMetaRef.current.has(payload.sessionId);
           const turnFailed =
@@ -3885,14 +3757,11 @@ function AppMain() {
         // Drop queued follow-ups — the process cannot receive them anymore.
         pendingSendsRef.current.delete(payload.sessionId);
         flushingSendRef.current.delete(payload.sessionId);
-        silentTurnRef.current.delete(payload.sessionId);
-        probeTurnRef.current.delete(payload.sessionId);
+        turns.silent.delete(payload.sessionId);
+        turns.probe.delete(payload.sessionId);
         setQueuedStripTick((t) => t + 1);
         // Zombie Ask / Plan / Permission cards block the composer — clear for this session.
-        setAskPrompt((cur) => (cur?.sessionId === payload.sessionId ? null : cur));
-        setPlanApproval((cur) => (cur?.sessionId === payload.sessionId ? null : cur));
-        setPlanApprovalBusy(false);
-        setPermissionPrompt((cur) => (cur?.sessionId === payload.sessionId ? null : cur));
+        dropPromptCardsForSession(promptCards, payload.sessionId);
         updateSessionEvents(
           payload.sessionId,
           (current) => expirePendingPrompts(current, payload.sessionId, "timeout"),
@@ -4032,214 +3901,8 @@ function AppMain() {
         });
       }
 
-      // ACP permission prompt (P1-D) — not auto-allowed.
-      if (payload.method === "permission/prompt" && payload.data && typeof payload.data === "object") {
-        const data = payload.data as Record<string, unknown>;
-        const requestId = typeof data.requestId === "string" ? data.requestId : "";
-        if (requestId) {
-          const rawOptions = Array.isArray(data.options) ? data.options : [];
-          const options = rawOptions
-            .map((opt) => {
-              if (!opt || typeof opt !== "object") return null;
-              const o = opt as Record<string, unknown>;
-              const optionId = typeof o.optionId === "string" ? o.optionId : "";
-              if (!optionId) return null;
-              return {
-                optionId,
-                name: typeof o.name === "string" ? o.name : optionId,
-                kind: typeof o.kind === "string" ? o.kind : "",
-              };
-            })
-            .filter((o): o is NonNullable<typeof o> => o != null);
-          const title = typeof data.title === "string" ? data.title : "Permission required";
-          const detail = typeof data.detail === "string" ? data.detail : null;
-          const planMarkdown = extractPermissionPlanMarkdown({
-            title,
-            detail,
-            options,
-            params: data.params,
-            planMarkdown: data.planMarkdown ?? data.plan_markdown,
-          });
-          if (planMarkdown) {
-            setPlanApproval({
-              requestId,
-              sessionId: payload.sessionId,
-              planMarkdown,
-              title,
-              permissionOptions: options,
-            });
-            updateSessionEvents(
-              payload.sessionId,
-              (current) =>
-                upsertPromptEvent(
-                  current,
-                  planPromptEvent({
-                    sessionId: payload.sessionId,
-                    requestId,
-                    source: "permission",
-                    title,
-                    planMarkdown,
-                    options,
-                  }),
-                ),
-              { publish: true },
-            );
-          } else {
-            setPermissionPrompt({
-              requestId,
-              sessionId: payload.sessionId,
-              title,
-              detail,
-              planMarkdown,
-              options,
-            });
-          }
-          stealFocusForPrompt(payload.sessionId);
-          cancelScheduledDesktopNotify(payload.sessionId);
-        }
-      }
-      // resolved = 另一个面（Telegram 按钮）已解答；与本窗口的点击、超时一样收卡片。
-      if (payload.method === "permission/timeout" || payload.method === "permission/resolved") {
-        const data = payload.data as { requestId?: string } | null;
-        const requestId = data?.requestId;
-        const timedOut = payload.method === "permission/timeout";
-        setPermissionPrompt((current) => {
-          if (!current) return current;
-          if (requestId && requestId === current.requestId) return null;
-          return current;
-        });
-        setPlanApproval((current) => {
-          if (!current) return current;
-          if (requestId && requestId === current.requestId) return null;
-          return current;
-        });
-        if (requestId) {
-          updateSessionEvents(
-            payload.sessionId,
-            (current) =>
-              patchPromptEvent(current, requestId, {
-                status: timedOut ? "timeout" : "answered",
-                decisionLabel: timedOut ? t("app.timedOut") : t("app.answeredElsewhere"),
-              }),
-            { publish: true },
-          );
-        }
-      }
-
-      // Grok `_x.ai/ask_user_question` → interactive choice card
-      if (payload.method === "question/prompt" && payload.data) {
-        const parsed = parseAskQuestionPrompt(payload.sessionId, payload.data);
-        if (parsed) {
-          setAskPrompt(parsed);
-          updateSessionEvents(
-            payload.sessionId,
-            (current) => upsertPromptEvent(current, askPromptEvent(parsed)),
-            { publish: true },
-          );
-          stealFocusForPrompt(payload.sessionId);
-          // Receipt on disk: an ask that never reaches the screen is otherwise
-          // invisible in dev.log (Rust only logs that it emitted the request).
-          pushDebug({
-            sessionId: payload.sessionId,
-            level: "info",
-            source: "question",
-            summary: `ask card ready · ${parsed.questions.length} question(s)`,
-            detail: parsed.requestId,
-          });
-          cancelScheduledDesktopNotify(payload.sessionId);
-        } else {
-          pushDebug({
-            sessionId: payload.sessionId,
-            level: "warn",
-            source: "question",
-            summary: "question/prompt arrived but did not parse — no card shown",
-            detail: JSON.stringify(payload.data).slice(0, 800),
-          });
-        }
-      }
-      if (payload.method === "question/timeout" || payload.method === "question/resolved") {
-        const data = payload.data as { requestId?: string } | null;
-        const requestId = data?.requestId;
-        const timedOut = payload.method === "question/timeout";
-        setAskPrompt((current) => {
-          if (!current) return current;
-          if (requestId && requestId === current.requestId) return null;
-          return current;
-        });
-        if (requestId) {
-          updateSessionEvents(
-            payload.sessionId,
-            (current) =>
-              patchPromptEvent(current, requestId, {
-                status: timedOut ? "timeout" : "answered",
-                decisionLabel: timedOut ? t("app.timedOut") : t("app.answeredElsewhere"),
-              }),
-            { publish: true },
-          );
-        }
-      }
-
-      // Grok `_x.ai/exit_plan_mode` → plan approval card (Codeg wire format)
-      if (payload.method === "plan/approval" && payload.data && typeof payload.data === "object") {
-        const data = payload.data as Record<string, unknown>;
-        const requestId = typeof data.requestId === "string" ? data.requestId : "";
-        if (requestId) {
-          const planMarkdown =
-            typeof data.planMarkdown === "string"
-              ? data.planMarkdown
-              : typeof data.plan_markdown === "string"
-                ? data.plan_markdown
-                : "";
-          setPlanApproval({
-            requestId,
-            sessionId: payload.sessionId,
-            toolCallId:
-              typeof data.toolCallId === "string"
-                ? data.toolCallId
-                : typeof data.tool_call_id === "string"
-                  ? data.tool_call_id
-                  : null,
-            planMarkdown,
-          });
-          updateSessionEvents(
-            payload.sessionId,
-            (current) =>
-              upsertPromptEvent(
-                current,
-                planPromptEvent({
-                  sessionId: payload.sessionId,
-                  requestId,
-                  source: "plan_approval",
-                  planMarkdown,
-                }),
-              ),
-            { publish: true },
-          );
-          stealFocusForPrompt(payload.sessionId);
-          cancelScheduledDesktopNotify(payload.sessionId);
-        }
-      }
-      if (payload.method === "plan/timeout" || payload.method === "plan/resolved") {
-        const data = payload.data as { requestId?: string } | null;
-        const requestId = data?.requestId;
-        const timedOut = payload.method === "plan/timeout";
-        setPlanApproval((current) => {
-          if (!current) return current;
-          if (requestId && requestId === current.requestId) return null;
-          return current;
-        });
-        if (requestId) {
-          updateSessionEvents(
-            payload.sessionId,
-            (current) =>
-              patchPromptEvent(current, requestId, {
-                status: timedOut ? "timeout" : "answered",
-                decisionLabel: timedOut ? t("app.timedOut") : t("app.answeredElsewhere"),
-              }),
-            { publish: true },
-          );
-        }
-      }
+      // Permission / question / plan cards: app/usePromptCards.ts.
+      applyPromptEvent(payload, promptCards, { updateSessionEvents, stealFocusForPrompt, pushDebug });
 
       // Live mode chip: Grok emits current_mode_update after session/set_mode
       if (payload.method === "session/update" && payload.data) {
@@ -4266,310 +3929,55 @@ function AppMain() {
       }
     };
 
-    // ── acp-event stream batching ──────────────────────────────────────────
-    // 2026-10-16 假死根因:两个 agent 并发流式输出时 acp-event 以 60–80 条/秒
-    // 到达,每条事件各自触发根组件 setState(整条聊天栏重建),渲染主线程被
-    // 打满,暂停/关闭按钮再也无法响应,只能杀进程。改为先收进缓冲、每
-    // ACP_EVENT_FLUSH_MS 统一应用一次:同一次 flush 里的全部 setState 会被
-    // React 18 合并成一个渲染批次,而文本到达延迟仍远低于感知阈值。
-    const ACP_EVENT_FLUSH_MS = 50;
-    // 每片最多同步消化的事件数：重放/追赶可能一次塞进几千条，单循环照旧
-    // 打满主线程（假死根因的变体）——每片之间让出事件循环。
-    const ACP_FLUSH_CHUNK = 200;
-    const acpInbox: AcpEvent[] = [];
-    let acpFlushTimer: number | undefined;
-    /** 这一轮 flush 是什么时候排上的：定时器明显晚到 = 页面刚被冻过。 */
-    let acpFlushScheduledAt = 0;
-    /** 页面离开 / 回来的时刻：回来一瞬到达的事件属于补账，不是直播。 */
-    let hiddenAt = 0;
-    let resumedAt = 0;
-    // ── 恢复补账（2026-12-14，lib/revealCatchUp.ts）───────────────────────
-    // 最小化 / 托盘隐藏会冻住页面，整场回合的事件在 WebView2 里排队，回来
-    // 时一次灌入。按 200 条一片演出，用户看到的是「已完成的内容从头到尾
-    // 再流一遍」。恢复窗口内整批落定、一次渲染：补账要么一次吃完（3000
-    // 条以内），要么下一轮继续，全程静止；窗口关闭后新到的字才恢复节拍。
-    const ACP_CATCH_UP_CHUNK = 3000;
-    /** flush 定时器比排定时间晚这么多，说明主线程/页面停过。 */
-    const ACP_LATE_FLUSH_MS = 1000;
-    /** 回到可见后这段时间内到达的事件算挂起期间积压的。 */
-    const RESUME_BACKLOG_MS = 800;
-    /** 真的离开过（不是一闪而过），且刚回来——这批是积压。 */
-    const wasAway = (now: number): boolean =>
-      resumedAt > 0 &&
-      hiddenAt > 0 &&
-      resumedAt - hiddenAt > 500 &&
-      now - resumedAt < RESUME_BACKLOG_MS;
-    // ── 投递缺口恢复（2026-11-18：主线程冻结静默吞掉一条完整回复）──
-    // 后端给每条 acp-event 盖了按会话递增的 seq；看到 seq 跳跃 = 有投递被
-    // 丢（emit 卡死 / 主线程冻结 / 页面重载。**挂起不算**：被 TrySuspend 的页面
-    // 由 WebView2 代为排队，恢复时原样送达——2026-12-06 实测）。处理方式：扣住
-    // 该会话的后续事件，向后端补齐缺口后按序回灌 inbox；重复投递（seq ≤ 已见）
-    // 直接丢弃。
-    //
-    // 基线（2026-12-06）：第一次见到某会话的事件时，转录装载若留了游标
-    // （`acpSeqSeedRef`）就从游标起算——窗口重载 / 撕窗合并边界**要**对账：
-    // 「处理到哪了」以磁盘为准（转录末行带着游标），漏掉的是游标之后的那
-    // 一段，装载时已主动补收过一次。没有游标（旧转录）才退回「第一条到达
-    // 的事件」当基线。
-    const lastSeqBySession = acpSeqBySessionRef.current;
-    const holdBySession = new Map<string, AcpEvent[]>();
-    const replayInflight = new Set<string>();
-    const replayAttempts = new Map<string, number>();
-    /** 一次补发要一页；页面是满的就说明后面可能还有。 */
-    const REPLAY_PAGE = 2048;
-    /** 等着要下一页的会话——上一页应用完（inbox 排空）再要。 */
-    const drainAgain = new Set<string>();
-    const requestAcpReplay = (sessionId: string, sinceSeq: number) => {
-      if (replayInflight.has(sessionId)) return;
-      replayInflight.add(sessionId);
-      const target =
-        IS_DETACHED_WINDOW && DETACHED_SESSION_ID
-          ? `detached-${DETACHED_SESSION_ID}`
-          : "main";
-      void invoke<AcpEvent[]>("acp_replay_events", {
-        sessionId,
-        sinceSeq,
-        target,
-        limit: REPLAY_PAGE,
-      })
-        .then((missed) => {
-          const held = holdBySession.get(sessionId) ?? [];
-          holdBySession.delete(sessionId);
-          acpInbox.unshift(...(missed ?? []), ...held);
-          if ((missed ?? []).length >= REPLAY_PAGE) drainAgain.add(sessionId);
-        })
-        .catch(() => {
-          // 后端拒绝（旧版本二进制等）：放行扣住的事件——宁可残缺不要卡死。
-          drainAgain.delete(sessionId);
-          const held = holdBySession.get(sessionId) ?? [];
-          holdBySession.delete(sessionId);
-          acpInbox.unshift(...held);
-        })
-        .finally(() => {
-          replayInflight.delete(sessionId);
-          scheduleAcpFlush();
-        });
-    };
-    acpReplayRef.current = requestAcpReplay;
-
-    // ── 转录未就绪的对话：先扣住，装完再叠上去（2026-12-06）──
-    // rail 里只有新事件、没有磁盘上的历史时，下一次落盘是「整份重写」，
-    // 会把历史吃掉——页面重载后在后台跑着的对话、被冷淘汰后又来事件的
-    // 对话、装载途中恰好有事件到达的对话都中招。所以一个对话的事件只在
-    // 它的转录装载完成之后才应用。
-    const historyHold = new Map<string, AcpEvent[]>();
-    const transcriptReady = (sessionId: string): boolean =>
-      transcriptLoadedRef.current.has(sessionId) &&
-      !transcriptLoadingRef.current.has(sessionId);
-    const holdForHistory = (sessionId: string, payload: AcpEvent) => {
-      let held = historyHold.get(sessionId);
-      if (!held) historyHold.set(sessionId, (held = []));
-      held.push(payload);
-      if (held.length > 1) return;
-      void transcriptReadyRef
-        .current(sessionId)
-        .catch(() => undefined)
-        .finally(() => {
-          const waiting = historyHold.get(sessionId);
-          historyHold.delete(sessionId);
-          if (waiting && waiting.length > 0) {
-            acpInbox.unshift(...waiting);
-            scheduleAcpFlush();
-          }
-        });
-    };
-    const flushAcpInbox = () => {
-      acpFlushTimer = undefined;
-      if (disposed) {
-        acpInbox.length = 0;
-        return;
-      }
-      if (acpInbox.length === 0) {
-        // 补发全部结束、也没有积压：给一小段安静期后恢复演出。
-        if (isRevealSettled() && replayInflight.size === 0) endRevealCatchUpSoon();
-        return;
-      }
-      const flushNow = performance.now();
-      // 定时器明显晚到且堆积成山：页面刚被冻过（没等到 visibilitychange 的
-      // 兜底——主线程长阻塞、极长挂起都走这条）。
-      if (
-        !isRevealSettled(flushNow) &&
-        acpInbox.length >= 40 &&
-        flushNow - acpFlushScheduledAt > ACP_LATE_FLUSH_MS
-      ) {
-        beginRevealCatchUp(flushNow);
-        endRevealCatchUpSoon(CATCH_UP_FALLBACK_END_MS, flushNow);
-      }
-      const catchingUp = isRevealSettled(flushNow);
-      if (catchingUp) extendRevealCatchUp(flushNow);
-      const batch = acpInbox.splice(
-        0,
-        catchingUp ? Math.min(acpInbox.length, ACP_CATCH_UP_CHUNK) : ACP_FLUSH_CHUNK,
-      );
-      livePaintSetRef.current = currentPaintSet();
-      // One bad event must not drop the rest of the batch.
-      for (const payload of batch) {
-        // Any event for a session proves its agent is alive — retire the
-        // send-silence watchdog before guards can skip the event.
-        if (payload.sessionId) clearSendSilenceWatchdog(payload.sessionId);
-        try {
-          // Guards run at processing time, exactly as they did pre-batching —
-          // ownership / reload state may flip while events sit in the inbox.
-          if (payload.sessionId && !ownsAcpSession(payload.sessionId)) continue;
-          if (payload.sessionId && reloadingSessionsRef.current.has(payload.sessionId)) continue;
-          // Its transcript is not in the rail (never loaded, still loading, or
-          // evicted): applying now would build a rail of events without the
-          // history under them — and the next flush rewrites the file from it.
-          if (payload.sessionId && !transcriptReady(payload.sessionId)) {
-            holdForHistory(payload.sessionId, payload);
-            continue;
-          }
-          // Seq gap recovery — see the block comment above acpInbox.
-          const seq =
-            typeof payload.seq === "number" && payload.seq > 0 ? payload.seq : 0;
-          if (payload.sessionId && seq > 0) {
-            const sid = payload.sessionId;
-            if (holdBySession.has(sid)) {
-              // A refill for this session is in flight; keep order intact.
-              holdBySession.get(sid)!.push(payload);
-              continue;
-            }
-            const last = lastSeqBySession.get(sid) ?? acpSeqSeedRef.current.get(sid);
-            if (last === undefined) {
-              lastSeqBySession.set(sid, seq);
-            } else if (seq <= last) {
-              continue; // duplicate delivery
-            } else if (seq === last + 1) {
-              acpSeqSeedRef.current.delete(sid);
-              lastSeqBySession.set(sid, seq);
-            } else {
-              const gapKey = `${sid}:${last}`;
-              if ((replayAttempts.get(gapKey) ?? 0) >= 1) {
-                // One refill already tried and missed (neither the ring nor the
-                // journal reaches back that far). Accept the loss rather than
-                // wedge the session.
-                replayAttempts.delete(gapKey);
-                acpSeqSeedRef.current.delete(sid);
-                lastSeqBySession.set(sid, seq);
-              } else {
-                replayAttempts.set(gapKey, 1);
-                holdBySession.set(sid, [payload]);
-                requestAcpReplay(sid, last);
-                continue;
-              }
-            }
-          }
-          handleAcpEvent(payload);
-        } catch (err) {
-          pushDebug({
-            sessionId: payload.sessionId,
-            level: "error",
-            source: "acp",
-            summary: `event handler failed: ${String(err)}`,
-          });
+    // Delivery (batching, seq-gap replay, history hold, catch-up): acp/acpInbox.ts.
+    const inbox = startAcpInbox({
+      handle: handleAcpEvent,
+      detachedSessionId: IS_DETACHED_WINDOW && DETACHED_SESSION_ID ? DETACHED_SESSION_ID : null,
+      lastSeqBySession: acpSeqBySessionRef.current,
+      seqSeed: acpSeqSeedRef.current,
+      onEventSeen: clearSendSilenceWatchdog,
+      accepts: (sessionId) =>
+        ownsAcpSession(sessionId) && !reloadingSessionsRef.current.has(sessionId),
+      transcriptReady: (sessionId) =>
+        transcriptLoadedRef.current.has(sessionId) && !transcriptLoadingRef.current.has(sessionId),
+      waitTranscriptReady: (sessionId) => transcriptReadyRef.current(sessionId),
+      beforeBatch: () => {
+        livePaintSetRef.current = currentPaintSet();
+      },
+      afterBatch: () => {
+        livePaintSetRef.current = currentPaintSet();
+        const flushed = flushShadowsIntoPaintSet(
+          livePaintSetRef.current,
+          shadowBySessionRef.current,
+          eventsBySessionRef.current,
+        );
+        if (flushed.length > 0) bumpEventsTick(flushed);
+        // Delegate children finishing / pane structure changed mid-stream both
+        // show up here; the reporter itself is change-detected.
+        reportStreamInterestsRef.current();
+      },
+      log: pushDebug,
+      onListening: () => {
+        if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
+          void setDetachedSessionOwner(DETACHED_SESSION_ID, true);
+          void emit(DETACHED_READY_EVENT, {
+            sessionId: DETACHED_SESSION_ID,
+          } satisfies DetachedReadyPayload);
         }
-      }
-      livePaintSetRef.current = currentPaintSet();
-      const flushed = flushShadowsIntoPaintSet(
-        livePaintSetRef.current,
-        shadowBySessionRef.current,
-        eventsBySessionRef.current,
-      );
-      if (flushed.length > 0) bumpEventsTick(flushed);
-      // Delegate children finishing / pane structure changed mid-stream both
-      // show up here; the reporter itself is change-detected.
-      reportStreamInterestsRef.current();
-      // 还有积压：下一片在事件循环里继续（0ms 让出主线程）。
-      if (acpInbox.length > 0) {
-        acpFlushTimer = window.setTimeout(flushAcpInbox, 0);
-      } else {
-        // 排空了：上一页补发是满页的会话可能还有下一页。回合若已经结束，
-        // 就不会再有「下一条事件」来触发缺口补收——这里主动要。
-        for (const sessionId of drainAgain) {
-          if (
-            replayInflight.has(sessionId) ||
-            holdBySession.has(sessionId) ||
-            historyHold.has(sessionId)
-          ) {
-            continue;
-          }
-          drainAgain.delete(sessionId);
-          const last = lastSeqBySession.get(sessionId);
-          if (last !== undefined) requestAcpReplay(sessionId, last);
+      },
+      onDispose: () => {
+        if (acpReplayRef.current === inbox.requestReplay) acpReplayRef.current = null;
+        if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
+          void setDetachedSessionOwner(DETACHED_SESSION_ID, false);
         }
-        // 补账落定：再给一小段安静期（后面的投递波次还在路上），然后恢复
-        // 正常的流式演出。只缩短不延长——持续输出的回合不会把窗口撑大。
-        // 还有补发在飞就先等它：缺口那批也属于「没人在看时到的」。
-        if (catchingUp && replayInflight.size === 0) endRevealCatchUpSoon();
-      }
-    };
-    const scheduleAcpFlush = () => {
-      if (acpFlushTimer === undefined) {
-        acpFlushScheduledAt = performance.now();
-        acpFlushTimer = window.setTimeout(flushAcpInbox, ACP_EVENT_FLUSH_MS);
-      }
-    };
-
-    void listen<AcpEvent>("acp-event", (event) => {
-      if (disposed) return;
-      const now = performance.now();
-      // 回到可见后一瞬到达 = 挂起期间排队的那批：补账，不演出。投递分几波
-      // 到也接得住（每次都在窗口内重新计时）。
-      if (!isRevealSettled(now) && wasAway(now)) {
-        beginRevealCatchUp(now);
-        endRevealCatchUpSoon(CATCH_UP_FALLBACK_END_MS, now);
-      }
-      acpInbox.push(event.payload);
-      scheduleAcpFlush();
-    }).then((dispose) => {
-      if (disposed) {
-        dispose();
-        return;
-      }
-      unlistenAcp = dispose;
-      if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
-        void setDetachedSessionOwner(DETACHED_SESSION_ID, true);
-        void emit(DETACHED_READY_EVENT, {
-          sessionId: DETACHED_SESSION_ID,
-        } satisfies DetachedReadyPayload);
-      }
+      },
     });
-
-    // 回到可见（2026-12-14）：先把挂起期间的积压按「最终态」落定（见
-    // lib/revealCatchUp.ts），再对账投递缺口。挂起本身不丢事件（WebView2
-    // 代为排队）；这里的 replay 只兜队列溢出 / 极长挂起。
-    const onVisibilityChange = () => {
-      const now = performance.now();
-      if (document.visibilityState !== "visible") {
-        hiddenAt = now;
-        return;
-      }
-      resumedAt = now;
-      // 一闪而过的隐藏不算「没人在看」：没冻住、也没错过什么，不压演出。
-      if (hiddenAt > 0 && now - hiddenAt > 500) {
-        beginRevealCatchUp(now);
-        endRevealCatchUpSoon(CATCH_UP_FALLBACK_END_MS, now);
-      }
-      for (const [sessionId, last] of lastSeqBySession) requestAcpReplay(sessionId, last);
-      scheduleAcpFlush();
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    acpReplayRef.current = inbox.requestReplay;
 
     return () => {
-      // Drain whatever is still in the inbox so teardown (unmount / detached
-      // hide) cannot silently drop up to one flush window of stream. Also
-      // clears the pending timer slot; a late callback on an empty inbox is a
-      // no-op.
-      flushAcpInbox();
-      disposed = true;
-      if (acpReplayRef.current === requestAcpReplay) acpReplayRef.current = null;
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
-        void setDetachedSessionOwner(DETACHED_SESSION_ID, false);
-      }
-      unlistenAcp?.();
-      for (const t of cancelWatchdogsRef.current.values()) clearTimeout(t);
-      cancelWatchdogsRef.current.clear();
+      inbox.dispose();
+      for (const t of turns.cancelWatchdogs.values()) clearTimeout(t);
+      turns.cancelWatchdogs.clear();
     };
   }, [applyAgentSessionTitle, pushDebug, touchActivity, clearAgentBanner, raiseClassifiedBanner, disarmAgentReentry]);
   // note: pushDebug is stable via useCallback
@@ -4707,7 +4115,7 @@ function AppMain() {
       const label = session.label?.trim() || t("app.sessionFallback");
 
       if (midTurn) {
-        streamSuppressedRef.current.add(sessionId);
+        turns.streamSuppressed.add(sessionId);
         updateSessionEvents(sessionId, (current) =>
           sealOpenAssistantReplies(markOpenTools(current, sessionId, "cancelled"), sessionId),
         { publish: true });
@@ -4734,7 +4142,7 @@ function AppMain() {
       if (!session || !canPark(session)) return;
       const midTurn = session.status === "running" || session.status === "starting";
       if (midTurn) {
-        streamSuppressedRef.current.add(sessionId);
+        turns.streamSuppressed.add(sessionId);
         updateSessionEvents(sessionId, (current) =>
           sealOpenAssistantReplies(markOpenTools(current, sessionId, "cancelled"), sessionId),
         { publish: true });
@@ -6070,11 +5478,11 @@ function AppMain() {
           status: active.status,
           ensureReady: () => ensureAcpReadyRef.current(sid),
           send: async () => {
-            probeTurnRef.current.add(sid);
+            turns.probe.add(sid);
             try {
               await sendAcpPrompt(sid, limitCommand, [], true);
             } catch (error) {
-              probeTurnRef.current.delete(sid);
+              turns.probe.delete(sid);
               throw error;
             }
           },
@@ -6236,7 +5644,7 @@ function AppMain() {
       if (!sessionId) return;
       // The turn that just ended was itself the usage probe — the panel already
       // has the freshest data; probing again doubles the transcript noise.
-      if (probeTurnRef.current.has(sessionId)) return;
+      if (turns.probe.has(sessionId)) return;
       const now = Date.now();
       // Global direct quota refresh: works even for background sessions and
       // when the HTTP gateway is asleep (in-process Rust engine_gateway).
@@ -7014,7 +6422,7 @@ function AppMain() {
         // tools has real numbers before it ends. Every other agent reports only
         // when the turn ends, and its running turn is estimated from text.
         liveTokens: sessionRunning
-          ? grokTurnUsageToTurnTokens(grokTurnUsageRef.current[displaySession.id])
+          ? grokTurnUsageToTurnTokens(turns.grokUsage[displaySession.id])
           : null,
         agentId: displaySession.agentId,
       }),
@@ -8169,7 +7577,7 @@ function AppMain() {
 
   const armAgentReentry = useCallback((sessionId: string) => {
     const now = Date.now();
-    const existing = agentReentryRef.current[sessionId];
+    const existing = turns.reentry[sessionId];
     if (existing?.timer) clearTimeout(existing.timer);
     if (!existing) {
       setSessionStatusById(sessionId, "running");
@@ -8183,7 +7591,7 @@ function AppMain() {
     const timer = setTimeout(() => {
       finalizeAgentReentryRef.current(sessionId, "idle");
     }, REENTRY_IDLE_MS);
-    agentReentryRef.current[sessionId] = {
+    turns.reentry[sessionId] = {
       startedAt: existing?.startedAt ?? now,
       lastAt: now,
       timer,
@@ -8195,11 +7603,11 @@ function AppMain() {
   /** What `performSend` sets up for a turn, for a prompt the backend sent. */
   hostTurnStartedRef.current = (sessionId: string, data: unknown) => {
     disarmAgentReentry(sessionId);
-    streamSuppressedRef.current.delete(sessionId);
+    turns.streamSuppressed.delete(sessionId);
     cancelScheduledDesktopNotify(sessionId);
-    delete turnStartedAtRef.current[sessionId];
-    turnSentAtRef.current[sessionId] = Date.now();
-    grokTurnUsageRef.current[sessionId] = emptyGrokTurnUsage();
+    delete turns.startedAt[sessionId];
+    turns.sentAt[sessionId] = Date.now();
+    turns.grokUsage[sessionId] = emptyGrokTurnUsage();
     const session = sessionsRef.current.find((row) => row.id === sessionId);
     if (session) startTurnBaseline(sessionId, session.projectId);
     // Delivered by `links.rs`: the prompt has a card, like one sent by hand.
@@ -8209,7 +7617,7 @@ function AppMain() {
       const rail = shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS;
       const card = userMessageEvent(sessionId, text, {
         ...metaFromLastUser(rail, sessionId),
-        sentAt: new Date(turnSentAtRef.current[sessionId]!).toISOString(),
+        sentAt: new Date(turns.sentAt[sessionId]!).toISOString(),
         relay,
       });
       updateSessionEvents(sessionId, (current) => [...current, card], { publish: true });
@@ -8224,7 +7632,7 @@ function AppMain() {
    * way a completed turn does. A later chunk simply arms a new segment.
    */
   const finalizeAgentReentry = (sessionId: string, reason: "idle") => {
-    const armed = agentReentryRef.current[sessionId];
+    const armed = turns.reentry[sessionId];
     if (!armed) return;
     // A persistent goal keeps its turn open across long sleeps. Quiet here is
     // the mode working, not the turn ending — extend the segment instead of
@@ -8234,7 +7642,7 @@ function AppMain() {
       return;
     }
     if (armed.timer) clearTimeout(armed.timer);
-    delete agentReentryRef.current[sessionId];
+    delete turns.reentry[sessionId];
     const prev = sessionsRef.current.find((s) => s.id === sessionId);
     if (!prev) return; // deleted while armed — nothing to seal or announce
     const endedAtMs = Date.now();
@@ -8449,11 +7857,11 @@ function AppMain() {
         summary: `silent prompt: ${text}`,
       });
       try {
-        silentTurnRef.current.add(sessionId);
+        turns.silent.add(sessionId);
         return await sendAcpPrompt(sessionId, text, [], false, [], true);
       } catch (error) {
         // Hand the slot back — nothing is running, so "Working" would lie.
-        silentTurnRef.current.delete(sessionId);
+        turns.silent.delete(sessionId);
         setSessionStatusById(sessionId, "waiting");
         throw error;
       }
@@ -8822,10 +8230,8 @@ function AppMain() {
     for (const id of deletedIds) {
       delegateMetaRef.current.delete(id);
       acpSeqBySessionRef.current.delete(id);
-      delete turnEndedAtRef.current[id];
+      forgetTurn(turns, id);
       delete lastUsageRefreshAt.current[id];
-      delete grokPrevCostUsdRef.current[id];
-      delete ledgerLastRecordRef.current[id];
     }
     if (removal.closedSessionIds.has(activeSessionId)) {
       const targetProjectId = deletedSession.projectId || currentProject?.id || "";
@@ -9056,240 +8462,6 @@ function AppMain() {
     [currentProjectId, openDiffTab]
   );
 
-  const handlePermissionChoose = useCallback(async (optionId: string) => {
-    if (!permissionPrompt) return;
-    setPermissionBusy(true);
-    const requestId = permissionPrompt.requestId;
-    const sessionId = permissionPrompt.sessionId;
-    try {
-      await respondAcpPermission(requestId, optionId);
-      pushDebug({
-        sessionId,
-        level: "info",
-        source: "permission",
-        summary: `permission ${optionId}`,
-        detail: permissionPrompt.title,
-      });
-      setPermissionPrompt(null);
-    } catch (error) {
-      pushDebug({
-        sessionId,
-        level: "error",
-        source: "permission",
-        summary: "respond permission failed",
-        detail: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setPermissionBusy(false);
-    }
-  }, [permissionPrompt, pushDebug]);
-
-  const handleAskSubmit = useCallback(
-    async (
-      answers: { question: string; selected: string[] }[],
-      followUp?: QuestionAttachmentFollowUp,
-    ) => {
-      if (!askPrompt) return;
-      setAskBusy(true);
-      const requestId = askPrompt.requestId;
-      const sessionId = askPrompt.sessionId;
-      try {
-        await respondAcpQuestion(requestId, answers, false);
-        updateSessionEvents(
-          sessionId,
-          (current) =>
-            patchPromptEvent(current, requestId, {
-              status: "answered",
-              answers,
-            }),
-          { publish: true },
-        );
-        setAskPrompt(null);
-        pushDebug({
-          sessionId,
-          level: "info",
-          source: "question",
-          summary: `answered ${answers.length} question(s)`,
-        });
-        // P1-2: attachments ride beside the answer, never inside the answer
-        // schema. The ACP slot is still held by the answered turn, so this
-        // normally lands in the queue; the turn/complete boundary delivers it.
-        const delivery = await sendQuestionAttachmentFollowUp(sessionId, followUp);
-        if (delivery !== "skipped") {
-          pushDebug({
-            sessionId,
-            level: "info",
-            source: "question",
-            summary:
-              delivery === "sent"
-                ? "attachment follow-up sent"
-                : "attachment follow-up queued for the turn boundary",
-          });
-        }
-      } catch (error) {
-        pushDebug({
-          sessionId,
-          level: "error",
-          source: "question",
-          summary: "respond question failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      } finally {
-        setAskBusy(false);
-      }
-    },
-    [askPrompt, pushDebug],
-  );
-
-  const handleAskDecline = useCallback(async () => {
-    if (!askPrompt) return;
-    setAskBusy(true);
-    const requestId = askPrompt.requestId;
-    const sessionId = askPrompt.sessionId;
-    try {
-      await respondAcpQuestion(requestId, [], true);
-      updateSessionEvents(
-        sessionId,
-        (current) =>
-          patchPromptEvent(current, requestId, {
-            status: "declined",
-          }),
-        { publish: true },
-      );
-      setAskPrompt(null);
-    } catch (error) {
-      pushDebug({
-        sessionId,
-        level: "error",
-        source: "question",
-        summary: "decline question failed",
-        detail: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setAskBusy(false);
-    }
-  }, [askPrompt, pushDebug]);
-
-  /**
-   * Resolve Grok exit_plan_mode. For `request_changes`, Grok keeps plan mode
-   * but discards reply feedback — mirror Codeg/TUI by also sending notes as a
-   * follow-up user prompt so the agent revises the plan.
-   */
-  const handlePlanApproval = useCallback(
-    async (decision: PlanApprovalDecision, feedback?: string) => {
-      if (!planApproval) return;
-      setPlanApprovalBusy(true);
-      const requestId = planApproval.requestId;
-      const sessionId = planApproval.sessionId;
-      try {
-        await respondAcpPlanApproval(
-          requestId,
-          decision,
-          feedback ?? null,
-        );
-        updateSessionEvents(
-          sessionId,
-          (current) =>
-            patchPromptEvent(current, requestId, {
-              status: decision === "abandon" ? "declined" : "answered",
-              decision,
-              decisionLabel: planDecisionLabel(decision),
-              ...(feedback?.trim() ? { feedback: feedback.trim() } : {}),
-            }),
-          { publish: true },
-        );
-        pushDebug({
-          sessionId,
-          level: "info",
-          source: "plan",
-          summary: `plan approval: ${decision}`,
-          detail: feedback?.trim() || undefined,
-        });
-        setPlanApproval(null);
-
-        if (decision === "request_changes" && feedback?.trim()) {
-          const sid = sessionId;
-          const notes = feedback.trim();
-          // Small delay so the keep_planning turn can settle before the next prompt.
-          window.setTimeout(() => {
-            void sendAcpPrompt(sid, notes, [])
-              .then(() => {
-                pushDebug({
-                  sessionId: sid,
-                  level: "info",
-                  source: "plan",
-                  summary: "sent plan revision notes as follow-up prompt",
-                });
-              })
-              .catch((error) => {
-                pushDebug({
-                  sessionId: sid,
-                  level: "warn",
-                  source: "plan",
-                  summary: "follow-up revision prompt failed — paste notes manually",
-                  detail: error instanceof Error ? error.message : String(error),
-                });
-              });
-          }, 400);
-        }
-      } catch (error) {
-        pushDebug({
-          sessionId: planApproval.sessionId,
-          level: "error",
-          source: "plan",
-          summary: "respond plan approval failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-        throw error;
-      } finally {
-        setPlanApprovalBusy(false);
-      }
-    },
-    [planApproval, pushDebug],
-  );
-
-  const handlePlanPermissionChoose = useCallback(
-    async (optionId: string) => {
-      if (!planApproval) return;
-      setPlanApprovalBusy(true);
-      const requestId = planApproval.requestId;
-      const sessionId = planApproval.sessionId;
-      const option = (planApproval.permissionOptions ?? []).find((o) => o.optionId === optionId);
-      try {
-        await respondAcpPermission(requestId, optionId);
-        updateSessionEvents(
-          sessionId,
-          (current) =>
-            patchPromptEvent(current, requestId, {
-              status: "answered",
-              decision: optionId,
-              decisionLabel: planDecisionLabel(optionId, planApproval.permissionOptions),
-            }),
-          { publish: true },
-        );
-        setPlanApproval(null);
-        pushDebug({
-          sessionId,
-          level: "info",
-          source: "permission",
-          summary: `plan permission ${optionId}`,
-          detail: option?.name || planApproval.title,
-        });
-      } catch (error) {
-        pushDebug({
-          sessionId,
-          level: "error",
-          source: "permission",
-          summary: "respond plan permission failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      } finally {
-        setPlanApprovalBusy(false);
-      }
-    },
-    [planApproval, pushDebug],
-  );
-
   const handleAgentChange = async (agentId: string, sessionId?: string) => {
     const sid = sessionId ?? currentSessionId;
     const target = sessionsRef.current.find((s) => s.id === sid);
@@ -9389,10 +8561,7 @@ function AppMain() {
     setActiveModelId(null);
     lastProviderProbeKey.current = "";
     // Pending cards belonged to the old process — do not answer them after switch.
-    setAskPrompt((cur) => (cur?.sessionId === sid ? null : cur));
-    setPlanApproval((cur) => (cur?.sessionId === sid ? null : cur));
-    setPlanApprovalBusy(false);
-    setPermissionPrompt((cur) => (cur?.sessionId === sid ? null : cur));
+    dropPromptCardsForSession(promptCards, sid);
     updateSessionEvents(
       sid,
       (current) => expirePendingPrompts(current, sid, "timeout"),
@@ -9444,9 +8613,9 @@ function AppMain() {
   }, [currentSessionId, setSessionStatusById]);
 
   const disarmCancelWatchdog = useCallback((sid: string) => {
-    const timer = cancelWatchdogsRef.current.get(sid);
+    const timer = turns.cancelWatchdogs.get(sid);
     if (timer) clearTimeout(timer);
-    cancelWatchdogsRef.current.delete(sid);
+    turns.cancelWatchdogs.delete(sid);
   }, []);
 
   /**
@@ -9456,7 +8625,7 @@ function AppMain() {
    */
   const restartAcpProcess = useCallback(async (sid: string) => {
     disarmCancelWatchdog(sid);
-    cancelIgnoredRef.current.delete(sid);
+    turns.cancelIgnored.delete(sid);
     await stopAcpSession(sid).catch(() => undefined);
     acpBootstrapRef.current.delete(sid);
     setSessionCapabilities(null);
@@ -9573,7 +8742,7 @@ function AppMain() {
       const others = rows.filter((s) => s.id !== currentSid);
       for (const s of others) {
         disarmCancelWatchdog(s.id);
-        cancelIgnoredRef.current.delete(s.id);
+        turns.cancelIgnored.delete(s.id);
         await stopAcpSession(s.id).catch(() => undefined);
         acpBootstrapRef.current.delete(s.id);
         setSessionStatusById(s.id, "exited");
@@ -9807,12 +8976,12 @@ function AppMain() {
    * on this side can reach it — flag the session so the next send starts over.
    */
   const armCancelWatchdog = useCallback((sid: string, cancelAt: number) => {
-    const previous = cancelWatchdogsRef.current.get(sid);
+    const previous = turns.cancelWatchdogs.get(sid);
     if (previous) clearTimeout(previous);
     const timer = setTimeout(() => {
-      cancelWatchdogsRef.current.delete(sid);
-      if ((turnEndedAtRef.current[sid] ?? 0) > cancelAt) return; // cancel honoured
-      cancelIgnoredRef.current.add(sid);
+      turns.cancelWatchdogs.delete(sid);
+      if ((turns.endedAt[sid] ?? 0) > cancelAt) return; // cancel honoured
+      turns.cancelIgnored.add(sid);
       pushDebug({
         sessionId: sid,
         level: "warn",
@@ -9830,7 +8999,7 @@ function AppMain() {
         },
       ], { publish: true });
     }, CANCEL_ACK_GRACE_MS);
-    cancelWatchdogsRef.current.set(sid, timer);
+    turns.cancelWatchdogs.set(sid, timer);
   }, [pushDebug]);
 
   /**
@@ -9850,7 +9019,7 @@ function AppMain() {
       const cancelAt = Date.now();
       let cancelNote = "Cancel request sent to the agent.";
 
-      streamSuppressedRef.current.add(sid);
+      turns.streamSuppressed.add(sid);
       updateSessionEvents(sid, (current) =>
         sealOpenAssistantReplies(markOpenTools(current, sid, "cancelled"), sid),
       { publish: true });
@@ -9859,7 +9028,7 @@ function AppMain() {
         await cancelAcpSession(sid);
         if (midTurn && announce) armCancelWatchdog(sid, cancelAt);
       } catch (error) {
-        if (midTurn) cancelIgnoredRef.current.add(sid);
+        if (midTurn) turns.cancelIgnored.add(sid);
         cancelNote = `Cancel request failed (${error instanceof Error ? error.message : String(error)}).${
           midTurn ? " The agent will be restarted on your next message." : ""
         }`;
@@ -10168,7 +9337,7 @@ function AppMain() {
       // Cancel in-flight turn first. Suppress late chunks until the new prompt
       // goes out, or they would land after the resent You card.
       if (session.status === "running") {
-        streamSuppressedRef.current.add(sid);
+        turns.streamSuppressed.add(sid);
         try {
           await cancelAcpSession(sid);
         } catch {
@@ -10197,7 +9366,7 @@ function AppMain() {
       const current = shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS;
       const cut = findCutIndex(current);
       if (cut < 0) {
-        streamSuppressedRef.current.delete(sid);
+        turns.streamSuppressed.delete(sid);
         pushDebug({
           sessionId: sid,
           level: "warn",
@@ -10233,16 +9402,16 @@ function AppMain() {
       // resend path must not read it — that is how later Replies lost agentId
       // and rendered as Notification.
       sendMetaRef.current = sendMeta;
-      delete turnStartedAtRef.current[sid];
+      delete turns.startedAt[sid];
       disarmAgentReentry(sid);
-      turnSentAtRef.current[sid] = Date.now();
-      grokTurnUsageRef.current[sid] = emptyGrokTurnUsage();
+      turns.sentAt[sid] = Date.now();
+      turns.grokUsage[sid] = emptyGrokTurnUsage();
       cancelScheduledDesktopNotify(sid);
       const nextEvents = [
         ...kept,
         userMessageEvent(sid, newText.trim(), {
           ...sendMeta,
-          sentAt: new Date(turnSentAtRef.current[sid]).toISOString(),
+          sentAt: new Date(turns.sentAt[sid]).toISOString(),
         }),
       ];
       updateSessionEvents(sid, () => nextEvents, { publish: true });
@@ -10270,7 +9439,7 @@ function AppMain() {
 
       try {
         disarmCancelWatchdog(sid);
-        if (cancelIgnoredRef.current.has(sid)) {
+        if (turns.cancelIgnored.has(sid)) {
           await restartAcpProcess(sid);
         }
         await ensureAcpReady(sid);
@@ -10282,10 +9451,10 @@ function AppMain() {
           promptText = withHistoryInjection(prefix, promptText);
         }
         setSessionStatusById(sid, "running");
-        streamSuppressedRef.current.delete(sid);
+        turns.streamSuppressed.delete(sid);
         await sendAcpPrompt(sid, promptText);
       } catch (error) {
-        streamSuppressedRef.current.delete(sid);
+        turns.streamSuppressed.delete(sid);
         setSessionStatusById(sid, "error");
         const sess = sessionsRef.current.find((s) => s.id === sid);
         const agent = sess
@@ -10829,7 +9998,7 @@ function AppMain() {
         detail: "waiting for the turn boundary, then retrying once",
       });
       const freed = await waitForTurnSlot(
-        turnSlotWaitersRef.current,
+        turns.slotWaiters,
         sid,
         waitMs
       );
@@ -10961,7 +10130,7 @@ function AppMain() {
         modeLabel: modeLabel ?? undefined,
         effortLabel: effortLabelVal || undefined,
       };
-      delete turnStartedAtRef.current[sid];
+      delete turns.startedAt[sid];
       // A user prompt takes over the turn lifecycle — any armed re-entry
       // segment must stop owning the status (its quiet timer must not fire
       // mid-prompt and free the composer under a live turn).
@@ -11053,8 +10222,8 @@ function AppMain() {
 
       // TTFT anchor: the moment this prompt is about to go over the wire
       // (queued sends only reach here at flush time, so the anchor is honest).
-      turnSentAtRef.current[sid] = Date.now();
-      grokTurnUsageRef.current[sid] = emptyGrokTurnUsage();
+      turns.sentAt[sid] = Date.now();
+      turns.grokUsage[sid] = emptyGrokTurnUsage();
 
       // Starting a new turn supersedes a delayed completion cue for the
       // previous turn (the same reset OpenCode performs when it sees busy).
@@ -11062,7 +10231,7 @@ function AppMain() {
       const um = userMessageEvent(sid, composed, {
         ...(sendMetaRef.current ?? {}),
         attachments: imageAttachments.length > 0 ? imageAttachments : undefined,
-        sentAt: new Date(turnSentAtRef.current[sid] ?? Date.now()).toISOString(),
+        sentAt: new Date(turns.sentAt[sid] ?? Date.now()).toISOString(),
         ...(options?.relay ? { relay: options.relay.relay } : {}),
       });
       // A round handed to a watcher is not the user changing the subject.
@@ -11094,10 +10263,10 @@ function AppMain() {
       // let a stale watchdog fire mid-turn and mark this session for restart.
       disarmCancelWatchdog(sid);
       // Allow a new turn's Thinking/Reply stream after a local cancel.
-      streamSuppressedRef.current.delete(sid);
+      turns.streamSuppressed.delete(sid);
       // A cancel the agent never acknowledged leaves the process wedged;
       // prompting it again would just hang. Replace it before sending.
-      if (cancelIgnoredRef.current.has(sid)) {
+      if (turns.cancelIgnored.has(sid)) {
         await restartAcpProcess(sid);
       }
       // Ensure agent is up (may already be warming from keystrokes).

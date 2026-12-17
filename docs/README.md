@@ -12,6 +12,26 @@
 | [`cross-agent-bridge.md`](./cross-agent-bridge.md) | 指针 stub：跨用桥已落地，现行行为在 `CURRENT.md`；完整设计稿在 [`archive/cross-agent-bridge.md`](./archive/cross-agent-bridge.md)。**代码注释里的章节锚点（§4.x）引用本文件，别挪** |
 | `logo.png` / `screenshots/` | 根 README 用的 logo 与界面截图 |
 
+## agents/ — 改代码前必读的主题红线（从 AGENTS.md 拆出，2026-12-17）
+
+根目录 `AGENTS.md` 只留全局红线、排查入口和「改什么之前读什么」索引；各主题的事实与红线原样搬到这里，页头写了它管哪些代码。
+
+| 位置 | 管什么 |
+|---|---|
+| [agents/turn-lifecycle.md](./agents/turn-lifecycle.md) | 回合生命周期：再次进入、空闲自退、子代理卡、交付卡 |
+| [agents/delivery-durability.md](./agents/delivery-durability.md) | 事件投递与转录持久性：分页、落盘、游标、投递日志、WebView2 自愈 |
+| [agents/memory-footprint.md](./agents/memory-footprint.md) | 内存与体积：引擎内存、WebView2 挂起、空闲会话压制 |
+| [agents/transcript-rendering.md](./agents/transcript-rendering.md) | 对话流渲染：富文本、流式节拍、滚动跟随、图片小节 |
+| [agents/prompts-and-notify.md](./agents/prompts-and-notify.md) | 问答卡、桌面通知、增强提示词 |
+| [agents/workspace-tabs.md](./agents/workspace-tabs.md) | 标签条与窗格：收纳盒、文档、分屏、分组与右键菜单、浏览器页 |
+| [agents/browser-and-computer-use.md](./agents/browser-and-computer-use.md) | 内置浏览器（CDP、批注、ref lease）与 Computer Use |
+| [agents/usage-and-quota.md](./agents/usage-and-quota.md) | Token 用量台账 / 分析页、右栏订阅额度 |
+| [agents/model-bridge.md](./agents/model-bridge.md) | 跨用桥、模型设置、来源与凭据 |
+| [agents/engine-gateway.md](./agents/engine-gateway.md) | 引擎网关与上游移植、Antigravity 对话桥、代理 |
+| [agents/agent-adapters.md](./agents/agent-adapters.md) | 各 agent 适配：Antigravity、Codex、DeepSeek Harness、ZCode |
+| [agents/collaboration.md](./agents/collaboration.md) | 多 agent 协作：圆桌、远程助理 / 员工、AI 派活、对话互看 |
+| [agents/plugins.md](./agents/plugins.md) | 共通插件层、MCP 与技能 |
+
 ## guides/ — 规范（改界面前先读）
 
 | 位置 | 性质 |
@@ -68,6 +88,7 @@
 
 | 位置 | 性质 |
 |---|---|
+| [`plans/plan-agent-friendly-modules.md`](./plans/plan-agent-friendly-modules.md) | **进行中（2026-12-17）**：按关注点拆大文件（App / SessionView / acp.rs / commands.rs）与 AGENTS.md 分页，测量、模块表、执行记录 |
 | [`plans/plan-session-links.md`](./plans/plan-session-links.md) | **已落地（2026-12-17）**：对话互看——发到 / 跟着看 / 做到达标的交互、投递规则与前后端契约 |
 | [`plans/plan-text-feel.md`](./plans/plan-text-feel.md) | **提案（2026-12-10）**：对话手感包——发送上移、流式帧合并/解析降频、贴底瞬时滚动、块状光标、数字/状态词滚轮（odometer）、思考中扫描光；明确不换渲染栈、不做界面整体缩放 |
 | [`plans/plan-project-library.md`](./plans/plan-project-library.md) | **方案（2026-12-04）**：项目库（左栏只放装载的项目，在跑的临时出现，14 天迁移）+ 标签栏按项目分组（Edge 式凹陷分组、可折叠、不给项目配色）；施工包 PL1–PL5，与 Soft 主题方案 WP5/WP17 的文件冲突说明。画布见 Soft 画布 `W · 项目库 ①②`。 |

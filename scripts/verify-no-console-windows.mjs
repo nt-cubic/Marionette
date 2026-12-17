@@ -11,7 +11,9 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const root = fileURLToPath(new URL("../src-tauri/src/", import.meta.url));
-const HIDDEN = /CREATE_NO_WINDOW|hide_console|creation_flags|no_window|output_with_kill_timeout|prepare_command|configure_stdio/;
+// Helpers that set the flag themselves on the Command handed to them
+// (`run_codex_catalog_probe` in acp_emit.rs sets creation_flags before it runs).
+const HIDDEN = /CREATE_NO_WINDOW|hide_console|creation_flags|no_window|output_with_kill_timeout|prepare_command|configure_stdio|run_codex_catalog_probe/;
 
 const bad = [];
 let seen = 0;

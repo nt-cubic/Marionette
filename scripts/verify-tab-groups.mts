@@ -270,7 +270,7 @@ check("the strip draws the active group open instead of writing the fold list", 
   // is a second writer next to the overflow policy, and the two chase each
   // other — the strip re-lays itself out under the pointer on every click.
   const source = readFileSync(
-    new URL("../src/components/SessionView.tsx", import.meta.url),
+    new URL("../src/components/SessionTabs.tsx", import.meta.url),
     "utf8",
   );
   assert.match(

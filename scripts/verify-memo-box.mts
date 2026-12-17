@@ -238,7 +238,7 @@ function session(partial: Partial<Session> & { id: string }): Session {
       !/\bPluginsSection\b/.test(panel),
   );
 
-  const tabs = readFileSync(join(here, "../src/components/SessionView.tsx"), "utf8");
+  const tabs = readFileSync(join(here, "../src/components/SessionTabs.tsx"), "utf8");
   check(
     "收纳盒选中时对话标签不再 is-active",
     // extraOwnsStrip 泛化后五种伪标签(memo/council/usage/doc/browser)共用;

@@ -122,7 +122,7 @@ check("ages stay short", () => {
   assert.deepEqual([shortAge(42_000), shortAge(185_000), shortAge(7_300_000)], ["42s", "3m", "2h"]);
 });
 check("the running card holds no live worker content, and no tool card is forced open", () => {
-  const view = readFileSync(new URL("../src/components/SessionView.tsx", import.meta.url), "utf8");
+  const view = readFileSync(new URL("../src/components/TranscriptView.tsx", import.meta.url), "utf8");
   const from = view.indexOf('if (event.type === "subtask_started") {');
   const running = view.slice(from, view.indexOf('if (event.type === "subtask_result") {', from));
   assert.ok(from > 0 && !running.includes("observeSubagent"));

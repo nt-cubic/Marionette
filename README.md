@@ -205,6 +205,7 @@ npm install && npm run tauri dev
 | 全部文档索引 | [docs/README.md](docs/README.md) |
 | 界面设计规范 | [docs/guides/ui-language.md](docs/guides/ui-language.md) |
 | 界面文案（中英双语）怎么改 | [docs/guides/i18n-guide.md](docs/guides/i18n-guide.md) |
+| 改代码之前要知道的规矩（给人和 AI 读） | [AGENTS.md](AGENTS.md) 的索引 → [docs/agents/](docs/agents/) |
 
 README 里的截图由 `node scripts/shoot-readme.mjs` 从浏览器预览场景生成，界面改了重跑一次即可。
 
