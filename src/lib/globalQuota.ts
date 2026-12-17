@@ -133,8 +133,46 @@ export function mergeGlobalFamilyWindows(
 }
 
 /**
+ * Provider probe slugs → quota family. A provider probe can describe the same
+ * subscription the engine already reports from its own account discovery
+ * (OpenCode probing a `codex/…` model hits ChatGPT `/wham/usage` — the very row
+ * the engine's `codex` account card carries). Rate-limit rows of a known family
+ * merge into `byFamily` so the panel's per-slot dedup (native vs engine,
+ * fresher wins) applies; unknown providers keep the legacy providerWindows path.
+ */
+const PROBE_FAMILY: Record<string, string> = {
+  openai: "codex",
+  chatgpt: "codex",
+  codex: "codex",
+  "opencode-go": "opencode-go",
+  opencode_go: "opencode-go",
+  go: "opencode-go",
+  deepseek: "deepseek",
+  openrouter: "openrouter",
+  glm: "zhipu",
+  zhipu: "zhipu",
+  bigmodel: "zhipu",
+  "zhipuai-coding-plan": "zhipu",
+  kimi: "moonshot",
+  moonshot: "moonshot",
+};
+
+/** Quota family behind a provider probe slug, or null when it has none. */
+export function providerProbeFamily(provider: string): string | null {
+  return PROBE_FAMILY[provider.trim().toLowerCase()] ?? null;
+}
+
+/**
  * Merge a provider balance/quota probe (e.g. OpenCode DeepSeek / Go) globally.
  * Keeps previously probed providers intact instead of wiping them on model switch.
+ *
+ * 2026-12-17: rate-limit rows of a family-mapped provider (ChatGPT / OpenCode
+ * Go / GLM…) route into `byFamily` instead of `providerWindows`. They used to
+ * land in `providerWindows` with bare ids (`five-hour`), where they grouped as
+ * the *focused agent's own subscription* in every conversation (kind
+ * rate_limit → `agent` group) and never competed with the engine row by slot —
+ * a stale probe then showed one frozen "X 订阅" dial next to the live engine
+ * dial for the same subscription. Balances/credentials stay provider rows.
  */
 export function mergeGlobalProviderProbe(
   prev: GlobalQuotaState,
@@ -142,27 +180,47 @@ export function mergeGlobalProviderProbe(
   now = Date.now(),
 ): GlobalQuotaState {
   const nextWindows: Record<string, UsageWindow> = { ...prev.providerWindows };
+  const familyWindows: Record<string, UsageWindow> = {};
   let wroteWindow = false;
+  const family = probe.ok ? providerProbeFamily(probe.provider) : null;
   if (probe.ok && probe.windows.length > 0) {
     for (const w of probe.windows) {
-      nextWindows[w.id] = {
+      const row: UsageWindow = {
         id: w.id,
         label: w.label,
         percentage: w.percentage,
         detail: w.detail,
         kind: w.percentage != null ? "rate_limit" : "provider",
       };
-      wroteWindow = true;
+      if (family && row.kind === "rate_limit" && w.percentage != null) {
+        familyWindows[w.id] = { ...row, providerSlug: probe.provider };
+      } else {
+        nextWindows[w.id] = { ...row, providerSlug: probe.provider };
+        wroteWindow = true;
+      }
     }
   }
-  return {
+  let next: GlobalQuotaState = {
     ...prev,
     providerWindows: nextWindows,
-    providerUpdatedAt: wroteWindow ? now : prev.providerUpdatedAt,
+    // The auto-probe cooldown reads this stamp — a probe that wrote anything
+    // (family rows included) counts as fresh, not just provider-window rows.
+    providerUpdatedAt:
+      wroteWindow || Object.keys(familyWindows).length > 0 ? now : prev.providerUpdatedAt,
     providerModel: probe.model ?? prev.providerModel,
     providerError: probe.ok ? null : probe.note ?? prev.providerError,
     refreshedAt: new Date(now).toISOString(),
   };
+  if (Object.keys(familyWindows).length > 0 && family) {
+    next = mergeGlobalFamilyWindows(next, {
+      agentId: family,
+      agentLabel: probe.providerLabel,
+      windows: familyWindows,
+      source: probe.source,
+      now,
+    });
+  }
+  return next;
 }
 
 /** Load persisted global native quotas (fail-open). */
@@ -191,9 +249,21 @@ export function loadGlobalQuota(now = Date.now()): GlobalQuotaState {
       typeof parsed.state.providerUpdatedAt === "number" && now - parsed.state.providerUpdatedAt <= MAX_AGE_MS
         ? parsed.state.providerUpdatedAt
         : null;
+    // Legacy rows (2026-12-17 之前): provider probes used to store rate-limit
+    // windows here with bare ids — they rendered as the focused agent's own
+    // subscription in every conversation. Drop them; family-routed probes
+    // re-populate byFamily on the next run.
+    const providerWindows: Record<string, UsageWindow> = {};
+    if (providerUpdatedAt) {
+      for (const [id, row] of Object.entries(parsed.state.providerWindows ?? {})) {
+        if (!row || typeof row !== "object") continue;
+        if ((row as UsageWindow).kind === "rate_limit") continue;
+        providerWindows[id] = row as UsageWindow;
+      }
+    }
     return {
       byFamily,
-      providerWindows: providerUpdatedAt ? (parsed.state.providerWindows ?? {}) : {},
+      providerWindows,
       providerUpdatedAt,
       providerModel: providerUpdatedAt ? (parsed.state.providerModel ?? null) : null,
       providerError: null,

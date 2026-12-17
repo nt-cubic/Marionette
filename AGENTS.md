@@ -66,6 +66,38 @@ collapse into the compact hub; at >=640px they expand again. Keep the 60px hyste
 split sash does not flicker. The text-drag wry patch and `installPageDragSourceTracker()` stay:
 they serve Memo Box and Composer drops, not edge docking.
 
+## 右栏订阅额度去重批（2026-12-17，1.1.3「重复额度卡」排查）
+
+用户报 v1.1.3 右栏订阅额度出现重复（一个「Codex CLI 订阅」静止不动 + 一个照常消耗
+5h/7d）。真机排查结论与修好的两处洞（`verify-quota-dedupe.mts` 钉着）：
+
+- **codex-acp 2.16+ 的原生额度通道是 `quota/status_update`**：`usage_update._meta`
+  的 rateLimits 不再发送，新通知形状是 `pools[].meters[]`（`window` 为 ISO-8601
+  `PT5H`/`P7D`、`usedPercent`、池级 `state`；credits 池的 meter 是张数不是百分比，
+  不出行）。不接它，右栏 codex 原生行永不刷新、面板全靠引擎 90s 轮询——「之前那样
+  每回合消耗」的体感就来自这条通道。`usage.ts::parseAcpQuotaStatusUpdate` +
+  `mergeAcpQuotaStatus`（App 分支在 `_x.ai/session_notification` 之后）把它接回
+  `byFamily`，原生 vs 引擎照旧按槽位+时间戳竞争（fresher wins）。注意
+  `codexWindowId` 只认裸 `5h limit` 形状——humanize 过的 `5-hour limit` 会掉进
+  fallback 分支，先拿裸时长串算 id 再用 humanized label 展示。
+- **探针 rate 行不得冒充当前 agent 的自有订阅**：OpenCode 的 provider 探针
+  （ChatGPT `/wham/usage`、OpenCode Go `/zen/go/v1/usage`、GLM coding…）产出的
+  rate_limit 行旧版落 `globalQuota.providerWindows`（裸 id `five-hour`/`weekly`、
+  裸 label），它们 kind=rate_limit → 分组成 `agent` 组 → **在任何会话里都画成
+  「<当前 agent> 订阅」的静止表盘**，与同一订阅的引擎行并存成双卡；引擎新鲜度
+  过滤器的 label 前缀启发式也永远匹配不上（label 根本不带供应商名）。现在
+  `mergeGlobalProviderProbe` 把已知家族（`PROBE_FAMILY`：openai/chatgpt/codex→codex、
+  opencode-go、glm/zhipu→zhipu、deepseek、openrouter、moonshot）的 rate 行路由进
+  `byFamily`，余额/凭据行照旧留 providerWindows 并带 `providerSlug`；
+  `loadGlobalQuota` 顺手清掉存量 rate_limit provider 行（自愈），
+  `buildUsageSnapshot` 的过滤器改用 `providerSlug`。**未知家族不猜**——照旧走
+  providerWindows（宁可少去重不可编家族）。
+- 排查中核实无恙的：引擎 codex 行只有一条（`/wham/usage` live，user=邮箱单登录）、
+  右栏合成单卡且实时（5h 6%→10% 实测）；引擎对 `source-73800e7663517058`
+  （ollama）返回两行（套餐 Month + $0.00 credits）是**上游 Go 的两卡设计**
+  （`merge_same_key_rows` 有测试钉着「套餐行和余额行是两回事」），前端同组渲染，
+  不要去并它。
+
 ## 问答卡能力（2026-11-22，per-agent 通道）
 
 问答卡只有两个来源：Grok `x.ai/ask_user_question` + ACP `elicitation/create`（form）。

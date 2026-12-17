@@ -1094,6 +1094,96 @@ export function mergeUsageFromAcp(
   };
 }
 
+/** ISO-8601 duration (`PT5H`, `P7D`, `PT90M`) → minutes; null when unreadable. */
+function isoDurationMinutes(text: unknown): number | null {
+  if (typeof text !== "string") return null;
+  const m = /^P(?!$)(?:(\d+(?:\.\d+)?)D)?(?:T(?!$)(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:([\d.]+)S)?)?$/i.exec(
+    text.trim(),
+  );
+  if (!m) return null;
+  const days = m[1] ? Number(m[1]) : 0;
+  const hours = m[2] ? Number(m[2]) : 0;
+  const mins = m[3] ? Number(m[3]) : 0;
+  const total = days * 1440 + hours * 60 + mins;
+  return total > 0 ? total : null;
+}
+
+/**
+ * ACP `quota/status_update`（codex-acp 2.16+，2026-12-17 接线）：agent 把自家
+ * 订阅表推成 `pools[].meters[]`——`window`（ISO-8601：`PT5H`/`P7D`）、
+ * `usedPercent`、`resetsAt`、池级 `state`。这是 `usage_update._meta.codex.
+ * rateLimits` 的后继通道（2.16 起旧通道不再发送）；不接它，右栏的原生
+ * codex 行就永远不刷新，面板完全依赖引擎 90s 轮询。Credits 池的 meter 带
+ * 的是张数不是百分比——只有 `usedPercent` 的 meter 才出行。
+ */
+export function parseAcpQuotaStatusUpdate(data: unknown): UsageWindow[] {
+  const root = asRecord(data);
+  if (!root) return [];
+  const params = asRecord(root.params) ?? root;
+  const pools = Array.isArray(params.pools) ? params.pools : [];
+  const byId = new Map<string, UsageWindow>();
+  for (const pool of pools) {
+    const poolRec = asRecord(pool);
+    if (!poolRec || !Array.isArray(poolRec.meters)) continue;
+    const poolState =
+      typeof poolRec.state === "string" && poolRec.state && poolRec.state !== "available"
+        ? poolRec.state.replace(/_/g, " ")
+        : null;
+    for (const entry of poolRec.meters) {
+      const meter = asRecord(entry);
+      if (!meter) continue;
+      const usedPercent = normalizeUtilizationPercent(
+        asNumber(meter.usedPercent ?? meter.used_percent),
+      );
+      if (usedPercent == null) continue;
+      const mins = isoDurationMinutes(meter.window ?? meter.duration);
+      if (mins == null) continue;
+      // codexWindowId reads the raw `5h limit` shape; the humanized label
+      // ("5-hour limit") would fall through to its fallback branch.
+      const rawBase =
+        mins < 60
+          ? `${Math.round(mins)}m limit`
+          : mins < 1440
+            ? `${Math.round(mins / 60)}h limit`
+            : mins < 10080
+              ? `${Math.round(mins / 1440)}d limit`
+              : "Weekly limit";
+      const id = codexWindowId(rawBase);
+      const label = codexDurationLabel(mins);
+      const reset = formatResetHint(meter.resetsAt ?? meter.resets_at);
+      const left = Math.max(0, Math.round((100 - usedPercent) * 10) / 10);
+      const detail = [`${left}% left`, reset, poolState].filter(Boolean).join(" · ");
+      byId.set(id, {
+        id,
+        label,
+        percentage: usedPercent,
+        detail,
+        kind: "rate_limit",
+      });
+    }
+  }
+  return [...byId.values()];
+}
+
+/** Merge a `quota/status_update` notification into the session's native rows. */
+export function mergeAcpQuotaStatus(
+  prev: SessionUsageState | undefined,
+  data: unknown,
+  now = new Date()
+): SessionUsageState | null {
+  const windows = parseAcpQuotaStatusUpdate(data);
+  if (windows.length === 0) return null;
+  const base = prev ?? emptySessionUsage();
+  const next = { ...base.windows };
+  for (const w of windows) next[w.id] = w;
+  return {
+    ...base,
+    windows: next,
+    refreshedAt: now.toISOString(),
+    source: setSource(base.source, "quota/status_update"),
+  };
+}
+
 /**
  * Pull the end-of-turn token split out of a `session/prompt` response.
  *
@@ -1606,7 +1696,13 @@ export function buildUsageSnapshot(args: {
   );
   const providerRows = globalQuota
     ? rawProviderRows.filter((row) => {
-        const prefix = row.label.split(" · ")[0]?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") ?? "";
+        // Stored rows carry their provider slug since 2026-12-17; the old
+        // label-prefix heuristic never matched anything (probe labels are bare
+        // "5-hour limit" / "API key" texts), so stale rows survived forever.
+        const prefix =
+          row.providerSlug?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") ||
+          row.label.split(" · ")[0]?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") ||
+          "";
         if (!prefix || !engineProviderSlugs.has(prefix)) return true;
         return !engineFresh || (globalQuota.providerUpdatedAt ?? 0) >= args.engineQuotaFetchedAt!;
       })

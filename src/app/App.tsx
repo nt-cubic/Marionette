@@ -121,6 +121,7 @@ import {
   grokTurnUsageToTurnTokens,
   mergeGrokBilling,
   mergeGrokCallUsage,
+  mergeAcpQuotaStatus,
   mergeProviderProbe,
   mergeUsageFromAcp,
   mergeUsageFromPromptResult,
@@ -3559,6 +3560,21 @@ function AppMain() {
           recordGlobalQuotaWindows(payload.sessionId, prev?.windows, merged.windows, merged.source);
           return { ...current, [payload.sessionId]: merged };
         });
+      }
+
+      // codex-acp 2.16+ pushes subscription meters as `quota/status_update`
+      // (the `usage_update._meta` rate-limit channel is gone). Merge them as
+      // the session's native rows: the rail updates per turn again and the
+      // engine row yields its slots to fresher native data.
+      if (payload.method === "quota/status_update") {
+        setSessionUsageById((current) => {
+          const prev = current[payload.sessionId];
+          const merged = mergeAcpQuotaStatus(prev, payload.data);
+          if (!merged) return current;
+          recordGlobalQuotaWindows(payload.sessionId, prev?.windows, merged.windows, merged.source);
+          return { ...current, [payload.sessionId]: merged };
+        });
+        return;
       }
 
       // Codeg-aligned: only `turn/complete` ends a prompt turn. Generic

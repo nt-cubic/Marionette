@@ -565,6 +565,8 @@ export type UsageWindow = {
   sourceAliases?: string[];
   /** Engine subscription account (email); keeps same-provider accounts apart. */
   sourceAccount?: string | null;
+  /** Global provider-probe rows: provider id that produced the probe (slug form). */
+  providerSlug?: string | null;
 };
 
 export type UsageSnapshot = {
