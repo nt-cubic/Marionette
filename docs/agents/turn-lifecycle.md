@@ -1,6 +1,6 @@
 # 回合生命周期：再次进入、空闲自退、子代理卡、交付卡
 
-> 从 AGENTS.md 原样搬来（2026-12-17 模块化整理）。改这些代码之前先读：src/app/acp/turnBook.ts、src/app/App.tsx 的 turn/complete 处理、src/lib/agentReentry.ts、src/lib/turnDelivery.ts、SubtaskCard / WorkerDock。
+> 从 AGENTS.md 原样搬来（2026-12-17 模块化整理）。改这些代码之前先读：src/app/acp/turnBook.ts、src/app/App.tsx 的 turn/complete 处理、src/lib/agentReentry.ts、src/lib/turnDelivery.ts、SubtaskCard、右栏任务区（TasksSection / AgentsSection）。
 
 本页各节：
 
@@ -14,9 +14,11 @@
 
 - **卡是记录，条是实况。** 对话流里的子代理卡（`SubtaskCard.tsx`）照 Reply 卡的骨架：谁 + 「子代理」+ 状态、
   任务标题、完整回答、底部一行（模型 · 档位 │ 耗时 · 次数 · N 步失败）。**运行中卡高固定**，别把过程流塞回卡里；
-  「此刻在做什么」只在输入框上方的 `WorkerDock`（26px 一行，最多露 4 行半）。两处样式写在各自组件的 css，
+  「此刻在做什么」只在右栏任务区（`TasksSection` 的后台行 + `AgentsSection`）。卡的样式写在组件自己的 css，
   不进 `transcript.css`；组件 css 先于 app.css 加载，卡的根选择器要写 `.event-card.event-card--subtask`。
-- **条的数据只有 `workerDock.ts::buildWorkerDock`**：任务账本 + 后台行 + 直接从事件折出的原生子代理。
+- **输入框上方不放子代理条**（2026-12-18 去掉 `WorkerDock`：多个子代理时一排无底色的行挤在输入框上方，
+  和右栏重复）。右栏行能点开、能停：AI 派活 → `onStopAgentDelegate`，`@` 子代理 → `onStopDelegate`
+  （`cancelAcpSession` + 收尾成 cancelled）；原生子代理（Task 工具）在 agent 进程里，没有单独的停止，停主回合即可。
 - **次数与失败数由 `workerResult.ts` 从后端文字里拆**（「完成，但有 N 个工具步骤失败——请核对。」「工具调用 N 次（失败 M）」）。
   改 `broker.rs::finish_completed` 的这两句 = 两边一起改。不知道次数就不写，别写 0。
 - **子代理的结果 = 它最后一次工具调用之后的完整回答**（`summarize_worker_events`，上限 4000 字，从头保留）；
@@ -26,7 +28,7 @@
   = 主代理在跑、界面却显示空闲。
 - **`tool_call` 永远是一次新的派发，不是子会话的状态**：`applyAcpPartToEvents` 的「并进唯一运行中的子代理卡」
   只对非 `tool_call` 生效。去掉这条，并行子代理从第二个起都要等干完才出现。
-- 回归：`verify-worker-dock.mts` + `verify-durability-e2e.mjs --only S8`（叫醒）+ `--feel --only F7`（并行子代理）。
+- 回归：`verify-subtask-cards.mts` + `verify-durability-e2e.mjs --only S8`（叫醒）+ `--feel --only F7`（并行子代理）。
 
 ## 再次进入对话（agent re-entry，2026-10-25）
 

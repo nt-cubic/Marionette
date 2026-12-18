@@ -7,7 +7,7 @@ import {
 } from "../lib/backgroundTasks";
 import { useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
-import { shortAge } from "../lib/workerDock";
+import { shortAge } from "../lib/shortAge";
 import { useSoftStyle } from "./soft/softIcons";
 
 type AgentsSectionProps = {

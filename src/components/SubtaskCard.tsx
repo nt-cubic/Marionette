@@ -1,7 +1,7 @@
 /**
  * A worker sent out from this dialog, built like a Reply: who, what it was
  * asked, its answer, how it ran. The card is the record — what a running
- * worker is doing right now is the workers dock's job, and its whole
+ * worker is doing right now is the right rail's job, and its whole
  * conversation opens from here.
  */
 import { memo, useMemo, useState, type ReactNode } from "react";

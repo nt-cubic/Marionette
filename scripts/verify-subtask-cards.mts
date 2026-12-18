@@ -1,8 +1,10 @@
 /**
- * The workers dock: which subagents show above the composer, and that the
- * card in the transcript cannot change height while its worker runs.
+ * Subagent cards in the transcript: fixed height while the worker runs, one
+ * card per parallel subagent as it starts, result text and counts kept apart.
+ * (The running-subagent strip above the composer was removed 2026-12-18; the
+ * right rail's task list is the one live view.)
  *
- * Run: npx tsx scripts/verify-worker-dock.mts
+ * Run: npx tsx scripts/verify-subtask-cards.mts
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -12,7 +14,8 @@ import type { SessionEvent } from "../src/lib/types.ts";
 import { applyAcpPartToEvents, extractAcpUpdateText } from "../src/lib/acpTranscript.ts";
 import { readWorkerResult } from "../src/lib/workerResult.ts";
 import { parseTranscriptEvents } from "../src/lib/transcript.ts";
-import { buildWorkerDock, shortAge } from "../src/lib/workerDock.ts";
+import { shortAge } from "../src/lib/shortAge.ts";
+import { listLiveSubagents } from "../src/lib/liveSubagents.ts";
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -46,78 +49,8 @@ const thought = (sessionId: string, text: string, s: number): SessionEvent =>
 const bg = (over: Partial<BackgroundTaskRow>): BackgroundTaskRow =>
   ({ key: "k", kind: "subagent", state: "running", sessionId: "p", title: "Explore", startedAtMs: 500, ...over }) as BackgroundTaskRow;
 
-console.log("workers dock");
+console.log("subagent cards");
 
-check("a running agent-sent task shows its latest tool, not its thoughts", () => {
-  const rows = buildWorkerDock({
-    sessionId: "p",
-    allEvents: [tool("w1", "Read", 1, "D:\\x\\README.md"), thought("w1", "long thinking\n".repeat(20), 2)],
-    tasks: [task({})],
-  });
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0]!.action, "Read README.md");
-  assert.equal(rows[0]!.workerSessionId, "w1");
-});
-check("the file name is not repeated when the title has it", () => {
-  const rows = buildWorkerDock({ sessionId: "p", allEvents: [tool("w1", "Read src/a.ts", 1, "src/a.ts")], tasks: [task({})] });
-  assert.equal(rows[0]!.action, "Read src/a.ts");
-});
-check("without worker events the ledger's summary stands in", () => {
-  assert.equal(buildWorkerDock({ sessionId: "p", allEvents: [], tasks: [task({})] })[0]!.action, "ledger says");
-});
-check("finished, staff and other dialogs' tasks stay out", () => {
-  const rows = buildWorkerDock({
-    sessionId: "p",
-    allEvents: [],
-    tasks: [
-      task({ taskId: "a", status: "completed" }),
-      task({ taskId: "b", status: "interrupted" }),
-      task({ taskId: "c", staffId: "mari" }),
-      task({ taskId: "d", chiefSessionId: "other" }),
-    ],
-  });
-  assert.deepEqual(rows, []);
-});
-check("a result card in the dialog ends the row even if the ledger lags", () => {
-  const done = { type: "subtask_result", sessionId: "p", childSessionId: "w1", agentId: "codex", status: "done", summary: "", createdAt: at(3) } as SessionEvent;
-  assert.deepEqual(buildWorkerDock({ sessionId: "p", allEvents: [done], tasks: [task({})] }), []);
-});
-check("waiting for the user keeps the row", () => {
-  assert.equal(buildWorkerDock({ sessionId: "p", allEvents: [], tasks: [task({ status: "waiting_user" })] })[0]!.state, "waiting_user");
-});
-check("@ workers and native subagents of this dialog join in, oldest first", () => {
-  const started = { type: "subtask_started", sessionId: "p", childSessionId: "c1", agentId: "opencode", prompt: "look it up", createdAt: at(0) } as SessionEvent;
-  const rows = buildWorkerDock({
-    sessionId: "p",
-    allEvents: [
-      { ...tool("p", "Task (explore)", -1), toolName: "task", toolCallId: "call-9", status: "in_progress", input: '{"description":"explore"}' } as SessionEvent,
-      { ...tool("p", "Task (explore 2)", -1), toolName: "task", toolCallId: "call-10", status: "completed" } as SessionEvent,
-      started,
-      tool("c1", "grep foo", 2),
-    ],
-    tasks: [task({ createdAt: Date.parse(at(0)) })],
-    background: [
-      bg({ key: "delegate:c1", kind: "delegate", startedAtMs: Date.parse(at(1)) }),
-      bg({ key: "subagent:p:stale" }),
-      bg({ key: "terminal:1", kind: "terminal" }),
-    ],
-  });
-  assert.deepEqual(rows.map((row) => row.kind), ["native", "agent", "delegate"]);
-  assert.equal(rows[0]!.toolKey, "call-9");
-  assert.equal(rows[0]!.action, null);
-  assert.equal(rows[2]!.title, "look it up");
-  assert.equal(rows[2]!.action, "grep foo");
-});
-check("row order does not follow activity", () => {
-  const tasks = [task({}), task({ taskId: "t2", workerSessionId: "w2", createdAt: 2000 })];
-  const keys = (events: SessionEvent[]) => buildWorkerDock({ sessionId: "p", allEvents: events, tasks }).map((row) => row.key);
-  assert.deepEqual(keys([tool("w2", "x", 9)]), keys([tool("w1", "y", 9)]));
-});
-check("a reloaded card keeps the task's title", () => {
-  const event = { type: "subtask_started", sessionId: "p", childSessionId: "c", agentId: "codex", prompt: "long prompt", taskTitle: "Short title", createdAt: at(0) };
-  const [loaded] = parseTranscriptEvents([event]);
-  assert.equal(loaded?.type === "subtask_started" ? loaded.taskTitle : null, "Short title");
-});
 check("ages stay short", () => {
   assert.deepEqual([shortAge(42_000), shortAge(185_000), shortAge(7_300_000)], ["42s", "3m", "2h"]);
 });
@@ -129,8 +62,8 @@ check("the running card holds no live worker content, and no tool card is forced
   const card = readFileSync(new URL("../src/components/SubtaskCard.tsx", import.meta.url), "utf8");
   assert.ok(card.includes("if (!result) return null;\n    const worker = observeSubagent(".replace(/\n/g, card.includes("\r\n") ? "\r\n" : "\n")));
   assert.ok(view.includes("const forceOpen = !compact && thoughtLive;"));
-  const css = readFileSync(new URL("../src/components/WorkerDock.css", import.meta.url), "utf8");
-  assert.match(css, /\.worker-dock__row \{[^}]*height: 26px;/);
+  const session = readFileSync(new URL("../src/components/SessionView.tsx", import.meta.url), "utf8");
+  assert.ok(!session.includes("WorkerDock"), "no running-subagent strip above the composer");
 });
 
 check("parallel subagents each get a card when they start, not when they finish", () => {
@@ -153,7 +86,8 @@ check("parallel subagents each get a card when they start, not when they finish"
   }
   const cards = rail.filter((e) => e.type === "tool_call");
   assert.deepEqual(cards.map((e) => e.toolCallId), ["task-1", "task-2", "task-3"]);
-  assert.equal(buildWorkerDock({ sessionId: "p", allEvents: rail, tasks: [], background: [], processAlive: true }).length, 3);
+  // The right rail lists them from the same fold.
+  assert.equal(listLiveSubagents(rail, "p", { processAlive: true }).length, 3);
 });
 check("a result is the answer plus its counts, never one sentence glued to the other", () => {
   assert.deepEqual(

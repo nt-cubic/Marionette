@@ -1,10 +1,10 @@
 /**
  * 对话流主体：把一个会话的事件渲染成卡片列表（You / Reply / 活动卡 / 工具卡 / 子代理卡 / 交付卡 / 员工聊天），
- * 以及滚动跟随、虚拟窗口、查找、引用批注。`SessionView` 只是外壳（目标条、上下文、WorkerDock）。
+ * 以及滚动跟随、虚拟窗口、查找、引用批注。`SessionView` 只是外壳（目标条、上下文）。
  *
  * 改之前先读 docs/agents/transcript-rendering.md（流式节拍、按块渲染、跟随 = 末尾紧贴输入框、
  * 虚拟窗口两条命门、原地滚动）与 docs/agents/turn-lifecycle.md（子代理卡、交付卡）。
- * 回归：verify-transcript-scroll.mts、verify-activity-cluster.mts、verify-worker-dock.mts、
+ * 回归：verify-transcript-scroll.mts、verify-activity-cluster.mts、verify-subtask-cards.mts、
  * `node scripts/verify-durability-e2e.mjs --feel` / `--scroll`。
  */
 import { Check, ChevronDown, ChevronUp, Copy, Eye, FileText, Globe, MessageSquareQuote, Pencil, Search, Split, Square, X } from "lucide-react";
@@ -2641,7 +2641,7 @@ export function TranscriptView({
 
           // Thought: open while streaming; collapsed when done (user can expand).
           // Tool: always one line until the reader opens it. A running subagent
-          // keeps its spinner here; what it is doing shows in the workers dock.
+          // keeps its spinner here; what it is doing shows in the right rail.
           // Clustered view keeps every finished row to one line, but the
           // live thought still streams — otherwise the text appears all at once
           // when the step completes, which reads as a layout snap.

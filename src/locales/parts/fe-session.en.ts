@@ -2,7 +2,6 @@ import type { zh } from "./fe-session.zh";
 
 /** English mirror of the fe-session fragment. */
 export const en = {
-  "session.workerDock": "Running subagents",
   "session.subagentStateStarting": "Starting",
   "session.subagentStateRunning": "Running",
   "session.subagentToolCalls": "{count} tool calls",

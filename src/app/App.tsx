@@ -11509,7 +11509,6 @@ function AppMain() {
           agent={agent}
           events={conversationEvents}
           delegateTasks={delegateTasksById}
-          backgroundTasks={backgroundTasks}
           session={session}
           staffIdentity={staffIdentity}
           staffWork={staffChatWork}
@@ -13041,6 +13040,10 @@ function AppMain() {
           onKillBackgroundTerminal={handleKillBackgroundTerminal}
           onStopAgentDelegate={(taskId) => {
             void delegationCancelTask(taskId).catch(() => undefined);
+          }}
+          onStopDelegate={(childId) => {
+            void cancelAcpSession(childId).catch(() => undefined);
+            finalizeDelegateChildRef.current(childId, "cancelled", t("app.stoppedByUser"));
           }}
         />
       </div>

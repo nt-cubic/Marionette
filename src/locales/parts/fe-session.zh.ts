@@ -2,7 +2,6 @@
  *  (fe-session batch). Plural-capable keys carry _one/_other mirrors so the en
  *  fragment's `satisfies Record<keyof typeof zh, string>` keeps passing. */
 export const zh = {
-  "session.workerDock": "正在运行的子代理",
   "session.subagentStateStarting": "\u542f\u52a8\u4e2d",
   "session.subagentStateRunning": "\u6267\u884c\u4e2d",
   "session.subagentToolCalls": "{count} \u6b21\u5de5\u5177\u8c03\u7528",

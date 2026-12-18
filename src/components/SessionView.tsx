@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { formatTokenCount } from "../lib/sessionStats";
-import { sessionProcessAlive } from "../lib/liveSubagents";
 import { codexGoalControl, type ChiefTask } from "../lib/api";
 import { goalStatusLabel, type CodexGoalSnapshot } from "../lib/acpMeta";
 import { type ForkAnchor } from "../lib/sessionFork";
@@ -8,13 +7,10 @@ import { type QuotePin } from "../lib/quoteComment";
 import { useModelLibrary } from "../lib/modelLibrary";
 import { type StaffChatIdentity } from "../lib/staffChat";
 import { type StaffChatWork } from "./staff/StaffTaskCard";
-import { buildWorkerDock, type WorkerDockRow } from "../lib/workerDock";
-import type { BackgroundTaskRow } from "../lib/backgroundTasks";
 import { useT } from "../lib/i18n";
 import type { AgentConfig, Session, SessionEvent, SessionStatus } from "../lib/types";
 import { type StreamPromptHandlers } from "./StreamPromptCard";
 import { MarkdownImageCwdContext } from "./MarkdownBody";
-import { WorkerDock } from "./WorkerDock";
 
 import { TranscriptView, type UserMessageAnchor } from "./TranscriptView";
 
@@ -78,8 +74,6 @@ type SessionViewProps = {
   /** Open a worker only when the user asks to inspect it. */
   onAgentSubtaskOpen?: (childSessionId: string) => void;
   delegateTasks?: ReadonlyMap<string, ChiefTask>;
-  /** App-wide background rows; the workers dock picks this dialog's own. */
-  backgroundTasks?: readonly BackgroundTaskRow[];
   onSubtaskQuote?: (summary: string) => void;
   /** 头部还有未加载的转录历史（尾部优先加载）→ 顶部渲染「加载更早」。 */
   olderCount?: number;
@@ -123,7 +117,6 @@ export function SessionView({
   onAgentSubtaskSend,
   onAgentSubtaskOpen,
   delegateTasks,
-  backgroundTasks,
   onSubtaskQuote,
   onSubtaskRetry,
   streamPrompt,
@@ -146,47 +139,6 @@ export function SessionView({
     }
     return map;
   }, [events]);
-
-  const dockRows = useMemo(
-    () =>
-      staffIdentity
-        ? []
-        : buildWorkerDock({
-            sessionId: session.id,
-            allEvents,
-            tasks: delegateTasks?.values(),
-            background: backgroundTasks,
-            processAlive: sessionProcessAlive(session.status),
-          }),
-    [allEvents, backgroundTasks, delegateTasks, session.id, session.status, staffIdentity],
-  );
-  const openDockRow = (row: WorkerDockRow) => {
-    if (row.workerSessionId) {
-      onAgentSubtaskOpen?.(row.workerSessionId);
-      return;
-    }
-    // A native subagent lives inside this process: its card is all there is.
-    const id = row.toolKey?.replace(/^codex:/, "");
-    if (!id) return;
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const event = events[i]!;
-      if (event.type !== "tool_call") continue;
-      if (event.toolCallId !== id && event.createdAt !== id && !event.input?.includes(id)) continue;
-      window.dispatchEvent(
-        new CustomEvent("marionette-locate-seen", {
-          detail: {
-            sessionId: session.id,
-            ref: { type: "tool_call", toolCallId: event.toolCallId, createdAt: event.createdAt },
-          },
-        }),
-      );
-      return;
-    }
-  };
-  const stopDockRow = (row: WorkerDockRow) => {
-    if (row.taskId) onAgentSubtaskStop?.(row.taskId);
-    else if (row.workerSessionId) onSubtaskStop?.(row.workerSessionId);
-  };
 
   return (
     <section className="session-view" aria-label="Session view">
@@ -272,13 +224,6 @@ export function SessionView({
         </div>
         </MarkdownImageCwdContext.Provider>
       </div>
-      <WorkerDock
-        key={session.id}
-        rows={dockRows}
-        fallbackAgentId={session.agentId}
-        onOpen={openDockRow}
-        onStop={stopDockRow}
-      />
     </section>
   );
 }

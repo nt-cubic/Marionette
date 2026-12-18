@@ -25,6 +25,8 @@ type TasksSectionProps = {
   onKillBackgroundTerminal?: (terminalId: string) => void;
   /** 停止一个 AI 派活任务（跑动中 / 排队 / 等你确认 / 额度午休都能停）。 */
   onStopAgentDelegate?: (taskId: string) => void;
+  /** Stop an @ subagent (its own dialog). */
+  onStopDelegate?: (childSessionId: string) => void;
 };
 
 type Mark = "done" | "doing" | "todo";
@@ -93,6 +95,7 @@ export const TasksSection = memo(function TasksSection({
   onOpenBackgroundTask,
   onKillBackgroundTerminal,
   onStopAgentDelegate,
+  onStopDelegate,
 }: TasksSectionProps) {
   const t = useT();
   const planList = planEntries && planEntries.length > 0 ? planEntries : null;
@@ -360,6 +363,7 @@ export const TasksSection = memo(function TasksSection({
             const label = bgStateLabel(row, t);
             const killable =
               (row.kind === "terminal" && row.state === "running") ||
+              (row.kind === "delegate" && row.state === "running") ||
               (row.kind === "agent-delegate" &&
                 (row.state === "running" ||
                   row.state === "queued" ||
@@ -390,7 +394,9 @@ export const TasksSection = memo(function TasksSection({
                 {killable &&
                   (row.kind === "agent-delegate"
                     ? onStopAgentDelegate
-                    : onKillBackgroundTerminal) && (
+                    : row.kind === "delegate"
+                      ? onStopDelegate
+                      : onKillBackgroundTerminal) && (
                   <button
                     type="button"
                     className="rail-ib rail-ib--sm"
@@ -399,7 +405,9 @@ export const TasksSection = memo(function TasksSection({
                     onClick={() =>
                       row.kind === "agent-delegate"
                         ? onStopAgentDelegate?.(row.key.slice("agent-delegate:".length))
-                        : onKillBackgroundTerminal?.(row.key.slice("terminal:".length))
+                        : row.kind === "delegate"
+                          ? onStopDelegate?.(row.key.slice("delegate:".length))
+                          : onKillBackgroundTerminal?.(row.key.slice("terminal:".length))
                     }
                   >
                     <X size={11} strokeWidth={1.5} />

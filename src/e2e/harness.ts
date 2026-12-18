@@ -172,7 +172,7 @@ type FrameRun = {
   edge: EdgeMark | null;
   edgeJumps: number[];
   edgeUnresolved: number;
-  /** Running subagents: lines in the dock, and every height their cards had. */
+  /** Running subagents: rows of the old strip above the composer (must stay 0), and every height their cards had. */
   workers: { dockMaxRows: number; cardHeights: Set<number> };
 };
 let frameRun: FrameRun | null = null;

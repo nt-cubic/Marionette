@@ -39,7 +39,7 @@ AGENTS.md 只留全局规矩与排查入口；各主题的红线在 `docs/agents
 
 | 改这些 | 先读 |
 |---|---|
-| src/app/acp/turnBook.ts、src/app/App.tsx 的 turn/complete 处理、src/lib/agentReentry.ts、src/lib/turnDelivery.ts、SubtaskCard / WorkerDock | [`docs/agents/turn-lifecycle.md`](docs/agents/turn-lifecycle.md) — 回合生命周期：再次进入、空闲自退、子代理卡、交付卡 |
+| src/app/acp/turnBook.ts、src/app/App.tsx 的 turn/complete 处理、src/lib/agentReentry.ts、src/lib/turnDelivery.ts、SubtaskCard、右栏任务区 | [`docs/agents/turn-lifecycle.md`](docs/agents/turn-lifecycle.md) — 回合生命周期：再次进入、空闲自退、子代理卡、交付卡 |
 | src/app/acp/acpInbox.ts、src/app/useSessionRails.ts、src-tauri/src/acp_emit.rs、acp_journal.rs、storage.rs、webview_recovery.rs | [`docs/agents/delivery-durability.md`](docs/agents/delivery-durability.md) — 事件投递与转录持久性：转录分页、落盘、游标、投递日志、WebView2 自愈 |
 | src-tauri/src/main.rs 的窗口事件、engine.rs spawn、process_util.rs Job Object、vendor/wry、src/lib/sessionSuspend.ts | [`docs/agents/memory-footprint.md`](docs/agents/memory-footprint.md) — 内存与体积：引擎内存、WebView2 挂起、空闲会话压制、最小化与焦点 |
 | src/components/TranscriptView.tsx、SessionView.tsx、MarkdownBody / PacedMarkdown、src/lib/streamPacer.ts、transcriptScroll.ts、useVirtualWindow.ts、seenImages.ts | [`docs/agents/transcript-rendering.md`](docs/agents/transcript-rendering.md) — 对话流渲染：富文本、流式节拍、滚动跟随、图片小节 |

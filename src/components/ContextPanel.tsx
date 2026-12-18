@@ -127,6 +127,8 @@ type ContextPanelProps = {
   onKillBackgroundTerminal?: (terminalId: string) => void;
   /** 停止一个 AI 派活任务（右栏后台任务面板的 ×）。 */
   onStopAgentDelegate?: (taskId: string) => void;
+  /** Stop an @ subagent (its own dialog). */
+  onStopDelegate?: (childSessionId: string) => void;
   /** Active staff profile when this conversation belongs to the employee roster. */
   activeStaff?: StaffProfile | null;
   staffTasks?: ChiefTask[];
@@ -278,6 +280,7 @@ export const ContextPanel = memo(function ContextPanel({
   onOpenBackgroundTask,
   onKillBackgroundTerminal,
   onStopAgentDelegate,
+  onStopDelegate,
   activeStaff = null,
   staffTasks = [],
   onEditStaff,
@@ -478,6 +481,7 @@ export const ContextPanel = memo(function ContextPanel({
           onOpenBackgroundTask={onOpenBackgroundTask}
           onKillBackgroundTerminal={onKillBackgroundTerminal}
           onStopAgentDelegate={onStopAgentDelegate}
+          onStopDelegate={onStopDelegate}
         />
 
         <AgentsSection

@@ -84,7 +84,7 @@
  *   F8  a slow agent (a few words every two seconds): with --trace, shows
  *       whether the page stands still between moves
  *   F7  two subagents running beside the reply: their cards must keep one
- *       height and the workers dock must show them until they are done
+ *       height, and no strip of them appears above the composer
  *
  * Scroll bench (`--scroll`): a seeded 60-turn transcript with 20 full-size
  * screenshots, scrolled up and down by script. Reports dropped frames, long
@@ -1190,8 +1190,8 @@ async function scenarioFeelSubagents() {
   const measure = { label: "subagents", ...(await feelTurn(id, "F7", script)) };
   const workers = measure.stats.workers;
   const problems = [...feelTurnProblems(id, "F7", measure), ...feelDialogProblems(id, FEEL_TOOLS + 2)];
-  if (workers.dockMaxRows !== 2) problems.push(`the dock showed at most ${workers.dockMaxRows} workers (expected 2)`);
-  if (workers.dockEndRows !== 0) problems.push(`${workers.dockEndRows} workers left in the dock after the turn`);
+  // The strip above the composer is gone (2026-12-18); the right rail is the live view.
+  if (workers.dockMaxRows !== 0) problems.push(`a running-subagent strip showed ${workers.dockMaxRows} rows above the composer`);
   if (workers.cardHeights.length !== 1) {
     problems.push(`a subagent card changed height while it ran: ${workers.cardHeights.join(", ")}px`);
   }
