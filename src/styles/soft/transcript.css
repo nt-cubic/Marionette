@@ -428,7 +428,14 @@
   transform: translateX(-100%);
 }
 
-/* Thought preview: muted label, 12.5/1.55 body in text ink, 58px window. */
+/* Thought preview: muted label, 12.5/1.55 body in text ink, six-line window,
+   10px below the chart (the card's own gap; it sat 3px under it). */
+:root[data-style="soft"] .event-list .activity-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 :root[data-style="soft"] .event-list .activity-thought.activity-thought {
   display: flex;
   flex-direction: column;
@@ -446,7 +453,7 @@
 }
 
 :root[data-style="soft"] .event-list .activity-thought__body .clipped-body__content {
-  height: 58px;
+  height: 117px;
 }
 
 :root[data-style="soft"] .event-list .activity-thought__body .md-body {

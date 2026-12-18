@@ -16,7 +16,7 @@ import {
   type ActivityDetailItem,
 } from "../lib/turnActivity";
 import { ClippedBody } from "./ClippedBody";
-import { PacedMarkdown } from "./PacedMarkdown";
+import { MarkdownBody } from "./MarkdownBody";
 import { RollingText } from "./RollingText";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { useT } from "../lib/i18n";
@@ -141,6 +141,43 @@ const FOLD_EASING = (() => {
 })();
 
 /**
+ * The live chart and thought fold away when the run ends instead of vanishing
+ * in one frame. Removed at once, the card lost ~170px just as the reply began
+ * from nothing, and the transcript dropped and climbed back ("往上往下",
+ * 2026-12-18). Same spring as the fold; the reply grows while this shrinks.
+ */
+function useTraceExit(trace: ReactNode) {
+  const slot = useRef<HTMLDivElement>(null);
+  const held = useRef<ReactNode>(null);
+  const [, settle] = useState(0);
+  if (trace != null) held.current = trace;
+  const leaving = trace == null && held.current != null;
+  useLayoutEffect(() => {
+    if (!leaving) return;
+    const node = slot.current;
+    const done = () => {
+      held.current = null;
+      settle((n) => n + 1);
+    };
+    const height = node?.getBoundingClientRect().height ?? 0;
+    if (!node || height === 0 || prefersReducedMotion() || typeof node.animate !== "function") {
+      done();
+      return;
+    }
+    const animation = node.animate(
+      [
+        { height: `${height}px`, opacity: 1 },
+        { height: "0px", opacity: 0 },
+      ],
+      { duration: FOLD_MS, easing: FOLD_EASING, fill: "forwards" },
+    );
+    animation.onfinish = done;
+    return () => animation.cancel();
+  }, [leaving]);
+  return { slot, shown: held.current, leaving };
+}
+
+/**
  * Controlled fold for a `<details>`: the summary click is taken over (the
  * native toggle would hide the content before any motion), and `shown` stays
  * true while the fold is still shutting.
@@ -238,13 +275,20 @@ export function ActivityPanel({
 }: FoldProps) {
   const t = useT();
   const fold = useFold(open, onToggle);
+  const exit = useTraceExit(trace);
   return (
     <section
       className={`activity-group${live ? " is-live" : ""}`}
       style={agentInkStyle(agentId)}
       aria-label={t("trace.group")}
     >
-      {trace}
+      {exit.leaving ? (
+        <div ref={exit.slot} className="activity-live-exit">
+          {exit.shown}
+        </div>
+      ) : (
+        trace
+      )}
       <details
         className={`activity-panel${live ? " is-live" : ""}${fold.shutting ? " is-shutting" : ""}`}
         open={fold.shown}
@@ -325,6 +369,9 @@ export function LiveActivityTimeline({
   );
 }
 
+/** Six lines of thought (soft 12.5/1.55, classic 12/18); CSS sets the same height. */
+const THOUGHT_MAX_PX = 120;
+
 /** A stable preview, independent of the detail fold and thought/tool switches. */
 export function LiveThoughtPreview({
   items,
@@ -340,12 +387,10 @@ export function LiveThoughtPreview({
   // Keep the previous text until the next thought has actual content. Empty
   // opening chunks must not blank the preview between two short thoughts.
   let text = "";
-  let messageKey = "thought-preview";
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const event = items[i]!.event;
     if (event.type === "thought" && event.text.trim()) {
       text = event.text;
-      messageKey = `thought-preview-${event.createdAt}`;
       break;
     }
   }
@@ -353,8 +398,11 @@ export function LiveThoughtPreview({
   return (
     <div className="activity-thought" role="group" aria-label={t("trace.thoughtPreview")}>
       <div className="activity-thought__heading">{steadyThinking ? t("trace.thinkingNow") : t("trace.recentThought")}</div>
-      <ClippedBody className="activity-thought__body" maxHeight={72} stickToBottom>
-        <PacedMarkdown text={text} live={thinking} messageKey={messageKey} />
+      <ClippedBody className="activity-thought__body" maxHeight={THOUGHT_MAX_PX} stickToBottom>
+        {/* Not paced: thoughts arrive in big bursts with long gaps, and the
+            pacer spread each burst over the gap, so a six-line window kept
+            typing for seconds after the text was all there (2026-12-18). */}
+        <MarkdownBody text={text} immediate streaming={thinking} className="md-body--reply" />
       </ClippedBody>
     </div>
   );

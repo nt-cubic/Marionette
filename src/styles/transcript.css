@@ -1480,8 +1480,10 @@
   border-color: color-mix(in srgb, var(--agent-ink, var(--accent)) 40%, var(--border));
 }
 
-/* Running: a soft light travels once round the outline (6s, hidden for the
-   second half of each lap). Ported from docs/design/ui-v2/MotionV2.html. */
+/* Running: a soft light travels once round the whole outline, clockwise from
+   the top-left, then rests (6s). It used to fade out after about two thirds of
+   the lap and in during the top edge, so on a wide card only the bottom edge
+   ever lit up (2026-12-18). */
 @property --run {
   syntax: "<angle>";
   inherits: false;
@@ -1512,13 +1514,13 @@
     --run: 0deg;
     opacity: 0;
   }
-  8% {
+  4% {
     opacity: 1;
   }
-  55% {
+  68% {
     opacity: 1;
   }
-  65% {
+  75% {
     --run: 360deg;
     opacity: 0;
   }
@@ -1545,6 +1547,11 @@
   animation: m-activity-live-in 160ms ease-out both;
 }
 
+/* The chart and thought folding away as the run ends (ActivityPanel useTraceExit). */
+.activity-live-exit {
+  overflow: hidden;
+}
+
 @keyframes m-activity-live-in {
   from {
     opacity: 0;
@@ -1562,10 +1569,10 @@
   font-weight: 600;
 }
 
-/* Once a thought appears, this four-line viewport keeps the same height for
+/* Once a thought appears, this six-line viewport keeps the same height for
    the rest of the run. Tool starts and short thoughts never collapse it. */
 .activity-thought {
-  margin: 0 10px;
+  margin: 8px 10px 0;
   padding: 0 0 8px;
   border-bottom: 1px solid var(--border);
   min-width: 0;
@@ -1578,8 +1585,9 @@
   line-height: 16px;
 }
 
+/* Six lines (ActivityPanel THOUGHT_MAX_PX). */
 .activity-thought__body .clipped-body__content {
-  height: 72px;
+  height: 108px;
 }
 
 .activity-thought__body .md-body {
