@@ -596,7 +596,7 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 某个模型」，她自己调 `marionette_delegate_task`；六期路线图（可信→过夜→可验收→可反悔→
 安静）与设计红线见 [`plan-agent-delegation.md`](./plans/plan-agent-delegation.md)。
 
-- **子代理在对话里的样子（2026-12-16）**：在跑的子代理在输入框上方各占一行（任务名、正在做的事、时长），点一下打开它的对话。对话流里的卡只记结果：谁、任务、完整回答（长了折叠）、模型、耗时、工具次数与失败步数。子代理干完叫醒主代理时，界面立即显示运行中（停止按钮、工具块展开）。
+- **子代理在对话里的样子（2026-12-16；2026-12-18 去掉输入框上方的子代理条）**：在跑的子代理只列在右栏任务区，点一下打开它的对话，× 停止。对话流里的卡只记结果：谁、任务、完整回答（长了折叠）、模型、耗时、工具次数与失败步数。子代理干完叫醒主代理时，界面立即显示运行中（停止按钮、工具块展开）。
 - **子代理路由（2026-11-30）**：Ctrl K →「子代理路由」。可设置 Agent、共享来源与模型白名单，并排列缺省目标的优先级。MCP 候选列出授权与计费额度状态，普通派活和员工派活在宿主侧执行相同的目标规则。没有可靠余额来源时标为未知。 [行为与设计](./research/research-t3code-delegation-routing.md)
 - **Cross-harness target (2026-11-30):** `delegate_task` accepts nested target agent/model/providerInstanceId/options while keeping the old top-level aliases. `mode=wait` is capped at 45 seconds and a timeout leaves the child running. `role`, `isolation=shared|worktree` and explicit task budgets are recorded and surfaced in the child card.
 - **Quota and context (2026-11-30):** parent-visible task cards omit the full goal/schema/output; status text, structured output and transcript are bounded. Completion events merge in batches of up to 10 under 16KB, and transcript reads default to 10 events, page with `afterCursor`, and stay under 12KB including the task card. The active-child cap defaults to 0 (unlimited) and is counted per parent.
