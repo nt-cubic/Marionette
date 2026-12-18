@@ -876,4 +876,53 @@ mod tests {
         reader.read_to_end(&mut out).unwrap();
         assert_eq!(out, mended_tool_stream());
     }
+
+    #[test]
+    fn streamed_non_ascii_arguments_survive_rewrite() {
+        let zh = "\u{6d4b}\u{8bd5}\u{4e2d}\u{6587}";
+        let args = format!("{{\"text\":\"{zh}\",\"n\":2500.0}}");
+        let chunk = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_zh",
+                        "type": "function",
+                        "function": { "name": "echo_zh", "arguments": args }
+                    }]
+                }
+            }]
+        });
+        let line = format!("data: {}\n", serde_json::to_string(&chunk).unwrap());
+        let out = fed_in_pieces(&[line.as_bytes()]);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(zh), "UTF-8 tool arguments must survive rewrite: {text}");
+        let v: Value = serde_json::from_str(text.trim_start_matches("data: ").trim()).unwrap();
+        assert_eq!(
+            v["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
+            format!("{{\"text\":\"{zh}\",\"n\":2500}}")
+        );
+    }
+
+    #[test]
+    fn streamed_plain_non_ascii_arguments_pass_byte_for_byte() {
+        let zh = "\u{6d4b}\u{8bd5}\u{4e2d}\u{6587}";
+        let chunk = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_zh2",
+                        "type": "function",
+                        "function": { "name": "echo_zh", "arguments": format!("{{\"text\":\"{zh}\"}}") }
+                    }]
+                }
+            }]
+        });
+        let line = format!("data: {}\n", serde_json::to_string(&chunk).unwrap());
+        let out = fed_in_pieces(&[line.as_bytes()]);
+        assert_eq!(out, line.as_bytes(), "no rewrite should alter non-ASCII bytes");
+    }
 }

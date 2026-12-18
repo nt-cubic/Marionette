@@ -34,8 +34,7 @@ pub(crate) struct WholeNums {
 impl WholeNums {
     pub(crate) fn feed(&mut self, s: &str) -> String {
         let mut b = String::with_capacity(s.len());
-        for &c in s.as_bytes() {
-            let c = c as char;
+        for c in s.chars() {
             if self.num {
                 if self.zeros > 0 && c == '0' {
                     self.zeros += 1;
@@ -177,5 +176,32 @@ mod tests {
     #[test]
     fn dotless_fast_path_is_identity() {
         assert_eq!(whole_args(r#"{"a":2500}"#), r#"{"a":2500}"#);
+    }
+
+    #[test]
+    fn non_ascii_text_is_preserved_while_zero_fraction_is_shed() {
+        let zh = "\u{6d4b}\u{8bd5}\u{4e2d}\u{6587}";
+        let s = format!("{{\"text\":\"{zh}\",\"n\":2500.0}}");
+        assert_eq!(
+            whole_args(&s),
+            format!("{{\"text\":\"{zh}\",\"n\":2500}}")
+        );
+        // Split at a char boundary: streaming must keep UTF-8 intact.
+        let cut = s.find('5').unwrap();
+        let mut n = WholeNums::default();
+        let mut out = String::new();
+        out.push_str(&n.feed(&s[..cut]));
+        out.push_str(&n.feed(&s[cut..]));
+        assert_eq!(out, whole_args(&s));
+        assert!(out.contains(zh));
+    }
+
+    #[test]
+    fn non_ascii_text_without_numbers_is_unchanged() {
+        let zh = "\u{6d4b}\u{8bd5}\u{4e2d}\u{6587}";
+        let s = format!("{{\"text\":\"{zh}\"}}");
+        let mut n = WholeNums::default();
+        assert_eq!(n.feed(&s), s);
+        assert_eq!(whole_args(&s), s);
     }
 }
