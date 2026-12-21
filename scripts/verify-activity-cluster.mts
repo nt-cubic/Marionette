@@ -8,6 +8,7 @@ import { diffRoll, dwellRemaining } from "../src/lib/rollText.ts";
 import type { SessionEvent } from "../src/lib/types.ts";
 import {
   clusterActivityRuns,
+  activityFoldOpen,
   activityRunStartedMs,
   activityRunUntilMs,
   ACTIVITY_COMMUNICATION_MIN_MS,
@@ -19,7 +20,9 @@ import {
   tallySegments,
   groupConsecutiveByKind,
   LIVE_AXIS_FLOOR_MS,
+  LIVE_TRACE_AFTER_MS,
   liveAxisMs,
+  liveTraceDelayMs,
   summarizeActivity,
   tailActivityFoldKey,
   tallyWord,
@@ -705,6 +708,21 @@ check("the trailing run is found through delivery cards", () => {
     tailActivityFoldKey([{ kind: "activity", key: "act-1" }, { kind: "row", key: "reply" }]),
     null,
   );
+});
+
+check("a running activity fold defaults open and an explicit pin wins", () => {
+  assert.equal(activityFoldOpen(undefined, true), true);
+  assert.equal(activityFoldOpen(undefined, false), false);
+  assert.equal(activityFoldOpen(false, true), false);
+  assert.equal(activityFoldOpen(true, false), true);
+});
+
+check("a resumed live trace keeps only the remaining 900ms grace", () => {
+  assert.equal(LIVE_TRACE_AFTER_MS, 900);
+  assert.equal(liveTraceDelayMs(1_000, 1_200), 700);
+  assert.equal(liveTraceDelayMs(1_000, 1_000 + LIVE_TRACE_AFTER_MS), 0);
+  assert.equal(liveTraceDelayMs(0, 5_000), 0);
+  assert.equal(liveTraceDelayMs(undefined, 5_000), LIVE_TRACE_AFTER_MS);
 });
 
 console.log("\nthe tally and the status roll only what changed (components/RollingText.tsx):");

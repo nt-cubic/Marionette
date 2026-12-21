@@ -53,6 +53,7 @@ import { mergeStaffTaskUnits, type StaffTaskUnit } from "../lib/staffWorkbench";
 import { StaffChatStarter, StaffTaskCard, type StaffChatWork } from "./staff/StaffTaskCard";
 import { diffTargetPath, isImagePath, isWorkspaceDiffPath, splitToolBody } from "../lib/toolBody";
 import {
+  activityFoldOpen,
   activityRunStartedMs,
   activityRunUntilMs,
   activityTimeline,
@@ -3229,12 +3230,14 @@ export function TranscriptView({
               viewRunning,
             );
             const liveEvent = liveItem?.event ?? null;
-            // Live chart sits ABOVE a separate, closed detail fold so bars
-            // can update without opening the body. After the run the chart
-            // hides with the fold; opening the tally shows the same
-            // occupancy freeze-frame, not a short-axis tick chart.
+            // Live chart sits ABOVE the detail fold so bars can update without
+            // touching the cards. The running run's detail fold defaults OPEN
+            // (a user pin still wins); after the run it closes to the tally.
+            // Opening a historical tally shows the same occupancy freeze-frame,
+            // not a short-axis tick chart.
             const live = liveItem != null || (unit.key === tailFoldKey && viewRunning);
-            const open = activityFoldPins.get(unit.key) ?? false;
+            const open = activityFoldOpen(activityFoldPins.get(unit.key), live);
+            const firstStepMs = Date.parse(unit.items[0]?.event.createdAt ?? "");
             const groups = groupConsecutiveByKind(unit.items);
             const startedAtMs = activityRunStartedMs(unit.items, visibleEvents, session.id);
             const untilMs = activityRunUntilMs(unit.items, visibleEvents, session.id);
@@ -3264,7 +3267,7 @@ export function TranscriptView({
                 agentId={runAgentId}
                 cwd={session.cwd}
                 trace={live ? (
-                  <LiveTrace>
+                  <LiveTrace firstStepMs={Number.isFinite(firstStepMs) ? firstStepMs : undefined}>
                     <LiveActivityTimeline
                       items={unit.items}
                       live

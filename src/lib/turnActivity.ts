@@ -339,6 +339,32 @@ export type ActivityTailUnit = {
   key: string;
 };
 
+/** How long a newly started run waits before its live trace unfolds. */
+export const LIVE_TRACE_AFTER_MS = 900;
+
+/**
+ * Default detail-fold state for one activity run. A running run opens by
+ * default; an explicit user pin always wins. Finished runs stay closed unless
+ * the reader opened them.
+ */
+export function activityFoldOpen(pinned: boolean | undefined, live: boolean): boolean {
+  return pinned ?? live;
+}
+
+/**
+ * Remaining startup grace for a live trace. A group already older than 900ms
+ * (returning to a tab/window or draining a hidden-window backlog) returns 0,
+ * so it renders on the first paint instead of unfolding later and moving the
+ * transcript under the reader.
+ */
+export function liveTraceDelayMs(
+  firstStepMs: number | null | undefined,
+  now = Date.now(),
+): number {
+  if (firstStepMs == null || !Number.isFinite(firstStepMs)) return LIVE_TRACE_AFTER_MS;
+  return Math.max(0, LIVE_TRACE_AFTER_MS - Math.max(0, now - firstStepMs));
+}
+
 /**
  * Key of the activity run at the very end of the rail, skipping delivery cards
  * and employee task cards anchored after it. Its time chart stays visible

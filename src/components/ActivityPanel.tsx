@@ -6,6 +6,7 @@ import {
   formatStepDuration,
   formatSpanDuration,
   LIVE_AXIS_FLOOR_MS,
+  liveTraceDelayMs,
   liveAxisMs,
   oneLine,
   tallyWord,
@@ -320,20 +321,28 @@ export function ActivityPanel({
  * while only thought appeared to grow.
  */
 
-/** How long a run has to be going before its chart and thoughts unfold. */
-const LIVE_TRACE_AFTER_MS = 900;
-
 /**
  * The live part of a running group. A run that is over in a moment stays one
  * row: unfolding the chart for a tenth of a second and taking it away again
- * made the whole transcript twitch at every tool call.
+ * made the whole transcript twitch at every tool call. A group already older
+ * than the startup grace when this mounts (tab/window return, resumed backlog)
+ * captures a zero delay, so it appears on the first paint instead of unfolding
+ * again under the reader.
  */
-export function LiveTrace({ children }: { children: ReactNode }) {
-  const [shown, setShown] = useState(false);
+export function LiveTrace({
+  children,
+  firstStepMs,
+}: {
+  children: ReactNode;
+  firstStepMs?: number;
+}) {
+  const [delayMs] = useState(() => liveTraceDelayMs(firstStepMs));
+  const [shown, setShown] = useState(delayMs <= 0);
   useEffect(() => {
-    const timer = window.setTimeout(() => setShown(true), LIVE_TRACE_AFTER_MS);
+    if (delayMs <= 0) return;
+    const timer = window.setTimeout(() => setShown(true), delayMs);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [delayMs]);
   return shown ? <div className="activity-live">{children}</div> : null;
 }
 
