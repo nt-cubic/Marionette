@@ -27,6 +27,9 @@
 //! - 旧版写进 home patch 的托管块由 [`migrate_legacy_home_patch`] 一次性清掉
 //!   （先备份原文件）；dsh-acp 的默认模型若指向已消失的 provider 也一并改指
 //!   `marionette`。
+//! - 旧版写进 `~/.dsh/.credentials.yaml` 的 `MARIONETTE_API_KEY: magpie`
+//!   由 [`migrate_legacy_credentials_ref`] 一次性清掉（先备份）。DSH 会优先用
+//!   这个持久化 ref，留着会让新注入的 48-hex 环境变量令牌被旧占位值盖掉。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,6 +84,10 @@ pub fn dsh_standalone_model_path() -> Option<PathBuf> {
     Some(crate::acp::dsh_home()?.join(STANDALONE_MODEL_FILE))
 }
 
+pub fn dsh_credentials_path() -> Option<PathBuf> {
+    Some(crate::acp::dsh_home()?.join(".credentials.yaml"))
+}
+
 /// spawn 时刻入口（acp.rs 的 DSH 分支）。
 ///
 /// - 引擎 Running 且目录非空 → 重写 bundle → `Ok(Some(dir))`（调用方加
@@ -116,6 +123,15 @@ pub fn refresh_marionette_route() -> Result<Option<PathBuf>, String> {
                     "warn",
                     "",
                     "legacy dsh home-patch cleanup failed",
+                    Some(&error),
+                );
+            }
+            if let Err(error) = migrate_legacy_credentials_ref() {
+                crate::debug_log::append(
+                    "bridge",
+                    "warn",
+                    "",
+                    "legacy dsh credentials cleanup failed",
                     Some(&error),
                 );
             }
@@ -267,6 +283,102 @@ pub fn migrate_legacy_home_patch() -> Result<bool, String> {
         Some(path) => migrate_legacy_patch_at(&path),
         None => Ok(false),
     }
+}
+
+/// 一次性迁移：删掉旧版写进 `~/.dsh/.credentials.yaml` 的
+/// `refs.MARIONETTE_API_KEY: magpie`。
+///
+/// 只删值是旧占位令牌 `magpie` 的那一行；用户自己在 DSH 里保存的其它 API key
+/// 或非占位值一律不动。删之前备份为 `.credentials.marionette-bak`。
+pub fn migrate_legacy_credentials_ref() -> Result<bool, String> {
+    match dsh_credentials_path() {
+        Some(path) => migrate_legacy_credentials_at(&path),
+        None => Ok(false),
+    }
+}
+
+fn migrate_legacy_credentials_at(path: &Path) -> Result<bool, String> {
+    let original = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(crate::ts!(
+                "读取 {} 失败: {error}",
+                "Failed to read {}: {error}",
+                path.display()
+            ))
+        }
+    };
+    let Some(next) = strip_legacy_credentials_ref(&original) else {
+        return Ok(false);
+    };
+    let backup = path.with_extension("marionette-bak");
+    fs::write(&backup, &original).map_err(|e| {
+        crate::ts!(
+            "备份 {} 失败: {e}",
+            "Failed to back up {}: {e}",
+            backup.display()
+        )
+    })?;
+    crate::model_bridge::write_text_atomic_pub(path, &next).map_err(|e| {
+        crate::ts!(
+            "写入 {} 失败: {e}",
+            "Failed to write {}: {e}",
+            path.display()
+        )
+    })?;
+    crate::debug_log::append(
+        "bridge",
+        "info",
+        "",
+        "removed legacy MARIONETTE_API_KEY ref from dsh credentials",
+        Some(&backup.display().to_string()),
+    );
+    Ok(true)
+}
+
+/// 文本外科：只删 `refs:` 块内值为旧占位 `magpie` 的 `MARIONETTE_API_KEY`。
+/// 其它 ref、注释和顶层键原样保留；refs 清空后写成 YAML 合法的 `refs: {}`。
+fn strip_legacy_credentials_ref(original: &str) -> Option<String> {
+    let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
+    let refs_line = lines
+        .iter()
+        .position(|line| key_of(line).is_some_and(|(indent, key)| indent == 0 && key == "refs"))?;
+    let inline = scalar_value(&lines[refs_line]);
+    if !inline.is_empty() {
+        return None;
+    }
+    let block_end = ((refs_line + 1)..lines.len())
+        .find(|&i| key_of(&lines[i]).is_some_and(|(indent, _)| indent == 0))
+        .unwrap_or(lines.len());
+    let legacy: Vec<usize> = ((refs_line + 1)..block_end)
+        .filter(|&i| {
+            key_of(&lines[i]).is_some_and(|(indent, key)| {
+                indent > 0
+                    && key == MARIONETTE_TOKEN_ENV
+                    && scalar_value(&lines[i]) == crate::engine::ENGINE_TOKEN
+            })
+        })
+        .collect();
+    if legacy.is_empty() {
+        return None;
+    }
+    let removed = legacy.len();
+    for index in legacy.into_iter().rev() {
+        lines.remove(index);
+    }
+    let block_end = block_end - removed;
+    let has_child = ((refs_line + 1)..block_end)
+        .any(|i| key_of(&lines[i]).is_some_and(|(indent, _)| indent > 0));
+    if !has_child {
+        let indent = " ".repeat(indent_of(&lines[refs_line]));
+        lines[refs_line] = format!("{indent}refs: {{}}");
+    }
+    let mut out = lines.join("\n");
+    if original.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
 }
 
 fn migrate_legacy_patch_at(path: &Path) -> Result<bool, String> {
@@ -700,6 +812,45 @@ mod tests {
         .unwrap();
         assert!(migrate_legacy_patch_at(&patch).unwrap());
         assert_eq!(fs::read_to_string(&patch).unwrap(), "[]\n");
+    }
+
+    // ── 旧 credentials ref 迁移 ─────────────────────────────────────────────
+
+    #[test]
+    fn credentials_migration_removes_only_legacy_placeholder() {
+        let dir = temp_dir("creds");
+        let path = dir.join(".credentials.yaml");
+        fs::write(
+            &path,
+            "version: 1\nrefs:\n  OPENCODE_GO_API_KEY: sk-user\n  MARIONETTE_API_KEY: magpie\n",
+        )
+        .unwrap();
+        assert!(migrate_legacy_credentials_at(&path).unwrap());
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(after, "version: 1\nrefs:\n  OPENCODE_GO_API_KEY: sk-user\n");
+        let backup = path_text(&path.with_extension("marionette-bak"));
+        assert!(backup.contains("MARIONETTE_API_KEY: magpie"));
+        assert!(!migrate_legacy_credentials_at(&path).unwrap());
+    }
+
+    #[test]
+    fn credentials_migration_empties_refs_mapping() {
+        let dir = temp_dir("creds_empty");
+        let path = dir.join(".credentials.yaml");
+        fs::write(&path, "version: 1\nrefs:\n  MARIONETTE_API_KEY: 'magpie'\n").unwrap();
+        assert!(migrate_legacy_credentials_at(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "version: 1\nrefs: {}\n");
+        assert!(!migrate_legacy_credentials_at(&path).unwrap());
+    }
+
+    #[test]
+    fn credentials_migration_keeps_user_supplied_ref_value() {
+        let dir = temp_dir("creds_user");
+        let path = dir.join(".credentials.yaml");
+        let original = "version: 1\nrefs:\n  MARIONETTE_API_KEY: user-key\n";
+        fs::write(&path, original).unwrap();
+        assert!(!migrate_legacy_credentials_at(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 
     fn path_text(path: &Path) -> String {
