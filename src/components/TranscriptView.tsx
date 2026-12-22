@@ -3434,12 +3434,11 @@ export function TranscriptView({
             );
             const liveEvent = liveItem?.event ?? null;
             // Live chart sits ABOVE the detail fold so bars can update without
-            // touching the cards. The running run's detail fold defaults OPEN
-            // (a user pin still wins); after the run it closes to the tally.
-            // Opening a historical tally shows the same occupancy freeze-frame,
-            // not a short-axis tick chart.
+            // touching the cards. The detail fold stays CLOSED during and after
+            // a run unless the user opened it. Opening a historical tally shows
+            // the same occupancy freeze-frame, not a short-axis tick chart.
             const live = liveItem != null || (unit.key === tailFoldKey && viewRunning);
-            const open = activityFoldOpen(activityFoldPins.get(unit.key), live);
+            const open = activityFoldOpen(activityFoldPins.get(unit.key));
             const firstStepMs = Date.parse(unit.items[0]?.event.createdAt ?? "");
             const groups = groupConsecutiveByKind(unit.items);
             const startedAtMs = activityRunStartedMs(unit.items, visibleEvents, session.id);

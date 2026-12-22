@@ -5,6 +5,7 @@
  * Run: npx tsx scripts/verify-project-shelf.mts
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   temporaryProjectsForShelf,
   temporarySessionReason,
@@ -103,6 +104,23 @@ check("error outranks waiting in the project reason", () => {
     session("bad", "lib", "error"),
   ];
   assert.equal(temporaryProjectsForShelf(projects, sessions)[0]?.reason, "error");
+});
+
+check("classic shelf rows keep one compact type scale", () => {
+  const css = readFileSync(new URL("../src/styles/v2/shelf.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /font-size:\s*(?:14|15)px/);
+  assert.match(
+    css,
+    /\.project-tree \.project-row__content strong\s*\{[^}]*font-size:\s*12\.5px;[^}]*font-weight:\s*600;/s,
+  );
+  assert.match(
+    css,
+    /\.project-tree \.staff-row__name strong\s*\{[^}]*font-size:\s*12\.5px;[^}]*font-weight:\s*600;/s,
+  );
+  assert.match(
+    css,
+    /\.project-tree \.session-row__content strong\s*\{[^}]*font-size:\s*12\.5px;[^}]*font-weight:\s*500;/s,
+  );
 });
 
 console.log(`\n${passed} checks passed.`);

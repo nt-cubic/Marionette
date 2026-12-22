@@ -711,11 +711,10 @@ check("the trailing run is found through delivery cards", () => {
   );
 });
 
-check("a running activity fold defaults open and an explicit pin wins", () => {
-  assert.equal(activityFoldOpen(undefined, true), true);
-  assert.equal(activityFoldOpen(undefined, false), false);
-  assert.equal(activityFoldOpen(false, true), false);
-  assert.equal(activityFoldOpen(true, false), true);
+check("an activity fold stays closed until the user opens it", () => {
+  assert.equal(activityFoldOpen(undefined), false);
+  assert.equal(activityFoldOpen(false), false);
+  assert.equal(activityFoldOpen(true), true);
 });
 
 check("a resumed live trace keeps only the remaining 900ms grace", () => {

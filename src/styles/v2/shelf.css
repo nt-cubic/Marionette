@@ -573,7 +573,12 @@
 
 .project-tree .chat-row.is-active .chat-row__content strong {
   color: var(--text-strong);
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.project-tree .session-row.is-active .session-row__content strong {
+  color: var(--text-strong);
+  font-weight: 600;
 }
 
 .project-tree .chat-row .chat-row__actions {
@@ -712,8 +717,8 @@
 }
 
 .project-tree .project-row__content strong {
-  font-size: 15px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--text-strong);
 }
 
@@ -726,7 +731,7 @@
   height: 12px;
 }
 
-/* Staff rows share the new 22px avatar / 15px regular name rhythm. */
+/* Staff rows share the 22px avatar and the sidebar's 12.5px name rhythm. */
 .project-tree .staff-row {
   min-height: 34px;
   margin: 0 6px;
@@ -738,8 +743,8 @@
 }
 
 .project-tree .staff-row__name strong {
-  font-size: 15px;
-  font-weight: 400;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .project-tree .project-row__temp-badge {
@@ -778,7 +783,8 @@
 }
 
 .project-tree .session-row__content strong {
-  font-size: 14px;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .project-tree .shelf-library-entry {
@@ -791,7 +797,7 @@
   background: transparent;
   color: var(--text-muted);
   font: inherit;
-  font-size: 15px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
 }
@@ -809,7 +815,7 @@
 
 .project-tree .shelf-memo-entry.shelf-memo-entry {
   height: 30px;
-  font-size: 15px;
+  font-size: 12.5px;
 }
 
 .project-tree .chat-section__chev {

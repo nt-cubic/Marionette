@@ -343,12 +343,12 @@ export type ActivityTailUnit = {
 export const LIVE_TRACE_AFTER_MS = 900;
 
 /**
- * Default detail-fold state for one activity run. A running run opens by
- * default; an explicit user pin always wins. Finished runs stay closed unless
- * the reader opened them.
+ * Default detail-fold state for one activity run. Details stay closed while
+ * the run is live and after it finishes; only an explicit user choice opens
+ * them.
  */
-export function activityFoldOpen(pinned: boolean | undefined, live: boolean): boolean {
-  return pinned ?? live;
+export function activityFoldOpen(pinned: boolean | undefined): boolean {
+  return pinned === true;
 }
 
 /**
