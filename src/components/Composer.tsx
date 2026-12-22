@@ -5,7 +5,7 @@ import { BrandMark } from "./BrandMark";
 import { previewScene } from "../lib/mockScene";
 import { useSoftStyle } from "./soft/softIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, History, Inbox, KeyRound, Maximize2, Minimize2, Pin, Plus, RotateCcw, Search, SendHorizontal, Settings2, SlidersHorizontal, Sparkles, Square, Star } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, History, Inbox, KeyRound, Maximize2, Minimize2, MoreHorizontal, Plus, RotateCcw, Search, SendHorizontal, Settings2, SlidersHorizontal, Sparkles, Square, Star } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -904,7 +904,7 @@ export function Composer({
     void setSessionApproval(sessionId, autoApprovesToolPrompts);
   }, [sessionId, autoApprovesToolPrompts]);
   const [menu, setMenu] = useState<
-    "mode" | "model" | "effort" | "permission" | "speed" | "agent" | "send" | "hub" | "info" | null
+    "mode" | "model" | "effort" | "permission" | "speed" | "agent" | "send" | "tools" | "hub" | "info" | null
   >(null);
   const [scheduleCustom, setScheduleCustom] = useState("");
   const [modelQuery, setModelQuery] = useState("");
@@ -4067,6 +4067,35 @@ export function Composer({
             ? t("composer.enhance")
             : t("composer.enhanceNotConfigured");
 
+  const handleEnhanceAction = useCallback(() => {
+    if (enhanceUndoActive) {
+      undoEnhance();
+      return;
+    }
+    if (enhanceBlockedByMentions) {
+      flash(t("composer.enhanceNeedsNoMentions"));
+      return;
+    }
+    if (enhanceBlockedBySlash) {
+      flash(t("composer.enhanceNotForCommand"));
+      return;
+    }
+    if (!enhanceStatus?.ready) {
+      requestOpenSettings("text");
+      return;
+    }
+    void runEnhance();
+  }, [
+    enhanceBlockedByMentions,
+    enhanceBlockedBySlash,
+    enhanceStatus?.ready,
+    enhanceUndoActive,
+    flash,
+    runEnhance,
+    t,
+    undoEnhance,
+  ]);
+
   /** Shared by the wide chip and compact hub: cold dialogs persist without spawning. */
   const toggleAlwaysApprove = () => {
     const next = !alwaysApprove;
@@ -4088,6 +4117,7 @@ export function Composer({
 
   useEffect(() => {
     if (!compactToolbar && menu === "hub") setMenu(null);
+    if (compactToolbar && menu === "tools") setMenu(null);
   }, [compactToolbar, menu]);
 
   return (
@@ -4774,16 +4804,6 @@ export function Composer({
                 </span>
               </div>
             )}
-            <button
-              className="pill-action pill-action--icon composer-tool composer-tool--memo"
-              type="button"
-              title={t("composer.saveToMemoTitle")}
-              aria-label={t("composer.saveToMemo")}
-              disabled={!hasSubstantialPromptText(draft) && imageAttachments.length === 0}
-              onClick={saveDraftToMemo}
-            >
-              <Inbox size={14} />
-            </button>
             {promptHistory.length > 0 && (
               <button
                 className="pill-action pill-action--icon composer-tool composer-tool--history"
@@ -4808,45 +4828,73 @@ export function Composer({
                 <History size={14} />
               </button>
             )}
-            {enhanceVisible ? (
+            <div className="composer-menu-anchor composer-menu-anchor--tools">
               <button
                 className={
-                  "pill-action pill-action--icon composer-tool composer-tool--enhance" +
-                  (enhanceRunning
-                    ? " is-busy"
-                    : enhanceUndoActive
-                      ? " is-undo"
-                      : enhanceStatus?.ready
-                        ? ""
-                        : " is-off")
+                  "pill-action pill-action--icon composer-tool composer-tool--more" +
+                  (enhanceUndoActive ? " is-active" : enhanceRunning ? " is-busy" : "")
                 }
                 type="button"
-                title={enhanceTitle}
-                aria-label={enhanceTitle}
-                disabled={enhanceDisabled}
-                onClick={() => {
-                  if (enhanceUndoActive) {
-                    undoEnhance();
-                    return;
-                  }
-                  if (enhanceBlockedByMentions) {
-                    flash(t("composer.enhanceNeedsNoMentions"));
-                    return;
-                  }
-                  if (enhanceBlockedBySlash) {
-                    flash(t("composer.enhanceNotForCommand"));
-                    return;
-                  }
-                  if (!enhanceStatus?.ready) {
-                    requestOpenSettings("text");
-                    return;
-                  }
-                  void runEnhance();
-                }}
+                title={t("composer.moreTools")}
+                aria-label={t("composer.moreTools")}
+                aria-haspopup="menu"
+                aria-expanded={menu === "tools"}
+                onClick={() => setMenu(menu === "tools" ? null : "tools")}
               >
-                {enhanceUndoActive ? <RotateCcw size={14} /> : <Sparkles size={14} />}
+                <MoreHorizontal size={14} />
               </button>
-            ) : null}
+              {menu === "tools" && (
+                <div
+                  className="composer-menu composer-menu--tools"
+                  role="menu"
+                  aria-label={t("composer.moreTools")}
+                >
+                  <button
+                    className="composer-menu__choice-row composer-menu__tool-row"
+                    type="button"
+                    role="menuitem"
+                    title={t("composer.saveToMemoTitle")}
+                    disabled={!hasSubstantialPromptText(draft) && imageAttachments.length === 0}
+                    onClick={() => {
+                      setMenu(null);
+                      saveDraftToMemo();
+                    }}
+                  >
+                    <Inbox size={13} aria-hidden />
+                    <span className="composer-menu__choice-label">{t("composer.saveToMemo")}</span>
+                  </button>
+                  {enhanceVisible && (
+                    <button
+                      className={
+                        "composer-menu__choice-row composer-menu__tool-row" +
+                        (enhanceUndoActive ? " is-active" : "")
+                      }
+                      type="button"
+                      role="menuitem"
+                      title={enhanceTitle}
+                      disabled={enhanceDisabled}
+                      onClick={() => {
+                        setMenu(null);
+                        handleEnhanceAction();
+                      }}
+                    >
+                      {enhanceUndoActive ? (
+                        <RotateCcw size={13} aria-hidden />
+                      ) : (
+                        <Sparkles size={13} aria-hidden />
+                      )}
+                      <span className="composer-menu__choice-label">
+                        {enhanceUndoActive
+                          ? t("composer.enhanceUndo")
+                          : enhanceRunning
+                            ? t("composer.enhancing")
+                            : t("composer.enhance")}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             {/* Compact toolbar hub. Always in the tree so a container query
                 can reveal it on the first paint of a narrow pane (JS hysteresis
                 lags one frame). Hidden by CSS when the composer is wide. */}
@@ -4960,6 +5008,30 @@ export function Composer({
                       <span className="composer-menu__hub-value">{agent.label}</span>
                       <ChevronRight size={13} aria-hidden />
                     </button>
+                    {promptHistory.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu__hub-row"
+                        onClick={() => {
+                          setMenu(null);
+                          if (historyPickerOpen) {
+                            closeHistoryPicker(true);
+                            return;
+                          }
+                          historyPickerOriginalRef.current = draft;
+                          setHistoryQuery("");
+                          setHistoryPickerIndex(0);
+                          setHistoryPickerOpen(true);
+                        }}
+                      >
+                        <span className="composer-menu__hub-name">
+                          {t("composer.historyTitle")}
+                        </span>
+                        <span className="composer-menu__hub-value" />
+                        <History size={13} aria-hidden />
+                      </button>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -4974,6 +5046,33 @@ export function Composer({
                       <span className="composer-menu__hub-value" />
                       <Inbox size={13} aria-hidden />
                     </button>
+                    {enhanceVisible && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="composer-menu__hub-row"
+                        title={enhanceTitle}
+                        disabled={enhanceDisabled}
+                        onClick={() => {
+                          setMenu(null);
+                          handleEnhanceAction();
+                        }}
+                      >
+                        <span className="composer-menu__hub-name">
+                          {enhanceUndoActive
+                            ? t("composer.enhanceUndo")
+                            : enhanceRunning
+                              ? t("composer.enhancing")
+                              : t("composer.enhance")}
+                        </span>
+                        <span className="composer-menu__hub-value" />
+                        {enhanceUndoActive ? (
+                          <RotateCcw size={13} aria-hidden />
+                        ) : (
+                          <Sparkles size={13} aria-hidden />
+                        )}
+                      </button>
+                    )}
                   </div>
                 )}
             </div>
@@ -5309,7 +5408,7 @@ export function Composer({
 
                           </>
                         )}
-                        {hasEffort && (hasModels || showKeyPrompt) && (
+                        {(hasEffort || hasSpeed) && (hasModels || showKeyPrompt) && (
                           <span className="composer-menu__divider" />
                         )}
                         {hasEffort && (
@@ -5364,6 +5463,58 @@ export function Composer({
                                     {preset.label}
                                   </button>
                                 ))}
+                          </div>
+                        )}
+                        {hasEffort && hasSpeed && (
+                          <span className="composer-menu__divider" />
+                        )}
+                        {hasSpeed && (
+                          <div className="composer-menu__effort-inline composer-menu__speed-inline">
+                            <span className="composer-menu__label">{t("v2composer.speed")}</span>
+                            <button
+                              className={!currentSpeed ? "is-selected" : ""}
+                              type="button"
+                              onClick={() => {
+                                const prev = currentSpeed;
+                                pinOptions({ speed: null });
+                                setCurrentSpeed(null);
+                                setMenu(null);
+                                void commitUpdate({ speed: null }, () => {
+                                  unpinOption("speed");
+                                  setCurrentSpeed(prev);
+                                });
+                              }}
+                            >
+                              {t("v2composer.speedStandard")}
+                              <span className="composer-menu__row-check" aria-hidden>
+                                {!currentSpeed ? <Check size={12} strokeWidth={2.5} /> : null}
+                              </span>
+                            </button>
+                            {speedOptions.map((option) => (
+                              <button
+                                key={option.id}
+                                className={currentSpeed === option.id ? "is-selected" : ""}
+                                type="button"
+                                title={option.description ?? undefined}
+                                onClick={() => {
+                                  const prev = currentSpeed;
+                                  pinOptions({ speed: option.id });
+                                  setCurrentSpeed(option.id);
+                                  setMenu(null);
+                                  void commitUpdate({ speed: option.id }, () => {
+                                    unpinOption("speed");
+                                    setCurrentSpeed(prev);
+                                  });
+                                }}
+                              >
+                                {option.label}
+                                <span className="composer-menu__row-check" aria-hidden>
+                                  {currentSpeed === option.id ? (
+                                    <Check size={12} strokeWidth={2.5} />
+                                  ) : null}
+                                </span>
+                              </button>
+                            ))}
                           </div>
                         )}
                         {effortRejected && hasModels && (
@@ -5464,25 +5615,17 @@ export function Composer({
             {/* Only shown when the *current model* advertises a tier. Codex's
                 fast mode is a per-turn service tier: it changes speed and usage,
                 never reasoning. */}
-            {hasSpeed && (
+            {hasSpeed && currentSpeed && (
               <div className="composer-menu-anchor composer-menu-anchor--speed">
                 <button
-                  className={
-                    currentSpeed
-                      ? "composer-select composer-select--speed is-on"
-                      : "composer-select composer-select--speed"
-                  }
+                  className="composer-select composer-select--speed is-on"
                   type="button"
-                  title={
-                    currentSpeed
-                      ? `${t("v2composer.speed")}: ${speedLabel ?? currentSpeed}`
-                      : t("v2composer.speedStandard")
-                  }
+                  title={`${t("v2composer.speed")}: ${speedLabel ?? currentSpeed}`}
                   aria-expanded={menu === "speed"}
                   onClick={() => setMenu(menu === "speed" ? null : "speed")}
                 >
                   <span className="composer-select__effort">
-                    {currentSpeed ? speedLabel ?? currentSpeed : "1×"}
+                    {speedLabel ?? currentSpeed}
                   </span>
                 </button>
                 {menu === "speed" && (
@@ -5534,26 +5677,6 @@ export function Composer({
               </div>
             )}
 
-            {/* ── Persistent mode (Codex `persistent` effort level) ────── */}
-            {/* The agent models "keep working on long-running tasks" as an
-                effort level; this chip is the shortcut the desktop app calls
-                the infinity button. The effort menu keeps the full list. */}
-            {persistentOption && (
-              <button
-                className={
-                  persistentOn
-                    ? "composer-select composer-select--persist is-on"
-                    : "composer-select composer-select--persist"
-                }
-                type="button"
-                title={persistentOption.description ?? t("v2composer.persistentTitle")}
-                aria-pressed={persistentOn}
-                onClick={togglePersistent}
-              >
-                <span className="composer-select__effort">∞</span>
-              </button>
-            )}
-
             {/* ── Agent switcher ──────────────────────────────────────── */}
             <div className="composer-menu-anchor composer-menu-anchor--agent">
               <button
@@ -5574,11 +5697,6 @@ export function Composer({
                 onClick={() => setMenu(menu === "agent" ? null : "agent")}
               >
                   <span className="composer-select__agent-label">{agent.label}</span>
-                  {currentAgentVersion?.installed && (
-                    <span className="composer-select__agent-version">
-                      v{currentAgentVersion.installed}
-                    </span>
-                  )}
                   {currentHasUpdate && (
                     <span className="composer-select__agent-update" aria-label={t("v2composer.updateAvailable")}>
                       <ArrowUp size={12} strokeWidth={1.5} aria-hidden />
@@ -5798,10 +5916,11 @@ export function Composer({
 
             {/* ── Send / Interrupt (Esc×2 also interrupts) ──
                 While the agent is running: non-empty draft → interrupt + send;
-                empty draft → interrupt. Right-click toggles Enter shortcut. */}
+                empty draft → interrupt. The split menu keeps queue / schedule;
+                right-click also opens it. */}
             <div className="composer-menu-anchor composer-menu-anchor--send">
-              {/* Queue (wait for the turn to end) sits before send as its own
-                  quiet button, not glued onto the send split. */}
+              {/* Queue stays contextual: it only appears while a turn is live
+                  and there is a draft to send after it. */}
               {isBusy && hasComposerContent && (
                 <button
                   className="send-button send-button--wait"
@@ -5815,23 +5934,6 @@ export function Composer({
                 >
                   <Clock size={12} aria-hidden />
                   <span className="send-button__label">{t("composer.waitTurn")}</span>
-                </button>
-              )}
-              {hasComposerContent && (
-                <button
-                  className="send-button send-button--keep-scroll"
-                  type="button"
-                  title={t("composer.sendKeepScrollTitle")}
-                  aria-label={t("composer.sendKeepScroll")}
-                  onClick={() => {
-                    setMenu(null);
-                    submitText(draft, undefined, undefined, true);
-                  }}
-                >
-                  <span className="send-button__keep-icon" aria-hidden>
-                    <SendHorizontal size={11} />
-                    <Pin className="send-button__pin" size={7} />
-                  </span>
                 </button>
               )}
               <div className="composer-send-split">

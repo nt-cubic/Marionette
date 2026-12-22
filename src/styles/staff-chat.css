@@ -262,7 +262,8 @@
 .composer.is-staff-chat .composer-menu-anchor--model,
 .composer.is-staff-chat .composer-menu-anchor--agent,
 .composer.is-staff-chat .composer-menu-anchor--info,
-.composer.is-staff-chat .composer-tool--memo,
+.composer.is-staff-chat .composer-menu-anchor--tools,
+.composer.is-staff-chat .composer-tool--history,
 .composer.is-staff-chat .composer-expand {
   display: none;
 }

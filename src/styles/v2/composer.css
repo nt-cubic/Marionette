@@ -288,35 +288,6 @@
   height: 12px;
 }
 
-.composer .send-button--keep-scroll {
-  color: var(--text-faint);
-  background: transparent;
-  border-color: transparent;
-}
-
-.composer .send-button--keep-scroll:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--panel-soft);
-  border-color: transparent;
-}
-
-.composer .send-button__keep-icon {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-}
-
-.composer .send-button__keep-icon .send-button__pin {
-  position: absolute;
-  right: -4px;
-  bottom: -3px;
-  width: 8px;
-  height: 8px;
-}
-
 .composer .composer-send-split .send-button--send {
   border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 }
@@ -380,6 +351,10 @@
 
 .composer .composer-menu__queue-row:disabled > svg {
   color: var(--text-faint);
+}
+
+.composer .composer-menu__tool-row.is-active > svg {
+  color: var(--accent);
 }
 
 /* Mode / permission rows: label left, check right */

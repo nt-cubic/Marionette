@@ -1807,6 +1807,14 @@ body.is-composer-resizing .composer {
   display: block;
 }
 
+.composer.is-compact .composer-menu-anchor--tools {
+  display: none;
+}
+
+.composer.is-compact .composer-tool--history {
+  display: none;
+}
+
 .composer.is-compact .composer__toolbar {
   flex-wrap: wrap;
   justify-content: flex-start;
@@ -1893,26 +1901,16 @@ body.is-composer-resizing .composer {
   margin-left: -5px;
 }
 
-/* 「增强提示词」: accent while rewriting and while undo is available; muted
-   until the settings resolve a usable source (the click then opens settings). */
-.composer-tool--enhance.is-busy {
-  color: var(--accent);
+/* Low-frequency composer tools: the overflow stays quiet until enhancement
+   is running or its rewrite can still be undone. */
+.composer-tool--more.is-busy {
   opacity: 0.5;
   animation: composer-enhance-pulse 1.2s ease-in-out infinite;
 }
 
-.composer-tool--enhance.is-undo {
+.composer-tool--more.is-active {
   color: var(--accent);
   opacity: 1;
-}
-
-.composer-tool--enhance.is-off {
-  opacity: 0.42;
-}
-
-.composer-tool--enhance:disabled:not(.is-busy) {
-  opacity: 0.32;
-  cursor: default;
 }
 
 @keyframes composer-enhance-pulse {
@@ -1922,7 +1920,7 @@ body.is-composer-resizing .composer {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-tool--enhance.is-busy {
+  .composer-tool--more.is-busy {
     animation: none;
   }
 }
@@ -2056,6 +2054,14 @@ body.is-composer-resizing .composer {
     display: block;
   }
 
+  .composer-menu-anchor--tools {
+    display: none;
+  }
+
+  .composer .composer-tool.composer-tool--history {
+    display: none;
+  }
+
   .composer__toolbar {
     flex-wrap: wrap;
     justify-content: flex-start;
@@ -2147,6 +2153,12 @@ body.is-composer-resizing .composer {
   padding: 6px;
   gap: 4px;
   overflow: hidden;
+}
+
+.composer-menu--tools {
+  right: auto;
+  left: 0;
+  min-width: 190px;
 }
 
 .composer-menu__search {
@@ -2688,35 +2700,6 @@ body.is-composer-resizing .composer {
 .send-button svg {
   width: 14px;
   height: 14px;
-}
-
-.send-button--keep-scroll {
-  color: var(--text-faint);
-  background: transparent;
-  border-color: transparent;
-}
-
-.send-button--keep-scroll:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--panel-soft);
-  border-color: transparent;
-}
-
-.send-button__keep-icon {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-}
-
-.send-button__keep-icon .send-button__pin {
-  position: absolute;
-  right: -4px;
-  bottom: -3px;
-  width: 8px;
-  height: 8px;
 }
 
 /* Split send: left half sends, the small right half opens the existing
