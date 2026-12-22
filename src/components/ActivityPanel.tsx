@@ -2,6 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type MouseEvent
 import {
   activitySpanLayout,
   activityTimeline,
+  ACTIVITY_FOLD_MS,
   clipTeaser,
   formatStepDuration,
   formatSpanDuration,
@@ -113,6 +114,8 @@ type FoldProps = {
   /** Session working directory for relative image paths. */
   cwd?: string | null;
   onToggle: (open: boolean) => void;
+  /** The live trace is about to fold away; let the transcript anchor its tally first. */
+  onTraceExitStart?: () => void;
   children: ReactNode;
   trace?: ReactNode;
 };
@@ -128,13 +131,12 @@ type FoldProps = {
  * The easing is the spring itself, sampled into a CSS `linear()` curve.
  */
 const FOLD_SPRING_S = 0.2;
-const FOLD_MS = 260;
 const FOLD_EASING = (() => {
   const omega = (2 * Math.PI) / FOLD_SPRING_S;
   const at = (t: number) => 1 - (1 + omega * t) * Math.exp(-omega * t);
-  const end = at(FOLD_MS / 1000);
+  const end = at(ACTIVITY_FOLD_MS / 1000);
   const points: string[] = [];
-  for (let i = 0; i <= 24; i += 1) points.push((at(((FOLD_MS / 1000) * i) / 24) / end).toFixed(4));
+  for (let i = 0; i <= 24; i += 1) points.push((at(((ACTIVITY_FOLD_MS / 1000) * i) / 24) / end).toFixed(4));
   const curve = `linear(${points.join(", ")})`;
   return typeof CSS !== "undefined" && CSS.supports?.("animation-timing-function", curve)
     ? curve
@@ -145,16 +147,20 @@ const FOLD_EASING = (() => {
  * The live chart and thought fold away when the run ends instead of vanishing
  * in one frame. Removed at once, the card lost ~170px just as the reply began
  * from nothing, and the transcript dropped and climbed back ("往上往下",
- * 2026-12-18). Same spring as the fold; the reply grows while this shrinks.
+ * 2026-12-18). Same spring as the fold; `onExitStart` lets the transcript
+ * anchor the tally first, so the reply grows while this folds in place.
  */
-function useTraceExit(trace: ReactNode) {
+function useTraceExit(trace: ReactNode, onExitStart?: () => void) {
   const slot = useRef<HTMLDivElement>(null);
   const held = useRef<ReactNode>(null);
+  const startRef = useRef(onExitStart);
+  startRef.current = onExitStart;
   const [, settle] = useState(0);
   if (trace != null) held.current = trace;
   const leaving = trace == null && held.current != null;
   useLayoutEffect(() => {
     if (!leaving) return;
+    startRef.current?.();
     const node = slot.current;
     const done = () => {
       held.current = null;
@@ -170,7 +176,7 @@ function useTraceExit(trace: ReactNode) {
         { height: `${height}px`, opacity: 1 },
         { height: "0px", opacity: 0 },
       ],
-      { duration: FOLD_MS, easing: FOLD_EASING, fill: "forwards" },
+      { duration: ACTIVITY_FOLD_MS, easing: FOLD_EASING, fill: "forwards" },
     );
     animation.onfinish = done;
     return () => animation.cancel();
@@ -232,7 +238,7 @@ function useFold(open: boolean, onToggle: (open: boolean) => void) {
     const natural = box(getComputedStyle(node), node.getBoundingClientRect().height);
     const from = current ?? (open ? flat : natural);
     const animation = node.animate([from, open ? natural : flat], {
-      duration: FOLD_MS,
+      duration: ACTIVITY_FOLD_MS,
       easing: FOLD_EASING,
       // Shutting holds the closed frame until React unmounts the body: without
       // it the body is back at full height for the frame in between.
@@ -271,12 +277,13 @@ export function ActivityPanel({
   agentId,
   cwd,
   onToggle,
+  onTraceExitStart,
   children,
   trace,
 }: FoldProps) {
   const t = useT();
   const fold = useFold(open, onToggle);
-  const exit = useTraceExit(trace);
+  const exit = useTraceExit(trace, onTraceExitStart);
   return (
     <section
       className={`activity-group${live ? " is-live" : ""}`}

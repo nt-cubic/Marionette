@@ -342,6 +342,9 @@ export type ActivityTailUnit = {
 /** How long a newly started run waits before its live trace unfolds. */
 export const LIVE_TRACE_AFTER_MS = 900;
 
+/** Shared timing for the activity disclosure / live-trace fold. */
+export const ACTIVITY_FOLD_MS = 260;
+
 /**
  * Default detail-fold state for one activity run. Details stay closed while
  * the run is live and after it finishes; only an explicit user choice opens

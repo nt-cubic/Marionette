@@ -150,8 +150,8 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
   `followFrame` / `pinToBottom` / `.event-list__spare`）。内容超过一屏后，最后一行始终贴着输入框上沿：新内容从那条边后面长出来，
   视口用临界阻尼弹簧（ω=8）跟上；连续输出 = 连续滑动，一张新卡 = 滑一次就停，没有新内容 = 完全不动。
   红线：①**末尾下面不留预留空位**——留空位再在回合结束时收掉，就是用户否掉的「最后刷一下往下掉」；②收尾必须落定
-  （差 1px 以内且够慢就直接到位），不许无限趋近（「每秒一像素往上爬」）；③唯一允许的空位是内容变短（活动卡折叠）后的 0.25s：
-  先停住等后面的内容填上，没填上才滑回末尾，空位超过视口 75% 直接落位；④别改回逐行硬顶（楼梯）或翻页留白（「一缩一缩」）；
+  （差 1px 以内且够慢就直接到位），不许无限趋近（「每秒一像素往上爬」）；③空位只用于普通内容变短（非活动组）的 0.25s 缓冲：
+  先停住等后面的内容填上，没填上才滑回末尾，空位超过视口 75% 直接落位；活动组的高度变化走 `snapTailToEnd` / `foldAnchorScrollTop` 的精确锚定，不走空位与回滑；④别改回逐行硬顶（楼梯）或翻页留白（「一缩一缩」）；
   ⑤内容高度读 `spare.offsetTop`，短对话的 `scrollHeight` 不可信。
   直接落位（不滑）只有：打开对话、落后超过 1.5 屏、没人在看、reduced-motion。
   量法：`--feel --only F6,F8 --trace`（F8 = 慢速 agent，没有新内容时应静止；`spare` 除折叠瞬间外为 0）。
@@ -159,7 +159,8 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
   运行中的标志是沿卡边顺时针绕行的一段光（`.activity-group.is-live::after`，6s 一轮），soft 样式曾把它关掉，别再关。
   这段光要**亮着绕完整一圈**（从左上起，4% 亮起、68% 开始淡出、75% 到 360°）：以前 8%–55% 才亮，宽卡上只看得见底边那一段（2026-12-18）。
 - **运行中的轨迹图 + 思考在回合转到回复时折掉，不是一帧消失**（`ActivityPanel` 的 `useTraceExit`，同折叠弹簧 0.26s）：
-  一帧删掉 ~170px 正好撞上回复从 0 字开始，对话流先掉下去再爬回来（用户说的「突然往上往下」）。思考小窗固定六行（`THOUGHT_MAX_PX`），和轨迹图隔 10px。
+  轨迹图和思考小窗在 tally 上方折掉，退出前通过 `onTraceExitStart` 先让视口以 tally 为锚；贴底时活动行每次尺寸变化都由 `snapTailToEnd` 精确钉住，不再先跳到上面再滑回来。思考小窗固定六行（`THOUGHT_MAX_PX`），和轨迹图隔 10px。
+- **活动组以 tally 为底锚（2026-12-22）**：`ActivityPanel` 的外层 `details` 用 `display:flex; flex-direction:column-reverse` 让展开的 body 显示在 summary（tally）上方，DOM 顺序仍保持 summary 在前。`TranscriptView` 在 `ResizeObserver` 检测到活动行高度变化时，贴底走 `snapTailToEnd`（同一帧把 `scrollTop` 设为 `contentHeight - clientHeight`，取消 follow 帧与 spare），阅读历史走 `foldAnchorScrollTop` 把被点或刚结束的 tally 拉回原视口 Y；`beginFoldAnchor` 由手动开合、实时轨迹退场与回合结束触发，`ACTIVITY_FOLD_MS + 140` 后释放。最终回复和 tally 留在输入框上沿，轨迹和详情在其上方原地收起/展开。回归：`verify-activity-cluster`、`verify-transcript-scroll`、`--feel --trace` 的实时轨迹回合。
 - **短列表和长列表是同一个 `VirtualRows`**（`windowed`）：满 48 行开始开窗时不重挂、不丢真实行高。以前换组件，
   总高当场少 1600px。行高补偿按**元素自己的上次高度**算，不按下标——前面插一张卡，下标就全错位了。
 - **活动卡明细默认收起**（`activityFoldOpen`）：运行中和完成后都只有用户点击才展开；实时轨迹仍在 900ms 后独立出现，短促的工具调用始终只是一行。

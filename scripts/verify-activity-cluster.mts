@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { diffRoll, dwellRemaining } from "../src/lib/rollText.ts";
 import type { SessionEvent } from "../src/lib/types.ts";
 import {
+  ACTIVITY_FOLD_MS,
   clusterActivityRuns,
   activityFoldOpen,
   activityRunStartedMs,
@@ -797,6 +798,21 @@ check("soft process card keeps trace and thought above the tally row", () => {
     css,
     /\.event-list\s+\.activity-group\s*>\s*\.activity-panel\s*\{[^}]*order\s*:\s*-1/s,
   );
+});
+
+check("activity details open above the tally without moving the anchored reply", () => {
+  assert.equal(ACTIVITY_FOLD_MS, 260);
+  const css = readFileSync(new URL("../src/styles/transcript.css", import.meta.url), "utf8");
+  assert.match(
+    css,
+    /\.activity-panel\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column-reverse/s,
+  );
+  const view = readFileSync(new URL("../src/components/TranscriptView.tsx", import.meta.url), "utf8");
+  assert.match(view, /onTraceExitStart=\{\(\) => beginFoldAnchor\(unit\.key\)\}/);
+  assert.match(view, /beginFoldAnchor\(unit\.key\)/);
+  assert.match(view, /beginFoldAnchor\(tailFoldKey\)/);
+  assert.match(view, /const activityChanged = entries\.some/);
+  assert.match(view, /snapTailToEnd\(\)/);
 });
 
 console.log(`\n${passed} checks passed`);

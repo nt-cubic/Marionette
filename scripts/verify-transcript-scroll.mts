@@ -11,6 +11,7 @@ import {
   captureScrollAnchor,
   captureScrollSnap,
   distanceFromTranscriptBottom,
+  foldAnchorScrollTop,
   isOwnScrollEvent,
   readerMovedUpUnreported,
   isNearTranscriptBottom,
@@ -423,6 +424,12 @@ check("a card that folds: hold a moment, then back to the end; a short dialog st
   let short: FollowState = { at: 0, velocity: 0, emptyFor: 0 };
   for (let i = 0; i < 60; i += 1) short = stepFollow(short, { natural: 300, clientHeight, dt: 1 / 60 });
   assert.equal(short.at, 0);
+});
+
+check("an activity fold keeps its summary on the same viewport line", () => {
+  assert.equal(foldAnchorScrollTop(400, 32), 432);
+  assert.equal(foldAnchorScrollTop(400, 0), 400);
+  assert.equal(foldAnchorScrollTop(12, -40), 0);
 });
 
 check("a chunk landing before the reader's scroll event does not pin them back", () => {

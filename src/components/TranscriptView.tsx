@@ -53,6 +53,7 @@ import { mergeStaffTaskUnits, type StaffTaskUnit } from "../lib/staffWorkbench";
 import { StaffChatStarter, StaffTaskCard, type StaffChatWork } from "./staff/StaffTaskCard";
 import { diffTargetPath, isImagePath, isWorkspaceDiffPath, splitToolBody } from "../lib/toolBody";
 import {
+  ACTIVITY_FOLD_MS,
   activityFoldOpen,
   activityRunStartedMs,
   activityRunUntilMs,
@@ -77,6 +78,7 @@ import {
   captureScrollSnap,
   consumeHoldNextSendScroll,
   distanceFromTranscriptBottom,
+  foldAnchorScrollTop,
   isOwnScrollEvent,
   readerMovedUpUnreported,
   followRoomLimit,
@@ -988,6 +990,17 @@ export function TranscriptView({
     followFrameRef.current = null;
     followRef.current = null;
   }, []);
+  /** The activity tally a user just opened/closed; kept fixed while its body folds. */
+  const foldAnchorRef = useRef<{ element: HTMLElement; top: number } | null>(null);
+  const foldAnchorTimerRef = useRef<number | null>(null);
+  const clearFoldAnchor = useCallback(() => {
+    if (foldAnchorTimerRef.current != null) {
+      window.clearTimeout(foldAnchorTimerRef.current);
+      foldAnchorTimerRef.current = null;
+    }
+    foldAnchorRef.current = null;
+  }, []);
+  useEffect(() => clearFoldAnchor, [clearFoldAnchor]);
   const cancelBottomJump = useCallback(() => {
     stopFollow();
     bottomJumpUntilRef.current = 0;
@@ -1038,6 +1051,28 @@ export function TranscriptView({
     releasedStickRef.current = released;
     setAtBottom(stick);
   }, []);
+  const beginFoldAnchor = useCallback((unitKey: string) => {
+    const el = listRef.current;
+    if (!el) return;
+    let summary: HTMLElement | null = null;
+    for (const row of el.querySelectorAll<HTMLElement>(".event-list__virt-item[data-unit-key]")) {
+      if (row.dataset.unitKey !== unitKey) continue;
+      summary = row.firstElementChild?.querySelector<HTMLElement>(":scope > .activity-panel > .activity-panel__summary") ?? null;
+      break;
+    }
+    if (!summary) return;
+    if (!stickToBottomRef.current) {
+      const rect = summary.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      if (rect.bottom <= box.top || rect.top >= box.bottom) return;
+    }
+    clearFoldAnchor();
+    foldAnchorRef.current = { element: summary, top: summary.getBoundingClientRect().top };
+    foldAnchorTimerRef.current = window.setTimeout(() => {
+      foldAnchorRef.current = null;
+      foldAnchorTimerRef.current = null;
+    }, ACTIVITY_FOLD_MS + 140);
+  }, [clearFoldAnchor]);
   /** Tracks the active anchor restore; the snapshot map itself is module-level. */
   const pendingScrollRestoreRef = useRef<{
     sessionId: string;
@@ -1046,8 +1081,9 @@ export function TranscriptView({
   } | null>(null);
   const cancelTranscriptNavigation = useCallback(() => {
     pendingScrollRestoreRef.current = null;
+    clearFoldAnchor();
     cancelBottomJump();
-  }, [cancelBottomJump]);
+  }, [cancelBottomJump, clearFoldAnchor]);
   const isRunning = session.status === "running";
 
   /**
@@ -1382,6 +1418,13 @@ export function TranscriptView({
     () => new Map(),
   );
   const [expandedKindKeys, setExpandedKindKeys] = useState<Set<string>>(() => new Set());
+  /**
+   * Trailing run keeps the live chart (clock + thought preview) until a
+   * Reply or idle follows. Then the chart hides with the fold — click the
+   * tally to see the same occupancy freeze-frame. Selections freeze
+   * liveness, see `viewRunning`.
+   */
+  const tailFoldKey = useMemo(() => tailActivityFoldKey(renderUnits), [renderUnits]);
   const previousRunningRef = useRef(viewRunning);
   useEffect(() => {
     const finished = previousRunningRef.current && !viewRunning;
@@ -1392,14 +1435,12 @@ export function TranscriptView({
     setExpandedThoughtKeys(new Set());
     setExpandedToolKeys(new Set());
   }, [viewRunning]);
-
-  /**
-   * Trailing run keeps the live chart (clock + thought preview) until a
-   * Reply or idle follows. Then the chart hides with the fold — click the
-   * tally to see the same occupancy freeze-frame. Selections freeze
-   * liveness, see `viewRunning`.
-   */
-  const tailFoldKey = useMemo(() => tailActivityFoldKey(renderUnits), [renderUnits]);
+  const previousRunningForFoldRef = useRef(viewRunning);
+  useLayoutEffect(() => {
+    const finished = previousRunningForFoldRef.current && !viewRunning;
+    previousRunningForFoldRef.current = viewRunning;
+    if (finished && tailFoldKey) beginFoldAnchor(tailFoldKey);
+  }, [beginFoldAnchor, tailFoldKey, viewRunning]);
 
   // After send: last card is still You → show ghost "Waiting for agent…"
   const lastVisible = visibleEvents[visibleEvents.length - 1];
@@ -1551,6 +1592,7 @@ export function TranscriptView({
   // Also drop leftover text selection so QuoteOverlay chrome / WebView2
   // selection ghosts cannot hide the next dialog's transcript until a click.
   useLayoutEffect(() => {
+    clearFoldAnchor();
     cancelBottomJump();
     const el = listRef.current;
     const snap = readTranscriptScrollSnap(session.id);
@@ -1583,7 +1625,7 @@ export function TranscriptView({
     setExpandedKindKeys(new Set());
     prevAwaitingRef.current = awaitingRef.current;
     window.getSelection()?.removeAllRanges();
-  }, [cancelBottomJump, resolveRestoredAnchorTop, session.id, virtual.syncFromDom, writeStick]);
+  }, [cancelBottomJump, clearFoldAnchor, resolveRestoredAnchorTop, session.id, virtual.syncFromDom, writeStick]);
 
   // Freeze transcript DOM while selecting so stream ticks cannot clear the highlight.
   useEffect(() => {
@@ -1784,6 +1826,7 @@ export function TranscriptView({
   const jumpToBottom = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
+    clearFoldAnchor();
     cancelBottomJump();
     // Explicit jump lands on the true end of content, not below leftover headroom.
     setSpare(0);
@@ -1855,7 +1898,7 @@ export function TranscriptView({
       bottomJumpFrameRef.current = window.requestAnimationFrame(step);
     };
     bottomJumpFrameRef.current = window.requestAnimationFrame(step);
-  }, [cancelBottomJump, rememberScrollSnap, virtual.forceRemeasure, virtual.syncFromDom, writeStick]);
+  }, [cancelBottomJump, clearFoldAnchor, rememberScrollSnap, virtual.forceRemeasure, virtual.syncFromDom, writeStick]);
 
   // Stick to bottom only while the user is already near the end (chat apps pattern).
   // Never key this off the activity clock / health — that caused jump/flicker bugs.
@@ -1921,6 +1964,38 @@ export function TranscriptView({
     if (!followAtRest(next, natural, el.clientHeight)) followFrameRef.current = window.requestAnimationFrame(followFrame);
   });
   /**
+   * A fold or live-trace change is not streaming text below the tail: snap the
+   * viewport to the exact end in the same resize callback, so the tally and
+   * final reply stay glued to the composer without the shrink hold or a
+   * spring-back.
+   */
+  const snapTailToEnd = useLatestCallback(() => {
+    const el = listRef.current;
+    if (!el || el.clientHeight === 0 || selectionLocked || !stickToBottomRef.current) return;
+    if (bottomJumpFrameRef.current != null) return;
+    if (followFrameRef.current != null) {
+      window.cancelAnimationFrame(followFrameRef.current);
+      followFrameRef.current = null;
+    }
+    setSpare(0);
+    const end = Math.max(0, contentHeight(el) - el.clientHeight);
+    followRef.current = { at: end, velocity: 0, emptyFor: 0 };
+    writeOwnScroll(el, end);
+  });
+  /** Keep a clicked activity tally at the same viewport Y while reading history. */
+  const alignFoldAnchor = useLatestCallback(() => {
+    const anchor = foldAnchorRef.current;
+    const el = listRef.current;
+    if (!anchor || !el) return;
+    if (!anchor.element.isConnected) {
+      clearFoldAnchor();
+      return;
+    }
+    const drift = anchor.element.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(drift) <= 0.5) return;
+    writeOwnScroll(el, foldAnchorScrollTop(el.scrollTop, drift));
+  });
+  /**
    * Keep the end of the list in view. The first time, after a trip too long to
    * watch, and when nobody is watching it is simply put there; otherwise
    * followFrame moves it, and this only keeps the place between two frames.
@@ -1930,6 +2005,10 @@ export function TranscriptView({
     if (!el || el.clientHeight === 0) return;
     // The reader is already on the way up: their scroll event decides.
     if (readerMovedUpUnreported(el, lastScrollTopRef.current)) return;
+    if (foldAnchorRef.current) {
+      if (stickToBottomRef.current) snapTailToEnd();
+      return;
+    }
     const natural = contentHeight(el);
     const state = followRef.current;
     const still = prefersReducedMotion();
@@ -1965,6 +2044,11 @@ export function TranscriptView({
     // the viewport does not follow its content while it glides).
     if (bottomJumpFrameRef.current != null) return;
     if (!listRef.current) return;
+    if (foldAnchorRef.current) {
+      if (stickToBottomRef.current) snapTailToEnd();
+      else alignFoldAnchor();
+      return;
+    }
     if (!stickToBottomRef.current) {
       restorePendingScroll();
       return;
@@ -1982,6 +2066,11 @@ export function TranscriptView({
     if (selectionLocked) return;
     // While a glide runs, the glide frame owns the offset (see jumpToBottom).
     if (bottomJumpFrameRef.current != null) return;
+    if (foldAnchorRef.current) {
+      if (stickToBottomRef.current) snapTailToEnd();
+      else alignFoldAnchor();
+      return;
+    }
     if (!stickToBottomRef.current) {
       restorePendingScroll();
       return;
@@ -1994,7 +2083,18 @@ export function TranscriptView({
     if (!el) return;
     pinIfNeeded();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(pinIfNeeded);
+    const ro = new ResizeObserver((entries) => {
+      const activityChanged = entries.some((entry) => {
+        const target = entry.target;
+        if (!(target instanceof HTMLElement) || target === el) return false;
+        return target.classList.contains("activity-group") || Boolean(target.firstElementChild?.classList.contains("activity-group"));
+      });
+      if (activityChanged && !foldAnchorRef.current && stickToBottomRef.current) {
+        snapTailToEnd();
+        return;
+      }
+      pinIfNeeded();
+    });
     ro.observe(el);
     for (const child of el.children) {
       if (child !== spareRef.current) ro.observe(child);
@@ -2449,7 +2549,10 @@ export function TranscriptView({
         className={`event-list${isLongTranscript ? " is-long" : ""}${staffChat ? " event-list--staff-chat" : ""}${atBottom ? "" : ` ${READING_CLASS}`} scrollbar-hidden`}
         onScroll={onListScroll}
         onWheel={onListWheelUp}
-        onPointerDown={cancelBottomJump}
+        onPointerDown={() => {
+          clearFoldAnchor();
+          cancelBottomJump();
+        }}
         onTouchMove={cancelTranscriptNavigation}
         onKeyDown={cancelTranscriptNavigation}
       >
@@ -3479,13 +3582,15 @@ export function TranscriptView({
                     <LiveThoughtPreview items={unit.items} thinking={liveEvent?.type === "thought"} />
                   </LiveTrace>
                 ) : null}
-                onToggle={(isOpen) =>
+                onTraceExitStart={() => beginFoldAnchor(unit.key)}
+                onToggle={(isOpen) => {
+                  beginFoldAnchor(unit.key);
                   setActivityFoldPins((current) => {
                     const next = new Map(current);
                     next.set(unit.key, isOpen);
                     return next;
-                  })
-                }
+                  });
+                }}
               >
                 {timeline ? <ActivityTimeline data={timeline} /> : null}
                 {unit.items.length === 1

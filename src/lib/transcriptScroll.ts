@@ -214,6 +214,15 @@ export function resolveScrollAnchorTop(
 }
 
 /**
+ * Keep a clicked activity tally at the same viewport Y while its details fold
+ * above it: if the summary drifted `drift` pixels, move the scroll offset by
+ * the same amount (clamped at the list's top edge).
+ */
+export function foldAnchorScrollTop(scrollTop: number, drift: number): number {
+  return Math.max(0, scrollTop + drift);
+}
+
+/**
  * Session tab positions outlive the mounted SessionView. Non-session surface
  * tabs (memo/doc/browser) unmount it, so a component-local ref used to lose
  * the illustrated tab's camera before the user returned.

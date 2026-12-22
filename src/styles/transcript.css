@@ -1301,6 +1301,15 @@
   contain: inline-size;
 }
 
+/* The tally is the anchor at the bottom of the activity card: details open
+   above it, so the tally and the reply below stay put while the fold moves.
+   The DOM keeps <summary> first for disclosure semantics; visual order is
+   reversed through the flex container. */
+.activity-panel {
+  display: flex;
+  flex-direction: column-reverse;
+}
+
 .activity-panel.is-live,
 .activity-kind.is-live {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
