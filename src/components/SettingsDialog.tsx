@@ -488,7 +488,13 @@ function GeneralPage({
       </section>
       <section className="prefs-sec">
         <div className="prefs-sec__title">{t("prefs.chatTitle")}</div>
-        <Row title={t("prefs.sendKey")} hint={t("prefs.sendKeyHint")}>
+        <Row
+          title={t("prefs.sendKey")}
+          hint={t("prefs.sendKeyHint", {
+            send: sendOnEnter ? "Enter" : "Ctrl + Enter",
+            newline: sendOnEnter ? "Ctrl + Enter" : "Enter",
+          })}
+        >
           <Seg
             value={sendOnEnter ? "enter" : "ctrl"}
             label={t("prefs.sendKey")}

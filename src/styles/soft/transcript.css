@@ -201,17 +201,14 @@
 
 /* ── Fidelity pass (2026-12-04): process card after the canvas ──────────────
    Folded: a 32px flat strip (flat ink, 1px line, 3px agent rail), 12px tally.
-   Live / open: a sunk card, padding 12 16, gap 10 — tally row first, then the
-   trace box, then the thought. */
+   Live / open: a sunk card, padding 12 16, gap 10 — trace box first, then the
+   thought preview, then the tally row at the bottom (same structure as
+   classic; the tally is the fold control for the details below it). */
 :root[data-style="soft"] .event-list .activity-group.activity-group {
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--flat, var(--raised-flat));
-}
-
-:root[data-style="soft"] .event-list .activity-group > .activity-panel {
-  order: -1;
 }
 
 :root[data-style="soft"] .event-list .activity-group > .activity-panel > .activity-panel__summary {

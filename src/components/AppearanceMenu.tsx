@@ -214,7 +214,7 @@ export function AppearanceMenu({
                   flexDirection: "column",
                   gap: 6,
                   padding: 6,
-                  borderRadius: 6,
+                  borderRadius: "var(--radius-card, 6px)",
                   background: "var(--panel-raised)",
                   boxShadow: "var(--sh-raise)",
                 }}
@@ -316,7 +316,9 @@ export function AppearanceMenu({
             padding: 0,
             border: 0,
             borderRadius: 999,
-            background: compactWhenMaximized ? "var(--dark)" : "var(--panel-muted)",
+            background: compactWhenMaximized
+              ? "var(--dark, var(--accent))"
+              : "var(--panel-muted)",
             boxShadow: compactWhenMaximized ? "var(--sh-dark)" : "var(--sh-sunk)",
           }}
         >

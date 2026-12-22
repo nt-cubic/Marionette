@@ -362,7 +362,7 @@ export const en = {
   "prefs.subDiagnostics": "Where your data lives, what you used, and reports for when things break",
   "prefs.chatTitle": "Chat",
   "prefs.sendKey": "Send message",
-  "prefs.sendKeyHint": "The other combination inserts a new line.",
+  "prefs.sendKeyHint": "{send} sends, {newline} inserts a new line",
   "prefs.suggestions": "Quick replies",
   "prefs.suggestionsHint": "When an agent offers to do something, show one-click replies like Yes / No thanks above the input.",
   "prefs.autoAnnotate": "Open the annotation window when an image is added",

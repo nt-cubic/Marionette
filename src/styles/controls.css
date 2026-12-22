@@ -2526,6 +2526,39 @@ body.is-project-reordering .project-list {
   background: var(--border);
 }
 
+/* Appearance popup: classic uses a flat v2 surface, but the three style
+   cards and the scheme thumb still need a visible selected state. */
+:root[data-style="classic"] .appearance-menu .appearance-card {
+  border: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .appearance-menu .appearance-card:hover {
+  border-color: var(--border-strong);
+}
+
+:root[data-style="classic"] .appearance-menu .appearance-card.is-selected {
+  border-color: var(--accent);
+  outline: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  outline-offset: -2px;
+}
+
+:root[data-style="classic"] .appearance-menu .appearance-segments {
+  border: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .appearance-menu .appearance-segments__thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--ind-w, 0px);
+  height: var(--ind-h, 0px);
+  border-radius: 999px;
+  background: var(--panel-raised);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0 0 1px var(--border);
+  transform: translate(var(--ind-x, 0px), var(--ind-y, 0px));
+  pointer-events: none;
+}
+
 .editor-tab.is-dragging-out {
   opacity: 0.55;
 }

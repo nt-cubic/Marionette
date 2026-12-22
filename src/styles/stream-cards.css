@@ -2691,7 +2691,6 @@ body.is-composer-resizing .composer {
 }
 
 .send-button--keep-scroll {
-  margin-right: 2px;
   color: var(--text-faint);
   background: transparent;
   border-color: transparent;

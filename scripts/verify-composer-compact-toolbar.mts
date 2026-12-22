@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const composer = readFileSync(join(root, "src/components/Composer.tsx"), "utf8");
 const css = readFileSync(join(root, "src/styles/stream-cards.css"), "utf8");
+const classicComposerCss = readFileSync(join(root, "src/styles/v2/composer.css"), "utf8");
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -90,6 +91,13 @@ check(
   "container query uses a stronger chip selector than .composer-select",
   css.includes(".composer-select.composer-select--model") &&
     css.includes(".composer-select.composer-select--agent"),
+);
+
+check(
+  "classic wait/queue button keeps its label horizontal",
+  /\.composer\s+\.send-button--wait\s*\{[^}]*width:\s*auto;[^}]*white-space:\s*nowrap;/s.test(
+    classicComposerCss,
+  ),
 );
 
 if (failures > 0) {

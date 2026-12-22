@@ -359,7 +359,7 @@ export const zh = {
   "prefs.subDiagnostics": "数据放在哪里、用了多少，以及出问题时的报告",
   "prefs.chatTitle": "对话",
   "prefs.sendKey": "发送消息",
-  "prefs.sendKeyHint": "另一种组合用来换行。",
+  "prefs.sendKeyHint": "{send} 发送，{newline} 换行",
   "prefs.suggestions": "快捷回复",
   "prefs.suggestionsHint": "Agent 问你要不要做某件事时，在输入框上方给出「好 / 不用」这类一键回复。",
   "prefs.autoAnnotate": "添加图片时自动打开标注",

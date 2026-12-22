@@ -131,11 +131,15 @@ button {
   --radius-card: var(--radius);
   --radius-ctl: var(--radius);
   --radius-bar: 1px;
-  --sh-panel: none;
-  --sh-raise: none;
-  --sh-float: none;
-  --sh-sunk: none;
-  --sh-dark: none;
+  /* `initial` makes `var(--sh-raise, classic-fallback)` use the fallback in
+     classic, while Soft's [data-style="soft"] layer provides real shadows.
+     Declaring `none` here would suppress the fallback and erase the borders /
+     selection rings that classic components get from those fallbacks. */
+  --sh-panel: initial;
+  --sh-raise: initial;
+  --sh-float: initial;
+  --sh-sunk: initial;
+  --sh-dark: initial;
   --soft-paint-side: var(--panel);
   --soft-paint-center: var(--panel);
   --soft-sh-center: none;

@@ -4,6 +4,7 @@
  * Run: npx tsx scripts/verify-activity-cluster.mts
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { diffRoll, dwellRemaining } from "../src/lib/rollText.ts";
 import type { SessionEvent } from "../src/lib/types.ts";
 import {
@@ -789,6 +790,14 @@ check("a status stays for its dwell; then the latest one shows without waiting",
   assert.equal(dwellRemaining(0, 500, dwell), 0);
   assert.equal(dwellRemaining(0, 600, dwell), 0);
   assert.equal(dwellRemaining(0, 300, 0), 0);
+});
+
+check("soft process card keeps trace and thought above the tally row", () => {
+  const css = readFileSync(new URL("../src/styles/soft/transcript.css", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    css,
+    /\.event-list\s+\.activity-group\s*>\s*\.activity-panel\s*\{[^}]*order\s*:\s*-1/s,
+  );
 });
 
 console.log(`\n${passed} checks passed`);

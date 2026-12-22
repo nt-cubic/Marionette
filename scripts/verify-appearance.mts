@@ -103,6 +103,14 @@ assert.deepEqual(attrs({ style: "relaxed", scheme: "dark", detached: true }), {
 console.log("  ok  resolveAttrs table");
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const tokensCss = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+for (const token of ["--sh-panel", "--sh-raise", "--sh-float", "--sh-sunk", "--sh-dark"]) {
+  assert.match(
+    tokensCss,
+    new RegExp(`${token}:\\s*initial;`),
+    `Classic ${token} must stay unresolved so component fallbacks apply`,
+  );
+}
 const scriptMatch = /<script>\s*([\s\S]*?)<\/script>/i.exec(html);
 assert.ok(scriptMatch?.[1], "index.html inline pre-paint script found");
 const inlineScript = scriptMatch[1];
