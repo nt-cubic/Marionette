@@ -507,6 +507,19 @@ export async function setSessionPinned(
   return invoke<import("./types").Session>("set_session_pinned", { sessionId, pinned });
 }
 
+/**
+ * Mute / unmute a dialog (2026-12-21): no completion / error chime and no
+ * taskbar flash, in the frontend and in the Rust-owned ACP alerts. Returns the
+ * saved row.
+ */
+export async function setSessionMuted(
+  sessionId: string,
+  muted: boolean,
+): Promise<import("./types").Session | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<import("./types").Session>("set_session_muted", { sessionId, muted });
+}
+
 /** Persist dialog runtime status so detached windows load the correct Interrupt/Send state. */
 export async function updateSessionStatus(
   sessionId: string,

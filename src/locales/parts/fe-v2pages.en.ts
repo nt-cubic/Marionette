@@ -22,4 +22,9 @@ export const en = {
   "v2pages.diffFindClose": "Close find",
   "v2pages.diffIgnoreWhitespace": "Ignore whitespace",
   "v2pages.diffColorblind": "Colourblind-friendly palette",
+  "v2pages.diffFilePosition": "{i} / {n}",
+  "v2pages.diffPrevFile": "Previous file (Alt ↑)",
+  "v2pages.diffNextFile": "Next file (Alt ↓)",
+  "v2pages.diffViewSplit": "Side-by-side view",
+  "v2pages.diffViewUnified": "Unified view",
 } satisfies Record<keyof typeof zh, string>;

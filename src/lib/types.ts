@@ -179,6 +179,12 @@ export type Session = {
    * separate from `status` on purpose. See SessionPresentation above.
    */
   presentation?: SessionPresentation | null;
+  /**
+   * Muted (2026-12-21): no completion / error chime and no taskbar flash for
+   * this dialog, in the frontend and in the Rust-owned ACP alerts alike. The
+   * unread dot still shows. Absent / null / false = not muted.
+   */
+  muted?: boolean | null;
 };
 
 /** Snapshot of Composer model/mode/effort bound to a dialog. */

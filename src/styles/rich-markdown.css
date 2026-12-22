@@ -153,26 +153,64 @@
 .md-spec__table-wrap {
   max-width: 100%;
   overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel, transparent);
 }
 
 .md-spec__table {
+  width: 100%;
+  min-width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .md-spec__table th,
 .md-spec__table td {
-  padding: 4px 10px 4px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
   overflow-wrap: anywhere;
 }
 
+.md-spec__table th:last-child,
+.md-spec__table td:last-child {
+  border-right: 0;
+}
+
+.md-spec__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
 .md-spec__table th {
-  color: var(--text-faint);
-  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--panel-soft);
+  font-weight: 650;
   white-space: nowrap;
+}
+
+.md-spec__table tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--panel-soft) 45%, transparent);
+}
+
+.md-spec__table tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+
+.md-body .md-spec.md-spec--table {
+  border: 0;
+  background: transparent;
+}
+
+.md-spec--table .md-spec__inner {
+  padding: 0;
+}
+
+.md-spec--table .md-spec__title {
+  margin-bottom: 6px;
 }
 
 .md-spec__cell.is-ok {
@@ -449,4 +487,56 @@
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* --- GFM alerts (`> [!NOTE]` / TIP / IMPORTANT / WARNING / CAUTION) -------- */
+
+.md-body .md-alert {
+  --alert-tone: var(--blue);
+  margin: 0.6em 0;
+  padding: 6px 10px 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--alert-tone) 28%, var(--border));
+  border-left: 3px solid var(--alert-tone);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--alert-tone) 7%, var(--panel-raised));
+  color: var(--text);
+}
+
+.md-body .md-alert--tip {
+  --alert-tone: var(--green);
+}
+
+.md-body .md-alert--important {
+  --alert-tone: var(--accent);
+}
+
+.md-body .md-alert--warning {
+  --alert-tone: var(--yellow);
+}
+
+.md-body .md-alert--caution {
+  --alert-tone: var(--red);
+}
+
+.md-alert__title {
+  margin-bottom: 2px;
+  color: var(--alert-tone);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.md-alert .md-body__p,
+.md-alert p {
+  margin: 0.3em 0;
+}
+
+.md-alert .md-body__p:first-of-type,
+.md-alert p:first-of-type {
+  margin-top: 1px;
+}
+
+.md-alert .md-body__p:last-child,
+.md-alert p:last-child {
+  margin-bottom: 1px;
 }

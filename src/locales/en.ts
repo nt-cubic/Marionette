@@ -54,6 +54,7 @@ import { en as enFeDelegate } from "./parts/fe-delegate.en";
 import { en as enFeCheapText } from "./parts/fe-cheaptext.en";
 import { en as enFeAppearance } from "./parts/fe-appearance.en";
 import { en as enFeProjlib } from "./parts/fe-projlib.en";
+import { en as enFeSessionnav } from "./parts/fe-sessionnav.en";
 
 export const en = {
   ...enCommon,
@@ -106,4 +107,5 @@ export const en = {
   ...enFeCheapText,
   ...enFeAppearance,
   ...enFeProjlib,
+  ...enFeSessionnav,
 } satisfies Record<keyof typeof zh, string>;

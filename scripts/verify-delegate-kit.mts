@@ -49,6 +49,10 @@ check(
   "delegate model slug becomes human text",
   prettyDelegateModelLabel("deepseek-v4.1-flash") === "DeepSeek V4.1 Flash",
 );
+check(
+  "engine revision is display noise",
+  prettyDelegateModelLabel("deepseek-v4.1-flash:1214") === "DeepSeek V4.1 Flash",
+);
 const routeSources = [
   {
     id: "source-c3f358329cebd120",
@@ -59,6 +63,11 @@ const routeSources = [
     id: "source-official",
     label: "deepseek.com",
     endpoint: "https://api.deepseek.com/v1",
+  },
+  {
+    id: "source-73800e7663517058",
+    label: "ollama.com",
+    endpoint: "https://ollama.com/v1",
   },
 ];
 const routeChecks: Array<[string, string, string]> = [
@@ -123,6 +132,25 @@ const routeChecks: Array<[string, string, string]> = [
     "Antigravity OpenRouter model",
     modelRouteLabel({ modelId: "openrouter/google/gemini-4-carbon" }),
     "OpenRouter/Gemini 4 Carbon",
+  ],
+  [
+    "ZCode bridged model strips engine/source/revision display noise",
+    modelRouteLabel({
+      modelId: "marionette\\source-73800e7663517058/deepseek-v4.1-flash:1214",
+      modelLabel: "Marionette Engine › source-73800e7663517058/deepseek-v4.1-flash:1214",
+      providerLabel: "Marionette Engine",
+      sources: routeSources,
+    }),
+    "Ollama/DeepSeek V4.1 Flash",
+  ],
+  [
+    "ZCode bridged model without a resolved source drops the generic bridge label",
+    modelRouteLabel({
+      modelId: "marionette\\source-deadbeef/deepseek-v4.1-flash:1214",
+      modelLabel: "Marionette Engine › source-deadbeef/deepseek-v4.1-flash:1214",
+      providerLabel: "Marionette Engine",
+    }),
+    "DeepSeek V4.1 Flash",
   ],
 ];
 for (const [name, actual, expected] of routeChecks) {

@@ -328,7 +328,7 @@ export const SpecCard = memo(function SpecCard({ raw }: { raw: string }) {
     return <SpecFailure note={t("md.specIncomplete")} raw={raw} />;
   }
   return (
-    <div className="md-spec">
+    <div className={`md-spec md-spec--${parsed.spec.type}`}>
       <SpecBoundary raw={raw}>
         <SpecBody spec={parsed.spec} />
       </SpecBoundary>

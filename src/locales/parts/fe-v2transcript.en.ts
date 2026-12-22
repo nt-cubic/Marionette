@@ -11,4 +11,8 @@ export const en = {
   "v2transcript.emptySignInHint": "Use the Sign in button above — it opens {agent}’s browser login. Come back here when done.",
   "v2transcript.waitingTitle": "Waiting for agent",
   "v2transcript.waitingBody": "Message sent. Streaming will show thinking / tools / reply here.",
+  "v2transcript.copyReply": "Copy reply",
+  "v2transcript.copied": "Copied",
+  "v2transcript.copyPlainFailed": "Couldn't copy as plain text",
+  "v2transcript.copyClipboardDenied": "Clipboard unavailable — check system clipboard permissions and try again",
 } satisfies Record<keyof typeof zh, string>;

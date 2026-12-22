@@ -124,6 +124,26 @@
   filter: brightness(1.06);
 }
 
+:root[data-style="soft"] .composer .send-button.send-button--keep-scroll {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  color: var(--text-faint);
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-style="soft"] .composer .send-button.send-button--keep-scroll:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-soft);
+  box-shadow: none;
+  filter: none;
+}
+
 :root[data-style="soft"] .composer .send-button.is-ready,
 :root[data-style="soft"] .composer .send-button.is-ready:hover:not(:disabled) {
   border-color: transparent;

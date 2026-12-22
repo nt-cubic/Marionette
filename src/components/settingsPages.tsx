@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, RotateCcw } from "lucide-react";
 import {
   getDebugLogPath,
   isTauriRuntime,
@@ -9,6 +9,16 @@ import {
 } from "../lib/api";
 import type { ContextInventory } from "../lib/types";
 import { describeShortcut, readCaptureShortcut, subscribeCaptureShortcut } from "../lib/captureShortcut";
+import {
+  KEYBINDING_DEFS,
+  bindKeybinding,
+  chordFromEvent,
+  effectiveChord,
+  readKeybindingOverrides,
+  saveKeybindingOverrides,
+  type KeybindingId,
+  type KeybindingOverrides,
+} from "../lib/keybindings";
 import { useT, type DictKey } from "../lib/i18n";
 import { Row, Switch } from "./prefsKit";
 import { UniversalPluginsSection } from "./UniversalPluginsSection";
@@ -32,42 +42,150 @@ function Keys({ chord }: { chord: string }) {
   );
 }
 
-const SHORTCUTS: { group: DictKey; rows: [DictKey, string][] }[] = [
-  {
-    group: "prefs.keysGeneral",
-    rows: [
-      ["capture.conflict.palette", "Ctrl+K"],
-      ["palette.openSettings", "Ctrl+,"],
-      ["capture.conflict.find", "Ctrl+F"],
-    ],
-  },
+const SHORTCUT_GROUPS: {
+  group: DictKey;
+  ids: KeybindingId[];
+  extraRows?: [DictKey, string][];
+}[] = [
+  { group: "prefs.keysGeneral", ids: ["palette", "settings", "find"] },
   {
     group: "prefs.keysTabs",
-    rows: [
-      ["capture.conflict.newChat", "Ctrl+T"],
-      ["capture.conflict.closeTab", "Ctrl+W"],
-      ["capture.conflict.reopenTab", "Ctrl+Shift+T"],
-      ["capture.conflict.nextTab", "Ctrl+Tab"],
-      ["capture.conflict.prevTab", "Ctrl+Shift+Tab"],
-      ["capture.conflict.tabSwitch", "Ctrl+1…9"],
-    ],
+    ids: ["newChat", "closeTab", "reopenTab", "nextTab", "prevTab"],
+    extraRows: [["capture.conflict.tabSwitch", "Ctrl+1…9"]],
+  },
+  {
+    group: "prefs.keysNavigate",
+    ids: ["prevNeedsYou", "nextNeedsYou", "prevPrompt", "nextPrompt", "jumpMessage"],
   },
   {
     group: "prefs.keysComposer",
-    rows: [["capture.conflict.pasteInline", "Ctrl+Shift+V"]],
+    ids: [],
+    extraRows: [["capture.conflict.pasteInline", "Ctrl+Shift+V"]],
   },
 ];
 
 export function ShortcutsPage() {
   const t = useT();
   const [capture, setCapture] = useState(() => describeShortcut(readCaptureShortcut()));
+  const [overrides, setOverrides] = useState<KeybindingOverrides>(() => readKeybindingOverrides());
+  const [recording, setRecording] = useState<KeybindingId | null>(null);
+  const [notice, setNotice] = useState("");
   useEffect(() => subscribeCaptureShortcut((next) => setCapture(describeShortcut(next))), []);
+
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setRecording(null);
+        setNotice("");
+        return;
+      }
+      if (["Control", "Shift", "Alt", "Meta", "OS", "CapsLock"].includes(event.key)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const chord = chordFromEvent(event);
+      if (!chord) return;
+      const result = bindKeybinding(overrides, recording, chord);
+      if (!result.ok) {
+        if (result.error === "conflict" && result.conflictId) {
+          const other = KEYBINDING_DEFS.find((def) => def.id === result.conflictId);
+          setNotice(
+            t("prefs.keysConflict", {
+              chord,
+              command: other ? t(other.labelKey as DictKey) : result.conflictId,
+            }),
+          );
+        } else if (result.error === "weak") {
+          setNotice(t("prefs.keysWeak", { chord }));
+        } else {
+          setNotice(t("prefs.keysInvalid"));
+        }
+        return;
+      }
+      setOverrides(result.overrides);
+      saveKeybindingOverrides(result.overrides);
+      setRecording(null);
+      setNotice("");
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recording, overrides, t]);
+
+  const resetOne = (id: KeybindingId) => {
+    const def = KEYBINDING_DEFS.find((row) => row.id === id);
+    if (!def) return;
+    const result = bindKeybinding(overrides, id, def.defaultChord);
+    if (!result.ok) {
+      if (result.error === "conflict" && result.conflictId) {
+        const other = KEYBINDING_DEFS.find((row) => row.id === result.conflictId);
+        setNotice(
+          t("prefs.keysConflict", {
+            chord: def.defaultChord,
+            command: other ? t(other.labelKey as DictKey) : result.conflictId,
+          }),
+        );
+      }
+      return;
+    }
+    setOverrides(result.overrides);
+    saveKeybindingOverrides(result.overrides);
+    setNotice("");
+  };
+
   return (
     <>
-      {SHORTCUTS.map((block, index) => (
+      <p className="prefs-note">{t("prefs.keysRebindHint")}</p>
+      {notice ? (
+        <p className="prefs-note" role="alert">
+          {notice}
+        </p>
+      ) : null}
+      {SHORTCUT_GROUPS.map((block, index) => (
         <section key={block.group} className={index === 0 ? "prefs-sec is-first" : "prefs-sec"}>
           <div className="prefs-sec__title">{t(block.group)}</div>
-          {block.rows.map(([label, chord]) => (
+          {block.ids.map((id) => {
+            const def = KEYBINDING_DEFS.find((row) => row.id === id);
+            if (!def) return null;
+            const label = t(def.labelKey as DictKey);
+            const chord = effectiveChord(id, overrides);
+            const isRecording = recording === id;
+            return (
+              <Row key={id} title={label}>
+                <span className="prefs-keys-edit">
+                  <button
+                    type="button"
+                    className={`prefs-btn prefs-keys-btn${isRecording ? " is-recording" : ""}`}
+                    aria-label={t("prefs.keysRebind", { command: label })}
+                    aria-pressed={isRecording}
+                    onClick={() => {
+                      setNotice("");
+                      setRecording(isRecording ? null : id);
+                    }}
+                  >
+                    {isRecording ? (
+                      <span className="prefs-keys-recording">{t("prefs.keysRecording")}</span>
+                    ) : (
+                      <Keys chord={chord} />
+                    )}
+                  </button>
+                  {overrides[id] ? (
+                    <button
+                      type="button"
+                      className="prefs-btn prefs-keys-reset"
+                      title={t("prefs.keysReset")}
+                      aria-label={t("prefs.keysReset")}
+                      onClick={() => resetOne(id)}
+                    >
+                      <RotateCcw size={13} aria-hidden />
+                    </button>
+                  ) : null}
+                </span>
+              </Row>
+            );
+          })}
+          {(block.extraRows ?? []).map(([label, chord]) => (
             <Row key={label} title={t(label)}>
               <Keys chord={chord} />
             </Row>

@@ -323,6 +323,14 @@
   box-shadow: none;
 }
 
+/* Tables read like the GFM tables they replace: no extra card frame around
+   the grid, so the header/rows are the only border structure on screen. */
+.md-body .md-spec.md-spec.md-spec--table {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 .md-body .md-spec .md-spec__title {
   font-size: 13px;
   font-weight: 600;
@@ -452,6 +460,37 @@
 .diff-page__icon:hover {
   background: var(--panel-soft);
   color: var(--text-strong);
+}
+
+.diff-page__icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.diff-page__icon:disabled:hover {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.diff-page__icon--sm {
+  width: 24px;
+  height: 24px;
+}
+
+.diff-page__file-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.diff-page__file-pos {
+  min-width: 40px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .diff-page__text-btn {
@@ -710,6 +749,14 @@
 .diff-page.is-colorblind .file-diff-card__line.is-del {
   background: color-mix(in srgb, #d55e00 13%, transparent);
   color: color-mix(in srgb, #d55e00 76%, var(--text));
+}
+
+.diff-page.is-colorblind .file-diff-card__line.is-add .file-diff-card__chg {
+  background: color-mix(in srgb, #0072b2 32%, transparent);
+}
+
+.diff-page.is-colorblind .file-diff-card__line.is-del .file-diff-card__chg {
+  background: color-mix(in srgb, #d55e00 32%, transparent);
 }
 
 .diff-page.is-colorblind .file-diff-card__line.is-ws-ignored.is-add,

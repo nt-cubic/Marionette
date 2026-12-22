@@ -1,0 +1,160 @@
+/* Actionable desktop attention popup (attention.html).
+   Visual language: 1px edge, 3px radius, no shadow, accent only on the
+   primary action. Light theme is the default; dim follows the app's theme. */
+
+:root {
+  --att-bg: #ffffff;
+  --att-panel: #f4f4f5;
+  --att-border: #e2e2e6;
+  --att-text: #111113;
+  --att-muted: #5c5c63;
+  --att-faint: #8a8a92;
+  --att-accent: #1f8a76;
+  --att-red: #c0392b;
+}
+
+html[data-theme="dim"] {
+  --att-bg: #23282e;
+  --att-panel: #2c333b;
+  --att-border: #3b434d;
+  --att-text: #eef0f2;
+  --att-muted: #b4bcc6;
+  --att-faint: #8b95a1;
+  --att-accent: #5fb7a4;
+  --att-red: #e06c5f;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: var(--att-bg);
+  color: var(--att-text);
+  font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden;
+  user-select: none;
+}
+
+.attention {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 100%;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--att-border);
+  border-left: 3px solid var(--att-accent);
+  border-radius: 3px;
+  background: var(--att-bg);
+}
+
+.attention--empty {
+  border: 0;
+  background: transparent;
+}
+
+.attention__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.attention__dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--att-accent);
+}
+
+.attention__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.attention__detail {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--att-muted);
+  font-size: 12.5px;
+  word-break: break-word;
+  user-select: text;
+}
+
+.attention__hint {
+  color: var(--att-faint);
+  font-size: 11px;
+}
+
+.attention__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.attention__btn {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--att-border);
+  border-radius: 3px;
+  background: var(--att-panel);
+  color: var(--att-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention__btn:hover:not(:disabled) {
+  border-color: var(--att-accent);
+}
+
+.attention__btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.attention__btn.is-primary {
+  border-color: var(--att-accent);
+  background: var(--att-accent);
+  color: #ffffff;
+}
+
+.attention__open {
+  align-self: flex-start;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--att-faint);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+
+.attention__open:hover {
+  color: var(--att-text);
+}
+
+.attention__error {
+  color: var(--att-red);
+  font-size: 11px;
+}

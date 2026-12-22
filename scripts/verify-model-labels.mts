@@ -49,6 +49,15 @@ check("zcode bridge id keeps provider\\model; the slash inside the model stays",
   assert.equal(modelRowLabel(model), "glm-5.3");
 });
 
+check("engine source/revision ids clean up to human model names", () => {
+  const model = {
+    id: `marionette${BS}source-73800e7663517058/deepseek-v4.1-flash:1214`,
+    label: "Marionette Engine › source-73800e7663517058/deepseek-v4.1-flash:1214",
+  };
+  assert.equal(modelRowLabel(model), "DeepSeek V4.1 Flash");
+  assert.equal(prettyModelChip(model), "Marionette · DeepSeek V4.1 Flash");
+});
+
 check("engine `provider/model` and DSH `provider::model` are unchanged", () => {
   assert.equal(modelProviderGroup({ id: "zhipu/glm-5.3", label: "zhipu/glm-5.3" }), "Z.AI");
   assert.equal(

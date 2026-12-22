@@ -83,7 +83,7 @@ import {
 import { getCachedAgentVersions } from "../lib/agentVersionCache";
 import { buildDiagnosticUiState, type DiagnosticUiState } from "../lib/diagnostics";
 import { lastCapturedUiError } from "../lib/diagnosticCapture";
-import { addProject, appendDebugLog, loadTranscriptPageStrict, settleStaleSessions, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
+import { addProject, appendDebugLog, loadTranscriptPageStrict, settleStaleSessions, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionMuted, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
 import {
   bindDetachedWindowReaper,
   DETACHED_HIDDEN_EVENT,
@@ -269,6 +269,17 @@ import {
   type SessionPresentationSignals,
   type SessionPresentationState,
 } from "../lib/sessionGroups";
+import {
+  loadManualUnreadIds,
+  pruneManualUnreadIds,
+  withManualUnread,
+} from "../lib/sessionMarks";
+import {
+  needsYouOrder,
+  nextCloseGuardAt,
+  nextNeedsYouId,
+  tabCloseAllowed,
+} from "../lib/sessionNav";
 import { parseAvailableCommandsUpdate } from "../lib/slashCommands";
 import type { PlanEntry } from "../lib/acpPlan";
 import { parseAcpPlanUpdate } from "../lib/acpPlan";
@@ -456,6 +467,11 @@ import { initScrollbarAutoHide } from "../lib/scrollbarAutoHide";
 import { applyLocale, getLocale, nextLocale, useLocale, useT } from "../lib/i18n";
 import { showToast, dismissToast } from "../lib/toast";
 import { copyText } from "../lib/clipboard";
+import { clearHoldNextSendScroll, holdNextSendScroll } from "../lib/transcriptScroll";
+import { removeStoredDraft } from "../lib/promptDraft";
+import { removePromptHistory } from "../lib/promptHistory";
+import { reclaimablePrompt, removeReclaimedPrompt } from "../lib/turnReclaim";
+import { chordMatchesEvent, effectiveChord } from "../lib/keybindings";
 import { exportSessionMarkdown } from "../lib/exportTranscript";
 import { OPEN_SETTINGS_EVENT, requestOpenEngine, requestOpenSettings, type SettingsSection } from "../lib/shellActions";
 const SettingsDialog = lazy(() =>
@@ -916,10 +932,17 @@ function AppMain() {
   /** P1-10: the user's capture-window-into-draft dialog. */
   const [windowCaptureOpen, setWindowCaptureOpen] = useState(false);
   /** Sessions that finished a turn while this window was looking at another dialog. */
-  const [doneUnreadIds, setDoneUnreadIds] = useState<Set<string>>(() => new Set());
+  const [doneUnreadIds, setDoneUnreadIds] = useState<Set<string>>(
+    () => new Set(loadManualUnreadIds()),
+  );
+  useEffect(() => {
+    pruneManualUnreadIds(doneUnreadIds);
+  }, [doneUnreadIds]);
   /** Ref mirror for the presentation projection (60s tick reads, never re-subscribes). */
   const doneUnreadIdsRef = useRef(doneUnreadIds);
   doneUnreadIdsRef.current = doneUnreadIds;
+  /** Ref mirror of pending approval / question / plan session ids (nav shortcuts). */
+  const needsYouIdsRef = useRef<string[]>([]);
   /** Agent proxy config (single exit address), loaded on mount. */
   const [proxyConfig, setProxyConfigState] = useState<ProxyConfig | null>(null);
   /** Main window only: a detached tab drag is hovering the tab strip. */
@@ -1074,6 +1097,8 @@ function AppMain() {
         remote?: boolean;
         /** S1: queued WITHOUT barging into the live turn — flush at its natural end. */
         waitForTurn?: boolean;
+        /** Alt+Shift+Enter / Shift+click: keep the reader's scroll position on flush. */
+        keepScroll?: boolean;
         relay?: PreparedSend;
       }>
     >
@@ -1094,6 +1119,8 @@ function AppMain() {
   >(new Map());
   const runningTerminalSessionIdsRef = useRef<Set<string>>(new Set());
   const lastClosedTabsRef = useRef<string[]>(loadClosedTabs());
+  /** 0.5 s guard after closing the last session tab (double-click / middle-click). */
+  const lastTabCloseGuardRef = useRef(0);
   const flushingSendRef = useRef<Set<string>>(new Set());
   /**
    * 2026-10-18 B/C 实例「发消息石沉大海」:prompt 已写入、agent 一字不回,
@@ -1293,6 +1320,8 @@ function AppMain() {
     composerSnap?: ComposerChipSnapshot;
     /** Preserve the user's mid-turn choice while the path grant is pending. */
     sendIntent?: "interrupt" | "wait";
+    /** Alt+Shift+Enter / Shift+click: keep the reader's scroll position. */
+    keepScroll?: boolean;
   } | null>(null);
   const [pathGrantBusy, setPathGrantBusy] = useState(false);
   const lastEscAtRef = useRef(0);
@@ -4280,6 +4309,66 @@ function AppMain() {
     [applySessionPresentationRow, pushDebug],
   );
 
+  /** Mute / unmute one dialog (server-side flag; Rust alerts read it too). */
+  const handleToggleSessionMute = useCallback(
+    async (sessionId: string, muted: boolean) => {
+      const row = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!row) return;
+      if (!isTauriRuntime()) {
+        const next = { ...row, muted: muted ? true : null };
+        setAvailableSessions((current) =>
+          current.map((s) => (s.id === sessionId ? next : s)),
+        );
+        return;
+      }
+      try {
+        const updated = await setSessionMuted(sessionId, muted);
+        if (updated) applySessionPresentationRow(updated);
+      } catch (error) {
+        pushDebug({
+          sessionId,
+          level: "warn",
+          source: "session",
+          summary: "mute failed",
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        showToast({ text: t("shelf.muteFailed"), tone: "error" });
+      }
+    },
+    [applySessionPresentationRow, pushDebug, t],
+  );
+
+  /** Manual read / unread mark (persisted across reloads by sessionMarks). */
+  const handleToggleSessionUnread = useCallback((sessionId: string, unread: boolean) => {
+    const next = withManualUnread(doneUnreadIdsRef.current, sessionId, unread);
+    doneUnreadIdsRef.current = next;
+    setDoneUnreadIds(next);
+  }, []);
+
+  /** Add the dialog to the focused pane's tab strip without switching to it. */
+  const handleOpenSessionInBackground = useCallback(
+    (session: Session) => {
+      const tree = splitStateRef.current;
+      const inTree = tabIdsFromTree(tree).includes(session.id);
+      const flat = openSessionIdsRef.current.includes(session.id);
+      if (inTree || flat || detachedOwnedIdsRef.current.has(session.id)) {
+        showToast({ text: t("shelf.alreadyOpen"), duration: 2200 });
+        return;
+      }
+      if (!IS_DETACHED_WINDOW && (leafCount(tree) > 1 || openTabIds(tree).some(isSurfaceTabId))) {
+        const next = addTabToPane(tree, tree.focusedPaneId, session.id, undefined, {
+          activate: false,
+        });
+        commitSplit(next);
+        return;
+      }
+      const next = [...openSessionIdsRef.current, session.id];
+      openSessionIdsRef.current = next;
+      setOpenSessionIds(next);
+    },
+    [commitSplit, t],
+  );
+
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const timer = setInterval(() => {
@@ -7131,6 +7220,30 @@ function AppMain() {
   };
   openSessionRef.current = openSession;
 
+  /** Reopen one entry from the closed-tab history (tab "..." palette / Ctrl+Shift+T). */
+  const reopenClosedTab = useLatestCallback((id: string) => {
+    const session = sessionsRef.current.find((s) => s.id === id);
+    if (!session) return;
+    lastClosedTabsRef.current = lastClosedTabsRef.current.filter((tabId) => tabId !== id);
+    saveClosedTabs(lastClosedTabsRef.current);
+    openSessionRef.current(session);
+  });
+
+  /** Closed-tab items for the tab-strip "+" menu, newest first. */
+  const getClosedTabItems = useLatestCallback(() => {
+    const out: { id: string; label: string; projectName: string }[] = [];
+    for (const id of lastClosedTabsRef.current) {
+      const session = sessionsRef.current.find((s) => s.id === id);
+      if (!session) continue;
+      const project = availableProjects.find((p) => p.id === session.projectId);
+      const projectName =
+        project?.name ??
+        (session.projectId === CHAT_PROJECT_ID ? t("tabs.chatProject") : "");
+      out.push({ id, label: session.label || id, projectName });
+    }
+    return out;
+  });
+
   /** Open a chat session from the Chat section. */
   const openChatSession = useCallback((session: Session) => {
     openSessionRef.current(session);
@@ -7208,12 +7321,7 @@ function AppMain() {
   // 具体哪个 SessionView 打开浮条由 marionette:open-find 的 sessionId 分发。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.shiftKey &&
-        !event.altKey &&
-        (event.key === "f" || event.key === "F")
-      ) {
+      if (chordMatchesEvent(effectiveChord("find"), event)) {
         event.preventDefault();
         window.dispatchEvent(
           new CustomEvent("marionette:open-find", { detail: { sessionId: displaySession.id } }),
@@ -7876,6 +7984,19 @@ function AppMain() {
   );
 
   const closeSessionTab = (sessionId: string) => {
+    const nowTs = Date.now();
+    if (!tabCloseAllowed(lastTabCloseGuardRef.current, nowTs)) return;
+    const treeBefore = splitStateRef.current;
+    const sessionTabsBefore = openTabIds(treeBefore).filter((id) => !isSurfaceTabId(id));
+    const wasLastSessionTab =
+      sessionTabsBefore.length <= 1 && sessionTabsBefore.includes(sessionId);
+    if (wasLastSessionTab) {
+      lastTabCloseGuardRef.current = nextCloseGuardAt(
+        true,
+        lastTabCloseGuardRef.current,
+        nowTs,
+      );
+    }
     lastClosedTabsRef.current = [
       sessionId,
       ...lastClosedTabsRef.current.filter((id) => id !== sessionId),
@@ -8119,7 +8240,40 @@ function AppMain() {
     await requestMergeBack(session.id);
   };
 
-  const deleteSession = (sessionId: string) => {
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
+  const pendingDeletesRef = useRef<Map<string, { timer: ReturnType<typeof setTimeout> }>>(
+    new Map(),
+  );
+  const shelfVisibleSessions = useMemo(
+    () =>
+      pendingDeleteIds.size === 0
+        ? projectOnlySessions
+        : projectOnlySessions.filter((session) => !pendingDeleteIds.has(session.id)),
+    [projectOnlySessions, pendingDeleteIds],
+  );
+  const shelfVisibleChatSessions = useMemo(
+    () =>
+      pendingDeleteIds.size === 0
+        ? chatSessions
+        : chatSessions.filter((session) => !pendingDeleteIds.has(session.id)),
+    [chatSessions, pendingDeleteIds],
+  );
+  const shelfVisibleMemoSessions = useMemo(
+    () =>
+      pendingDeleteIds.size === 0
+        ? memoSessions
+        : memoSessions.filter((session) => !pendingDeleteIds.has(session.id)),
+    [memoSessions, pendingDeleteIds],
+  );
+  const shelfVisibleWorkerSessions = useMemo(
+    () =>
+      pendingDeleteIds.size === 0
+        ? workerSessions
+        : workerSessions.filter((session) => !pendingDeleteIds.has(session.id)),
+    [workerSessions, pendingDeleteIds],
+  );
+
+  const deleteSessionNow = (sessionId: string) => {
     const currentSessions = sessionsRef.current;
     const activeSessionId = currentSessionIdRef.current;
     const deletedSession = currentSessions.find((session) => session.id === sessionId);
@@ -8148,6 +8302,8 @@ function AppMain() {
       }
       forgetQuestionAttachmentDrafts(session.id);
       forgetQuestionAttachmentFollowUps(session.id);
+      removeStoredDraft(session.id);
+      removePromptHistory(session.id);
       void browserCloseTabsForSession(session.id).catch(() => 0);
       manuallyRenamedSessionIdsRef.current.delete(session.id);
       transcriptLoadedRef.current.delete(session.id);
@@ -8263,6 +8419,53 @@ function AppMain() {
         }
       }
     }
+  };
+
+  // 1E: deleting a session hides its shelf row immediately and gives an
+  // 8-second Undo window before any destructive cleanup runs. Until the timer
+  // fires the transcript, draft and session metadata are untouched, so Undo
+  // is simply "show the row again".
+  const cancelPendingDelete = (sessionId: string) => {
+    const pending = pendingDeletesRef.current.get(sessionId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingDeletesRef.current.delete(sessionId);
+    setPendingDeleteIds((current) => {
+      if (!current.has(sessionId)) return current;
+      const next = new Set(current);
+      next.delete(sessionId);
+      return next;
+    });
+  };
+
+  const deleteSession = (sessionId: string) => {
+    const session = sessionsRef.current.find((row) => row.id === sessionId);
+    if (!session || pendingDeletesRef.current.has(sessionId)) return;
+    setPendingDeleteIds((current) => {
+      const next = new Set(current);
+      next.add(sessionId);
+      return next;
+    });
+    const timer = setTimeout(() => {
+      pendingDeletesRef.current.delete(sessionId);
+      setPendingDeleteIds((current) => {
+        if (!current.has(sessionId)) return current;
+        const next = new Set(current);
+        next.delete(sessionId);
+        return next;
+      });
+      deleteSessionNow(sessionId);
+    }, 8000);
+    pendingDeletesRef.current.set(sessionId, { timer });
+    const label = session.label?.trim() || t("app.queuedSendFallback");
+    showToast({
+      text: t("shelf.sessionDeleted", { label }),
+      duration: 8000,
+      action: {
+        label: t("common.undo"),
+        run: () => cancelPendingDelete(sessionId),
+      },
+    });
   };
 
   const refreshChangedFiles = useCallback(async () => {
@@ -9024,15 +9227,31 @@ function AppMain() {
       const midTurn = session?.status === "running";
       const cancelAt = Date.now();
       let cancelNote = "Cancel request sent to the agent.";
+      // Stop before the model answered: pull the unanswered You card back
+      // into the composer so the user can edit and resend it. A queued
+      // follow-up means the cancel is a barge-in, not a stop — leave it.
+      const currentEvents =
+        shadowBySessionRef.current.get(sid) ??
+        eventsBySessionRef.current.get(sid) ??
+        EMPTY_EVENTS;
+      const pendingCount = pendingSendsRef.current.get(sid)?.length ?? 0;
+      const reclaim =
+        announce && midTurn && pendingCount === 0 ? reclaimablePrompt(currentEvents) : null;
 
       turns.streamSuppressed.add(sid);
-      updateSessionEvents(sid, (current) =>
-        sealOpenAssistantReplies(markOpenTools(current, sid, "cancelled"), sid),
-      { publish: true });
+      updateSessionEvents(sid, (current) => {
+        const sealed = sealOpenAssistantReplies(markOpenTools(current, sid, "cancelled"), sid);
+        return reclaim ? removeReclaimedPrompt(sealed, reclaim) : sealed;
+      }, { publish: true });
+      if (reclaim) {
+        void flushSessionTranscript(sid);
+        setComposerPrefill({ sessionId: sid, text: reclaim.text, token: Date.now() });
+        showToast({ text: t("app.promptReturned"), duration: 3000 });
+      }
 
       try {
         await cancelAcpSession(sid);
-        if (midTurn && announce) armCancelWatchdog(sid, cancelAt);
+        if (midTurn && announce && !reclaim) armCancelWatchdog(sid, cancelAt);
       } catch (error) {
         if (midTurn) turns.cancelIgnored.add(sid);
         cancelNote = `Cancel request failed (${error instanceof Error ? error.message : String(error)}).${
@@ -9049,7 +9268,7 @@ function AppMain() {
 
       setSessionStatusById(sid, "waiting");
       touchActivity(sid);
-      if (announce) {
+      if (announce && !reclaim) {
         updateSessionEvents(sid, (current) => [
           ...current,
           {
@@ -9065,11 +9284,15 @@ function AppMain() {
         sessionId: sid,
         level: "info",
         source: "interrupt",
-        summary: announce ? "ACP cancel (interrupt)" : "ACP cancel (mid-turn follow-up)",
+        summary: reclaim
+          ? "ACP cancel (prompt reclaimed to composer)"
+          : announce
+            ? "ACP cancel (interrupt)"
+            : "ACP cancel (mid-turn follow-up)",
       });
       queueMicrotask(() => drainQueuedSendRef.current(sid));
     },
-    [armCancelWatchdog, pushDebug, setSessionStatusById, touchActivity],
+    [armCancelWatchdog, pushDebug, setSessionStatusById, touchActivity, flushSessionTranscript, t],
   );
 
   const handleInterrupt = useCallback(async () => {
@@ -9094,6 +9317,7 @@ function AppMain() {
           imageAttachments: (item.imageAttachments ?? []) as ImageAttachment[],
           composerSnap: item.composerSnap,
           waitForTurn: item.waitForTurn === true,
+          keepScroll: item.keepScroll === true,
         })),
       );
       restored += 1;
@@ -9216,20 +9440,66 @@ function AppMain() {
   // 撕窗实例不参与（标签逻辑属于主窗口）。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-      if (!event.shiftKey && (event.key === "k" || event.key === "K") && !IS_DETACHED_WINDOW) {
+      if (!(event.ctrlKey || event.metaKey || event.altKey)) return;
+      if (chordMatchesEvent(effectiveChord("palette"), event) && !IS_DETACHED_WINDOW) {
         event.preventDefault();
         setPaletteOpen((open) => !open);
         return;
       }
-      if (!event.shiftKey && event.key === "," && !IS_DETACHED_WINDOW) {
+      if (chordMatchesEvent(effectiveChord("settings"), event) && !IS_DETACHED_WINDOW) {
         event.preventDefault();
         setSettingsSection((open) => (open ? null : "general"));
         return;
       }
+      // Session / message navigation: next/prev conversation that needs you,
+      // walk user prompts, or open the jump-to-message picker.
+      const nextNeeds = chordMatchesEvent(effectiveChord("nextNeedsYou"), event);
+      const prevNeeds = chordMatchesEvent(effectiveChord("prevNeedsYou"), event);
+      if (nextNeeds || prevNeeds) {
+        event.preventDefault();
+        const ordered = needsYouOrder(
+          sessionsRef.current.map((s) => ({
+            id: s.id,
+            status: s.status,
+            needsYou: needsYouIdsRef.current.includes(s.id),
+          })),
+        );
+        const nextId = nextNeedsYouId(ordered, currentSessionIdRef.current, nextNeeds ? 1 : -1);
+        if (!nextId) {
+          showToast({ text: t("nav.noNeedsYou"), duration: 2200 });
+          return;
+        }
+        const row = sessionsRef.current.find((s) => s.id === nextId);
+        if (row) openSessionRef.current(row);
+        return;
+      }
+      const nextPrompt = chordMatchesEvent(effectiveChord("nextPrompt"), event);
+      const prevPrompt = chordMatchesEvent(effectiveChord("prevPrompt"), event);
+      if (nextPrompt || prevPrompt) {
+        const sid = currentSessionIdRef.current;
+        if (!sid) return;
+        event.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent("marionette-transcript-nav", {
+            detail: { sessionId: sid, action: nextPrompt ? "nextPrompt" : "prevPrompt" },
+          }),
+        );
+        return;
+      }
+      if (chordMatchesEvent(effectiveChord("jumpMessage"), event)) {
+        const sid = currentSessionIdRef.current;
+        if (!sid) return;
+        event.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent("marionette-transcript-nav", {
+            detail: { sessionId: sid, action: "jump" },
+          }),
+        );
+        return;
+      }
       // Ctrl+W：关当前标签。整页接管（圆桌/用量/改动）优先；否则关聚焦窗格
       // 的活动标签（surface 或会话，2026-11-18 起同一棵树）。
-      if (!event.shiftKey && (event.key === "w" || event.key === "W") && !IS_DETACHED_WINDOW) {
+      if (chordMatchesEvent(effectiveChord("closeTab"), event) && !IS_DETACHED_WINDOW) {
         if (usageActive) {
           event.preventDefault();
           setUsageOpen(false);
@@ -9270,27 +9540,39 @@ function AppMain() {
         return;
       }
       // Ctrl+T：新对话（浏览器「新标签」的直觉位）。
-      if (!event.shiftKey && (event.key === "t" || event.key === "T") && !IS_DETACHED_WINDOW) {
+      if (chordMatchesEvent(effectiveChord("newChat"), event) && !IS_DETACHED_WINDOW) {
         event.preventDefault();
         void handleCreateChatSession();
         return;
       }
       // Ctrl(+Shift)+Tab：在聚焦窗格的标签序列里循环（会话与 surface 混排）。
-      if (event.key === "Tab" && !IS_DETACHED_WINDOW) {
+      if (chordMatchesEvent(effectiveChord("nextTab"), event) && !IS_DETACHED_WINDOW) {
         const tree = splitStateRef.current;
         const paneTabs = findPane(tree, tree.focusedPaneId)?.tabIds ?? [];
         const tabIds = paneTabs.length > 0 ? paneTabs : openSessionIds;
         if (tabIds.length < 2) return;
         const current = findPane(tree, tree.focusedPaneId)?.activeTabId ?? currentSessionId ?? "";
         const idx = Math.max(0, tabIds.indexOf(current));
-        const dir = event.shiftKey ? -1 : 1;
-        const nextId = tabIds[(idx + dir + tabIds.length * 2) % tabIds.length];
+        const nextId = tabIds[(idx + 1) % tabIds.length];
         if (!nextId) return;
         event.preventDefault();
         selectTabById(tree.focusedPaneId, nextId);
         return;
       }
-      if (event.key >= "1" && event.key <= "9" && !event.shiftKey) {
+      if (chordMatchesEvent(effectiveChord("prevTab"), event) && !IS_DETACHED_WINDOW) {
+        const tree = splitStateRef.current;
+        const paneTabs = findPane(tree, tree.focusedPaneId)?.tabIds ?? [];
+        const tabIds = paneTabs.length > 0 ? paneTabs : openSessionIds;
+        if (tabIds.length < 2) return;
+        const current = findPane(tree, tree.focusedPaneId)?.activeTabId ?? currentSessionId ?? "";
+        const idx = Math.max(0, tabIds.indexOf(current));
+        const nextId = tabIds[(idx - 1 + tabIds.length) % tabIds.length];
+        if (!nextId) return;
+        event.preventDefault();
+        selectTabById(tree.focusedPaneId, nextId);
+        return;
+      }
+      if (event.key >= "1" && event.key <= "9" && !event.shiftKey && !event.altKey) {
         const idx = Number(event.key) - 1;
         const tree = splitStateRef.current;
         const paneTabs = findPane(tree, tree.focusedPaneId)?.tabIds ?? [];
@@ -9301,7 +9583,7 @@ function AppMain() {
           selectTabById(tree.focusedPaneId, nextId);
         return;
       }
-      if (event.shiftKey && (event.key === "T" || event.key === "t")) {
+      if (chordMatchesEvent(effectiveChord("reopenTab"), event)) {
         const id = lastClosedTabsRef.current[0];
         if (!id) return;
         const session = availableSessions.find((s) => s.id === id);
@@ -9329,6 +9611,7 @@ function AppMain() {
     diffTabActive,
     usageActive,
     selectTabById,
+    t,
   ]);
 
   /** P2-UX-4: edit You → truncate following events for this session + resend. */
@@ -9790,6 +10073,7 @@ function AppMain() {
     opts?: ComposerChipSnapshot,
     sessionId?: string,
     sendIntent?: "interrupt" | "wait",
+    keepScroll?: boolean,
   ) => {
     opts = { ...opts, filePaths: [...new Set(droppedPaths)] };
     let sid = sessionId ?? currentSessionId;
@@ -9842,6 +10126,7 @@ function AppMain() {
         imageAttachments,
         composerSnap: opts ? { ...opts } : undefined,
         sendIntent,
+        keepScroll,
       });
       return;
     }
@@ -9854,6 +10139,7 @@ function AppMain() {
     });
     await performSend(sid, composed, imageAttachments, opts, {
       waitForTurn: sendIntent === "wait",
+      keepScroll,
     });
   };
 
@@ -10059,6 +10345,8 @@ function AppMain() {
       waitForTurn?: boolean;
       /** From another dialog: the card shows `composed`, the agent gets the framed text. */
       relay?: PreparedSend;
+      /** Alt+Shift+Enter / Shift+click: don't pull a scrolled-up reader to the tail. */
+      keepScroll?: boolean;
     },
   ) => {
     try {
@@ -10167,6 +10455,7 @@ function AppMain() {
           composerSnap,
           remote: options?.remote,
           waitForTurn: options?.waitForTurn === true,
+          keepScroll: options?.keepScroll === true,
           relay: options?.relay,
         });
         pendingSendsRef.current.set(sid, queue);
@@ -10228,6 +10517,8 @@ function AppMain() {
 
       // TTFT anchor: the moment this prompt is about to go over the wire
       // (queued sends only reach here at flush time, so the anchor is honest).
+      if (options?.keepScroll) holdNextSendScroll(sid);
+      else clearHoldNextSendScroll(sid);
       turns.sentAt[sid] = Date.now();
       turns.grokUsage[sid] = emptyGrokTurnUsage();
 
@@ -10548,6 +10839,7 @@ function AppMain() {
           composerSnap,
           remote: options?.remote,
           waitForTurn: options?.waitForTurn === true,
+          keepScroll: options?.keepScroll === true,
           relay: options?.relay,
         });
         pendingSendsRef.current.set(sid, queue);
@@ -10838,13 +11130,108 @@ function AppMain() {
           next.composed,
           next.imageAttachments,
           next.composerSnap,
-          { flushQueued: true, remote: next.remote, relay: next.relay },
+          {
+            flushQueued: true,
+            remote: next.remote,
+            relay: next.relay,
+            keepScroll: next.keepScroll,
+          },
         );
       } finally {
         flushingSendRef.current.delete(sessionId);
       }
     })();
   };
+
+  // A5: per-item queue controls. pendingSendsRef stays the single source of
+  // truth; every mutation bumps queuedStripTick so the strip re-renders and
+  // the persistence effect (which depends on the tick) writes it out.
+  const removeQueuedSend = useLatestCallback((sessionId: string, index: number) => {
+    const list = pendingSendsRef.current.get(sessionId);
+    const item = list?.[index];
+    if (!list || !item) return;
+    list.splice(index, 1);
+    if (list.length === 0) pendingSendsRef.current.delete(sessionId);
+    setQueuedStripTick((n) => n + 1);
+    showToast({
+      text: t("app.queuedRemoved"),
+      duration: 8000,
+      action: {
+        label: t("common.undo"),
+        run: () => {
+          const restored = pendingSendsRef.current.get(sessionId) ?? [];
+          restored.splice(Math.min(index, restored.length), 0, item);
+          pendingSendsRef.current.set(sessionId, restored);
+          setQueuedStripTick((n) => n + 1);
+        },
+      },
+    });
+  });
+
+  const reorderQueuedSend = useLatestCallback((sessionId: string, from: number, to: number) => {
+    const list = pendingSendsRef.current.get(sessionId);
+    if (!list || from === to) return;
+    if (from < 0 || to < 0 || from >= list.length || to >= list.length) return;
+    const [moved] = list.splice(from, 1);
+    if (!moved) return;
+    list.splice(to, 0, moved);
+    setQueuedStripTick((n) => n + 1);
+  });
+
+  const clearQueuedSends = useLatestCallback((sessionId: string) => {
+    const list = pendingSendsRef.current.get(sessionId);
+    if (!list?.length) return;
+    pendingSendsRef.current.delete(sessionId);
+    setQueuedStripTick((n) => n + 1);
+    showToast({
+      text: t("app.queueCleared"),
+      duration: 8000,
+      action: {
+        label: t("common.undo"),
+        run: () => {
+          const current = pendingSendsRef.current.get(sessionId) ?? [];
+          pendingSendsRef.current.set(sessionId, [...list, ...current]);
+          setQueuedStripTick((n) => n + 1);
+        },
+      },
+    });
+  });
+
+  const clearScheduledSends = useLatestCallback((sessionId: string) => {
+    const list = scheduledSendsRef.current.get(sessionId);
+    if (!list?.length) return;
+    scheduledSendsRef.current.delete(sessionId);
+    setQueuedStripTick((n) => n + 1);
+    showToast({
+      text: t("app.scheduledCleared"),
+      duration: 8000,
+      action: {
+        label: t("common.undo"),
+        run: () => {
+          const current = scheduledSendsRef.current.get(sessionId) ?? [];
+          scheduledSendsRef.current.set(sessionId, [...list, ...current]);
+          setQueuedStripTick((n) => n + 1);
+        },
+      },
+    });
+  });
+
+  const sendQueuedSendNow = useLatestCallback((sessionId: string, index: number) => {
+    const list = pendingSendsRef.current.get(sessionId);
+    const item = list?.[index];
+    if (!list || !item) return;
+    list.splice(index, 1);
+    item.waitForTurn = false;
+    list.unshift(item);
+    pendingSendsRef.current.set(sessionId, list);
+    setQueuedStripTick((n) => n + 1);
+    const status = sessionsRef.current.find((s) => s.id === sessionId)?.status;
+    if (status === "running" || status === "starting") {
+      void cancelLiveTurn(sessionId, { announce: false });
+    } else {
+      queueMicrotask(() => drainQueuedSendRef.current(sessionId));
+    }
+  });
 
   // Drain only after the idle status is committed. Reading sessionsRef from a
   // microtask right after setSessionStatusById can still see the pre-render
@@ -10933,7 +11320,7 @@ function AppMain() {
           prompt.text,
           prompt.imageAttachments ?? [],
           prompt.composerSnap,
-          { waitForTurn: prompt.sendIntent === "wait" },
+          { waitForTurn: prompt.sendIntent === "wait", keepScroll: prompt.keepScroll },
         );
       } finally {
         setPathGrantBusy(false);
@@ -11279,6 +11666,8 @@ function AppMain() {
     onTabClose: useLatestCallback(closeSessionTab),
     onCloseTabs: useLatestCallback(closeStripTabs),
     onNewTab: useLatestCallback(() => newTabForSession(displaySession)),
+    closedTabItems: useLatestCallback(getClosedTabItems),
+    onReopenClosedTab: useLatestCallback(reopenClosedTab),
     onTabPopOut: useLatestCallback((s: Session, viaDrag?: boolean) => void handleTabPopOut(s, viaDrag === true)),
     onTabMergeBack: useLatestCallback((s: Session, viaDrag?: boolean) => void handleMergeBack(s, viaDrag === true)),
     onTabDragPreview: useLatestCallback(handleTabDragPreview),
@@ -11356,6 +11745,7 @@ function AppMain() {
     .flatMap((prompt) => (prompt?.sessionId ? [prompt.sessionId] : []))
     .join("|");
   const needsYouIds = useMemo(() => needsYouKey.split("|").filter(Boolean), [needsYouKey]);
+  needsYouIdsRef.current = needsYouIds;
 
   const conversationLinks = useConversationLinks({
     mainWindow: !IS_DETACHED_WINDOW,
@@ -11653,32 +12043,83 @@ function AppMain() {
         <div className="composer-slot">
         <div className="composer-slot__notices">
         {queuedSends.length > 0 && (() => {
-          const preview = queuedSends
-            .map((q) => (q.composed.length > 36 ? `${q.composed.slice(0, 36)}…` : q.composed))
-            .join(t("common.listSep"));
           const waitsForTurn = queuedSends.every((q) => q.waitForTurn === true);
           return (
             <div
-              className="queued-strip"
+              className="queued-strip queued-strip--list"
               title={t(waitsForTurn ? "app.queuedWaitTitle" : "app.interjectTitle")}
             >
-              <span className="queued-strip__badge">
-                {t(waitsForTurn ? "app.queuedWaitCount" : "app.interjectCount", {
-                  n: queuedSends.length,
+              <div className="queued-strip__head">
+                <span className="queued-strip__badge">
+                  {t(waitsForTurn ? "app.queuedWaitCount" : "app.interjectCount", {
+                    n: queuedSends.length,
+                  })}
+                </span>
+                <span className="queued-strip__text">
+                  {t("app.queueDragHint")}
+                </span>
+                <button
+                  type="button"
+                  className="queued-strip__dismiss"
+                  title={t(waitsForTurn ? "app.cancelQueuedWait" : "app.cancelInterject")}
+                  onClick={() => clearQueuedSends(session.id)}
+                >
+                  {t("common.cancel")}
+                </button>
+              </div>
+              <ol className="queued-strip__list">
+                {queuedSends.map((q, index) => {
+                  const preview =
+                    q.composed.length > 64 ? `${q.composed.slice(0, 64)}…` : q.composed;
+                  return (
+                    <li
+                      key={`${index}:${q.composed.slice(0, 24)}`}
+                      className="queued-strip__row"
+                      draggable
+                      onDragStart={(event) => {
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("text/plain", String(index));
+                      }}
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        const from = Number(event.dataTransfer.getData("text/plain"));
+                        if (Number.isInteger(from)) reorderQueuedSend(session.id, from, index);
+                      }}
+                    >
+                      <span className="queued-strip__grip" aria-hidden>
+                        ⋮⋮
+                      </span>
+                      <span className="queued-strip__row-text" title={q.composed}>
+                        {preview}
+                      </span>
+                      <span className="queued-strip__tag">
+                        {t(q.waitForTurn ? "app.queueTagWait" : "app.queueTagInterject")}
+                      </span>
+                      <button
+                        type="button"
+                        className="queued-strip__action"
+                        title={t("app.sendQueuedNow")}
+                        onClick={() => sendQueuedSendNow(session.id, index)}
+                      >
+                        {t("app.sendNow")}
+                      </button>
+                      <button
+                        type="button"
+                        className="queued-strip__action"
+                        title={t("common.remove")}
+                        aria-label={t("common.remove")}
+                        onClick={() => removeQueuedSend(session.id, index)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  );
                 })}
-              </span>
-              <span className="queued-strip__text">{preview}</span>
-              <button
-                type="button"
-                className="queued-strip__dismiss"
-                title={t(waitsForTurn ? "app.cancelQueuedWait" : "app.cancelInterject")}
-                onClick={() => {
-                  pendingSendsRef.current.delete(session.id);
-                  setQueuedStripTick((t) => t + 1);
-                }}
-              >
-                {t("common.cancel")}
-              </button>
+              </ol>
             </div>
           );
         })()}
@@ -11699,10 +12140,7 @@ function AppMain() {
                 type="button"
                 className="queued-strip__dismiss"
                 title={t("app.cancelSchedule")}
-                onClick={() => {
-                  scheduledSendsRef.current.delete(session.id);
-                  setQueuedStripTick((t) => t + 1);
-                }}
+                onClick={() => clearScheduledSends(session.id)}
               >
                 {t("common.cancel")}
               </button>
@@ -11799,8 +12237,8 @@ function AppMain() {
           conversations={conversationLinks.conversationsFor(session)}
           onPasteText={(text) => conversationLinks.notePaste(session, text)}
           onInterrupt={() => void cancelLiveTurn(session.id, { announce: true })}
-          onSend={(text, droppedPaths, imageAttachments, opts, _sessionId, sendIntent) =>
-            void handleSend(text, droppedPaths, imageAttachments, opts, session.id, sendIntent)
+          onSend={(text, droppedPaths, imageAttachments, opts, _sessionId, sendIntent, keepScroll) =>
+            void handleSend(text, droppedPaths, imageAttachments, opts, session.id, sendIntent, keepScroll)
           }
           onScheduleSend={(atMs, text, droppedPaths, imageAttachments, opts) =>
             void handleScheduleSend(atMs, text, droppedPaths, imageAttachments, opts, session.id)
@@ -11896,6 +12334,8 @@ function AppMain() {
           commitSplit(focusPane(splitStateRef.current, leaf.id));
           newTabForSession(session);
         }}
+        closedTabItems={getClosedTabItems}
+        onReopenClosedTab={reopenClosedTab}
         onRenameSession={handleRenameSession}
         onTabPopOut={
           IS_DETACHED_WINDOW ? undefined : (s, viaDrag) => void handleTabPopOut(s, viaDrag)
@@ -12069,7 +12509,7 @@ function AppMain() {
           <MemoProjectShelf
             agents={availableAgents}
             projects={shelfProjects}
-            sessions={projectOnlySessions}
+            sessions={shelfVisibleSessions}
             currentProjectId={currentProjectId}
             currentSessionId={displaySession.id}
             doneUnreadIds={doneUnreadIds}
@@ -12102,18 +12542,21 @@ function AppMain() {
             onRenameSession={handleRenameSession}
             onSuspendSession={handleSuspendSession}
             onToggleSessionPin={handleToggleSessionPin}
+            onToggleSessionMute={handleToggleSessionMute}
+            onToggleSessionUnread={handleToggleSessionUnread}
+            onOpenSessionInBackground={handleOpenSessionInBackground}
             onReorderProjects={handleReorderProjects}
             onRevealProject={shelfStable.onRevealProject}
             defaultFolderPath={defaultFolderPath}
-            chatSessions={chatSessions}
-            memoSessions={memoSessions}
+            chatSessions={shelfVisibleChatSessions}
+            memoSessions={shelfVisibleMemoSessions}
             onChatSessionSelect={openChatSession}
             onNewChat={shelfStable.onNewChat}
             onOpenPalette={shelfStable.onOpenPalette}
             onExportSession={shelfStable.onExportSession}
             sessionPresentationSignals={shelfStable.sessionPresentationSignals}
             needsYouIds={needsYouIds}
-            workerSessions={workerSessions}
+            workerSessions={shelfVisibleWorkerSessions}
             onSetSessionPresentation={shelfStable.onSetSessionPresentation}
             memoCount={memoCount}
             onOpenMemo={activateMemoSurface}
@@ -12144,18 +12587,24 @@ function AppMain() {
         {paletteOpen && (
           <CommandPalette
             sessions={projectOnlySessions.filter(
-              (session) => session.presentation?.state !== "archived",
+              (session) =>
+                session.presentation?.state !== "archived" &&
+                !pendingDeleteIds.has(session.id),
             )}
             chatSessions={[...chatSessions, ...memoSessions].filter(
-              (session) => session.presentation?.state !== "archived",
+              (session) =>
+                session.presentation?.state !== "archived" &&
+                !pendingDeleteIds.has(session.id),
             )}
             bodySearch={(query) =>
               transcriptSearch(
                 query,
-                [...projectOnlySessions, ...chatSessions, ...memoSessions].map((s) => ({
-                  id: s.id,
-                  label: s.label,
-                })),
+                [...projectOnlySessions, ...chatSessions, ...memoSessions]
+                  .filter((s) => !pendingDeleteIds.has(s.id))
+                  .map((s) => ({
+                    id: s.id,
+                    label: s.label,
+                  })),
               )
             }
             onOpenBodyHit={handleOpenBodyHit}
@@ -12585,6 +13034,8 @@ function AppMain() {
             onTabClose={tabStable.onTabClose}
             onCloseTabs={tabStable.onCloseTabs}
             onNewTab={tabStable.onNewTab}
+            closedTabItems={tabStable.closedTabItems}
+            onReopenClosedTab={tabStable.onReopenClosedTab}
             onRenameSession={handleRenameSession}
             onTabPopOut={
               IS_DETACHED_WINDOW

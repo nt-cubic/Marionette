@@ -18,4 +18,5 @@ export const en = {
   "common.hoursAgo": "{n} hr ago",
   "common.daysAgo": "{n} d ago",
   "common.listSep": ", ",
+  "common.undo": "Undo",
 } satisfies Record<keyof typeof zh, string>;

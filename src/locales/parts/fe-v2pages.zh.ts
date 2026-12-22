@@ -21,4 +21,9 @@ export const zh = {
   "v2pages.diffFindClose": "\u5173\u95ed\u67e5\u627e",
   "v2pages.diffIgnoreWhitespace": "\u5ffd\u7565\u7a7a\u767d\u5dee\u5f02",
   "v2pages.diffColorblind": "\u8272\u76f2\u53cb\u597d\u914d\u8272",
+  "v2pages.diffFilePosition": "{i} / {n}",
+  "v2pages.diffPrevFile": "\u4e0a\u4e00\u4e2a\u6587\u4ef6\uff08Alt \u2191\uff09",
+  "v2pages.diffNextFile": "\u4e0b\u4e00\u4e2a\u6587\u4ef6\uff08Alt \u2193\uff09",
+  "v2pages.diffViewSplit": "\u5e76\u6392\u89c6\u56fe",
+  "v2pages.diffViewUnified": "\u7edf\u4e00\u89c6\u56fe",
 } as const;

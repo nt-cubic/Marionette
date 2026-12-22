@@ -145,4 +145,12 @@ export const en = {
   "composer.info.output": "Output",
   "composer.info.cacheRead": "Cache read",
   "composer.info.cacheWrite": "Cache write",
+  "composer.draftTooLarge": "Draft is over 64 KB and was not saved (a reload will lose it)",
+  "composer.historyTitle": "Prompt history",
+  "composer.historyButtonTitle": "Prompt history (↑ to recall · Shift+↑ to search)",
+  "composer.historySearchPlaceholder": "Search prompt history…",
+  "composer.historyHint": "↑↓ to choose · Enter to insert · Esc to cancel",
+  "composer.historyEmpty": "No matching prompts",
+  "composer.sendKeepScroll": "Send without scrolling",
+  "composer.sendKeepScrollTitle": "Send and stay at your reading position (Alt+Shift+Enter / Shift+click Send)",
 } satisfies Record<keyof typeof zh, string>;

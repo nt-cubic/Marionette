@@ -289,6 +289,7 @@ impl StorageService {
             native_session_ids: Vec::new(),
             pinned_at: None,
             presentation: None,
+            muted: None,
         };
         let mut sessions = self.read_chat_sessions_all()?;
         sessions.retain(|current| current.id != session.id);
@@ -735,6 +736,7 @@ impl StorageService {
             native_session_ids: Vec::new(),
             pinned_at: None,
             presentation: None,
+            muted: None,
         };
         // Prepend so newest dialogs appear at the top of the project shelf.
         let mut sessions = self.list_sessions_all(project_id)?;
@@ -808,6 +810,7 @@ impl StorageService {
                 native_session_ids: Vec::new(),
                 pinned_at: None,
                 presentation: None,
+                muted: None,
             };
             sessions.retain(|current| current.id != session.id);
             sessions.insert(0, session.clone());
@@ -868,6 +871,7 @@ impl StorageService {
             native_session_ids: Vec::new(),
             pinned_at: None,
             presentation: None,
+            muted: None,
         };
         let mut sessions = all;
         sessions.retain(|s| s.id != session.id);
@@ -1057,6 +1061,7 @@ impl StorageService {
                 .unwrap_or_default(),
             pinned_at: None,
             presentation: None,
+            muted: None,
         };
         self.save_session(&session)?;
         if !events.is_empty() {
@@ -1312,6 +1317,17 @@ impl StorageService {
             _ => return Err(format!("Unknown presentation state: {state}")),
         };
         session.presentation = presentation;
+        self.save_session(&session)?;
+        Ok(session)
+    }
+
+    /// Mute / unmute a dialog (2026-12-21). Like pinning, not activity:
+    /// `last_active_at` is left alone so the row does not move in the list.
+    pub fn set_session_muted(&self, session_id: &str, muted: bool) -> Result<Session, String> {
+        let Some(mut session) = self.find_session(session_id)? else {
+            return Err(format!("Session not found: {session_id}"));
+        };
+        session.muted = if muted { Some(true) } else { None };
         self.save_session(&session)?;
         Ok(session)
     }
@@ -1960,7 +1976,7 @@ fn now_string() -> String {
 #[cfg(test)]
 mod tests {
     use super::{now_string, StorageService};
-    use crate::models::{Project, SessionLineage};
+    use crate::models::{Project, Session, SessionLineage};
     use std::fs;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2383,6 +2399,57 @@ mod tests {
         assert_eq!(presentation.state, "settled");
         assert_eq!(restored.status, "running");
         assert_eq!(restored.process_id, live.process_id);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 2026-12-21: muting is a per-row mark that survives a restart, is not
+    /// activity, and rows written before the field exist read as not muted.
+    #[test]
+    fn session_mute_round_trips_and_old_rows_default_to_unmuted() {
+        let root = test_root();
+        let global_dir = root.join("global");
+        let project_dir = root.join("workspace");
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let service = StorageService::from_global_dir(global_dir.clone()).unwrap();
+        let project = service
+            .add_project(project_dir.to_string_lossy().to_string())
+            .unwrap();
+        let session = service
+            .create_session(&project.id, "codex".to_string(), "Mute me".to_string())
+            .unwrap();
+        let before = service.find_session(&session.id).unwrap().unwrap();
+        assert_eq!(before.muted, None);
+
+        let muted = service.set_session_muted(&session.id, true).unwrap();
+        assert_eq!(muted.muted, Some(true));
+        // Muting is not activity: the row must not move in the recency list.
+        assert_eq!(muted.last_active_at, before.last_active_at);
+        assert_eq!(muted.status, before.status);
+
+        let restarted = StorageService::from_global_dir(global_dir.clone()).unwrap();
+        assert_eq!(
+            restarted.find_session(&session.id).unwrap().unwrap().muted,
+            Some(true),
+            "mute survives a restart"
+        );
+
+        let unmuted = restarted.set_session_muted(&session.id, false).unwrap();
+        assert_eq!(unmuted.muted, None);
+        assert!(service
+            .set_session_muted("session-does-not-exist", true)
+            .is_err());
+
+        // A row written before the field existed: no `muted` key at all.
+        let legacy: Session = serde_json::from_str(r#"{"id":"legacy","projectId":"p","agentId":"codex","label":"old","cwd":"C:/",
+                "status":"waiting","processId":null,"ptyId":null,"startedAt":"","lastActiveAt":"",
+                "exitedAt":null,"exitCode":null,"rawLogPath":"","transcriptPath":"","handoffPath":"",
+                "viewMode":"clean"}"#)
+            .expect("old rows deserialize");
+        assert_eq!(legacy.muted, None);
+        let serialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!serialized.contains("\"muted\""), "unmuted rows carry no muted key: {serialized}");
 
         fs::remove_dir_all(root).unwrap();
     }

@@ -263,6 +263,36 @@
   height: 12px;
 }
 
+.composer .send-button--keep-scroll {
+  margin-right: 2px;
+  color: var(--text-faint);
+  background: transparent;
+  border-color: transparent;
+}
+
+.composer .send-button--keep-scroll:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: transparent;
+}
+
+.composer .send-button__keep-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.composer .send-button__keep-icon .send-button__pin {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 8px;
+  height: 8px;
+}
+
 .composer .composer-send-split .send-button--send {
   border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 }
@@ -419,6 +449,53 @@
 
 .composer .composer-slash__desc {
   color: var(--text-faint);
+}
+
+/* 1C prompt history picker */
+.composer .composer-history {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.composer-history__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 5px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.composer-history__search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.composer-history__item {
+  display: block;
+  text-align: left;
+}
+
+.composer-history__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.composer-history__empty {
+  padding: 8px 10px 10px;
+  color: var(--text-faint);
+  font-size: 12px;
 }
 
 /* ---- Composer, v2 final (2026-11-06) -------------------------------------------------

@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
 
 /**
  * WebView2 on Windows is modern Chromium and always picks `.woff2` first from
@@ -122,5 +123,14 @@ export default defineConfig({
       ignored: ["**/src-tauri/target/**", "**/fortest/**"]
     }
   },
-  envPrefix: ["VITE_", "TAURI_"]
+  envPrefix: ["VITE_", "TAURI_"],
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        // Actionable desktop prompt popup (Tauri WebviewUrl::App("attention.html")).
+        attention: fileURLToPath(new URL("./attention.html", import.meta.url)),
+      },
+    },
+  },
 });

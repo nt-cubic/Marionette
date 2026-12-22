@@ -1,12 +1,16 @@
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Columns2,
   FileDiff,
   FolderOpen,
   GitCommitHorizontal,
   Palette,
   Pilcrow,
   RefreshCw,
+  Rows3,
   Search,
   X,
 } from "lucide-react";
@@ -19,7 +23,7 @@ import {
 } from "../lib/diffPresentation";
 import { useT } from "../lib/i18n";
 import type { ChangedFile } from "../lib/types";
-import { UnifiedDiffView } from "./UnifiedDiffView";
+import { UnifiedDiffView, type DiffViewMode } from "./UnifiedDiffView";
 
 type DiffPageProps = {
   projectId: string | null;
@@ -43,6 +47,7 @@ const MARK: Record<ChangedFile["changeType"], string> = {
 
 const IGNORE_WS_KEY = "marionette-diff-ignore-whitespace";
 const COLORBLIND_KEY = "marionette-diff-colorblind";
+const VIEW_MODE_KEY = "marionette-diff-view-mode";
 
 function readBoolPref(key: string): boolean {
   try {
@@ -55,6 +60,22 @@ function readBoolPref(key: string): boolean {
 function writeBoolPref(key: string, value: boolean): void {
   try {
     localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // Private mode / storage disabled: the toggle still works this session.
+  }
+}
+
+function readViewModePref(): DiffViewMode {
+  try {
+    return localStorage.getItem(VIEW_MODE_KEY) === "split" ? "split" : "unified";
+  } catch {
+    return "unified";
+  }
+}
+
+function writeViewModePref(value: DiffViewMode): void {
+  try {
+    localStorage.setItem(VIEW_MODE_KEY, value);
   } catch {
     // Private mode / storage disabled: the toggle still works this session.
   }
@@ -102,6 +123,26 @@ export function DiffPage({
     readBoolPref(IGNORE_WS_KEY),
   );
   const [colorblind, setColorblind] = useState(() => readBoolPref(COLORBLIND_KEY));
+  const [viewMode, setViewMode] = useState<DiffViewMode>(readViewModePref);
+  const currentIndex = current
+    ? files.findIndex((file) => file.path === current.path)
+    : -1;
+  const selectFileAt = useCallback(
+    (index: number) => {
+      const file = files[index];
+      if (file) onSelect(file.path);
+    },
+    [files, onSelect],
+  );
+  const stepFile = useCallback(
+    (delta: number) => {
+      if (!files.length) return;
+      const base = currentIndex < 0 ? 0 : currentIndex;
+      const next = Math.min(files.length - 1, Math.max(0, base + delta));
+      if (next !== currentIndex) selectFileAt(next);
+    },
+    [currentIndex, files.length, selectFileAt],
+  );
 
   // A refreshed file list or another project may describe different content;
   // drop the cache. Find may only ever search what is really loaded.
@@ -140,6 +181,9 @@ export function DiffPage({
   useEffect(() => {
     writeBoolPref(COLORBLIND_KEY, colorblind);
   }, [colorblind]);
+  useEffect(() => {
+    writeViewModePref(viewMode);
+  }, [viewMode]);
 
   // -- Find over the loaded files ----------------------------------------
   const [findOpen, setFindOpen] = useState(false);
@@ -215,12 +259,25 @@ export function DiffPage({
   }, [findOpen]);
 
   // Ctrl F belongs to this page while it is mounted (it replaces the center).
+  // Alt ↑/↓ (or the header arrows) steps between changed files.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       if (event.key === "Escape" && findOpen) {
         event.preventDefault();
         event.stopImmediatePropagation();
         closeFind();
+        return;
+      }
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown")
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        stepFile(event.key === "ArrowUp" ? -1 : 1);
         return;
       }
       if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
@@ -231,7 +288,7 @@ export function DiffPage({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [closeFind, findOpen]);
+  }, [closeFind, findOpen, stepFile]);
 
   const activeMatch =
     activeFlat && activeFlat.path === currentPath ? activeFlat.match : null;
@@ -303,6 +360,26 @@ export function DiffPage({
             onClick={() => setColorblind((value) => !value)}
           >
             <Palette size={13} />
+          </button>
+          <button
+            type="button"
+            className={`diff-page__icon${viewMode === "split" ? " is-active" : ""}`}
+            title={
+              viewMode === "split"
+                ? t("v2pages.diffViewUnified")
+                : t("v2pages.diffViewSplit")
+            }
+            aria-label={
+              viewMode === "split"
+                ? t("v2pages.diffViewUnified")
+                : t("v2pages.diffViewSplit")
+            }
+            aria-pressed={viewMode === "split"}
+            onClick={() =>
+              setViewMode((mode) => (mode === "split" ? "unified" : "split"))
+            }
+          >
+            {viewMode === "split" ? <Rows3 size={13} /> : <Columns2 size={13} />}
           </button>
           {onRefresh ? (
             <button
@@ -455,6 +532,34 @@ export function DiffPage({
                 <FileDiff size={13} aria-hidden className="diff-page__file-icon" />
                 <span className="diff-page__file-name">{fileName}</span>
                 <span className="diff-page__file-dir">{fileDir}</span>
+                <div className="diff-page__file-nav">
+                  <button
+                    type="button"
+                    className="diff-page__icon diff-page__icon--sm"
+                    title={t("v2pages.diffPrevFile")}
+                    aria-label={t("v2pages.diffPrevFile")}
+                    disabled={currentIndex <= 0}
+                    onClick={() => stepFile(-1)}
+                  >
+                    <ChevronLeft size={13} aria-hidden />
+                  </button>
+                  <span className="diff-page__file-pos">
+                    {t("v2pages.diffFilePosition", {
+                      i: currentIndex >= 0 ? currentIndex + 1 : 0,
+                      n: files.length,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="diff-page__icon diff-page__icon--sm"
+                    title={t("v2pages.diffNextFile")}
+                    aria-label={t("v2pages.diffNextFile")}
+                    disabled={currentIndex < 0 || currentIndex >= files.length - 1}
+                    onClick={() => stepFile(1)}
+                  >
+                    <ChevronRight size={13} aria-hidden />
+                  </button>
+                </div>
                 {projectRoot ? (
                   <button
                     type="button"
@@ -479,6 +584,7 @@ export function DiffPage({
                   ignoreWhitespace={ignoreWhitespace}
                   findQuery={findQuery}
                   activeMatch={activeMatch}
+                  viewMode={viewMode}
                 />
               ) : (
                 <p className="diff-page__empty">{t("v2pages.diffEmpty")}</p>

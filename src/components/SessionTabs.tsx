@@ -91,6 +91,8 @@ export function SessionTabs({
   onTabClose,
   onCloseTabs,
   onNewTab,
+  closedTabItems,
+  onReopenClosedTab,
   onRenameSession,
   onTabPopOut,
   onTabMergeBack,
@@ -129,6 +131,9 @@ export function SessionTabs({
    */
   onCloseTabs?: (tabIds: readonly string[]) => void;
   onNewTab: () => void;
+  /** Newest-first closed tabs for the "+" right-click menu. */
+  closedTabItems?: () => { id: string; label: string; projectName: string }[];
+  onReopenClosedTab?: (id: string) => void;
   onRenameSession?: (sessionId: string, label: string) => void;
   /**
    * Open a detached dialog window and drop the tab from the main bar.
@@ -250,6 +255,69 @@ export function SessionTabs({
     y: number;
     items: TabMenuItem[];
   } | null>(null);
+  /** Hover card for session tabs (project, full title, cwd). */
+  const [tabHover, setTabHover] = useState<{
+    session: Session;
+    left: number;
+    top: number;
+  } | null>(null);
+  const tabHoverTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (tabHoverTimerRef.current != null) window.clearTimeout(tabHoverTimerRef.current);
+    },
+    [],
+  );
+  const showTabHover = (target: Session, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    setTabHover({
+      session: target,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)),
+      top: rect.bottom + 6,
+    });
+  };
+  const scheduleTabHover = (target: Session, el: HTMLElement) => {
+    if (tabHoverTimerRef.current != null) window.clearTimeout(tabHoverTimerRef.current);
+    tabHoverTimerRef.current = window.setTimeout(() => {
+      tabHoverTimerRef.current = null;
+      showTabHover(target, el);
+    }, 450);
+  };
+  const cancelTabHover = () => {
+    if (tabHoverTimerRef.current != null) {
+      window.clearTimeout(tabHoverTimerRef.current);
+      tabHoverTimerRef.current = null;
+    }
+    setTabHover(null);
+  };
+  /** Searchable closed-tab picker opened from the "+" right-click. */
+  const [closedMenu, setClosedMenu] = useState<{
+    x: number;
+    y: number;
+    query: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!closedMenu) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".closed-tabs-menu") || target?.closest(".editor-tab__new")) {
+        return;
+      }
+      setClosedMenu(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setClosedMenu(null);
+    };
+    const id = window.setTimeout(() => {
+      document.addEventListener("mousedown", onDown);
+      document.addEventListener("keydown", onKey);
+    }, 0);
+    return () => {
+      window.clearTimeout(id);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [closedMenu]);
   const tabDragRef = useRef<{
     session: Session;
     pointerId: number;
@@ -1222,6 +1290,14 @@ export function SessionTabs({
             onPointerMove={onTabPointerMove}
             onPointerUp={onTabPointerUp}
             onPointerCancel={onTabPointerCancel}
+            onMouseEnter={(e) => {
+              if (!detachedMode) scheduleTabHover(openSession, e.currentTarget);
+            }}
+            onMouseLeave={cancelTabHover}
+            onFocus={(e) => {
+              if (!detachedMode) showTabHover(openSession, e.currentTarget);
+            }}
+            onBlur={cancelTabHover}
             onDoubleClick={(e) => {
               if (!onRenameSession) return;
               e.preventDefault();
@@ -1653,11 +1729,115 @@ export function SessionTabs({
       )}
       {renderGroupedTabs()}
       {!detachedMode && (
-        <button className="pill-action pill-action--icon pill-action--sm editor-tab__new" type="button" title="New conversation" aria-label="New conversation" data-tauri-drag-region="false" onClick={onNewTab}>
+        <button
+          className="pill-action pill-action--icon pill-action--sm editor-tab__new"
+          type="button"
+          title={t("tabs.newConversationHint")}
+          aria-label={t("tabs.newConversation")}
+          data-tauri-drag-region="false"
+          onClick={onNewTab}
+          onContextMenu={(event) => {
+            if (!closedTabItems || !onReopenClosedTab) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setClosedMenu({
+              x: event.clientX,
+              y: event.clientY,
+              query: "",
+            });
+          }}
+        >
           <Plus size={13} />
         </button>
       )}
     </div>
+    {tabHover &&
+      createPortal(
+        <div
+          className="tab-hover-card"
+          role="tooltip"
+          style={{
+            left: tabHover.left,
+            top: Math.min(tabHover.top, window.innerHeight - 110),
+          }}
+        >
+          <div className="tab-hover-card__project">
+            {projects?.find((p) => p.id === tabHover.session.projectId)?.name ??
+              (tabHover.session.origin === "memo"
+                ? t("shelf.memoBox")
+                : t("tabs.chatProject"))}
+          </div>
+          <div className="tab-hover-card__title">{tabHover.session.label}</div>
+          <div className="tab-hover-card__cwd">{tabHover.session.cwd}</div>
+        </div>,
+        document.body,
+      )}
+    {closedMenu &&
+      closedTabItems &&
+      onReopenClosedTab &&
+      createPortal(
+        <div
+          className="split-beside-menu closed-tabs-menu"
+          role="menu"
+          style={{
+            left: Math.max(8, Math.min(closedMenu.x - 180, window.innerWidth - 380)),
+            top: Math.max(8, Math.min(closedMenu.y, window.innerHeight - 300)),
+          }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <input
+            className="closed-tabs-menu__search"
+            autoFocus
+            value={closedMenu.query}
+            placeholder={t("tabs.closedTabsFilter")}
+            aria-label={t("tabs.closedTabsFilter")}
+            onChange={(event) =>
+              setClosedMenu((current) =>
+                current ? { ...current, query: event.target.value } : current,
+              )
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setClosedMenu(null);
+              }
+            }}
+          />
+          {(() => {
+            const items = closedTabItems().filter((item) => {
+              const needle = closedMenu.query.trim().toLowerCase();
+              return (
+                !needle ||
+                item.label.toLowerCase().includes(needle) ||
+                item.projectName.toLowerCase().includes(needle)
+              );
+            });
+            if (items.length === 0) {
+              return (
+                <div className="closed-tabs-menu__empty">{t("tabs.closedTabsEmpty")}</div>
+              );
+            }
+            return items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                className="closed-tabs-menu__row"
+                onClick={() => {
+                  onReopenClosedTab(item.id);
+                  setClosedMenu(null);
+                }}
+              >
+                <span className="closed-tabs-menu__label">{item.label}</span>
+                {item.projectName ? (
+                  <small className="closed-tabs-menu__project">{item.projectName}</small>
+                ) : null}
+              </button>
+            ));
+          })()}
+        </div>,
+        document.body,
+      )}
     {ghost &&
       createPortal(
         <div

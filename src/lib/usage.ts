@@ -531,7 +531,7 @@ function formatMs(ms: number): string {
 }
 
 /** `42 tok/s`, `1.2K tok/s` for fast prefill. */
-function formatSpeed(tps: number): string {
+export function formatSpeed(tps: number): string {
   if (!Number.isFinite(tps) || tps <= 0) return "—";
   if (tps >= 10_000) return `${(tps / 1000).toFixed(1)}K tok/s`;
   if (tps >= 100) return `${Math.round(tps)} tok/s`;

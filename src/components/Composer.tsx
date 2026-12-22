@@ -5,7 +5,7 @@ import { BrandMark } from "./BrandMark";
 import { previewScene } from "../lib/mockScene";
 import { useSoftStyle } from "./soft/softIcons";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Inbox, KeyRound, Maximize2, Minimize2, Plus, RotateCcw, Search, SendHorizontal, Settings2, SlidersHorizontal, Sparkles, Square, Star } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, History, Inbox, KeyRound, Maximize2, Minimize2, Pin, Plus, RotateCcw, Search, SendHorizontal, Settings2, SlidersHorizontal, Sparkles, Square, Star } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -181,6 +181,19 @@ import {
 } from "../lib/composerPrefs";
 import { SessionReferenceChips } from "./SessionReferenceChips";
 import { ConfirmDialog } from "./ConfirmDialog";
+import {
+  readStoredDraft,
+  removeStoredDraft,
+  writeStoredDraft,
+} from "../lib/promptDraft";
+import {
+  filterPromptHistory,
+  mergePromptHistory,
+  readPromptHistory,
+  recordPromptHistory,
+  stepPromptHistory,
+  writePromptHistory,
+} from "../lib/promptHistory";
 import { SessionInfoRing } from "./SessionInfoRing";
 import type { SessionInfoData } from "../lib/sessionInfo";
 import { ImageAnnotator } from "./ImageAnnotator";
@@ -302,6 +315,8 @@ type ComposerProps = {
     /** S1: absent/"interrupt" = barge in (current default); "wait" = queue
      *  without cancelling the live turn — flush at its natural end. */
     sendIntent?: "interrupt" | "wait",
+    /** Alt+Shift+Enter / Shift+Click: send without jumping a scrolled-up timeline. */
+    keepScroll?: boolean,
   ) => void;
   /** Right-click send → 定时发送. Same payload as onSend, plus fire time. */
   onScheduleSend?: (
@@ -893,10 +908,29 @@ export function Composer({
   >(null);
   const [scheduleCustom, setScheduleCustom] = useState("");
   const [modelQuery, setModelQuery] = useState("");
-  const [draft, setDraft] = useState(() => readDraftCache(sessionId));
-  const [mentionBindings, setMentionBindings] = useState<InlineSubagentPill[]>(() =>
-    readPillCache(sessionId),
-  );
+  const [draft, setDraft] = useState(() => {
+    const cached = readDraftCache(sessionId);
+    if (cached) return cached;
+    return readStoredDraft(sessionId)?.text ?? "";
+  });
+  const [mentionBindings, setMentionBindings] = useState<InlineSubagentPill[]>(() => {
+    const cached = readPillCache(sessionId);
+    if (cached.length > 0) return cached;
+    return readStoredDraft(sessionId)?.pills ?? [];
+  });
+  const [promptHistory, setPromptHistory] = useState<string[]>(() => readPromptHistory(sessionId));
+  /** -1 = not browsing; >= 0 = index into the newest-first history list. */
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const historyIndexRef = useRef(-1);
+  historyIndexRef.current = historyIndex;
+  const historySavedDraftRef = useRef("");
+  const [historyPickerOpen, setHistoryPickerOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyPickerIndex, setHistoryPickerIndex] = useState(0);
+  const historyPickerInputRef = useRef<HTMLInputElement>(null);
+  const historyPickerOriginalRef = useRef("");
+  const draftPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftPersistWarnedRef = useRef(false);
   const mentionBindingsRef = useRef<InlineSubagentPill[]>(mentionBindings);
   mentionBindingsRef.current = mentionBindings;
   const pillRegistryRef = useRef<Map<string, InlineSubagentPill>>(new Map());
@@ -907,18 +941,39 @@ export function Composer({
    * Explicit session references (P1-4). Same lifecycle as the draft cache:
    * keyed by this dialog, survives a Composer remount, cleared on send.
    */
-  const [sessionReferences, setSessionReferences] = useState<SessionReferenceChipState[]>(() =>
-    readSessionReferenceCache(sessionId),
-  );
+  const [sessionReferences, setSessionReferences] = useState<SessionReferenceChipState[]>(() => {
+    const cached = readSessionReferenceCache(sessionId);
+    if (cached.length > 0) return cached;
+    const stored = readStoredDraft(sessionId)?.references ?? [];
+    return stored as SessionReferenceChipState[];
+  });
   const sessionReferencesRef = useRef(sessionReferences);
   sessionReferencesRef.current = sessionReferences;
   /** Image attachments as Codex-style pills (not raw paths in the textarea). */
-  const [imageAttachments, setImageAttachments] = useState<ImageAttachment[]>(() =>
-    initialImageAttachments.map((attachment) => ({
+  const [imageAttachments, setImageAttachments] = useState<ImageAttachment[]>(() => {
+    const seed =
+      initialImageAttachments.length > 0
+        ? initialImageAttachments
+        : (readStoredDraft(sessionId)?.images ?? []);
+    return seed.map((attachment) => ({
       ...attachment,
       marks: attachment.marks ?? [],
-    })),
-  );
+    }));
+  });
+  const draftPersistRef = useRef({
+    sessionId,
+    text: draft,
+    pills: mentionBindings,
+    images: imageAttachments,
+    references: sessionReferences,
+  });
+  draftPersistRef.current = {
+    sessionId,
+    text: draft,
+    pills: mentionBindings,
+    images: imageAttachments,
+    references: sessionReferences,
+  };
   const attachmentsRef = useRef<HTMLDivElement>(null);
   /**
    * Height the attachment pills add inside .composer__field. The field's
@@ -1078,6 +1133,69 @@ export function Composer({
     writePillCache(sessionId, mentionBindings);
   }, [sessionId, mentionBindings]);
 
+  // 1B: the same draft survives reloads/restarts (text + pills + images).
+  // Debounced during typing; flushed synchronously on unmount below.
+  useEffect(() => {
+    if (historyPickerOpen) return;
+    if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current);
+    draftPersistTimerRef.current = setTimeout(() => {
+      draftPersistTimerRef.current = null;
+      const result = writeStoredDraft(sessionId, {
+        text: draft,
+        pills: mentionBindings,
+        images: imageAttachments,
+        references: sessionReferences,
+      });
+      if (result === "too-large" && !draftPersistWarnedRef.current) {
+        draftPersistWarnedRef.current = true;
+        showToast({ text: t("composer.draftTooLarge"), tone: "error" });
+      }
+    }, 300);
+    return () => {
+      if (draftPersistTimerRef.current) clearTimeout(draftPersistTimerRef.current);
+    };
+  }, [sessionId, draft, mentionBindings, imageAttachments, sessionReferences, t, historyPickerOpen]);
+
+  useEffect(
+    () => () => {
+      const latest = draftPersistRef.current;
+      writeStoredDraft(latest.sessionId, {
+        text: latest.text,
+        pills: latest.pills,
+        images: latest.images,
+        references: latest.references,
+      });
+    },
+    [],
+  );
+
+  // 1C: prompt history is seeded from the transcript when an older build (or
+  // another window) did not record a prompt. Only re-run when a new user
+  // message appears — streaming chunks must not touch localStorage.
+  const userPromptCount = useMemo(
+    () =>
+      sessionEvents.reduce(
+        (count, event) => (event.type === "user_message" && !event.synthetic ? count + 1 : count),
+        0,
+      ),
+    [sessionEvents],
+  );
+  const sessionEventsForHistoryRef = useRef(sessionEvents);
+  sessionEventsForHistoryRef.current = sessionEvents;
+  useEffect(() => {
+    if (!sessionId || sessionId.startsWith("session-empty-")) return;
+    const stored = readPromptHistory(sessionId);
+    const merged = mergePromptHistory(stored, sessionEventsForHistoryRef.current);
+    const same =
+      merged.length === stored.length && merged.every((entry, index) => entry === stored[index]);
+    if (!same) writePromptHistory(sessionId, merged);
+    setPromptHistory((current) =>
+      current.length === merged.length && current.every((entry, index) => entry === merged[index])
+        ? current
+        : merged,
+    );
+  }, [sessionId, userPromptCount]);
+
   // Same per-dialog lifecycle for explicit session references. Loading chips are
   // never cached: their promise belongs to the unmounted tree.
   useEffect(() => {
@@ -1100,6 +1218,10 @@ export function Composer({
     if (!prefillText || !prefillToken) return;
     if (appliedPrefillTokens.has(prefillToken)) return;
     appliedPrefillTokens.add(prefillToken);
+    setHistoryPickerOpen(false);
+    setHistoryIndex(-1);
+    historySavedDraftRef.current = "";
+    lastDomTextRef.current = null;
     setDraft(prefillText);
   }, [prefillText, prefillToken]);
 
@@ -2241,7 +2363,12 @@ export function Composer({
     readySessionReferences.length > 0;
 
   const submitText = useCallback(
-    (text: string, scheduleAtMs?: number, sendIntent?: "interrupt" | "wait") => {
+    (
+      text: string,
+      scheduleAtMs?: number,
+      sendIntent?: "interrupt" | "wait",
+      keepScroll?: boolean,
+    ) => {
       // Busy turns barge in via App (cancel the live prompt, then send).
       // Empty draft while busy still uses the Stop button / Esc x2 for interrupt.
       if (!sessionId) return;
@@ -2258,6 +2385,14 @@ export function Composer({
       if (!hasSubstantialPromptText(text) && imageAttachments.length === 0 && refs.length === 0) return;
       if (scheduleAtMs != null && !onScheduleSend) return;
       if (scheduleAtMs == null) onWarmAgent?.();
+      // 1C: remember what was sent (newest first, max 200) for ArrowUp recall.
+      if (plainText.trim()) {
+        const nextHistory = recordPromptHistory(sessionId, plainText);
+        setPromptHistory(nextHistory);
+      }
+      setHistoryIndex(-1);
+      historySavedDraftRef.current = "";
+      setHistoryPickerOpen(false);
       // Chips are quoted in full after the user's own words. A failed chip is
       // left out (and the user is told) instead of sending a half snapshot.
       if (refs.length < sessionReferences.length) {
@@ -2317,6 +2452,11 @@ export function Composer({
       // in-flight empty→Chat create cannot resurrect the sent text.
       writeDraftCache(sessionId, "");
       writePillCache(sessionId, []);
+      removeStoredDraft(sessionId);
+      if (draftPersistTimerRef.current) {
+        clearTimeout(draftPersistTimerRef.current);
+        draftPersistTimerRef.current = null;
+      }
       const snap = {
         modeId,
         modeLabel,
@@ -2332,7 +2472,7 @@ export function Composer({
       if (scheduleAtMs != null && onScheduleSend) {
         onScheduleSend(scheduleAtMs, finalOutgoing, droppedInText, images, snap);
       } else {
-        onSend(finalOutgoing, droppedInText, images, snap, undefined, sendIntent);
+        onSend(finalOutgoing, droppedInText, images, snap, undefined, sendIntent, keepScroll);
       }
       droppedPathsRef.current.clear();
       lastDomTextRef.current = null;
@@ -3626,6 +3766,8 @@ export function Composer({
         .map((uid) => pillRegistryRef.current.get(uid))
         .filter((p): p is InlineSubagentPill => p != null);
       lastDomTextRef.current = next;
+      if (historyIndexRef.current >= 0) setHistoryIndex(-1);
+      if (historyPickerOpen) setHistoryPickerOpen(false);
       setMentionBindings(nextPills);
       mentionBindingsRef.current = nextPills;
       setDraft(next);
@@ -3641,7 +3783,7 @@ export function Composer({
         }
       }
     },
-    [clearDropSuggest, draftAfterDrop, suggestRound],
+    [clearDropSuggest, draftAfterDrop, suggestRound, historyPickerOpen],
   );
 
   const delegateToken = useMemo(
@@ -3673,6 +3815,75 @@ export function Composer({
       : Math.max(-conversationMatches.length, delegateIndex);
   const showDelegateMenu =
     !staffMode && delegateToken != null && !showSlashMenu && mentionCount > 0;
+
+  // ── 1C prompt history picker (Shift+ArrowUp) ─────────────────────────────
+  const historyMatches = useMemo(
+    () => filterPromptHistory(promptHistory, historyQuery).slice(0, 60),
+    [promptHistory, historyQuery],
+  );
+  useEffect(() => {
+    if (historyPickerOpen) {
+      setHistoryPickerIndex((i) => Math.max(0, Math.min(i, historyMatches.length - 1)));
+      const frame = requestAnimationFrame(() => historyPickerInputRef.current?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
+  }, [historyPickerOpen]);
+  useEffect(() => {
+    if (!historyPickerOpen) return;
+    setHistoryPickerIndex(0);
+  }, [historyQuery, historyPickerOpen]);
+  useEffect(() => {
+    if (!historyPickerOpen) return;
+    const pick = historyMatches[historyPickerIndex];
+    if (!pick) return;
+    lastDomTextRef.current = null;
+    setDraft(pick.text);
+    pendingCaretRef.current = { start: pick.text.length, end: pick.text.length };
+    setCaret(pick.text.length);
+  }, [historyPickerOpen, historyMatches, historyPickerIndex]);
+  const closeHistoryPicker = useCallback(
+    (restore: boolean) => {
+      setHistoryPickerOpen(false);
+      setHistoryQuery("");
+      if (restore) {
+        const original = historyPickerOriginalRef.current;
+        lastDomTextRef.current = null;
+        setDraft(original);
+        pendingCaretRef.current = { start: original.length, end: original.length };
+        setCaret(original.length);
+      }
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+    [],
+  );
+  const commitHistoryEntry = useCallback(
+    (text: string) => {
+      setHistoryPickerOpen(false);
+      setHistoryQuery("");
+      setHistoryIndex(-1);
+      historySavedDraftRef.current = "";
+      lastDomTextRef.current = null;
+      setDraft(text);
+      pendingCaretRef.current = { start: text.length, end: text.length };
+      setCaret(text.length);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!historyPickerOpen) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".composer-history")) return;
+      closeHistoryPicker(true);
+    };
+    const id = window.setTimeout(() => window.addEventListener("mousedown", onDown, true), 0);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener("mousedown", onDown, true);
+    };
+  }, [historyPickerOpen, closeHistoryPicker]);
 
   useEffect(() => {
     if (!delegateToken) return;
@@ -3998,6 +4209,73 @@ export function Composer({
             ))}
           </div>
         )}
+        {historyPickerOpen && (
+          <div
+            id="composer-history-picker"
+            className="composer-slash composer-history"
+            role="dialog"
+            aria-label={t("composer.historyTitle")}
+          >
+            <div className="composer-history__search">
+              <Search size={12} aria-hidden />
+              <input
+                ref={historyPickerInputRef}
+                type="text"
+                value={historyQuery}
+                onChange={(event) => setHistoryQuery(event.target.value)}
+                placeholder={t("composer.historySearchPlaceholder")}
+                aria-label={t("composer.historySearchPlaceholder")}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setHistoryPickerIndex((i) =>
+                      Math.min(Math.max(0, historyMatches.length - 1), i + 1),
+                    );
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setHistoryPickerIndex((i) => Math.max(0, i - 1));
+                  } else if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const pick = historyMatches[historyPickerIndex];
+                    if (pick) commitHistoryEntry(pick.text);
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeHistoryPicker(true);
+                  }
+                }}
+              />
+            </div>
+            <div className="composer-slash__hint">{t("composer.historyHint")}</div>
+            {historyMatches.length === 0 ? (
+              <div className="composer-history__empty">{t("composer.historyEmpty")}</div>
+            ) : (
+              historyMatches.map((entry, i) => (
+                <button
+                  key={`${entry.index}-${i}`}
+                  type="button"
+                  role="option"
+                  aria-selected={i === historyPickerIndex}
+                  className={
+                    i === historyPickerIndex
+                      ? "composer-slash__item composer-history__item is-active"
+                      : "composer-slash__item composer-history__item"
+                  }
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setHistoryPickerIndex(i)}
+                  onClick={() => commitHistoryEntry(entry.text)}
+                >
+                  <span className="composer-history__text">
+                    {entry.text.length > 160 ? `${entry.text.slice(0, 160)}…` : entry.text}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
         {showSlashMenu && (
           <div className="composer-slash" role="listbox" aria-label="Slash commands">
             <div className="composer-slash__hint">Commands</div>
@@ -4289,6 +4567,90 @@ export function Composer({
                 return;
               }
             }
+            const keepScrollEnter =
+              event.key === "Enter" &&
+              event.altKey &&
+              event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey;
+            // 1C prompt history: empty input ArrowUp recalls the newest prompt,
+            // ArrowDown walks newer / back to the saved draft; Shift+ArrowUp
+            // opens the searchable picker. Menus and IME composition win.
+            const historyReady =
+              !composingRef.current &&
+              !showSlashMenu &&
+              !showDelegateMenu &&
+              menu == null &&
+              promptHistory.length > 0;
+            const composerEmpty =
+              draft.length === 0 &&
+              mentionBindings.length === 0 &&
+              imageAttachments.length === 0 &&
+              sessionReferences.length === 0;
+            if (
+              historyReady &&
+              event.key === "ArrowUp" &&
+              event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              composerEmpty
+            ) {
+              event.preventDefault();
+              historyPickerOriginalRef.current = draft;
+              setHistoryQuery("");
+              setHistoryPickerIndex(0);
+              setHistoryPickerOpen(true);
+              return;
+            }
+            if (
+              historyReady &&
+              (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            ) {
+              if (event.key === "ArrowUp" && (composerEmpty || historyIndex >= 0)) {
+                event.preventDefault();
+                if (historyIndex < 0) historySavedDraftRef.current = draft;
+                const step = stepPromptHistory(
+                  promptHistory,
+                  historyIndex,
+                  -1,
+                  historySavedDraftRef.current,
+                );
+                if (step.index >= 0) {
+                  setHistoryIndex(step.index);
+                  setDraft(step.text);
+                  lastDomTextRef.current = null;
+                  pendingCaretRef.current = { start: step.text.length, end: step.text.length };
+                  setCaret(step.text.length);
+                }
+                return;
+              }
+              if (event.key === "ArrowDown" && historyIndex >= 0) {
+                event.preventDefault();
+                const step = stepPromptHistory(
+                  promptHistory,
+                  historyIndex,
+                  1,
+                  historySavedDraftRef.current,
+                );
+                setHistoryIndex(step.index);
+                setDraft(step.text);
+                lastDomTextRef.current = null;
+                pendingCaretRef.current = { start: step.text.length, end: step.text.length };
+                setCaret(step.text.length);
+                return;
+              }
+            }
+            if (keepScrollEnter) {
+              if (composingRef.current) return;
+              event.preventDefault();
+              submitText(draft, undefined, undefined, true);
+              return;
+            }
             const enterSends =
               sendOnEnter &&
               event.key === "Enter" &&
@@ -4422,6 +4784,30 @@ export function Composer({
             >
               <Inbox size={14} />
             </button>
+            {promptHistory.length > 0 && (
+              <button
+                className="pill-action pill-action--icon composer-tool composer-tool--history"
+                type="button"
+                title={t("composer.historyButtonTitle")}
+                aria-label={t("composer.historyTitle")}
+                aria-haspopup="dialog"
+                aria-expanded={historyPickerOpen}
+                aria-controls="composer-history-picker"
+                onClick={() => {
+                  if (historyPickerOpen) {
+                    closeHistoryPicker(true);
+                    return;
+                  }
+                  setMenu(null);
+                  historyPickerOriginalRef.current = draft;
+                  setHistoryQuery("");
+                  setHistoryPickerIndex(0);
+                  setHistoryPickerOpen(true);
+                }}
+              >
+                <History size={14} />
+              </button>
+            )}
             {enhanceVisible ? (
               <button
                 className={
@@ -5431,6 +5817,23 @@ export function Composer({
                   <span className="send-button__label">{t("composer.waitTurn")}</span>
                 </button>
               )}
+              {hasComposerContent && (
+                <button
+                  className="send-button send-button--keep-scroll"
+                  type="button"
+                  title={t("composer.sendKeepScrollTitle")}
+                  aria-label={t("composer.sendKeepScroll")}
+                  onClick={() => {
+                    setMenu(null);
+                    submitText(draft, undefined, undefined, true);
+                  }}
+                >
+                  <span className="send-button__keep-icon" aria-hidden>
+                    <SendHorizontal size={11} />
+                    <Pin className="send-button__pin" size={7} />
+                  </span>
+                </button>
+              )}
               <div className="composer-send-split">
                 <button
                   className={
@@ -5466,10 +5869,11 @@ export function Composer({
                     !canCancel &&
                     !hasComposerContent
                   }
-                  onClick={() => {
+                  onClick={(event) => {
                     setMenu(null);
                     if (hasComposerContent) {
-                      submit();
+                      if (event.shiftKey) submitText(draft, undefined, undefined, true);
+                      else submit();
                       return;
                     }
                     if (isBusy && canCancel) onInterrupt();

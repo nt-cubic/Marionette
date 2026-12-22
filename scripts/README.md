@@ -93,5 +93,7 @@
 | `shoot-readme.mjs` | `node scripts/shoot-readme.mjs [--only main,split] [--out dir]` | 用无头 Edge 从预览场景（`?scene=ref`，需先起 `npx vite --port 5199`）拍 README / 网站截图，1440×900 @2x 的 WebP 写进 `docs/screenshots`；每张图用全新 profile，不会互相串状态 |
 | `check-ui.mjs` | `node scripts/check-ui.mjs` | 通过 CDP 检查运行中的界面；需要先有一个开着 `--remote-debugging-port=9222` 的窗口 |
 | `patch-zcode-acp-personal-models.mjs` | `node scripts/patch-zcode-acp-personal-models.mjs [--dry-run]` | 给已安装的 `zcode-acp-server` 打补丁：个人层 provider 没有 `providerModelRules` 时回退到 `personalModelIds` / 内置模板 `builtinModelIds`，并给这些模型接上模板的上下文窗口（否则 ACP 菜单里该 provider 一条模型都没有、用量表读 `used / 0`）。**`npm i -g zcode-acp-server` 后要重跑**；分段幂等，旧版补丁会就地升级 |
+| `verify-prompt-draft-history.mts` | `npx tsx scripts/verify-prompt-draft-history.mts` | 1B/1C/4C：草稿持久化（64 KiB 上限按 UTF-8 计数、图片/引用芯片清洗、空草稿清理、占位会话不落盘）、提示词历史（最新在前、去重移动至前、200 条上限、↑↓ 游标钳制、中英文大小写不敏感过滤、从转录补录）、快捷键改绑（修饰键归一化、组合录制、冲突点名、弱组合拒绝、恢复默认）、停止时未答提示词的回收判定 |
+| `verify-session-nav.mts` | `npx tsx scripts/verify-session-nav.mts` | 会话菜单与导航：需要你排序/循环、提示词跳转不环绕、消息摘要按字符截断、跳转列表过滤与键盘游标、关最后一个标签 0.5 秒保护、手动未读的 localStorage 增删与修剪、静音读法 |
 
 Rust 侧的自检在 `src-tauri\`：`cargo test --bin marionette`（这个 crate 是 bin-only，`--lib` 不适用）。

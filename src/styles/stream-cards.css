@@ -973,6 +973,101 @@
   color: var(--text);
 }
 
+/* A5: per-item queue list (drag to reorder, send now, remove). */
+.queued-strip--list {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: min(560px, 82%);
+  max-width: 82%;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+.queued-strip__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.queued-strip__head .queued-strip__text {
+  flex: 1 1 auto;
+  color: var(--text-faint);
+}
+
+.queued-strip__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queued-strip__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  cursor: grab;
+}
+
+.queued-strip__row:hover {
+  background: var(--panel-soft);
+}
+
+.queued-strip__row:active {
+  cursor: grabbing;
+}
+
+.queued-strip__grip {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 10px;
+  letter-spacing: -1px;
+  user-select: none;
+}
+
+.queued-strip__row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.queued-strip__tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: var(--panel-soft);
+  font-size: 10px;
+}
+
+.queued-strip__action {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+
+.queued-strip__action:hover {
+  color: var(--text-strong);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
 .composer-slot__notices {
   position: absolute;
   bottom: 100%;
@@ -2593,6 +2688,36 @@ body.is-composer-resizing .composer {
 .send-button svg {
   width: 14px;
   height: 14px;
+}
+
+.send-button--keep-scroll {
+  margin-right: 2px;
+  color: var(--text-faint);
+  background: transparent;
+  border-color: transparent;
+}
+
+.send-button--keep-scroll:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: transparent;
+}
+
+.send-button__keep-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.send-button__keep-icon .send-button__pin {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 8px;
+  height: 8px;
 }
 
 /* Split send: left half sends, the small right half opens the existing

@@ -21,4 +21,5 @@ export const zh = {
   "common.hoursAgo": "{n} 小时前",
   "common.daysAgo": "{n} 天前",
   "common.listSep": "、",
+  "common.undo": "撤销",
 } as const;

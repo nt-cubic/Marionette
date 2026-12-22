@@ -162,6 +162,8 @@ export type QueuedSendSnap = {
   imageAttachments: unknown[];
   /** S1: queued without barging into the live turn. */
   waitForTurn?: boolean;
+  /** Alt+Shift+Enter / Shift+click: stay at the reader's scroll position. */
+  keepScroll?: boolean;
   composerSnap?: {
     modeId?: string | null;
     modeLabel?: string | null;

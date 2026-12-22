@@ -10,4 +10,8 @@ export const zh = {
   "v2transcript.emptySignInHint": "点上方的登录按钮，会打开 {agent} 的浏览器登录，完成后回到这里。",
   "v2transcript.waitingTitle": "正在等 agent",
   "v2transcript.waitingBody": "消息已发出，思考、工具和回复会陆续显示在这里。",
+  "v2transcript.copyReply": "复制回复",
+  "v2transcript.copied": "已复制",
+  "v2transcript.copyPlainFailed": "复制纯文本失败",
+  "v2transcript.copyClipboardDenied": "剪贴板不可用，请检查系统剪贴板权限后重试",
 } as const;

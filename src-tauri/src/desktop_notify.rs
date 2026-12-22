@@ -116,6 +116,30 @@ fn session_origin(app: &AppHandle, session_id: &str) -> Option<String> {
     session.origin
 }
 
+/// Whether the user muted this dialog (the session row's ⋯ menu, 2026-12-21).
+/// Runs on the ACP dispatch path like `session_origin`: a busy storage lock
+/// means "not muted" and must never delay a notification or ACP delivery.
+fn session_muted(app: &AppHandle, session_id: &str) -> bool {
+    let Some(state) = app.try_state::<crate::AppState>() else {
+        return false;
+    };
+    let Ok(storage) = state.storage.try_lock() else {
+        return false;
+    };
+    storage
+        .find_session(session_id)
+        .ok()
+        .flatten()
+        .and_then(|session| session.muted)
+        .unwrap_or(false)
+}
+
+/// A muted dialog raises nothing for an alert-worthy event; bookkeeping
+/// events (`session/update`, `process/ended`) keep their marks either way.
+fn muted_suppresses(muted: bool, gate_kind: Option<&str>) -> bool {
+    muted && gate_kind.is_some()
+}
+
 /// A turn completion belongs to the user-facing conversation only when it
 /// is not a delegate child, a worker-origin session, or a cancelled turn.
 fn should_notify_acp_turn(origin: Option<&str>, delegate_child: bool, stop_reason: &str) -> bool {
@@ -202,6 +226,24 @@ pub fn observe_acp_event(
     }) {
         clear_turn_marks(session_id);
         return;
+    }
+    // 用户静音了这个对话：不响、不闪任务栏（未读点由前端照旧显示）。
+    if muted_suppresses(session_muted(app, session_id), gate_kind.as_deref()) {
+        clear_turn_marks(session_id);
+        return;
+    }
+    // Any surface answering / timing out a prompt dismisses the actionable
+    // desktop popup for that request (UI card, Telegram button, or popup).
+    if matches!(
+        method,
+        Some("permission/resolved")
+            | Some("permission/timeout")
+            | Some("question/resolved")
+            | Some("question/timeout")
+    ) {
+        if let Some(request_id) = data.get("requestId").and_then(Value::as_str) {
+            crate::attention_popup::dismiss_for(app, request_id);
+        }
     }
     let label = if matches!(
         method,
@@ -297,6 +339,22 @@ pub fn observe_acp_event(
                     &with_label(label, &detail),
                     false,
                 );
+                if !app_in_foreground(app)
+                    && ENABLED.load(Ordering::Acquire)
+                    && group_enabled(Kind::Permission)
+                {
+                    if let Some(request_id) = data.get("requestId").and_then(Value::as_str) {
+                        let options = data.get("options").cloned().unwrap_or(Value::Null);
+                        crate::attention_popup::show_permission(
+                            app,
+                            session_id,
+                            request_id,
+                            label,
+                            &detail,
+                            &options,
+                        );
+                    }
+                }
             }
         }
         Some("question/prompt") => {
@@ -313,6 +371,14 @@ pub fn observe_acp_event(
                 &with_label(label, &detail),
                 false,
             );
+            if !app_in_foreground(app)
+                && ENABLED.load(Ordering::Acquire)
+                && group_enabled(Kind::Question)
+            {
+                if let Some(request_id) = data.get("requestId").and_then(Value::as_str) {
+                    crate::attention_popup::show_question(app, session_id, request_id, label, data);
+                }
+            }
         }
         Some("plan/approval") => {
             raise(
@@ -483,6 +549,7 @@ pub fn schedule_clear_on_focus(app: &AppHandle) {
         }
         if app_in_foreground(&app) {
             clear_attention(&app);
+            crate::attention_popup::dismiss_all(&app);
         }
     });
 }
@@ -526,6 +593,7 @@ fn ensure_chrome_watch(app: &AppHandle) {
         std::thread::sleep(CLEAR_AFTER_FOCUS);
         if app_in_foreground(&app) {
             clear_attention(&app);
+            crate::attention_popup::dismiss_all(&app);
         }
     });
 }
@@ -778,6 +846,18 @@ mod tests {
         mark_silent_turn(session);
         assert!(consume_suppressed_turn(session));
         assert!(!consume_suppressed_turn(session));
+    }
+
+    #[test]
+    fn muted_dialog_suppresses_alerts_but_not_bookkeeping() {
+        for gate in ["task.failed", "completed", "permission", "question", "plan"] {
+            assert!(muted_suppresses(true, Some(gate)));
+            assert!(!muted_suppresses(false, Some(gate)));
+        }
+        assert!(
+            !muted_suppresses(true, None),
+            "session/update / process ended keep their marks"
+        );
     }
 
     #[test]

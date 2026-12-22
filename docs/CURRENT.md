@@ -18,11 +18,11 @@ Windows 本地 **多 Agent CLI 图形壳**（Tauri + React）。不替代 OpenCo
 > 2026-11-28: Ctrl K keeps five primary actions and six recent conversations visible. Secondary commands fold behind "Show all commands" and stay globally searchable; expanded results are grouped. The read-only recent-project discovery strip was removed from both the project shelf and the getting-started guide.
 
 |------|------|
-| 项目 / 会话 | 项目 CRUD、搜索 threads（按标题过滤，不读正文）、项目拖拽排序、会话按发送 recency 排序；空闲 2 小时的会话自动「挂起」（结束 agent 进程，下次发消息自动接上历史；子代理/后台命令/定时发送仍算在运作，不挂起）；悬停会话行三个按钮：⏸ 挂起（只在进程还活着时画：starting / running / waiting / error，按下去就是停——正在跑的直接中断并结束进程，说出口的半截回复留着并标「已挂起」；已挂起的会话不画按钮）、删除、⋯（置顶 / 重命名 / 导出为 Markdown）；冷启动恢复上次焦点和分屏（无存档则不打开对话，点底部输入框会在 Chat 新建）；Ctrl+K 命令面板（侧栏底栏齿轮打开同一面板）：跳任意对话/项目、新建对话/聊天、打开收纳盒/圆桌/Telegram 远程/模型共享、导出当前对话为 Markdown、重开刚关的标签、切主题。导出走系统「另存为」，准备中有 toast，失败不写空文件；成功 toast 可复制全文。**Ctrl+F 在当前对话中查找**（面板同入口「在当前对话中查找」）：右上角浮条（Esc 关、Enter/Shift+Enter 上下处、`i/n` 计数），大小写不敏感子串匹配，搜的是**已加载范围**内始终可见的主干卡（你 / 回复 / 计划 / 提问 / 交接 / 子代理 / 改动交付卡；thought/tool 在折叠簇内不参与），命中跳到所在卡并描边高亮（虚拟列表走 `offsetOf` 定位、短对话走 DOM 定位，流式期间不劫持滚动位置）。侧栏原有入口（收纳盒、圆桌、Telegram、模型共享）都还在 |
+| 项目 / 会话 | 项目 CRUD、搜索 threads（按标题过滤；Ctrl K 另有跨会话正文搜索，`transcript_search` 侧车索引、按需重建）、项目拖拽排序、会话按发送 recency 排序；空闲 2 小时的会话自动「挂起」（结束 agent 进程，下次发消息自动接上历史；子代理/后台命令/定时发送仍算在运作，不挂起）；悬停会话行三个按钮：⏸ 挂起（只在进程还活着时画：starting / running / waiting / error，按下去就是停——正在跑的直接中断并结束进程，说出口的半截回复留着并标「已挂起」；已挂起的会话不画按钮）、删除、⋯（置顶 / 静音 / 标已读未读 / 后台打开 / 重命名 / 导出为 Markdown / 复制会话 ID）；冷启动恢复上次焦点和分屏（无存档则不打开对话，点底部输入框会在 Chat 新建）；Ctrl+K 命令面板（侧栏底栏齿轮打开同一面板）：跳任意对话/项目、新建对话/聊天、打开收纳盒/圆桌/Telegram 远程/模型共享、导出当前对话为 Markdown、重开刚关的标签、切主题。导出走系统「另存为」，准备中有 toast，失败不写空文件；成功 toast 可复制全文。**Ctrl+F 在当前对话中查找**（面板同入口「在当前对话中查找」）：右上角浮条（Esc 关、Enter/Shift+Enter 上下处、`i/n` 计数），大小写不敏感子串匹配，搜的是**已加载范围**内始终可见的主干卡（你 / 回复 / 计划 / 提问 / 交接 / 子代理 / 改动交付卡；thought/tool 在折叠簇内不参与），命中跳到所在卡并描边高亮（虚拟列表走 `offsetOf` 定位、短对话走 DOM 定位，流式期间不劫持滚动位置）。侧栏原有入口（收纳盒、圆桌、Telegram、模型共享）都还在 |
 | Chat 对话 | 侧栏项目列表下的独立对话列表；使用进程默认工作目录，不创建项目或工作区 `.marionette`；资源管理器「在此处打开」遇到已有 `.marionette` 才按项目打开 |
 | 多 Agent | 内置 + custom ACP agents；懒启动、能力协商、model/mode/effort/文件权限（agent 自己 advertise 的旋钮才出现，按 option id 判定，category 只当提示） |
-| Clean 对话 | transcript JSONL、edit&resend（重发会带上原来的 agent/模型标记，后面的回复仍是 Reply 而不是 Notification）、普通权限弹窗、Ask/Plan 进对话流（卡片上回复，输入框收起，写入 handoff.md）、ACP notice / Codex 重试 / Claude 会话失败 / 发送后 60 秒无输出以独立「通知」卡进入对话流（不在输入框上方弹条）、@ 派任务、从任意一条回复分叉出新会话（复制到该条为止，首次发送自动带上这段历史）、回复里的图片按会话工作目录解析（文件名差一个字符时找同目录里唯一近似的那张）；**Reply/You 里的图片链接（`[说明](D:/x.png)`）会在链接上方直接出图，远程 http(s) 图片同样显示**；Agent 读到的图片在工具卡里直接出预览，**收起的工具行/运行段行也带小缩略图（点击开灯箱）**；输入框贴图带缩略图；点图片开四周发黑的灯箱（拖动平移、滚轮缩放）；并行子代理按厂商走私方式认成独立卡（Claude Agent/Task + parentToolUseId、OpenCode Task、Grok `spawn_subagent`、Codex collab `spawnAgent` / 无 spawn 工具的 `_meta.codex.subagent`、ZCode Agent 标题是任务描述、通用 spawn 动词（`delegate_task` 等）；ACP 没转发内层转录就不编造）收进专用格子而不是刷进 tally / 主消息流；Markdown 走主流 GFM（react-markdown + remark-gfm，编号列表 10/1000、重复字不再被流合并吃掉）；富文本按内容懒加载：公式（KaTeX，单 `$` 恒字面）、代码高亮（Shiki 双主题）、流程图（```mermaid）、生成式卡片（```spec，见下节）；按「运行段」折叠 tool/thinking（**没有全局眼睛开关**，永远折叠；单卡仍可点开）：**当前轨迹从第一步就作为一张组卡出现**（标题是 `1 thought, 1 read, 1 search` 这类 tally），live 时上方显示**实时泳道时间图**，下方 tally 详情保持折叠（**不自动展开 thought 或工具正文**）；**整轮结束后自动折回 tally 摘要**（时间图一起收起；点开摘要看到同一套占位条 + 60s 标尺，不是短轴断点），运行时可手动查看详情，完成时统一折叠（细则见下节） |
-| Handoff / Git | handoff.md、changed files、只读 diff；**每轮交付卡走私有 index 的内容树快照（本轮窗口口径，见下节）** |
+| Clean 对话 | transcript JSONL、edit&resend（重发会带上原来的 agent/模型标记，后面的回复仍是 Reply 而不是 Notification）、普通权限弹窗、Ask/Plan 进对话流（卡片上回复，输入框收起，写入 handoff.md）、ACP notice / Codex 重试 / Claude 会话失败 / 发送后 60 秒无输出以独立「通知」卡进入对话流（不在输入框上方弹条）、@ 派任务、从任意一条回复分叉出新会话（复制到该条为止，首次发送自动带上这段历史）、回复里的图片按会话工作目录解析（文件名差一个字符时找同目录里唯一近似的那张）；**Reply/You 里的图片链接（`[说明](D:/x.png)`）会在链接上方直接出图，远程 http(s) 图片同样显示**；Agent 读到的图片在工具卡里直接出预览，**收起的工具行/运行段行也带小缩略图（点击开灯箱）**；输入框贴图带缩略图；点图片开四周发黑的灯箱（拖动平移、滚轮缩放）；并行子代理按厂商走私方式认成独立卡（Claude Agent/Task + parentToolUseId、OpenCode Task、Grok `spawn_subagent`、Codex collab `spawnAgent` / 无 spawn 工具的 `_meta.codex.subagent`、ZCode Agent 标题是任务描述、通用 spawn 动词（`delegate_task` 等）；ACP 没转发内层转录就不编造）收进专用格子而不是刷进 tally / 主消息流；Markdown 走主流 GFM（react-markdown + remark-gfm，编号列表 10/1000、重复字不再被流合并吃掉；`> [!NOTE]` 等 GFM alerts 出着色提示块）；富文本按内容懒加载：公式（KaTeX，单 `$` 恒字面）、代码高亮（Shiki 双主题）、流程图（```mermaid）、生成式卡片（```spec，见下节）；按「运行段」折叠 tool/thinking（**没有全局眼睛开关**，永远折叠；单卡仍可点开）：**当前轨迹从第一步就作为一张组卡出现**（标题是 `1 thought, 1 read, 1 search` 这类 tally），live 时上方显示**实时泳道时间图**，下方 tally 详情保持折叠（**不自动展开 thought 或工具正文**）；**整轮结束后自动折回 tally 摘要**（时间图一起收起；点开摘要看到同一套占位条 + 60s 标尺，不是短轴断点），运行时可手动查看详情，完成时统一折叠（细则见下节） |
+| Handoff / Git | handoff.md、changed files、只读 diff；**每轮交付卡走私有 index 的内容树快照（本轮窗口口径，见下节）**。改动页 diff 支持行内词/字符高亮、并排/统一双视图（记住偏好）、折叠 gap 点击展开、Alt↑/↓ 或箭头切换文件与 `i/n` 索引，查找、忽略空白和色盲配色照旧（纯表现层，不改 patch 文本；回归 `scripts/verify-diff-word.mts`） |
 | 右侧栏 | 固定三标签：**当前**保留 Tasks / 额度 / 改动文件与后台任务行；**共享**收纳 MCP、技能、插件、记忆、交接；**图片**按当前对话列出用户附图、工具图片和回复里出现的图片（总数、来源筛选、日期分组、随栏宽自适应的两列以上网格，长列表分页加载）。标签选择持久化，并支持左右方向键切换；图片不再原地展开挤压其它右栏内容。点图开全屏查看器，点图片外空白 / 遮罩、Esc 或关闭键均可退出；本地图片可点「批注并添加」进入现有打点/框选批注器，确认后作为带批注的 Composer 附件回到当前对话（同路径复用同一附件，再次批注会更新标记而不是重复插图）。后台任务聚合层已为后续独立「任务」标签预留扩展点 |
 | 多窗口 | Tab 幽灵撕出 → 松手开 detached 窗；关窗 hide 防 tao 闪退；隐藏壳 LRU 回收。主窗对话区最多 4 格分屏（拖标签到中区/格的左、右、上、下约 1/4；可 1\|1\|1、1\|2 或 2×2；同一方向再拆会均分整行/整列）；每格自己的标签、转写、输入框；标签 Columns2 / 右键「在右侧打开」「在下方打开」；重启恢复分屏。**收纳盒 / 文档 / 浏览器面板也是窗格标签（2026-11-18）**：单格时点击就是完整标签页，主标题栏照常列标签，不出现第二套空标签栏；拖到中栏边缘才进入多格，每格只列自己拥有的标签，可与对话任意混排、拖动条调宽高、跨窗格移动；收纳盒与文档标签可拖出主窗口成独立小窗（无对话栏的纯面板窗，「合并回主窗口」按钮或拖回主窗恢复原位），浏览器面板不可撕（原生控件钉在主窗，拖出=取消）。撕出去的窗口拖回主窗：边缘拆格、中间并入、坐标失败进焦点格；关撕窗也插回焦点格。侧栏点已撕开的对话只聚焦那个窗口。权限/提问/计划卡片会把焦点切到当事格；权限框一到就画。**输入框过窄时底栏芯片收成紧凑式 hub**（量的是这一格 composer 自己的宽度，不是整窗）：≤580px 收成滑杆+当前模型名一个入口（＋ 附文件与发送留在外），≥640px 再摊开芯片，中间一段不来回闪；收纳盒标签另有一个↗按钮，可直接拆成带最小化、最大化与关闭的独立窗口；拖出标签也仍可拆窗。 |
 | Usage | 上下文、OpenCode 余额探测、Claude/Codex/Grok 限流类数据、**订阅配额（内置引擎 `/v1/magpie/quotas`，跨 agent 可见的订阅窗口并入同一面板）**、**Token 用量分析伪标签页 v2**（2026-11-08 家里做的版面 + 2026-11-09 修正批）。入口只有 Ctrl K「Token 用量分析」（**右栏不放 Token 总览卡**；主界面不加按钮）：普通窗口开 `is-usage` 伪标签、detached 弹窗兜底。页面（`src/components/usage/`）：英雄五数（四桶合计/费用/缓存命中/轮数/活跃时长，均带环比与来源标签）→ 每日四桶堆叠柱+折算费用虚线（按天/按周）→ Token 去向树图（缓存命中历史/工具调用/agent 自带+未缓存历史/你的输入/思考/回复，每块标实测/估算/推算）+ 时间去向（等首字/思考/回复/工具/其它，每日丝带 + p50/p95）→ 按 agent·模型表（可展开、走势火花线）→ 工具/命令/技能·MCP 排行 + **文件活动**（被读/被改最多的文件）→ 作息热图 + 上下文占用分布 + **压缩/失败轮/中断轮统计** → 对话列表（**可搜索**、按时间窗取数——短窗口不再显示整段历史累计；行尾「详情」开**单会话按轮面板**：上下文占用曲线、压缩刻度、失败轮、逐轮 token/模型/结局、**对话组成**（Grok：九类真数组成条——系统提示词/工具定义/注入/你的输入/附件/回复/思考/工具调用/结果，按结束时的实测上下文大小校准；其它 agent 如实显示暂无））→ **历史对话（本机日志）**：扫描各 agent CLI 自己的会话库（`usage_backfill.rs`，增量缓存），补上不经过 Marionette 开的对话，与实时台账按 agent 自报会话编号去重（重复的只列不计）→ 口径脚注。**记账口径（`usageLedger.ts` + `usageDigest.ts`）**：四桶 + 按天/按 agent/按会话三层聚合，每轮 turn/complete O(1) 增量、绝不重载转录、保留 180 天；时间去向/工具命令技能计数/文件活动/可见输入估算按轮折叠；**改动行数优先 git 对账**（轮末交付卡同一快照，工具文本口径仅兜底）；**上下文占用只记本轮被实时更新过的读数**（usage_update / Grok per-call；冻结的种子值不算——部分 agent 只报一次，旧版把它们当实测堆进图表）；**agent 自报费用优先**（Grok `costUsdTicks` 记相邻轮差值；其 token 不再叠牌价）+ **DeepSeek 高峰时段按牌价 ×2**（北京时间工作日 9–12/14–18，仅 DeepSeek 自家牌价的模型，不含法定节假日、略偏高——文案注明）；压缩事件吃 ACP `compaction_update`（能力早已声明）；agent 自续跑（无 turn 边界的续段）按「上一轮记账时刻」去重防重复折叠；失败/中断轮按 turn/complete 停止原因分类。**存放位置**：桌面版 `~/.marionette/usage/`（`usage_store.rs`：`ledger.json` 乐观 rev 写 + `sessions/<id>.jsonl` 按轮行；写失败记 dev.log 并在下一轮重试，localStorage 配额问题成为历史，首次启动自动迁移旧 localStorage 账本）；浏览器预览退 localStorage。牌价折算（models.dev 目录 24h 缓存、厂商自家价优先、未计价 token 标覆盖率；CSP 仅放行 `https://models.dev`；文案「API 牌价折算，非订阅实付」）。**工具栏「导出 CSV」**：long format（`scope=total` 日合计 + `scope=model` 模型拆分），原生另存为，成功 toast 可一键打开所在文件夹 |
@@ -64,7 +64,8 @@ DeepSeek 正文按网页语义转成 Markdown，保留标题、强调、嵌套�
 - **公式（KaTeX）**：消息里出现围栏外的 `$$` 或 LaTeX `\[ … \]` 才加载 remark-math + rehype-katex。单 `$` 永远是字面文本（`$HOME`、`$9.99` 不误判）；`\[ … \]` 自动改写成 `$$`；整行只有一对 `$$ … $$` 的自动转成块级公式（micromark 的 flow math 要求 `$$` 独占行，单行写法原本只会渲染成行内大小）。围栏内的 `$$`（如 bash 的进程号）原样不动。
 - **代码高亮（Shiki）**：带语言标注的围栏代码块在文字安静 200ms 后原地换成高亮（双主题，深/浅主题切换只换 CSS 变量）；流式期间保持纯文本外观，虚拟列表滚动重挂载不重新高亮（缓存 120 块）。原有语言标签、行数、复制、长块折叠全部保留。
 - **流程图（Mermaid）**：` ```mermaid ` 围栏出图。流式期间先 `parse` 再渲染——语法不完整时安静地显示源码等它写完，不闪语法错误；改写源码时旧图保留到新图就绪。深/浅主题跟随切换，`securityLevel: strict`。
-- **生成式卡片（` ```spec ` 围栏，research-codeg.md B4）**：agent 在回复里写一段 JSON 围栏，聊天里直接出交互卡片——`card`（字段清单）/ `table`（支持单元格着色 ok/warn/err/dim）/ `steps`（done/active/todo/error 步骤）/ `chart`（bar/line/pie，零依赖手绘 SVG/CSS）。`actions` 按钮把预置 prompt 填进输入框（只预填，绝不自动发送）。三道解析防护（JSON 容错、原型污染/深度上限、逐字段形状校验 + 尺寸上限）加 React 错误边界，坏围栏只降级成「等待数据完整」的安静卡片，绝不下翻整个对话流。
+- **生成式卡片（` ```spec ` 围栏，research-codeg.md B4）**：agent 在回复里写一段 JSON 围栏，聊天里直接出交互卡片——`card`（字段清单）/ `table`（支持单元格着色 ok/warn/err/dim）/ `steps`（done/active/todo/error 步骤）/ `chart`（bar/line/pie，零依赖手绘 SVG/CSS）。`actions` 按钮把预置 prompt 填进输入框（只预填，绝不自动发送）。三道解析防护（JSON 容错、原型污染/深度上限、逐字段形状校验 + 尺寸上限）加 React 错误边界，坏围栏只降级成「等待数据完整」的安静卡片，绝不下翻整个对话流。表格类型去掉外层卡片，使用与 Markdown 同级的 1px 网格、表头底色和斑马行。**内置全局技能 `spec-cards` 教 agent 写它**：`src-tauri/bundled-skills/marionette-spec-cards/SKILL.md` 写明适用场景、完整字段形状与上限（原始 JSON ≤131072 字符、各类条数/长度上限照 `specSchema.ts`）和 3 个可复制示例；启动时由 `bundled_skills.rs` 幂等种到 `~/.marionette/plugins/skills/marionette-spec-cards/`（已种过的 id 记在 `plugins/bundled-skills.json`，之后用户删除或 `.disabled` 停用都不会被下次启动复活；已有同名用户技能不覆盖）。回归：`npx tsx scripts/verify-spec-skill.mjs` + `cargo test --bin marionette bundled_skills`。
+- **GFM alerts（2026-12-21）**：`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`（大小写不敏感、可多行）经 `remarkAlerts.ts` 变成带色左条提示块（`md-alert--kind`），首行标记不显示字面量；流式半截标记保持普通引用不闪坏。回归：`npx tsx scripts/verify-markdown-alerts.mts`。
 
 全部引擎懒加载（mermaid ~686KB / katex ~262KB / 各语言 grammar 独立 chunk，命中才拉）。任何一步失败都退回纯 Markdown 管线。回归：`npx tsx scripts/verify-rich-markdown.mts`。
 
@@ -490,7 +491,12 @@ agent 可以看/操作**其它 Windows 应用**的窗口（浏览器之外的原
   即一个技能，不进 index.json）；全局停用 = 目录里放 `.disabled` 标记文件，
   `context_inventory` 扫描跳过带标记的目录——「项目上下文→技能」清单与注入
   同步消失，两个入口看同一份真相。安装 = 复制整棵源文件夹（源里带着的
-  `.disabled` 不随拷贝，装上即启用）。
+  `.disabled` 不随拷贝，装上即启用）。**内置技能种子（2026-12-21）**：仓库
+  `src-tauri/bundled-skills/<id>/SKILL.md` 编译进 exe，启动时
+  `bundled_skills::seed_all_at` 按 `plugins/bundled-skills.json` 里记过的 id
+  只种一次（目前是 `marionette-spec-cards`，教 agent 用 ` ```spec ` 卡片）；
+  已有同名用户技能不覆盖、删掉或 `.disabled` 停用后下次启动不复活；
+  写盘失败只记 `[plugins] warn` 不拦启动。
 - 边界：child→agent 的 server 主动请求（sampling 等）不支持（-32601）；pi/web 壳
   照旧不注入；不做 marketplace（registry/Smithery 安装与 codeg 式 junction skills
   矩阵记为后续）。插件自己的 JSON-RPC error 原样透传给 agent。DSH 自家的
@@ -644,6 +650,23 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
     额度午休/在跑/已结束安静），后台面板的「需要你」置顶全走它。
 - 尚未做（后续批次）：额度管家总览面板、事件触发值班、桌面通知/Telegram 接
   attention 投影、per-轮存档、Telegram 任务卡推送。
+
+## 输入、队列与快捷键（2026-12-21）
+
+- **草稿持久化**：每个会话的未发送内容存 `localStorage`（`marionette-composer-draft:v1:<sessionId>`），包含正文、内联 `@` 子代理芯片、图片附件与已就绪的会话引用芯片；JSON 按 UTF-8 计超过 64 KiB 时不保存并提示一次。输入时防抖保存、Composer 卸载时同步补写；发送或最终删除会话时清除；8 秒撤销窗口内保留，撤销后原样回来。占位会话（`session-empty-*`）不落盘。
+- **提示词历史**：每个会话保留最近 200 条已发送提示词（最新在前、去重、旧会话从转录里的用户消息补录）。有历史后输入框左侧出现历史按钮（悬停提示 `↑` / `Shift+↑`），点开同一个可搜索浮层；空输入框按 `↑` 召回最新一条，再按 `↑/↓` 在历史与草稿之间移动；`Shift+↑` 打开可搜索的历史浮层，`↑/↓` 高亮时实时预览到输入框，`Enter` 填入、`Esc` 取消。斜杠/`@` 菜单、其它菜单、IME 组合期间和正常输入时的方向键不被拦截。
+- **队列条（A5）**：排队/插话按条列在输入框上方，可拖动改序、单条「立即发送」（打断当前回合并置顶发送）或移除，整批取消可撤销；定时发送取消也可撤销。
+- **停止收回提示词**：模型还没回答（最后一条是普通用户消息，尚无回复/思考/工具/卡片）时按停止或 `Esc ×2`，那张未回答的 You 卡从转录撤回并预填回输入框；有排队后续、转送消息、子代理目标或已有任何 agent 输出时不收回。
+- **发送但不滚到底**：输入框右侧有单独的图标按钮；`Alt+Shift+Enter` 或 `Shift+点击发送` 也走同一路径，只送出本轮，不把正在上翻阅读的对话流拽回底部（一次性保持；普通发送仍回到底部）。发送下拉里不再常驻这行说明文字。
+- **快捷键改绑**：设置 › 快捷键页可点击键位录制新组合；拒绝裸键/只带 Shift 的弱组合，与其它命令冲突时拒绝并点名占用者；可逐项恢复默认。覆盖命令面板、设置、对话内查找、新对话、关闭/重开标签、上/下一个标签；`Ctrl+1…9` 与全局截窗/Computer Use 停止键仍是固定展示。
+- **可操作的桌面通知**：存在待确认权限或**单选提问**且所有窗口都不在前台时，右下角出现置顶小窗（不抢焦点、不进任务栏）：权限把 agent 给出的选项直接做成按钮，单选提问把选项做成按钮并带「跳过」，点选项即经同一条 ACP waiter 回答；多问题/开放式/多选提问显示「打开主窗口」。在 UI、Telegram 或小窗里任一处置答/超时，或回到主窗口，通知即收起；小窗页面是独立的 `attention.html` 入口。
+
+## 会话菜单、标签与导航（2026-12-21）
+
+- **会话行 ⋯ 菜单**：新增**静音 / 取消静音**（`Session.muted` 落盘；Rust 侧 ACP 通知读取它，完成/错误不响铃、不闪任务栏，可操作通知小窗也不弹；未读点照常）、**标为已读 / 标为未读**（手动未读存 `localStorage`，打开/删除/标已读后按原规则清除）、**后台打开**（加到当前窗格标签条但不切过去；已在标签栏或撕出时轻提示）、**复制会话 ID**。置顶 / 重命名 / 导出 / 挂起 / 删除以及 settle / snooze / archive 保持原样。
+- **标签条小件**：悬停会话标签约 450ms 出卡片（项目名、完整标题、cwd；键盘聚焦也会显示，原有 `title` 仍在）；右键 `+` 打开可搜索的最近关闭标签列表（沿用 `Ctrl+Shift+T` 的关闭历史，选中即重开）；关掉最后一个会话标签后 0.5 秒内的再次关闭/中键被忽略，避免连点把刚出现的占位对话也关掉。
+- **阅读位置记忆**：每个会话记住滚动阅读位置（渲染单元 key + 偏移的锚点；贴底跟随态记为继续贴底），切标签、切会话、切分屏再回来按锚点恢复；流式增长期间仍以跟随/选择保护逻辑为准。
+- **会话导航与消息跳转**：`Ctrl+Alt+↑ / ↓` 在「需要你」（权限/提问/计划/出错）的会话之间循环；`Ctrl+Alt+← / →` 在当前对话里按用户提示词逐条上/下跳转（基于已加载的渲染单元，虚拟列表走稳定锚点定位并短暂高亮）；`Ctrl+Alt+J` 打开可搜索的消息跳转列表（按内容或时间过滤，`↑↓`/`Home`/`End` 选择、回车跳转、Esc 关闭）。这些新键位与上面列出的全局键位一起出现在设置 › 快捷键页并可改绑/恢复默认。
 
 ## 明确不做 / 暂缓
 

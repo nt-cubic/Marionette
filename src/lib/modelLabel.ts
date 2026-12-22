@@ -130,8 +130,14 @@ export function prettyModelLabel(
   let candidate = rawLabel || rawId;
   candidate = stripLeadingBracket(candidate);
   const fromLabel = providerPrefix(candidate);
-  const hadProviderPrefix = Boolean(fromLabel);
+  let hadProviderPrefix = Boolean(fromLabel);
   if (fromLabel) candidate = fromLabel.rest;
+
+  const beforeRouteCleanup = candidate;
+  candidate = stripBridgeModelNoise(candidate);
+  // Engine source/revision ids are routing data, not a human-authored label:
+  // humanize the remaining slug instead of preserving `deepseek-v4.1-flash`.
+  if (candidate !== beforeRouteCleanup) hadProviderPrefix = false;
 
   candidate = stripNoise(candidate);
 
@@ -274,11 +280,32 @@ export function modelProviderGroup(model: Pick<ModelDef, "id" | "label">): strin
   return familyGroup(stripLeadingBracket(label)) ?? (bracket ? bracket.tag : "Models");
 }
 
-/** Human model name for a delegated-task card. */
+/**
+ * Strip routing internals that agents leak into display names: ZCode's
+ * `Provider › Model`, Marionette's bridge prefix, engine `source-<hex>/`,
+ * and the engine's `:1214` revision suffix. The wire model id is untouched.
+ */
+function stripBridgeModelNoise(model: string): string {
+  let value = model.trim();
+  if (!value) return "";
+  const arrow = value.lastIndexOf("›");
+  if (arrow >= 0) value = value.slice(arrow + 1).trim();
+  value = value.replace(
+    /^marionette(?:\s+(?:engine|模型共享|model\s+share))?\s*[/\\]\s*/i,
+    "",
+  );
+  while (/^source-[0-9a-f]+\//i.test(value)) {
+    value = value.replace(/^source-[0-9a-f]+\//i, "");
+  }
+  value = value.replace(/:\d{4,}$/, "");
+  return value.trim();
+}
+
+/** Human model name for a delegated-task card and reply footer. */
 export function prettyDelegateModelLabel(
   model: string | null | undefined,
 ): string {
-  const raw = (model || "").trim();
+  const raw = stripBridgeModelNoise(model || "");
   if (!raw) return "";
   const tail = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
   return prettyModelLabel(
@@ -366,6 +393,16 @@ export function modelProviderLabelForId(
   return inferred === "Models" ? null : inferred;
 }
 
+function isMarionetteBridgeProvider(provider: string | null | undefined): boolean {
+  const normalized = (provider || "").trim().toLowerCase();
+  return (
+    normalized === "marionette" ||
+    normalized === "marionette engine" ||
+    normalized === "marionette 模型共享" ||
+    normalized === "marionette model share"
+  );
+}
+
 /** Provider/model route for conversation metadata, with source ids resolved. */
 export function modelRouteLabel({
   modelId,
@@ -379,11 +416,17 @@ export function modelRouteLabel({
   sources?: readonly ModelRouteSource[];
 }): string {
   const route = splitModelRoute(modelId || "");
+  const resolved = modelProviderLabelForId(modelId, sources);
   const explicit = (providerLabel || "").trim();
-  let provider = explicit || modelProviderLabelForId(modelId, sources);
+  let provider = explicit || resolved;
+  // The bridge is transport, not where the model is billed. Prefer the real
+  // source when we can resolve it; otherwise omit the generic bridge label.
+  if (isMarionetteBridgeProvider(provider)) {
+    provider = resolved && !isMarionetteBridgeProvider(resolved) ? resolved : null;
+  }
 
-  const rawModel = (modelLabel || "").trim() || route.modelPart;
-  let model = prettyDelegateModelLabel(rawModel);
+  let model = prettyDelegateModelLabel(modelLabel || "");
+  if (!model) model = prettyDelegateModelLabel(route.modelPart);
   if (!provider) return model;
   const normalizedProvider = provider.toLowerCase();
   for (const duplicate of [provider, provider.split(" ")[0] || ""]) {

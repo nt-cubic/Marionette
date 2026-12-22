@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
-import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Download, FolderOpen, GripVertical, Library, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X } from "lucide-react";
+import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Copy, Download, Eye, FolderOpen, GripVertical, Library, Mail, MailOpen, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X } from "lucide-react";
 // Refresh on a project row folds CLI history into the normal session list.
 import type { AgentConfig, Project, Session } from "../lib/types";
 import { t, useLocale, useT, type DictKey } from "../lib/i18n";
@@ -22,6 +22,8 @@ import {
   type TemporaryProjectReason,
 } from "../lib/sessionGroups";
 import { suspendControl } from "../lib/sessionSuspend";
+import { sessionIsMuted } from "../lib/sessionMarks";
+import { copyText } from "../lib/clipboard";
 import { showToast } from "../lib/toast";
 import { loadCollapsedProjectIds, saveCollapsedProjectIds } from "../lib/uiRestore";
 import {
@@ -180,6 +182,8 @@ function SessionMoreMenu({
   x,
   y,
   pinned,
+  muted = false,
+  unread = false,
   presentationState,
   onPin,
   onRename,
@@ -190,11 +194,17 @@ function SessionMoreMenu({
   onWake,
   onArchive,
   onRestore,
+  onToggleMute,
+  onToggleUnread,
+  onOpenInBackground,
+  onCopyId,
   onClose,
 }: {
   x: number;
   y: number;
   pinned: boolean;
+  muted?: boolean;
+  unread?: boolean;
   presentationState: SessionPresentationState;
   onPin?: () => void;
   onRename?: () => void;
@@ -205,6 +215,10 @@ function SessionMoreMenu({
   onWake?: () => void;
   onArchive?: () => void;
   onRestore?: () => void;
+  onToggleMute?: () => void;
+  onToggleUnread?: () => void;
+  onOpenInBackground?: () => void;
+  onCopyId?: () => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -225,18 +239,20 @@ function SessionMoreMenu({
   }, [onClose]);
 
   const left = Math.max(8, Math.min(x - 176, window.innerWidth - 188));
-  const top = Math.max(8, Math.min(y, window.innerHeight - 330));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 520));
 
   // Three groups: keep / put away / edit. A hairline only between groups that both show.
   const groupKeep =
-    Boolean(onPin) ||
+    Boolean(onPin || onToggleMute || onToggleUnread || onOpenInBackground) ||
     (presentationState === "working" && Boolean(onSettle)) ||
     ((presentationState === "settled" || presentationState === "archived") && Boolean(onRestore));
   const groupAway =
-    (presentationState !== "archived" && presentationState !== "snoozed" && Boolean(onSnoozeHour || onSnoozeTomorrow)) ||
+    (presentationState !== "archived" &&
+      presentationState !== "snoozed" &&
+      Boolean(onSnoozeHour || onSnoozeTomorrow)) ||
     (presentationState === "snoozed" && Boolean(onWake)) ||
     (presentationState !== "archived" && Boolean(onArchive));
-  const groupEdit = Boolean(onRename || onExport);
+  const groupEdit = Boolean(onRename || onExport || onCopyId);
   const sep = <div className="split-beside-menu__sep" role="separator" />;
 
   return createPortal(
@@ -257,6 +273,47 @@ function SessionMoreMenu({
         >
           {pinned ? <PinOff size={13} aria-hidden /> : <Pin size={13} aria-hidden />}
           {pinned ? t("shelf.unpin") : t("shelf.pin")}
+        </button>
+      )}
+      {onToggleMute && (
+        <button
+          type="button"
+          role="menuitem"
+          title={t("shelf.muteHint")}
+          onClick={() => {
+            onToggleMute();
+            onClose();
+          }}
+        >
+          {muted ? <Bell size={13} aria-hidden /> : <BellOff size={13} aria-hidden />}
+          {muted ? t("shelf.unmute") : t("shelf.mute")}
+        </button>
+      )}
+      {onToggleUnread && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onToggleUnread();
+            onClose();
+          }}
+        >
+          {unread ? <MailOpen size={13} aria-hidden /> : <Mail size={13} aria-hidden />}
+          {unread ? t("shelf.markRead") : t("shelf.markUnread")}
+        </button>
+      )}
+      {onOpenInBackground && (
+        <button
+          type="button"
+          role="menuitem"
+          title={t("shelf.openInBackgroundHint")}
+          onClick={() => {
+            onOpenInBackground();
+            onClose();
+          }}
+        >
+          <Eye size={13} aria-hidden />
+          {t("shelf.openInBackground")}
         </button>
       )}
       {presentationState === "working" && onSettle && (
@@ -286,7 +343,9 @@ function SessionMoreMenu({
         </button>
       )}
       {groupKeep && groupAway && sep}
-      {presentationState !== "archived" && presentationState !== "snoozed" && onSnoozeHour && (
+      {presentationState !== "archived" &&
+        presentationState !== "snoozed" &&
+        onSnoozeHour && (
         <button
           type="button"
           role="menuitem"
@@ -299,7 +358,9 @@ function SessionMoreMenu({
           {t("shelf.snoozeHour")}
         </button>
       )}
-      {presentationState !== "archived" && presentationState !== "snoozed" && onSnoozeTomorrow && (
+      {presentationState !== "archived" &&
+        presentationState !== "snoozed" &&
+        onSnoozeTomorrow && (
         <button
           type="button"
           role="menuitem"
@@ -365,6 +426,19 @@ function SessionMoreMenu({
           {t("shelf.exportMarkdown")}
         </button>
       )}
+      {onCopyId && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onCopyId();
+            onClose();
+          }}
+        >
+          <Copy size={13} aria-hidden />
+          {t("shelf.copyId")}
+        </button>
+      )}
     </div>,
     document.body,
   );
@@ -408,6 +482,12 @@ type ProjectShelfProps = {
   onDeleteSession: (sessionId: string) => void;
   /** Pin / unpin a dialog so it sorts to the top of its project. */
   onToggleSessionPin?: (sessionId: string, pinned: boolean) => void;
+  /** Mute / unmute one dialog's desktop alerts. */
+  onToggleSessionMute?: (sessionId: string, muted: boolean) => void;
+  /** Manual mark read / unread on one dialog. */
+  onToggleSessionUnread?: (sessionId: string, unread: boolean) => void;
+  /** Add the dialog to the tab strip without switching to it. */
+  onOpenSessionInBackground?: (session: Session) => void;
   /**
    * P1-11 presentation signals supplied by App. Missing signals fall back to
    * the stored session status; absent callback keeps the persisted overrides
@@ -573,6 +653,9 @@ export function ProjectShelf({
   onToggleDesktopNotify,
   onDeleteSession,
   onToggleSessionPin,
+  onToggleSessionMute,
+  onToggleSessionUnread,
+  onOpenSessionInBackground,
   sessionPresentationSignals,
   needsYouIds,
   workerSessions,
@@ -2454,7 +2537,6 @@ export function ProjectShelf({
           </div>
         </section>
       )}
-
       <ProjectLibraryDialog
         open={libraryOpen}
         onClose={() => setLibraryOpen(false)}
@@ -2810,12 +2892,46 @@ export function ProjectShelf({
         x={moreMenu.x}
         y={moreMenu.y}
         pinned={pinStamp(moreMenu.session) != null}
+        muted={sessionIsMuted(moreMenu.session)}
+        unread={unreadDone.has(moreMenu.session.id)}
         presentationState={presentationStateFor(moreMenu.session)}
         onSettle={
           onSetSessionPresentation
             ? () => setPresentation(moreMenu.session, "settled")
             : undefined
         }
+        onToggleMute={
+          onToggleSessionMute
+            ? () =>
+                onToggleSessionMute(
+                  moreMenu.session.id,
+                  !sessionIsMuted(moreMenu.session),
+                )
+            : undefined
+        }
+        onToggleUnread={
+          onToggleSessionUnread
+            ? () =>
+                onToggleSessionUnread(
+                  moreMenu.session.id,
+                  !unreadDone.has(moreMenu.session.id),
+                )
+            : undefined
+        }
+        onOpenInBackground={
+          onOpenSessionInBackground
+            ? () => onOpenSessionInBackground(moreMenu.session)
+            : undefined
+        }
+        onCopyId={() => {
+          void copyText(moreMenu.session.id).then((ok) => {
+            showToast({
+              text: ok ? t("shelf.copyIdDone") : t("shelf.copyIdFailed"),
+              tone: ok ? "ok" : "error",
+              duration: 2200,
+            });
+          });
+        }}
         onSnoozeHour={
           onSetSessionPresentation
             ? () => setPresentation(moreMenu.session, "snoozed", snoozeUntil("hour"))

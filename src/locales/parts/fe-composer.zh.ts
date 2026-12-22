@@ -144,4 +144,12 @@ export const zh = {
   "annotator.cropSize": "{w} x {h}px",
   "annotator.cropping": "\u6b63\u5728\u88c1\u526a...",
   "annotator.cropFailed": "\u88c1\u526a\u5931\u8d25\uff1a{message}",
+  "composer.draftTooLarge": "草稿超过 64 KB，未保存（刷新后不会恢复）",
+  "composer.historyTitle": "历史提示词",
+  "composer.historyButtonTitle": "提示词历史（↑ 召回 · Shift+↑ 搜索）",
+  "composer.historySearchPlaceholder": "搜索历史提示词…",
+  "composer.historyHint": "↑↓ 选择 · Enter 填入 · Esc 取消",
+  "composer.historyEmpty": "没有匹配的历史提示词",
+  "composer.sendKeepScroll": "发送但不滚到底",
+  "composer.sendKeepScrollTitle": "发送并留在当前阅读位置（Alt+Shift+Enter / Shift+点击发送）",
 } as const;

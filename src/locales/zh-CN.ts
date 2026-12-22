@@ -54,6 +54,7 @@ import { zh as zhFeDelegate } from "./parts/fe-delegate.zh";
 import { zh as zhFeCheapText } from "./parts/fe-cheaptext.zh";
 import { zh as zhFeAppearance } from "./parts/fe-appearance.zh";
 import { zh as zhFeProjlib } from "./parts/fe-projlib.zh";
+import { zh as zhFeSessionnav } from "./parts/fe-sessionnav.zh";
 
 export const zh = {
   ...zhCommon,
@@ -106,4 +107,5 @@ export const zh = {
   ...zhFeCheapText,
   ...zhFeAppearance,
   ...zhFeProjlib,
+  ...zhFeSessionnav,
 } as const;

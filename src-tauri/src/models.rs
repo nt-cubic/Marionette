@@ -79,6 +79,11 @@ pub struct Session {
     /// from or written into `status`; presentation must not park a process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<SessionPresentation>,
+    /// Muted (2026-12-21): no completion / error chime and no taskbar flash for
+    /// this dialog. The Rust-owned ACP alerts read it (`desktop_notify.rs`).
+    /// Absent on rows written before it = not muted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

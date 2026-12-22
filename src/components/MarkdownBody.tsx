@@ -4,7 +4,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { copyText } from "../lib/clipboard";
-import { t, useT } from "../lib/i18n";
+import { t, useT, type DictKey } from "../lib/i18n";
 import { isImagePath } from "../lib/toolBody";
 import { isDocPath } from "../lib/openFile";
 import { stripFileUri } from "../lib/imageAttachments";
@@ -12,6 +12,7 @@ import { normalizeInlineDollarMath } from "../lib/inlineDollarMath";
 import { markdownBlockSource, splitMarkdownBlocks } from "../lib/markdownBlocks";
 import { prepareMarkdownForRender } from "../lib/markdownText";
 import { useMathPack } from "../lib/mathPack";
+import { remarkAlerts } from "../lib/remarkAlerts";
 import { normalizeMathDelimiters, scanRichFeatures } from "../lib/richMarkdown";
 import { prefersReducedMotion } from "../lib/reducedMotion";
 import { closeStreamingTail } from "../lib/streamTail";
@@ -449,10 +450,49 @@ function imageCaption(alt: string | undefined, src: string | undefined): string 
   return label || t("md.imageFallbackAlt");
 }
 
+function MarkdownAlert({
+  className,
+  kind,
+  children,
+}: {
+  className?: string;
+  kind: string;
+  children?: ReactNode;
+}) {
+  const t = useT();
+  const label = ALERT_LABEL_KEYS[kind] ? t(ALERT_LABEL_KEYS[kind]) : kind;
+  return (
+    <aside className={className ?? "md-alert"} data-alert={kind} role="note">
+      <div className="md-alert__title">{label}</div>
+      {children}
+    </aside>
+  );
+}
+
+const ALERT_LABEL_KEYS: Record<string, DictKey> = {
+  note: "md.alertNote",
+  tip: "md.alertTip",
+  important: "md.alertImportant",
+  warning: "md.alertWarning",
+  caution: "md.alertCaution",
+};
+
 const MARKDOWN_COMPONENTS: Components = {
   // Never let a link navigate the app window â hand it to the OS.
   a: MdLink,
   img: PreviewImage,
+  // GFM alerts (`> [!NOTE]` etc.) become <aside class="md-alert md-alert--kind">
+  // in remarkAlerts.ts; the title is localized here.
+  aside: ({ className, children }) => {
+    const match = /(?:^|\s)md-alert--(\w+)/.exec(className ?? "");
+    const kind = match?.[1];
+    if (!kind) return <aside className={className}>{children}</aside>;
+    return (
+      <MarkdownAlert className={className} kind={kind}>
+        {children}
+      </MarkdownAlert>
+    );
+  },
   // GFM `start` must survive so lists that begin at 10 / 100 keep their
   // markers. Default padding used to clip two-digit numbers.
   ol: ({ node: _olNode, start, children, className, ...props }) => (
@@ -654,12 +694,12 @@ export const MarkdownBody = memo(function MarkdownBody({
   const features = useMemo(() => scanRichFeatures(renderText), [renderText]);
   const math = useMathPack(features.math);
   const remarkPlugins = useMemo<MarkdownPlugins>(() => {
-    if (!math) return [remarkGfm, remarkBreaks];
+    if (!math) return [remarkGfm, remarkAlerts, remarkBreaks];
     const mathPlugin = [
       math.remarkMath,
       { singleDollarTextMath: false },
     ] as [typeof math.remarkMath, { singleDollarTextMath: boolean }];
-    return [remarkGfm, remarkBreaks, mathPlugin];
+    return [remarkGfm, remarkAlerts, remarkBreaks, mathPlugin];
   }, [math]);
   const rehypePlugins = useMemo<MarkdownPlugins>(() => (math ? [[math.rehypeKatex, KATEX_OPTIONS]] : []), [math]);
   const source = useMemo(

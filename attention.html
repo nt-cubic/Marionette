@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Marionette</title>
+    <script>
+      try {
+        var scheme = localStorage.getItem("marionette-scheme");
+        if (scheme !== "light" && scheme !== "dark" && scheme !== "system") scheme = "system";
+        var systemDark = false;
+        try {
+          systemDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        } catch (e) {}
+        var theme = scheme === "light" ? "white" : scheme === "dark" ? "dim" : systemDark ? "dim" : "white";
+        document.documentElement.setAttribute("data-theme", theme);
+        document.documentElement.style.colorScheme = theme === "white" ? "light" : "dark";
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/attention.tsx"></script>
+  </body>
+</html>

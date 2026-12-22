@@ -261,3 +261,28 @@ export function applyScrollSnap(
   el.scrollTop = Math.max(0, anchorTop ?? snap.scrollTop);
   return "offset";
 }
+
+/**
+ * One-shot "send without scrolling": the next own send from this session
+ * must not pull a scrolled-up reader back to the live tail (Alt+Shift+Enter
+ * or Shift+click Send). TranscriptView consumes it when awaitingFirstChunk
+ * flips for the new turn.
+ */
+const holdNextSendScrollSessions = new Set<string>();
+
+export function holdNextSendScroll(sessionId: string): void {
+  if (sessionId) holdNextSendScrollSessions.add(sessionId);
+}
+
+export function consumeHoldNextSendScroll(sessionId: string): boolean {
+  return holdNextSendScrollSessions.delete(sessionId);
+}
+
+export function clearHoldNextSendScroll(sessionId: string): void {
+  holdNextSendScrollSessions.delete(sessionId);
+}
+
+/** Test helper — not used by the app. */
+export function resetHoldNextSendScroll(): void {
+  holdNextSendScrollSessions.clear();
+}

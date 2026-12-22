@@ -247,4 +247,13 @@ check("settled/archived drop a stale snooze wake time", () => {
   assert.equal(archived?.snoozedUntil, null);
 });
 
+check("a stale hidden presentation is ignored and the row returns to the shelf", () => {
+  const s = row({
+    id: "legacy-hidden",
+    presentation: { state: "hidden" as never, updatedAt: iso(-1_000) },
+  });
+  assert.equal(resolveSessionPresentation(s, { status: "waiting" }, {}, base), "settled");
+  assert.equal(isSessionHiddenFromShelf(s, { status: "waiting" }, {}, base), false);
+});
+
 console.log(`\n${passed} checks passed`);

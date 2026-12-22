@@ -75,6 +75,7 @@ import {
   applyTranscriptStickOnWheelUp,
   captureScrollAnchor,
   captureScrollSnap,
+  consumeHoldNextSendScroll,
   distanceFromTranscriptBottom,
   isOwnScrollEvent,
   readerMovedUpUnreported,
@@ -94,6 +95,13 @@ import { VirtualRows, type VirtualRow, type VirtualRowsHandle } from "./VirtualR
 import { useLatestCallback } from "../lib/useLatestCallback";
 import { isSelectionDrag } from "../lib/selectionGesture";
 import { useLocale, useT } from "../lib/i18n";
+import {
+  filterJumpItems,
+  nextListIndex,
+  promptJumpTarget,
+  promptSummary,
+  type JumpItem,
+} from "../lib/sessionNav";
 import { useSoftStyle } from "./soft/softIcons";
 import type { AgentConfig, Session, SessionEvent, SessionStatus } from "../lib/types";
 import { linksUsedBefore } from "../lib/links";
@@ -308,6 +316,7 @@ function FileChangeCard({
 
 /** One-click copy of a Reply's full source text (markdown, not rendered HTML). */
 function CopyReplyButton({ text }: { text: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -317,11 +326,19 @@ function CopyReplyButton({ text }: { text: string }) {
     };
   }, []);
 
+  const flashCopied = useCallback(() => {
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 2000);
+  }, []);
+
   const onCopy = useCallback(() => {
     const value = text;
     void (async () => {
+      let ok = false;
       try {
         await navigator.clipboard.writeText(value);
+        ok = true;
       } catch {
         // Fallback for blocked clipboard APIs (rare in Tauri WebView2).
         try {
@@ -332,24 +349,30 @@ function CopyReplyButton({ text }: { text: string }) {
           ta.style.left = "-9999px";
           document.body.appendChild(ta);
           ta.select();
-          document.execCommand("copy");
+          ok = document.execCommand("copy");
           document.body.removeChild(ta);
         } catch {
-          return;
+          ok = false;
         }
       }
-      setCopied(true);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 2000);
+      if (ok) {
+        flashCopied();
+      } else {
+        showToast({
+          text: t("v2transcript.copyPlainFailed"),
+          detail: t("v2transcript.copyClipboardDenied"),
+          tone: "error",
+        });
+      }
     })();
-  }, [text]);
+  }, [flashCopied, t, text]);
 
   return (
     <button
       type="button"
       className={`pill-action pill-action--icon event-card__copy${copied ? " is-copied" : ""}`}
-      title={copied ? "Copied" : "Copy reply"}
-      aria-label={copied ? "Copied" : "Copy reply"}
+      title={copied ? t("v2transcript.copied") : t("v2transcript.copyReply")}
+      aria-label={copied ? t("v2transcript.copied") : t("v2transcript.copyReply")}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onCopy}
     >
@@ -1215,6 +1238,27 @@ export function TranscriptView({
   const [findHitKey, setFindHitKey] = useState<string | null>(null);
   // 「在对话中定位」（图片查看器）：滚到那张卡所在的渲染单元并闪一下，1.4 秒后恢复。
   const [locateKey, setLocateKey] = useState<string | null>(null);
+  // 会话导航：按提示词跳转 / 跳到某条消息的快速列表（见 sessionNav.ts）。
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const [jumpQuery, setJumpQuery] = useState("");
+  const [jumpIndex, setJumpIndex] = useState(0);
+  const promptUnits = useMemo<JumpItem[]>(() => {
+    const out: JumpItem[] = [];
+    for (let i = 0; i < renderUnits.length; i += 1) {
+      const unit = renderUnits[i]!;
+      if (unit.kind !== "row" || unit.event.type !== "user_message") continue;
+      if (unit.event.synthetic) continue;
+      out.push({
+        key: unit.key,
+        index: i,
+        text: unit.event.text,
+        createdAt: unit.event.createdAt,
+      });
+    }
+    return out;
+  }, [renderUnits]);
+  const promptUnitIndices = useMemo(() => promptUnits.map((item) => item.index), [promptUnits]);
+  const jumpItems = useMemo(() => filterJumpItems(promptUnits, jumpQuery), [promptUnits, jumpQuery]);
   const findInputRef = useRef<HTMLInputElement>(null);
   const findMatches = useMemo(
     () => findConversationMatches(staffConversationEvents, findQuery),
@@ -1419,12 +1463,14 @@ export function TranscriptView({
   const prevLivePromptRef = useRef<string | null>(null);
 
   // Own send → jump back to live tail (even if you were reading history).
+  // Alt+Shift+Enter / Shift+click marks the send "in place" so a scrolled-up
+  // reader keeps their position for this turn.
   useEffect(() => {
     if (awaitingFirstChunk && !prevAwaitingRef.current) {
-      writeStick(true);
+      if (!consumeHoldNextSendScroll(session.id)) writeStick(true);
     }
     prevAwaitingRef.current = awaitingFirstChunk;
-  }, [awaitingFirstChunk, writeStick]);
+  }, [awaitingFirstChunk, writeStick, session.id]);
 
   // A live Ask/Plan card lands at the tail and the composer hides for it, so
   // the card is the only surface left to answer on. Pin the rail down when a
@@ -2053,6 +2099,70 @@ export function TranscriptView({
     }
   }, [cancelTranscriptNavigation, jumpToBottom, latestPromptKey, session.id]);
 
+  // 会话导航：跳到上/下一条提示词，或打开可搜索的消息跳转列表。
+  const scrollToUnitIndex = useCallback(
+    (unitIdx: number, unitKey: string) => {
+      const el = listRef.current;
+      if (!el) return;
+      cancelTranscriptNavigation();
+      writeStick(false);
+      setLocateKey(unitKey);
+      if (useVirtual) {
+        const top = resolveVirtualUnitTop(unitIdx, unitKey);
+        el.scrollTop = Math.max(0, (top ?? virtual.offsetOf(unitIdx)) - el.clientHeight / 4);
+      } else {
+        el.querySelector(`[data-unit-key="${CSS.escape(unitKey)}"]`)?.scrollIntoView({ block: "center" });
+      }
+      window.setTimeout(() => setLocateKey((cur) => (cur === unitKey ? null : cur)), 1400);
+    },
+    [cancelTranscriptNavigation, resolveVirtualUnitTop, useVirtual, virtual, writeStick],
+  );
+  useEffect(() => {
+    const onNav = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string; action?: string }>).detail;
+      if (!detail || detail.sessionId !== session.id) return;
+      if (detail.action === "jump") {
+        if (promptUnits.length === 0) {
+          showToast({ text: t("nav.jumpEmptyList"), tone: "info" });
+          return;
+        }
+        setJumpQuery("");
+        setJumpIndex(Math.max(0, promptUnits.length - 1));
+        setJumpOpen(true);
+        return;
+      }
+      if (detail.action !== "nextPrompt" && detail.action !== "prevPrompt") return;
+      if (promptUnits.length === 0) return;
+      const el = listRef.current;
+      if (!el) return;
+      const anchor = captureScrollAnchor(mountedTranscriptUnitRects(el), el.scrollTop);
+      let anchorIndex = 0;
+      if (anchor) {
+        const byKey = anchor.key
+          ? renderUnits.findIndex((unit) => unit.key === anchor.key)
+          : -1;
+        anchorIndex = byKey >= 0 ? byKey : anchor.index;
+      }
+      const target = promptJumpTarget(
+        promptUnitIndices,
+        anchorIndex,
+        detail.action === "nextPrompt" ? 1 : -1,
+      );
+      if (target == null) return;
+      const item = promptUnits.find((row) => row.index === target);
+      if (item) scrollToUnitIndex(item.index, item.key);
+    };
+    window.addEventListener("marionette-transcript-nav", onNav);
+    return () => window.removeEventListener("marionette-transcript-nav", onNav);
+  }, [
+    promptUnitIndices,
+    promptUnits,
+    renderUnits,
+    scrollToUnitIndex,
+    session.id,
+    t,
+  ]);
+
   // Outline jump when the target card is not mounted (virtual window).
   useEffect(() => {
     const onJump = (ev: Event) => {
@@ -2230,6 +2340,97 @@ export function TranscriptView({
             <X size={12} aria-hidden />
           </button>
         </div>
+      )}
+      {jumpOpen && (
+        <>
+          <div className="find-bar jump-bar" role="dialog" aria-label={t("nav.jumpTitle")}>
+            <Search size={12} aria-hidden />
+            <input
+              className="find-bar__input"
+              type="text"
+              value={jumpQuery}
+              placeholder={t("nav.jumpPlaceholder")}
+              aria-label={t("nav.jumpPlaceholder")}
+              autoFocus
+              onChange={(event) => {
+                setJumpQuery(event.target.value);
+                setJumpIndex(0);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  setJumpOpen(false);
+                  return;
+                }
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  const item = jumpItems[jumpIndex];
+                  if (item) {
+                    scrollToUnitIndex(item.index, item.key);
+                    setJumpOpen(false);
+                  }
+                  return;
+                }
+                if (
+                  event.key === "ArrowDown" ||
+                  event.key === "ArrowUp" ||
+                  event.key === "Home" ||
+                  event.key === "End"
+                ) {
+                  event.preventDefault();
+                  setJumpIndex((i) => nextListIndex(jumpItems.length, i, event.key));
+                }
+              }}
+            />
+            <span
+              className={`find-bar__count${jumpItems.length === 0 ? " is-empty" : ""}`}
+              title={t("nav.jumpHint")}
+            >
+              {jumpItems.length === 0
+                ? promptUnits.length === 0
+                  ? t("nav.jumpEmptyList")
+                  : t("nav.jumpEmpty")
+                : t("find.counter", { i: Math.min(jumpIndex + 1, jumpItems.length), n: jumpItems.length })}
+            </span>
+            <button
+              type="button"
+              className="find-bar__btn"
+              title={t("common.close")}
+              aria-label={t("common.close")}
+              onClick={() => setJumpOpen(false)}
+            >
+              <X size={12} aria-hidden />
+            </button>
+          </div>
+          {jumpItems.length > 0 && (
+            <div className="jump-list" role="listbox" aria-label={t("nav.jumpAria")}>
+              {jumpItems.map((item, i) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="option"
+                  aria-selected={i === jumpIndex}
+                  className={i === jumpIndex ? "jump-list__row is-active" : "jump-list__row"}
+                  onMouseEnter={() => setJumpIndex(i)}
+                  onClick={() => {
+                    scrollToUnitIndex(item.index, item.key);
+                    setJumpOpen(false);
+                  }}
+                >
+                  <span className="jump-list__text">{promptSummary(item.text, 96)}</span>
+                  <span className="jump-list__time">
+                    {new Date(item.createdAt).toLocaleString(undefined, {
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
       {!atBottom && staffConversationEvents.length > 0 && (
         <button
@@ -3099,9 +3300,9 @@ export function TranscriptView({
                           >
                             {closing && event.agentId && softStyle ? (
                               <div className="event-card__meta event-card__meta--soft">
-                                {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel].some(Boolean) && (
+                                {[event.modeLabel, replyModel, event.effortLabel].some(Boolean) && (
                                   <span className="meta-soft__route">
-                                    {[event.modeLabel, event.modelLabel || replyModel, event.effortLabel]
+                                    {[event.modeLabel, replyModel, event.effortLabel]
                                       .filter(Boolean)
                                       .join(" · ")}
                                   </span>
@@ -3151,7 +3352,9 @@ export function TranscriptView({
                                   <span className="meta-tag meta-tag--effort">{event.effortLabel}</span>
                                 )}
                                 {replyDurationMs != null && (
-                                  <span className="meta-tag meta-tag--stat">{formatStepDuration(replyDurationMs)}</span>
+                                  <span className="meta-tag meta-tag--stat">
+                                    {formatStepDuration(replyDurationMs)}
+                                  </span>
                                 )}
                                 {replyTokens != null && (
                                   <span className="meta-tag meta-tag--stat">

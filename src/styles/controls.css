@@ -1071,10 +1071,75 @@
   color: var(--text-faint);
 }
 
-/* Codex-style elision row: unchanged file content between hunks. */
+/* Codex-style elision row: unchanged file content between hunks. Clicking
+   the gap expands the folded hunk header; default stays folded. */
 .file-diff-card__line.is-elide {
   color: var(--text-faint);
   user-select: none;
+}
+
+button.file-diff-card__gap {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.file-diff-card__gap:hover,
+button.file-diff-card__gap:focus-visible {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text-muted);
+}
+
+button.file-diff-card__gap[aria-expanded="true"] {
+  color: var(--text-muted);
+}
+
+/* Inline word / CJK-character changes on paired add/del lines. */
+.file-diff-card__line.is-del .file-diff-card__chg {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--red) 30%, transparent);
+}
+
+.file-diff-card__line.is-add .file-diff-card__chg {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--green) 30%, transparent);
+}
+
+/* Side-by-side view: one grid, full-width rows span both columns. */
+.file-diff-card__split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: stretch;
+  align-content: start;
+  white-space: pre;
+}
+
+.file-diff-card__split-full {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.file-diff-card__split-cell {
+  min-width: 0;
+  white-space: pre;
+}
+
+.file-diff-card__split-cell + .file-diff-card__split-cell {
+  border-left: 1px solid var(--hairline, var(--border));
+}
+
+.file-diff-card__split-cell.is-empty {
+  border-left-color: transparent;
+  background: color-mix(in srgb, var(--text-faint) 4%, transparent);
+}
+
+.file-diff-card__gutter--one {
+  grid-template-columns: 2.2em;
 }
 
 .file-diff-card__gutter {

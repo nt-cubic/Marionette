@@ -13,6 +13,7 @@ mod antigravity_support;
 mod app_paths;
 mod app_update;
 mod browser;
+mod bundled_skills;
 mod cheap_text;
 mod chief;
 mod commands;
@@ -25,6 +26,7 @@ mod data_dir_gate;
 mod debug_log;
 mod delegation;
 mod delegation_routing;
+mod attention_popup;
 mod desktop_notify;
 mod diagnostics;
 mod window_support;
@@ -348,6 +350,17 @@ fn main() {
         .plugin(webview_recovery::plugin())
         .setup(|app| {
             use tauri::Manager;
+            // Bundled global skills (e.g. ```spec card authoring): seed once,
+            // never overwrite a user skill, never resurrect a deleted one.
+            if let Err(err) = bundled_skills::seed_all() {
+                debug_log::append(
+                    "plugins",
+                    "warn",
+                    "",
+                    "seed bundled skills failed",
+                    Some(&err),
+                );
+            }
             spawn_main_thread_watchdog(app.handle().clone());
             webview_recovery::spawn_watchdog(app.handle().clone());
             // Antigravity（agy_acp_server）的 per-launch scratch：清掉上次
@@ -693,6 +706,9 @@ fn main() {
             usage_store::usage_session_read,
             desktop_notify::desktop_notify_set_enabled, desktop_notify::desktop_notify_set_prefs,
             desktop_notify::desktop_notify_clear,
+            attention_popup::attention_popup_state,
+            attention_popup::attention_popup_respond,
+            attention_popup::attention_popup_focus,
             usage_backfill::usage_backfill_scan,
             usage_backfill::usage_grok_composition,
             commands::list_projects,
@@ -726,6 +742,7 @@ fn main() {
             commands::update_session_prefs,
             commands::update_session_label,
             commands::set_session_pinned,
+            commands::set_session_muted,
             commands::update_session_status,
             commands::set_session_presentation,
             commands::transcript_search,
