@@ -47,6 +47,10 @@ tool 完成 + 新的 agent message，**没有 turnState、没有 turn/complete**
   同口径：中段卡保持 open）+ 状态回 `waiting` + 桌面通知/未读。之后再来分块就再武装新段。
 - **用户 prompt 一律接管生命周期**：`performSend` / edit-resend 开头就解除武装（否则安静计时可能
   在活回合中途放掉 composer）。冷启动恢复的会话（`turnEndedAtRef` 无记录）永不武装。
+- **新 ACP 会话没有旧回合续跑**：切 Agent 立刻 disarm 并清 `turns.endedAt`；
+  `ensureAcpReady` 每次真正 `startAcpSession` 前也再清一次。codex-acp 在 `session/new`
+  期间把 MCP 启动诊断发成 `tool_call`（`toolCallId=mcp_startup.*` / 标题
+  `mcp__…__startup`）——那是适配器初始化，不是模型开工，`showsAgentWorking` 也不认它。
 - 回归：`npx tsx scripts/verify-agent-reentry.mts`。
 
 ## 交付卡 / 每轮改动追踪（2026-10-23 修）

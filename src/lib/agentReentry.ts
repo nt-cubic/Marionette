@@ -62,8 +62,13 @@ export function showsAgentWorking(part: {
   sessionUpdate?: string;
   toolDetailAppend?: boolean;
   toolDetailReplace?: boolean;
+  toolCallId?: string;
 }): boolean {
   if (part.role === "assistant" || part.role === "thought") return true;
+  // codex-acp reports MCP server initialization as a synthetic failed
+  // `tool_call` (`mcp_startup.<server>.<uuid>`) during session/new. It is an
+  // adapter diagnostic, not the model starting a post-turn continuation.
+  if (part.toolCallId?.startsWith("mcp_startup.")) return false;
   return (
     part.role === "tool" &&
     part.sessionUpdate === "tool_call" &&

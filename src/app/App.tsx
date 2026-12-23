@@ -7892,6 +7892,12 @@ function AppMain() {
           source: "acp",
           summary: `lazy warm: ${agent.command} ${agent.args.join(" ")}`.trim(),
         });
+        // A fresh session/new has no post-turn continuation yet. Clearing the
+        // previous agent's boundary keeps adapter startup diagnostics (such as
+        // codex-acp's MCP `mcp_startup.*` tool_call) from arming re-entry while
+        // the dialog is still idle.
+        disarmAgentReentry(sessionId);
+        delete turns.endedAt[sessionId];
         try {
           // Handshake is async + spawn_blocking in Rust — must not stall webview/IME.
           const caps = await startAcpSession(
@@ -7936,7 +7942,7 @@ function AppMain() {
       acpBootstrapRef.current.set(sessionId, boot);
       return boot;
     },
-    [pushDebug, setSessionStatusById, touchActivity]
+    [disarmAgentReentry, pushDebug, setSessionStatusById, touchActivity]
   );
   ensureAcpReadyRef.current = ensureAcpReady;
 
@@ -8779,6 +8785,11 @@ function AppMain() {
     // Keep Clean history for this dialog; only the agent process is replaced.
     setSessionUsageById((current) => ({ ...current, [sid]: emptySessionUsage() }));
     acpBootstrapRef.current.delete(sid);
+    // The old process may have armed a post-turn continuation. Switching
+    // agents replaces that lifecycle; never let its quiet timer revive the
+    // previous agent after the new one is selected.
+    disarmAgentReentry(sid);
+    delete turns.endedAt[sid];
     setViewMode("clean");
     // New agent, new catalog — but seed it with that agent's last-used chips so
     // switching agents does not snap back to the harness default.

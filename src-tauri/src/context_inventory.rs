@@ -761,6 +761,11 @@ fn scan_impl(project_root: Option<&Path>, filter_disabled: bool) -> ContextInven
 
     // Project: these travel with the repo, so they win on relevance.
     if let Some(project_root) = project_root {
+        // Codex loads trusted project config itself. Without this scan the
+        // inventory calls an HTTP server "project-owned" and injects it into
+        // session/new; codex-acp then rejects the duplicate as a failed
+        // `mcp__<name>__startup` tool call.
+        scan_codex_config(&project_root.join(".codex/config.toml"), &mut out);
         scan_mcp_json(&project_root.join(".mcp.json"), "project", None, &mut out);
         scan_opencode_config(
             &project_root.join("opencode.jsonc"),
@@ -1373,10 +1378,12 @@ fn header_values_for(spec: &McpServerSpec) -> Vec<(String, String)> {
 /// ACP `session/new.mcpServers` payload for one agent.
 ///
 /// Skips stdio servers the agent already owns (a second `blender` would give
-/// two conflicting tool namespaces). **HTTP/SSE are never skipped for
-/// "already native"**: Grok lists servers in `config.toml` that do not actually
+/// two conflicting tool namespaces). HTTP/SSE are normally still injected for
+/// "already native": Grok lists servers in `config.toml` that do not actually
 /// attach in ACP (`_x.ai/mcp/servers_updated` only had `ue58_official` while
-/// `ai-game-developer` was marked native and left uninjected).
+/// `ai-game-developer` was marked native and left uninjected). Codex is the
+/// exception: codex-acp explicitly refuses a duplicate of its own config entry
+/// and keeps using Codex's native copy, so injecting it only creates noise.
 ///
 /// `supports_stdio: false` drops stdio entries for adapters whose
 /// session/new schema only takes remote servers (zcode-acp-server) — one
@@ -1392,6 +1399,7 @@ pub fn mcp_payload_for_agent(
     let selection = load_selection(project_root);
     let mut payload = Vec::new();
     let mut skipped = Vec::new();
+    let is_codex_agent = matches!(agent_id, "codex" | "codex-acp");
 
     for spec in inventory.mcp_servers {
         if !selection.is_enabled("mcp", &spec.id) {
@@ -1400,6 +1408,10 @@ pub fn mcp_payload_for_agent(
         let claimed_native = spec.agents.iter().any(|a| a == agent_id);
         match spec.transport.as_str() {
             "http" | "sse" => {
+                if claimed_native && is_codex_agent {
+                    skipped.push(format!("{} (already native to Codex)", spec.name));
+                    continue;
+                }
                 // Config-file ownership ≠ ACP session attachment for remote MCP.
                 // Always inject when the user enabled lending + agent can do HTTP.
                 let ok = if spec.transport == "sse" {

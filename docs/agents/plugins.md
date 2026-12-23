@@ -57,6 +57,11 @@ Unity/Photoshop 这类原生 server 在不在、由谁加载。
 到它）；设置页走**不过滤**的 `scan_global()` 才能显示并重新打开。测试期
 `disabled_mcp_ids_for_runtime()` 恒空，cargo test 不读真实 prefs。
 
+**原生 MCP 归属**：扫描项目时也读 `<project>/.codex/config.toml`，把其中 `[mcp_servers.*]`
+标为 Codex 自己加载。`mcp_payload_for_agent` 对 Codex 跳过其自有的 HTTP/SSE 条目（其他
+agent 的 HTTP/SSE 仍照旧借出，Grok 的原生配置不等于 ACP 已挂载）。否则 codex-acp 会拒绝
+重复名，并发出一条 `mcp__<server>__startup` 的 failed `tool_call`，看起来像 Agent 自己开工。
+
 **2026-11-06 收口**：右栏「DeepSeek Harness」插件块整体删除（前端
 `PluginsSection.tsx`/`pluginBadges.ts`/`api.ts` 三函数 + Rust `dsh_plugins.rs`
 及其命令——**别把它加回来**，统一入口是右栏独立插件卡 + 设置 › 扩展 › 插件，2026-12-08 起两处共用同一个 `UniversalPluginsSection`）；**技能可从界面装**
