@@ -536,6 +536,16 @@ fn main() {
                     // WebView teardown and avoids the paint assert.
                     api.prevent_close();
                     let label = window.label().to_string();
+                    // The actionable attention popup is a reusable helper,
+                    // not a detached session shell. Keep it hidden (and never
+                    // let it trigger process exit or detached-window events).
+                    if label == crate::attention_popup::WINDOW_LABEL {
+                        for webview in window.webviews() {
+                            let _ = webview.hide();
+                        }
+                        let _ = window.hide();
+                        return;
+                    }
                     let is_main = label == "main";
                     // Count windows that are still visible — hidden detached
                     // shells should not keep the app "alive" alone.
@@ -543,6 +553,7 @@ fn main() {
                         .app_handle()
                         .webview_windows()
                         .values()
+                        .filter(|w| w.label() != crate::attention_popup::WINDOW_LABEL)
                         .filter(|w| w.is_visible().unwrap_or(true))
                         .count();
                     // 2026-10-31 定稿：× 行为由 Ctrl K 面板选择（默认直接退出；
@@ -596,6 +607,11 @@ fn main() {
                 // exit to the shared shutdown path so agents don't orphan
                 // (a bare exit(0) here used to skip stop_all entirely).
                 tauri::WindowEvent::Destroyed => {
+                    // A transient popup must never decide whether the app
+                    // exits; the main window owns that lifecycle.
+                    if window.label() == crate::attention_popup::WINDOW_LABEL {
+                        return;
+                    }
                     let app = window.app_handle();
                     let any_visible = app
                         .webview_windows()

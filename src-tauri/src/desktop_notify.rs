@@ -242,7 +242,9 @@ pub fn observe_acp_event(
             | Some("question/timeout")
     ) {
         if let Some(request_id) = data.get("requestId").and_then(Value::as_str) {
-            crate::attention_popup::dismiss_for(app, request_id);
+            if crate::attention_popup::dismiss_for(app, request_id) {
+                clear_attention(app);
+            }
         }
     }
     let label = if matches!(
@@ -406,12 +408,15 @@ pub fn observe_acp_event(
 /// The Win32 foreground window is the same truth the page's `document.hasFocus()`
 /// sees, minus tao's bookkeeping.
 fn app_in_foreground(app: &AppHandle) -> bool {
-    app.webview_windows().values().any(|window| {
-        if window.is_focused().unwrap_or(false) {
-            return true;
-        }
-        window_is_foreground(window)
-    })
+    app.webview_windows()
+        .values()
+        .filter(|window| window.label() != crate::attention_popup::WINDOW_LABEL)
+        .any(|window| {
+            if window.is_focused().unwrap_or(false) {
+                return true;
+            }
+            window_is_foreground(window)
+        })
 }
 
 #[cfg(windows)]
@@ -514,9 +519,11 @@ fn duplicate(kind: Kind) -> bool {
 }
 
 fn attention_window(app: &AppHandle, preferred_window: &str) -> Option<tauri::WebviewWindow> {
-    if let Some(window) = app.get_webview_window(preferred_window) {
-        if window.is_visible().unwrap_or(false) {
-            return Some(window);
+    if preferred_window != crate::attention_popup::WINDOW_LABEL {
+        if let Some(window) = app.get_webview_window(preferred_window) {
+            if window.is_visible().unwrap_or(false) {
+                return Some(window);
+            }
         }
     }
     if let Some(main) = app.get_webview_window("main") {
@@ -526,7 +533,10 @@ fn attention_window(app: &AppHandle, preferred_window: &str) -> Option<tauri::We
     }
     app.webview_windows()
         .into_values()
-        .find(|window| window.is_visible().unwrap_or(false))
+        .find(|window| {
+            window.label() != crate::attention_popup::WINDOW_LABEL
+                && window.is_visible().unwrap_or(false)
+        })
         .or_else(|| app.get_webview_window("main"))
 }
 
@@ -625,6 +635,14 @@ fn clear_attention(app: &AppHandle) {
         "attention cleared",
         Some(&format!("window={}", pending.window_label)),
     );
+}
+
+/// Clear native taskbar chrome immediately after a prompt is answered from the
+/// actionable popup (or another surface that dismisses it). Unlike the focus
+/// path, this is not running inside a native focus transition, so the delayed
+/// paint-settle guard is unnecessary.
+pub(crate) fn clear_attention_now(app: &AppHandle) {
+    clear_attention(app);
 }
 
 fn title_prefix(kind: Kind) -> &'static str {

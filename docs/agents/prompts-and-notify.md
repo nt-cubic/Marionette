@@ -50,6 +50,11 @@ ZCode 哨兵）+ `npx tsc --noEmit`。Antigravity 的 `ask_question`（私有 `s
 - **`requestUserAttention(null)` 仍然禁用**（tao 0.35 聚焦时重入消息泵 panic）；清除只做
   `setTitle` + `setProgressBar(None)`，且在焦点稳定 400ms 后执行。不要为了「更及时」把这个
   延时去掉。诊断日志：dev.log 的 `[notify] attention raised/cleared`。
+- **可操作注意浮窗（`attention.html`）是复用的隐藏窗口**：显示/隐藏必须成对调用
+  WebView 与窗口两层（`win.as_ref().show()/hide()` + `win.show()/hide()`），不得用裸
+  `ShowWindow` 绕过 tao 的 VISIBLE 账本——否则之后 `window.hide()` 是 no-op，答案清空
+  待办后会留下永久白窗。它不是 `app_in_foreground`，也不属于 detached 窗口；它的
+  关闭/销毁不能走 detached 隐藏或触发退出，回答后要同时清掉待办和任务栏提醒条。
 - **提示音有两处播放器，必须是同一套片段**（2026-12-10 用户实测：设置里试听是对的，
   完成回合却还是旧声）：前端 `src/lib/desktopNotify.ts::playNotifySound`（设置试听、前端
   自有事件）用 `staplebops-01/02/05` + `nope-03`；Rust `src-tauri/src/desktop_notify.rs::

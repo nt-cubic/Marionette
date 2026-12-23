@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
 
-const WINDOW_LABEL: &str = "attention-popup";
+pub(crate) const WINDOW_LABEL: &str = "attention-popup";
 const WINDOW_WIDTH: f64 = 400.0;
 const WINDOW_HEIGHT: f64 = 236.0;
 
@@ -310,24 +310,18 @@ fn popup_position(app: &AppHandle) -> PhysicalPosition<i32> {
     PhysicalPosition::new(x.max(origin.x), y.max(origin.y))
 }
 
-#[cfg(windows)]
 fn show_without_focus(window: &tauri::WebviewWindow) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-    if let Ok(hwnd) = window.hwnd() {
-        unsafe {
-            ShowWindow(hwnd.0 as _, SW_SHOWNOACTIVATE);
-        }
-        return;
-    }
+    // Keep the WebView and window lifecycles paired: hidden webviews suspend,
+    // so the WebView must resume before the window is shown again. `.focused(false)`
+    // sets tao's MARKER_DONT_FOCUS, so window.show() uses SW_SHOWNOACTIVATE while
+    // still updating tao's stored VISIBLE flag. Calling raw ShowWindow here used to
+    // bypass that flag, making the later window.hide() a no-op and leaving a blank
+    // white popup on screen after the prompt was answered.
+    let _ = window.as_ref().show();
     let _ = window.show();
 }
 
-#[cfg(not(windows))]
-fn show_without_focus(window: &tauri::WebviewWindow) {
-    let _ = window.show();
-}
-
-pub fn dismiss_for(app: &AppHandle, request_id: &str) {
+pub fn dismiss_for(app: &AppHandle, request_id: &str) -> bool {
     let should_close = {
         match POPUP.lock() {
             Ok(mut guard) => match guard.as_ref() {
@@ -341,8 +335,9 @@ pub fn dismiss_for(app: &AppHandle, request_id: &str) {
         }
     };
     if should_close {
-        close_window(app);
+        hide_window(app);
     }
+    should_close
 }
 
 pub fn dismiss_all(app: &AppHandle) {
@@ -351,15 +346,19 @@ pub fn dismiss_all(app: &AppHandle) {
         Err(_) => false,
     };
     if had {
-        close_window(app);
+        hide_window(app);
     }
 }
 
-fn close_window(app: &AppHandle) {
+fn hide_window(app: &AppHandle) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
         if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-            let _ = window.close();
+            // Reuse this single hidden window for the next prompt. Hiding the
+            // webview first arms WebView2 TrySuspend, matching every other
+            // hide/show path in the shell.
+            let _ = window.as_ref().hide();
+            let _ = window.hide();
         }
     });
 }
@@ -417,6 +416,9 @@ pub fn attention_popup_respond(
             state.acp.respond_question(&request_id, answers, false)?;
         }
     }
+    if dismiss_for(&app, &request_id) {
+        crate::desktop_notify::clear_attention_now(&app);
+    }
     crate::acp::emit_ui_event(
         &app,
         &session_id,
@@ -424,7 +426,6 @@ pub fn attention_popup_respond(
         Some(resolved_method),
         json!({ "requestId": request_id }),
     );
-    dismiss_all(&app);
     Ok(())
 }
 
@@ -432,7 +433,12 @@ pub fn attention_popup_respond(
 #[tauri::command]
 pub fn attention_popup_focus(app: AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
+        // Same paired wake path as tray / second-instance handoff: resume the
+        // webview before showing the window, otherwise a hidden main window can
+        // come back blank.
+        let _ = main.as_ref().show();
         let _ = main.show();
+        let _ = main.unminimize();
         let _ = main.set_focus();
     }
     dismiss_all(&app);
