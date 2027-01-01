@@ -7,6 +7,7 @@
  * dialog is still working — auto-park must leave it alone, and the
  * background-task panel should show a running row.
  */
+import { eventTimeMs } from "./sessionOrder";
 import { t } from "./i18n";
 import type { SessionEvent } from "./types";
 import { isSubagentTool, isToolInProgress } from "./activityHealth";
@@ -36,6 +37,8 @@ export function sessionProcessAlive(status: string | null | undefined): boolean 
 }
 
 function backgroundStub(event: Extract<SessionEvent, { type: "tool_call" }>): boolean {
+  // A rejected/cancelled call can still carry the original launch text.
+  if (/fail|cancel|error|reject|abort|denied|timeout|stopped|timed[_ -]?out/i.test(event.status ?? "")) return false;
   return Boolean(
     parseBackgroundSubagentStart(event.detail) ||
       parseBackgroundSubagentStart(event.text) ||
@@ -48,6 +51,23 @@ type ToolEvent = Extract<SessionEvent, { type: "tool_call" }>;
 
 // Both answers parse the tool's whole input, and a streaming turn asks again
 // on every chunk. Events are replaced, never edited, so one parse each is enough.
+// A launch announcement is meaningful only in the process that produced it.
+// Keep provenance off the persisted transcript. ACP replaces events on live
+// updates, so a new observation (even with the same tool ID) stands on its own.
+const history = new WeakMap<ToolEvent, "restored" | "ended">();
+
+export function noteWorkerHistory(events: readonly SessionEvent[], sessionId: string, processAlive: boolean) {
+  for (const event of events) {
+    if (event.type !== "tool_call" || event.sessionId !== sessionId) continue;
+    if (!processAlive) history.set(event, "ended");
+    else if (!history.has(event)) history.set(event, "restored");
+  }
+}
+
+export function isCurrentOpenTool(event: ToolEvent): boolean {
+  return isToolInProgress(event.status) && history.get(event) !== "ended";
+}
+
 const liveByEvent = new WeakMap<ToolEvent, boolean>();
 const collabByEvent = new WeakMap<ToolEvent, ReturnType<typeof parseCodexCollabSnapshot>>();
 
@@ -87,7 +107,7 @@ function codexCollabLiveRows(
     if (event.type !== "tool_call" || event.sessionId !== sessionId) continue;
     const collab = collabOf(event);
     if (!collab) continue;
-    const startedAtMs = Date.parse(event.createdAt);
+    const startedAtMs = eventTimeMs(event.createdAt);
     for (const threadId of collab.receiverThreadIds) {
       const state = collab.agentsStates[threadId];
       const prior = meta.get(threadId);
@@ -104,11 +124,11 @@ function codexCollabLiveRows(
   const active = new Map<string, number>();
   for (const event of events) {
     if (event.type !== "tool_call" || event.sessionId !== sessionId) continue;
-    if (!isToolInProgress(event.status)) continue;
+    if (!isCurrentOpenTool(event)) continue;
     if (!isSubagentWaitTool(event.toolName, event.title)) continue;
     const collab = collabOf(event);
     if (!collab || collab.receiverThreadIds.length === 0) continue;
-    const startedAtMs = Date.parse(event.createdAt);
+    const startedAtMs = eventTimeMs(event.createdAt);
     for (const threadId of collab.receiverThreadIds) {
       if (!active.has(threadId)) {
         active.set(threadId, Number.isFinite(startedAtMs) ? startedAtMs : Date.now());
@@ -135,6 +155,11 @@ export function isLiveSubagentEvent(
 ): boolean {
   if (event.type !== "tool_call") return false;
   if (opts?.processAlive === false) return false;
+  if (history.has(event) && !isCurrentOpenTool(event)) return false;
+  return workerCandidate(event);
+}
+
+function workerCandidate(event: ToolEvent): boolean {
   let live = liveByEvent.get(event);
   if (live === undefined) {
     live =
@@ -168,7 +193,7 @@ export function listLiveSubagents(
       event.createdAt;
     if (seen.has(agentId) || seen.has(`codex:${agentId}`)) continue;
     seen.add(agentId);
-    const startedAtMs = Date.parse(event.createdAt);
+    const startedAtMs = eventTimeMs(event.createdAt);
     rows.push({
       sessionId,
       key: event.toolCallId || event.createdAt,
@@ -190,6 +215,10 @@ export function sessionHasLiveSubagents(
   for (const event of events) {
     if (event.sessionId !== sessionId) continue;
     if (isLiveSubagentEvent(event, opts)) return true;
+    // A window may reload while its ACP process keeps running. Until we see
+    // it exit, a restored announcement still protects the process from
+    // automatic parking, without advertising an unverified running count.
+    if (event.type === "tool_call" && history.get(event) === "restored" && workerCandidate(event)) return true;
   }
   return false;
 }

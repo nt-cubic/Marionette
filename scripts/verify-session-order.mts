@@ -4,7 +4,7 @@
  * Run: npx tsx scripts/verify-session-order.mts
  */
 import assert from "node:assert/strict";
-import { collapsedShelfSessions, sortSessionsNewestFirst } from "../src/lib/sessionOrder.ts";
+import { collapsedShelfSessions, sessionRecency, sortSessionsNewestFirst, stampMs } from "../src/lib/sessionOrder.ts";
 import type { Session } from "../src/lib/types.ts";
 
 let passed = 0;
@@ -27,6 +27,20 @@ const row = (over: Partial<Session> & { id: string }): Session => ({
   handoffPath: "",
   viewMode: "clean",
   ...over,
+});
+
+check("desktop, imported and old rows share the same chronology", () => {
+  const epoch = 1_700_000_000_000;
+  const iso = new Date(epoch).toISOString();
+  assert.equal(stampMs(iso),stampMs(String(epoch)));
+  assert.equal(stampMs("0"),0);
+  assert.equal(stampMs(" "),null);
+  assert.equal(stampMs("1"),null);
+  assert.equal(stampMs("bad timestamp"),null);
+  assert.equal(sessionRecency(row({id:"session-"+epoch,startedAt:"",lastActiveAt:""})),epoch);
+  assert.deepEqual(sortSessionsNewestFirst([
+    row({id:"imported",lastActiveAt:iso}),row({id:"desktop",lastActiveAt:String(epoch+1)}),
+  ]).map(item=>item.id),["desktop","imported"]);
 });
 
 console.log("collapsed shelf keeps pins and unread-complete rows");

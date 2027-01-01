@@ -1,17 +1,15 @@
 //! Cross-session transcript body search (plan-t3code-adoption 4A / audit A3).
 //!
-//! Index shape: one JSONL sidecar per session under `<global>/search/<id>.idx`,
+//! Index shape: one JSONL sidecar per session under `<global>/search/<id>.idx2`,
 //! one row per searchable event:
 //!
 //! ```json
 //! {"i":12,"k":"user_message","c":"2026-11-28T…","m":"…","t":"原文","l":"原文小写"}
 //! ```
 //!
-//! `t` keeps the original text (snippets read naturally); `l` is its lowercase
-//! copy so the scan can be a raw `line.contains(lowercase_query)` with zero
-//! per-row parsing — the lowercase field is the only place a case-insensitive
-//! hit can come from, and metadata fields (digits/timestamps) never match a
-//! real query. Only matched lines get parsed, to build the snippet.
+//! `t` keeps visible text with original casing. A raw encoded-line match
+//! cheaply narrows the scan. Parsed matches must also contain the query in
+//! `l`, excluding hits in timestamps, kinds and other index metadata.
 //!
 //! Searchable text is You/Reply/thought bodies and tool titles. Raw tool
 //! output bodies stay out on purpose (audit D3: raw tool bodies never enter
@@ -20,16 +18,19 @@
 //!
 //! Freshness: the sidecar's mtime is compared against the transcript's; stale
 //! files rebuild on demand under a per-call budget so one 24 MB transcript
-//! cannot stall a keystroke (un-rebuilt sessions are simply skipped for that
-//! query — honest absence, never wrong hits).
+//! cannot stall a keystroke. Each batch returns a cursor so the live query can
+//! continue in order, without repeatedly scanning previously visited sessions.
 //!
 //! Red line: tests use temp roots; nothing here touches the real
 //! `~/.marionette` (storage/test red line).
 
+mod legacy;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};
 
@@ -54,7 +55,7 @@ pub struct TranscriptSearchHit {
     pub created_at: String,
     #[serde(rename = "messageId", skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    /// Event index inside the transcript (1-based line number of the JSONL).
+    /// 1-based nonblank line number, matching the transcript window reader.
     pub index: usize,
     pub snippet: String,
 }
@@ -71,7 +72,13 @@ const MAX_TEXT_PER_EVENT: usize = 8_000;
 pub fn sanitize_session_id(raw: &str) -> String {
     let clean: String = raw
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if clean == raw {
         clean
@@ -95,25 +102,22 @@ fn search_dir_for(global_dir: &Path) -> PathBuf {
 }
 
 fn idx_path_for(global_dir: &Path, session_id: &str) -> PathBuf {
-    search_dir_for(global_dir).join(format!("{}.idx", sanitize_session_id(session_id)))
-}
-
-fn mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
-}
-
-fn mtime_millis(path: &Path) -> u128 {
-    mtime(path)
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
+    search_dir_for(global_dir).join(format!("{}.idx2", sanitize_session_id(session_id)))
 }
 
 /// Text worth searching, per transcript event. `None` = skip the event.
 fn searchable_text(event: &Value) -> Option<(String, String)> {
     let kind = event.get("type").and_then(Value::as_str)?.to_string();
     let text = match kind.as_str() {
-        "user_message" | "assistant_message" | "thought" | "notice" => event
+        // Rich prompts persist the text shown in the conversation separately
+        // from the instructions, citation snapshots and model IDs sent to ACP.
+        // Plain / older messages keep their original text.
+        "user_message" => event
+            .get("searchText")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| legacy::visible(event)),
+        "assistant_message" | "thought" | "notice" => event
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -141,15 +145,17 @@ fn rebuild_idx(transcript_path: &Path, idx_path: &Path) -> Result<u64, String> {
     let file = fs::File::open(transcript_path)
         .map_err(|error| format!("open transcript failed: {error}"))?;
     let tmp = idx_path.with_extension("idx.tmp");
-    let mut out = fs::File::create(&tmp)
-        .map_err(|error| format!("create idx failed: {error}"))?;
+    let mut out = fs::File::create(&tmp).map_err(|error| format!("create idx failed: {error}"))?;
     let mut written: u64 = 0;
-    for (index, line) in BufReader::new(file).lines().enumerate() {
+    let mut index = 0_usize;
+    for line in BufReader::new(file).lines() {
         let line = line.map_err(|error| format!("read transcript failed: {error}"))?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
+        // The window loader also counts only nonblank rows, including damaged ones.
+        index += 1;
         let Ok(event) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
@@ -157,10 +163,10 @@ fn rebuild_idx(transcript_path: &Path, idx_path: &Path) -> Result<u64, String> {
             continue;
         };
         let row = json!({
-            "i": index + 1,
+            "i": index,
             "k": event.get("type").and_then(Value::as_str).unwrap_or(""),
             "c": event.get("createdAt").and_then(Value::as_str).unwrap_or(""),
-            "m": event.get("messageId").and_then(Value::as_str),
+            "m": event.get("messageId").or_else(|| event.get("toolCallId")).and_then(Value::as_str),
             "t": text,
             "l": lowered,
         });
@@ -178,29 +184,30 @@ fn snippet_for(text: &str, lowered: &str, query: &str) -> String {
     let Some(byte_pos) = lowered.find(query) else {
         return text.chars().take(MAX_SNIPPET_CONTEXT * 2).collect();
     };
-    // Walk to the char boundary at/after the byte hit, then take context chars.
-    let start_byte = lowered[..byte_pos]
-        .char_indices()
-        .rev()
-        .nth(MAX_SNIPPET_CONTEXT)
-        .map(|(i, _)| i)
-        .unwrap_or(0);
-    let end_byte = lowered[byte_pos..]
-        .char_indices()
-        .nth(MAX_SNIPPET_CONTEXT)
-        .map(|(i, _)| byte_pos + i)
-        .unwrap_or(lowered.len());
-    let mut start = start_byte;
-    while start < text.len() && !text.is_char_boundary(start) {
-        start += 1;
+    // Lowercasing can change both the UTF-8 length and the number of
+    // characters (İ → i + combining dot, K → k). Translate the hit back to
+    // a source character index. Never slice the source at a folded byte offset,
+    // even for an old or truncated sidecar with inconsistent text.
+    let mut folded_offset = 0;
+    let mut position = 0;
+    for ch in text.chars() {
+        folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if folded_offset > byte_pos {
+            break;
+        }
+        position += 1_usize;
     }
-    let mut end = end_byte.min(text.len());
-    while end < text.len() && !text.is_char_boundary(end) {
-        end += 1;
+    let start = position.saturating_sub(MAX_SNIPPET_CONTEXT);
+    let mut chars = text.chars().skip(start);
+    let mut snippet = String::new();
+    if start != 0 {
+        snippet.push('…');
     }
-    let prefix = if start > 0 { "…" } else { "" };
-    let suffix = if end < text.len() { "…" } else { "" };
-    format!("{prefix}{}{suffix}", &text[start..end])
+    snippet.extend(chars.by_ref().take(MAX_SNIPPET_CONTEXT * 2));
+    if chars.next().is_some() {
+        snippet.push('…');
+    }
+    snippet
 }
 
 /// Parse one matching idx row into a hit. `lowered` search guarantees the `l`
@@ -208,6 +215,11 @@ fn snippet_for(text: &str, lowered: &str, query: &str) -> String {
 fn row_to_hit(session_id: &str, row: &Value, query: &str) -> Option<TranscriptSearchHit> {
     let text = row.get("t").and_then(Value::as_str)?;
     let lowered = row.get("l").and_then(Value::as_str).unwrap_or(text);
+    // A fast match on the encoded line might be the event kind, timestamp
+    // or message id. Only visible text counts toward the result budget.
+    if !lowered.contains(query) {
+        return None;
+    }
     Some(TranscriptSearchHit {
         session_id: session_id.to_string(),
         kind: row
@@ -239,12 +251,19 @@ fn scan_idx(
 ) -> Result<Option<Vec<TranscriptSearchHit>>, String> {
     let file = fs::File::open(idx_path).map_err(|error| format!("open idx failed: {error}"))?;
     let mut hits = Vec::new();
+    // Match serialized paths, quotes, newlines and tabs in the same encoding
+    // as the JSON sidecar, then verify the original query in row_to_hit.
+    let encoded = serde_json::to_string(query).map_err(|e| e.to_string())?;
+    let needle = encoded
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(query);
     for line in BufReader::new(file).lines() {
         if hits.len() >= max_hits {
             break;
         }
         let Ok(line) = line else { continue };
-        if !line.contains(query) {
+        if !line.contains(needle) {
             continue;
         }
         let Ok(row) = serde_json::from_str::<Value>(&line) else {
@@ -261,96 +280,131 @@ fn scan_idx(
     }
 }
 
-struct SessionPaths {
-    id: String,
-    transcript: PathBuf,
-    idx: PathBuf,
+#[derive(serde::Serialize, Default, Debug)]
+pub struct SearchBatch {
+    pub hits: Vec<TranscriptSearchHit>,
+    /// Number of candidate sessions fully considered, including empty ones.
+    pub consumed: usize,
+    pub failed: usize,
 }
 
-/// Query across sessions. Caller resolves paths (storage lock held only for
-/// path resolution, never for the scan).
-pub fn search_transcripts(
+// Rebuilders share the temporary name for a session. Never hold the app's
+// storage lock here. Fast scans of already-built indexes remain concurrent.
+static REBUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn stale(idx: &Path, transcript_time: std::time::SystemTime) -> bool {
+    fs::metadata(idx)
+        .and_then(|meta| meta.modified())
+        .map_or(true, |modified| modified < transcript_time)
+}
+
+fn refresh(transcript: &Path, idx: &Path) -> Result<(), String> {
+    let _guard = REBUILD.lock().unwrap_or_else(|poison| poison.into_inner());
+    let before = fs::metadata(transcript).map_err(|error| error.to_string())?;
+    let modified = before.modified().map_err(|error| error.to_string())?;
+    if !stale(idx, modified) {
+        return Ok(());
+    }
+    rebuild_idx(transcript, idx)?;
+    let after = fs::metadata(transcript);
+    if !after.is_ok_and(|m| m.len() == before.len() && m.modified().ok() == Some(modified)) {
+        // A growing or rewritten transcript must not receive an apparently
+        // fresh sidecar based on its old contents.
+        let _ = fs::remove_file(idx);
+        return Err("conversation changed during indexing".to_owned());
+    }
+    let _ = fs::remove_file(idx.with_extension("idx"));
+    Ok(())
+}
+
+/// The client supplies sessions in recency order. Process a contiguous prefix
+/// so the next request can resume from a stable cursor, and new hits always
+/// append after the ones the user already sees.
+pub fn search_batch(
+    global_dir: &Path,
+    sessions: &[SearchSessionInput],
+    transcript_path_of: &dyn Fn(&str) -> Option<PathBuf>,
+    query: &str,
+    limit: usize,
+) -> Result<SearchBatch, String> {
+    let query = query.trim().to_lowercase();
+    let mut batch = SearchBatch::default();
+    if query.is_empty() {
+        return Ok(batch);
+    }
+    fs::create_dir_all(search_dir_for(global_dir))
+        .map_err(|error| format!("create search dir failed: {error}"))?;
+    let limit = limit.clamp(1, 50);
+    let mut rebuilt_bytes: u64 = 0;
+    let mut rebuilt_files: usize = 0;
+    for session in sessions.iter().take(MAX_SESSIONS_PER_QUERY) {
+        if batch.hits.len() >= limit {
+            break;
+        }
+        let Some(path) = transcript_path_of(&session.id) else {
+            batch.consumed += 1;
+            continue;
+        };
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                batch.consumed += 1;
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    batch.failed += 1;
+                }
+                continue;
+            }
+        };
+        let idx = idx_path_for(global_dir, &session.id);
+        if meta.modified().map_or(true, |time| stale(&idx, time)) {
+            if rebuilt_files >= MAX_REBUILD_FILES || rebuilt_bytes >= MAX_REBUILD_BYTES {
+                break;
+            }
+            rebuilt_bytes = rebuilt_bytes.saturating_add(meta.len());
+            rebuilt_files += 1;
+            if let Err(error) = refresh(&path, &idx) {
+                batch.failed += 1;
+                batch.consumed += 1;
+                crate::debug_log::append(
+                    "search",
+                    "warn",
+                    &session.id,
+                    &format!("rebuild idx failed: {error}"),
+                    None,
+                );
+                continue;
+            }
+        }
+        batch.consumed += 1;
+        let remaining = limit - batch.hits.len();
+        match scan_idx(&idx, &session.id, &query, remaining) {
+            Ok(Some(mut found)) => batch.hits.append(&mut found),
+            Ok(None) => {}
+            Err(error) => {
+                batch.failed += 1;
+                crate::debug_log::append("search", "warn", &session.id, &error, None);
+            }
+        }
+    }
+    Ok(batch)
+}
+
+#[cfg(test)]
+fn search_transcripts(
     global_dir: &Path,
     sessions: &[SearchSessionInput],
     transcript_path_of: &dyn Fn(&str) -> Option<PathBuf>,
     query: &str,
     limit: usize,
 ) -> Result<Vec<TranscriptSearchHit>, String> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-    let dir = search_dir_for(global_dir);
-    fs::create_dir_all(&dir).map_err(|error| format!("create search dir failed: {error}"))?;
-
-    let mut paths: Vec<SessionPaths> = Vec::new();
-    for session in sessions.iter().take(MAX_SESSIONS_PER_QUERY) {
-        let Some(transcript) = transcript_path_of(&session.id) else {
-            continue;
-        };
-        paths.push(SessionPaths {
-            id: session.id.clone(),
-            idx: idx_path_for(global_dir, &session.id),
-            transcript,
-        });
-    }
-
-    // Rebuild stale sidecars under the budget (newest-transcript first so the
-    // sessions the user actually works in get indexed before the long tail).
-    paths.sort_by(|a, b| {
-        mtime_millis(&b.transcript).cmp(&mtime_millis(&a.transcript))
-    });
-    let mut rebuilt_bytes: u64 = 0;
-    let mut rebuilt_files: usize = 0;
-    for entry in &paths {
-        let stale = mtime_millis(&entry.idx) < mtime_millis(&entry.transcript);
-        if !stale {
-            continue;
-        }
-        if rebuilt_files >= MAX_REBUILD_FILES || rebuilt_bytes >= MAX_REBUILD_BYTES {
-            break;
-        }
-        let size = fs::metadata(&entry.transcript)
-            .map(|meta| meta.len())
-            .unwrap_or(0);
-        rebuilt_bytes += size;
-        rebuilt_files += 1;
-        if let Err(error) = rebuild_idx(&entry.transcript, &entry.idx) {
-            crate::debug_log::append(
-                "search",
-                "warn",
-                &entry.id,
-                &format!("rebuild idx failed: {error}"),
-                None,
-            );
-        }
-    }
-
-    let limit = limit.clamp(1, 50);
-    let mut hits: Vec<TranscriptSearchHit> = Vec::new();
-    for entry in &paths {
-        if hits.len() >= limit {
-            break;
-        }
-        if mtime_millis(&entry.idx) < mtime_millis(&entry.transcript) {
-            // Still stale after the budget: skip rather than serve old text.
-            continue;
-        }
-        let remaining = limit - hits.len();
-        match scan_idx(&entry.idx, &entry.id, &query, remaining) {
-            Ok(Some(mut found)) => hits.append(&mut found),
-            Ok(None) => {}
-            Err(error) => {
-                crate::debug_log::append("search", "warn", &entry.id, &error, None);
-            }
-        }
-    }
-    Ok(hits)
+    Ok(search_batch(global_dir, sessions, transcript_path_of, query, limit)?.hits)
 }
 
 /// Remove a session's sidecar (session delete / transcript rewrite teardown).
 pub fn forget_idx(global_dir: &Path, session_id: &str) {
-    let _ = fs::remove_file(idx_path_for(global_dir, session_id));
+    let idx = idx_path_for(global_dir, session_id);
+    let _ = fs::remove_file(&idx);
+    let _ = fs::remove_file(idx.with_extension("idx"));
 }
 
 #[cfg(test)]
@@ -407,21 +461,27 @@ mod tests {
         write_transcript(
             &transcript,
             &[
-                event("user_message", "帮我改一下 Nginx 的缓存配置", "2026-11-28T09:00:00Z"),
-                event("assistant_message", "Cache Rules 已更新，缓存命中环见下图", "2026-11-28T09:00:05Z"),
+                event(
+                    "user_message",
+                    "帮我改一下 Nginx 的缓存配置",
+                    "2026-11-28T09:00:00Z",
+                ),
+                event(
+                    "assistant_message",
+                    "Cache Rules 已更新，缓存命中环见下图",
+                    "2026-11-28T09:00:05Z",
+                ),
             ],
         );
         let sessions = vec![input("s1")];
-        let hits = search_transcripts(
-            &root,
-            &sessions,
-            &|id| paths_of(&root, id),
-            "缓存",
-            10,
-        )
-        .unwrap();
+        let hits =
+            search_transcripts(&root, &sessions, &|id| paths_of(&root, id), "缓存", 10).unwrap();
         assert_eq!(hits.len(), 2, "both events mention 缓存: {hits:?}");
-        assert!(hits[0].snippet.contains("Nginx"), "original casing kept: {}", hits[0].snippet);
+        assert!(
+            hits[0].snippet.contains("Nginx"),
+            "original casing kept: {}",
+            hits[0].snippet
+        );
 
         let hits = search_transcripts(
             &root,
@@ -432,7 +492,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hits.len(), 1, "only the reply matches: {hits:?}");
-        assert!(hits[0].snippet.contains("Cache Rules"), "{}", hits[0].snippet);
+        assert!(
+            hits[0].snippet.contains("Cache Rules"),
+            "{}",
+            hits[0].snippet
+        );
         assert_eq!(hits[0].kind, "assistant_message");
         assert!(hits[0].message_id.is_some());
         let _ = fs::remove_dir_all(&root);
@@ -445,19 +509,34 @@ mod tests {
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         write_transcript(
             &transcript,
-            &[
-                json!({
-                    "type": "tool_call",
-                    "title": "Read config.toml",
-                    "text": "HUGE-BODY secret-token-value",
-                    "createdAt": "2026-11-28T09:01:00Z",
-                }),
-            ],
+            &[json!({
+                "type": "tool_call",
+                "title": "Read config.toml",
+                "text": "HUGE-BODY secret-token-value",
+                "createdAt": "2026-11-28T09:01:00Z",
+            })],
         );
         let sessions = vec![input("s2")];
-        let body = search_transcripts(&root, &sessions, &|id| paths_of(&root, id), "secret-token", 10).unwrap();
-        assert!(body.is_empty(), "raw tool body must not be indexed: {body:?}");
-        let title = search_transcripts(&root, &sessions, &|id| paths_of(&root, id), "read config", 10).unwrap();
+        let body = search_transcripts(
+            &root,
+            &sessions,
+            &|id| paths_of(&root, id),
+            "secret-token",
+            10,
+        )
+        .unwrap();
+        assert!(
+            body.is_empty(),
+            "raw tool body must not be indexed: {body:?}"
+        );
+        let title = search_transcripts(
+            &root,
+            &sessions,
+            &|id| paths_of(&root, id),
+            "read config",
+            10,
+        )
+        .unwrap();
         assert_eq!(title.len(), 1);
         assert_eq!(title[0].kind, "tool_call");
         let _ = fs::remove_dir_all(&root);
@@ -469,9 +548,17 @@ mod tests {
         fs::create_dir_all(root.join("transcripts")).unwrap();
         for id in ["a", "b", "c"] {
             let path = root.join("transcripts").join(format!("{id}.jsonl"));
-            write_transcript(&path, &[event("user_message", &format!("alpha seed {id}"), "2026-11-28T09:02:00Z")]);
+            write_transcript(
+                &path,
+                &[event(
+                    "user_message",
+                    &format!("alpha seed {id}"),
+                    "2026-11-28T09:02:00Z",
+                )],
+            );
         }
-        let sessions: Vec<SearchSessionInput> = ["a", "b", "c"].iter().map(|id| input(id)).collect();
+        let sessions: Vec<SearchSessionInput> =
+            ["a", "b", "c"].iter().map(|id| input(id)).collect();
         let resolve = |id: &str| paths_of(&root, id);
 
         // Prime all three, then age the transcripts past their sidecars.
@@ -479,9 +566,25 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         for id in ["a", "b", "c"] {
             let path = root.join("transcripts").join(format!("{id}.jsonl"));
-            write_transcript(&path, &[event("user_message", &format!("alpha seed {id}"), "2026-11-28T09:02:00Z")]);
+            write_transcript(
+                &path,
+                &[event(
+                    "user_message",
+                    &format!("alpha seed {id}"),
+                    "2026-11-28T09:02:00Z",
+                )],
+            );
             let mut out = fs::OpenOptions::new().append(true).open(&path).unwrap();
-            writeln!(out, "{}", event("user_message", &format!("fresh word {id}"), "2026-11-28T09:03:00Z")).unwrap();
+            writeln!(
+                out,
+                "{}",
+                event(
+                    "user_message",
+                    &format!("fresh word {id}"),
+                    "2026-11-28T09:03:00Z"
+                )
+            )
+            .unwrap();
         }
 
         // Budget = 2: two sessions see the new content, the honest third skips.
@@ -501,13 +604,147 @@ mod tests {
         let root = temp_root("forget");
         let transcript = root.join("transcripts").join("gone.jsonl");
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        write_transcript(&transcript, &[event("user_message", "hello searchable", "2026-11-28T09:04:00Z")]);
+        write_transcript(
+            &transcript,
+            &[event(
+                "user_message",
+                "hello searchable",
+                "2026-11-28T09:04:00Z",
+            )],
+        );
         let sessions = vec![input("gone")];
-        search_transcripts(&root, &sessions, &|id| paths_of(&root, id), "searchable", 10).unwrap();
+        search_transcripts(
+            &root,
+            &sessions,
+            &|id| paths_of(&root, id),
+            "searchable",
+            10,
+        )
+        .unwrap();
         let idx = idx_path_for(&root, "gone");
         assert!(idx.exists());
         forget_idx(&root, "gone");
         assert!(!idx.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cursor_reaches_cold_older_sessions_and_upgrades_a_legacy_index() {
+        let root = temp_root("cursor");
+        fs::create_dir_all(root.join("transcripts")).unwrap();
+        fs::create_dir_all(search_dir_for(&root)).unwrap();
+        let mut sessions = vec![input("empty")];
+        for id in ["one", "two", "three", "four", "five"] {
+            sessions.push(input(id));
+            let text = if id == "five" { "target" } else { "other" };
+            write_transcript(
+                &paths_of(&root, id).unwrap(),
+                &[event("user_message", text, "ts")],
+            );
+        }
+        let old = idx_path_for(&root, "five").with_extension("idx");
+        fs::write(&old, "old index").unwrap();
+        let mut seen = 0;
+        for expected in [3, 2, 1] {
+            let page = search_batch(
+                &root,
+                &sessions[seen..],
+                &|id| paths_of(&root, id),
+                "target",
+                12,
+            )
+            .unwrap();
+            assert_eq!(page.consumed, expected);
+            assert_eq!(page.failed, 0);
+            seen += page.consumed;
+            if seen == sessions.len() {
+                assert_eq!(page.hits[0].session_id, "five");
+            } else {
+                assert!(page.hits.is_empty());
+            }
+        }
+        assert!(!old.exists());
+        let warm = search_batch(&root, &sessions, &|id| paths_of(&root, id), "target", 12).unwrap();
+        assert_eq!(warm.consumed, 6);
+        assert_eq!(warm.hits.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn searches_rich_prompts_as_seen_in_the_conversation() {
+        let root = temp_root("rich");
+        fs::create_dir_all(root.join("transcripts")).unwrap();
+        let mut rich = event(
+            "user_message",
+            "看图 @custom-local-22\n\n[private hint]",
+            "ts",
+        );
+        rich["searchText"] = json!("看图 @校对员 · 注意这里");
+        write_transcript(&paths_of(&root, "s1").unwrap(), &[rich]);
+        for (needle, expected) in [
+            ("校对员", 1),
+            ("注意这里", 1),
+            ("custom-local", 0),
+            ("private hint", 0),
+        ] {
+            let hits =
+                search_transcripts(&root, &[input("s1")], &|id| paths_of(&root, id), needle, 10)
+                    .unwrap();
+            assert_eq!(hits.len(), expected, "{needle}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snippets_map_expanded_lowercase_back_to_the_original_text() {
+        let text = format!("{}这是 Needle 的位置", "İ".repeat(500));
+        let snippet = snippet_for(&text, &text.to_lowercase(), "needle");
+        assert!(snippet.contains("这是 Needle 的位置"));
+        assert!(snippet.chars().count() <= MAX_SNIPPET_CONTEXT * 2 + 2);
+        let shrinking = format!("{}小写后更短 mark {}", "K".repeat(180), "。".repeat(140));
+        assert!(
+            snippet_for(&shrinking, &shrinking.to_lowercase(), "mark").contains("小写后更短 mark")
+        );
+    }
+
+    #[test]
+    fn find_windows_paths_and_quoted_literals_in_json_lines() {
+        let root = temp_root("path");
+        fs::create_dir_all(root.join("transcripts")).unwrap();
+        let text = "打开 D:\\Project\\Lighthouse\\src\\\"hello\"\n下一行";
+        write_transcript(
+            &paths_of(&root, "win").unwrap(),
+            &[event("user_message", text, "ts")],
+        );
+        for needle in ["d:\\project\\lighthouse", "\"hello\"", "hello\"\n下一行"] {
+            let hits = search_transcripts(
+                &root,
+                &[input("win")],
+                &|id| paths_of(&root, id),
+                needle,
+                10,
+            )
+            .unwrap();
+            assert_eq!(hits.len(), 1, "needle {needle:?}");
+            assert_eq!(hits[0].snippet, text);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn index_metadata_is_not_a_message_match() {
+        let root = temp_root("metadata");
+        fs::create_dir_all(root.join("transcripts")).unwrap();
+        write_transcript(
+            &paths_of(&root, "s1").unwrap(),
+            &[event("assistant_message", "visible", "2026-12-31")],
+        );
+        for needle in ["assistant_message", "2026-12-31", "msg-", "s1"] {
+            let hits =
+                search_transcripts(&root, &[input("s1")], &|id| paths_of(&root, id), needle, 10)
+                    .unwrap();
+            assert!(hits.is_empty(), "metadata matched {needle:?}: {hits:?}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -517,9 +754,13 @@ mod tests {
         let transcript = root.join("transcripts").join("s3.jsonl");
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         let long = format!("{}针{}", "这".repeat(400), "对".repeat(400));
-        write_transcript(&transcript, &[event("user_message", &long, "2026-11-28T09:05:00Z")]);
+        write_transcript(
+            &transcript,
+            &[event("user_message", &long, "2026-11-28T09:05:00Z")],
+        );
         let sessions = vec![input("s3")];
-        let hits = search_transcripts(&root, &sessions, &|id| paths_of(&root, id), "针对", 10).unwrap();
+        let hits =
+            search_transcripts(&root, &sessions, &|id| paths_of(&root, id), "针对", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].snippet.contains("针对"));
         assert!(hits[0].snippet.chars().count() <= MAX_SNIPPET_CONTEXT * 2 + 8);

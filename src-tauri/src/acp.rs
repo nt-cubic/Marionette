@@ -14,12 +14,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+#[path = "acp_route.rs"]
+mod acp_route;
 #[path = "acp_capabilities.rs"]
 mod acp_capabilities;
 use acp_capabilities::*;
+#[path = "acp_answers.rs"]
+mod acp_answers;
 #[path = "acp_transport.rs"]
 pub(crate) mod acp_transport;
 use acp_transport::*;
+#[path = "acp_turn.rs"]
+mod acp_turn;
+use acp_turn::{PromptReply, PromptSlot};
 #[path = "acp_emit.rs"]
 mod acp_emit;
 pub(crate) use acp_emit::*;
@@ -262,6 +269,9 @@ pub struct CapabilitySnapshot {
     /// `prompt_image` (which stays permissive so sending is unchanged) this is the raw
     /// report, so the UI can tell "no" from "unknown".
     pub agent_prompt_image: Option<bool>,
+    /// Names omitted by the session/new retry. Scoped to this process, never the agent catalog.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub omitted_mcp_servers: Vec<String>,
     /// Per-model "accepts images" read from the agent's own `availableModels[]` entries
     /// (best effort — ACP has no standard field). Only models whose entry says so appear.
     pub model_images: HashMap<String, bool>,
@@ -314,7 +324,35 @@ pub struct AcpEvent {
     pub seq: u64,
 }
 
+/// Both pipe threads can notice the same exit. Only the first may announce it.
+/// An expected stop belongs to the reader, never the failing stdin writer.
+#[derive(Default)]
+struct ProcessExit {
+    stopping: AtomicBool,
+    announced: AtomicBool,
+}
+
+impl ProcessExit {
+    fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    fn intentional(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    fn claim(&self, writer: bool) -> bool {
+        if writer && self.intentional() {
+            return false;
+        }
+        !self.announced.swap(true, Ordering::SeqCst)
+    }
+}
+
 struct AcpProcess {
+    // The session/new id is needed for setup RPCs. Prompts and heartbeat
+    // admission must wait for the entire handshake, including staff policy.
+    ready: AtomicBool,
     /// Outbound JSON-RPC queue. A dedicated writer thread owns the pipe, so a
     /// wedged agent that stops draining its stdin can never block a caller —
     /// `session/cancel` in particular has to get through while a turn is stuck.
@@ -323,9 +361,7 @@ struct AcpProcess {
     next_id: AtomicU64,
     pending: Arc<Mutex<HashMap<u64, Sender<Result<Value, String>>>>>,
     agent_session_id: Mutex<Option<String>>,
-    /// Set when Marionette intentionally stops the process (agent switch / delete).
-    /// Suppresses false "process/ended" crash UX on the UI.
-    intentional_stop: AtomicBool,
+    exit: Arc<ProcessExit>,
     /// Request ids whose *failure* is an expected answer, not a fault.
     ///
     /// Capability probes live here: a -32601 for `session/set_config_option` is
@@ -335,17 +371,12 @@ struct AcpProcess {
     /// Latched once an agent answers -32601 to `session/set_config_option`, so
     /// later changes skip the doomed probe entirely.
     config_option_unsupported: AtomicBool,
-    /// JSON-RPC id of the outstanding `session/prompt` (`0` = none).
-    ///
-    /// Turn busy/idle is bound **only** to this id (Codeg-style). Responses to
-    /// `set_config_option` / model / mode / effort / probes must never clear
-    /// the UI "Working" state — that was the false "turn complete" bug.
-    in_flight_prompt_id: Arc<AtomicU64>,
-    /// Prompt already closed locally for the UI, but not yet acknowledged by
-    /// the agent. The wire gate stays closed until its JSON-RPC response lands.
-    cancelling_prompt_id: Arc<AtomicU64>,
-    /// 跨 agent 记忆卡只在该进程的首条 prompt 注入一次（见 memory.rs）。
-    memory_card_sent: AtomicBool,
+    /// One request owns the wire from enqueue through the agent's reply,
+    /// including the interval after a local Stop.
+    prompt: Arc<PromptSlot>,
+    space_context: crate::spaces::SessionContext,
+    folder_access: Arc<crate::workspace_access::Access>,
+    injected_memory: Mutex<Option<Value>>,
     /// Explicit local file picks may be passed only to an opt-in local adapter.
     local_file_upload: AtomicBool,
     /// Codex engine binding: did `providers/set` actually re-point this
@@ -366,6 +397,7 @@ struct AcpProcess {
     /// Needed where the elicitation schema alone cannot say what a companion
     /// field means: Claude's `_custom` doubles as a note, OpenCode's does not.
     agent_id: Option<String>,
+    started_with: Option<crate::model_bridge::BridgeSelection>,
     /// 每会话 kill-on-close Job Object（2026-11-06 内存压制批）：句柄一关
     /// （terminate/Drop）内核带走整棵进程树——含 codex.exe / MCP 这些
     /// `child.kill()` 够不到的孙进程；Marionette 自己被强杀也一样收摊。
@@ -431,6 +463,9 @@ struct PendingPlanApproval {
 
 #[derive(Clone, Default)]
 pub struct AcpService {
+    // Foreground, heartbeat and detached windows may all attach at once.
+    // Weak entries keep a waiter and the current owner on the same gate.
+    launches: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     sessions: Arc<Mutex<HashMap<String, Arc<AcpProcess>>>>,
     capabilities: Arc<Mutex<HashMap<String, CapabilitySnapshot>>>,
     /// session_id → agent_id：config 更新时按 agent 分流副作用（codex 的
@@ -477,6 +512,53 @@ impl AcpService {
         service
     }
 
+    fn launch_gate(&self, session_id: &str) -> Arc<Mutex<()>> {
+        let mut gates = self.launches.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(gate) = gates.get(session_id).and_then(std::sync::Weak::upgrade) {
+            return gate;
+        }
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(session_id.to_string(), Arc::downgrade(&gate));
+        gate
+    }
+
+    /// Reserve just these conversations through the final project-list write.
+    /// A handshake already under way wins. Never wait behind it or hold the
+    /// launch table / storage lock while stopping an idle child.
+    pub(crate) fn with_idle_launches<T>(
+        &self,
+        ids: &[String],
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let gates: Vec<_> = {
+            let mut table = self.launches.lock().unwrap_or_else(|e| e.into_inner());
+            table.retain(|_, gate| gate.strong_count() != 0);
+            ids.iter().map(|id| {
+                let slot = table.entry(id.clone()).or_default();
+                slot.upgrade().unwrap_or_else(|| {
+                    let gate = Arc::new(Mutex::new(()));
+                    *slot = Arc::downgrade(&gate);
+                    gate
+                })
+            }).collect()
+        };
+        let _held: Vec<_> = gates.iter().map(|g| g.try_lock()
+            .map_err(|_| "project_session_busy".to_string())).collect::<Result<_, _>>()?;
+        let result = action();
+        if result.is_ok() {
+            // Starters already waiting on a removed registration must not
+            // resume as unscoped agents once the old locks are released.
+            let mut table = self.launches.lock().unwrap_or_else(|e| e.into_inner());
+            for id in ids { table.remove(id); }
+        }
+        result
+    }
+
+    pub(crate) fn has_project_commands(&self, ids: &[String]) -> Result<bool, String> {
+        self.terminals.any_running(&ids.iter().map(String::as_str).collect())
+    }
+
     pub fn start(
         &self,
         app: AppHandle,
@@ -493,6 +575,16 @@ impl AcpService {
         // (`\\?\D:\x` → `D:`) and fail before the first turn. Every path below —
         // process cwd, session/new, terminal fallback, folder trust — derives
         // from this one value, so normalize once here.
+        // Only this id waits. No process table, storage or staff registry lock
+        // is held during the wait or across the child handshake.
+        let gate = self.launch_gate(&session_id);
+        let _launch = gate.lock().unwrap_or_else(|e| e.into_inner());
+        if !Arc::ptr_eq(&gate, &self.launch_gate(&session_id)) {
+            return Err(crate::ts!(
+                "项目已移出列表，请重新添加后再试。",
+                "This project was removed from the list. Add it again before starting the agent."
+            ));
+        }
         let requested_cwd = cwd;
         let cwd = crate::app_paths::plain_path(&requested_cwd);
         if cwd != requested_cwd {
@@ -518,6 +610,24 @@ impl AcpService {
                 return Ok(caps);
             }
         }
+        // Resolve once, before the first side effect. Later spawn stages must
+        // not silently switch to a native account after a failed second read.
+        let space_context = {
+            let state = app.state::<crate::AppState>();
+            let storage = state.storage.lock().map_err(|_| "Storage lock poisoned".to_string())?;
+            crate::spaces::SessionContext::resolve(&storage, &session_id)?
+        };
+        space_context.verify_launch(std::path::Path::new(&cwd))?;
+        let folder_access = crate::workspace_access::Access::for_session(
+            &space_context, std::path::Path::new(&cwd),
+        )?;
+        let persisted_bridge = if crate::model_bridge::classify_agent(agent_id.as_deref().unwrap_or(""))
+            == crate::model_bridge::BridgeAgent::Other
+        {
+            None
+        } else {
+            crate::model_bridge::binding_for(&session_id)?
+        };
         // Dead process, missing caps, or partial warm — kill and restart
         let _ = self.stop(&session_id);
 
@@ -548,20 +658,8 @@ impl AcpService {
             } else {
                 (command, args)
             };
-        let (command, mut args) = crate::process_util::prefer_fast_acp_launch(&command, &args);
-        // Grok: project-scoped MCP is gated by folder trust. Marionette opens
-        // the project on the user's behalf — grant trust for this cwd and make
-        // sure `--trust` is on the argv even if an older agent row lacked it.
+        let (command, args) = crate::process_util::prefer_fast_acp_launch(&command, &args);
         if command_looks_like_grok(&command) {
-            crate::context_inventory::ensure_grok_folder_trust(std::path::Path::new(&cwd));
-            args = with_grok_trust_flag(args);
-            crate::debug_log::append(
-                "context",
-                "info",
-                &session_id,
-                "grok folder trust ensured for project MCP",
-                Some(&cwd),
-            );
             // Coding Plan 钥匙打到 ~/.grok 里 zhipu-* 表的按量 /api/paas/v4
             // 会 1113「余额不足」；ZCode 走的是 coding 端点所以看起来「有额度」。
             match crate::model_bridge::rewrite_grok_zhipu_coding_plan_bases() {
@@ -583,7 +681,7 @@ impl AcpService {
             }
         }
 
-        emit_acp_event(
+        acp_emit::deliver_acp_event(
             &app,
             AcpEvent {
                 session_id: session_id.clone(),
@@ -676,7 +774,7 @@ impl AcpService {
             }
             let existing = std::env::var("OPENCODE_PERMISSION").ok();
             if let Some(value) = crate::context_inventory::opencode_permission_env(
-                std::path::Path::new(&cwd),
+                &folder_access.roots,
                 existing.as_deref(),
             ) {
                 crate::debug_log::append(
@@ -684,7 +782,7 @@ impl AcpService {
                     "info",
                     &session_id,
                     "OPENCODE_PERMISSION set for granted folders",
-                    Some(&value),
+                    None,
                 );
                 child_command.env("OPENCODE_PERMISSION", value);
             }
@@ -1041,7 +1139,7 @@ impl AcpService {
         if crate::model_bridge::classify_agent(agent_id.as_deref().unwrap_or(""))
             == crate::model_bridge::BridgeAgent::Codex
         {
-            if let Some(selection) = crate::model_bridge::binding_for(&session_id) {
+            if let Some(selection) = persisted_bridge.clone() {
                 if selection.entry_id == crate::engine::ENGINE_ENTRY_ID {
                     crate::engine::wake_if_installed();
                     let (rows, offline) = crate::engine::catalog_direct_or_cached_entries();
@@ -1147,99 +1245,67 @@ impl AcpService {
         //    never into logs, never into plaintext agent config. Key source is
         //    unified: key-plan = DPAPI store, reference (opencode auth.json) =
         //    read live from the original file at spawn time.
-        if let Some(selection) = crate::model_bridge::binding_for(&session_id) {
-            // 引擎绑定 + 引擎睡着（崩溃后的窗口）：先唤醒再算注入。dsh/pi/
-            // zcode/opencode 的 spawn 分支各有同款 wake，claude/grok 这条
-            // 通用注入链没有——引擎不在时 Err「绑定已失效」只落 dev.log，
-            // 会话静默降级 native = 悄悄烧自家订阅（2026-11-12 codex 事故
-            // 同族，2026-11-13 全量审计批补）。
-            if selection.entry_id == crate::engine::ENGINE_ENTRY_ID {
-                crate::engine::wake_if_installed();
-            }
-            let key = crate::model_bridge::peek_spawn_key(&selection.entry_id)
-                .filter(|key| !key.is_empty());
-            match (
-                crate::model_bridge::injection_for_agent(
-                    agent_id.as_deref().unwrap_or(""),
-                    &selection.entry_id,
-                    &selection.model_id,
-                ),
-                key,
-            ) {
-                (Ok(Some(injection)), Some(key)) => match injection {
-                    crate::model_bridge::SpawnInjection::ClaudeEnv { base_url, model } => {
-                        // §4.8: bridged claude sessions never send set_model —
-                        // the env pins the model instead.
-                        child_command
-                            .env("ANTHROPIC_BASE_URL", &base_url)
-                            .env("ANTHROPIC_AUTH_TOKEN", &key)
-                            .env("ANTHROPIC_MODEL", &model)
-                            // 后台小模型调用（标题生成等）默认打 claude 内置
-                            // 的 haiku id——base_url 已指向引擎/规整器时那是
-                            // 目录外 id，引擎回 404 unknown model，功能静默
-                            // 失效（2026-11-13 全量审计批）。把小模型也钉到
-                            // 桥模型：多花一点主模型调用，换功能可用。两个
-                            // 历史变量名都设（新版认 DEFAULT_HAIKU，旧版认
-                            // SMALL_FAST，未认的忽略未知 env，无害）。本机未
-                            // 装 claude，live 未实测——升级 claude 后留意。
-                            .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", &model)
-                            .env("ANTHROPIC_SMALL_FAST_MODEL", &model);
-                        crate::debug_log::append(
-                            "bridge",
-                            "info",
-                            &session_id,
-                            "claude session bridged via env",
-                            Some(&format!("model={model} base={base_url}")),
-                        );
-                    }
-                    crate::model_bridge::SpawnInjection::GrokTable { model_id, preset_id } => {
-                        // Owned `[model."marionette/<id>"]` table + `$MARIONETTE_
-                        // PROVIDER_KEY` expansion (S3-verified). §4.8: grok is
-                        // the opposite of claude — the frontend must send
-                        // set_model to pick `marionette/<model>`.
-                        match crate::model_bridge::ensure_grok_model_table(&model_id, &preset_id) {
-                            Ok(_) => {
-                                child_command
-                                    .env(crate::model_bridge::GROK_KEY_ENV, &key);
-                                crate::debug_log::append(
-                                    "bridge",
-                                    "info",
-                                    &session_id,
-                                    "grok session bridged via owned table + env",
-                                    Some(&format!(
-                                        "model=marionette/{model_id} preset={preset_id}"
-                                    )),
-                                );
-                            }
-                            Err(error) => crate::debug_log::append(
+        if let Some((injection, key)) = acp_route::prepare(
+            agent_id.as_deref().unwrap_or(""),
+            persisted_bridge.as_ref(),
+        )? {
+            match injection {
+                crate::model_bridge::SpawnInjection::ClaudeEnv { base_url, model } => {
+                    // §4.8: bridged claude sessions never send set_model —
+                    // the env pins the model instead.
+                    child_command
+                        .env("ANTHROPIC_BASE_URL", &base_url)
+                        .env("ANTHROPIC_AUTH_TOKEN", &key)
+                        .env("ANTHROPIC_MODEL", &model)
+                        // 后台小模型调用（标题生成等）默认打 claude 内置
+                        // 的 haiku id——base_url 已指向引擎/规整器时那是
+                        // 目录外 id，引擎回 404 unknown model，功能静默
+                        // 失效（2026-11-13 全量审计批）。把小模型也钉到
+                        // 桥模型：多花一点主模型调用，换功能可用。两个
+                        // 历史变量名都设（新版认 DEFAULT_HAIKU，旧版认
+                        // SMALL_FAST，未认的忽略未知 env，无害）。本机未
+                        // 装 claude，live 未实测——升级 claude 后留意。
+                        .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", &model)
+                        .env("ANTHROPIC_SMALL_FAST_MODEL", &model);
+                    crate::debug_log::append(
+                        "bridge",
+                        "info",
+                        &session_id,
+                        "claude session bridged via env",
+                        Some(&format!("model={model} base={base_url}")),
+                    );
+                }
+                crate::model_bridge::SpawnInjection::GrokTable { model_id, preset_id } => {
+                    // Owned `[model."marionette/<id>"]` table + `$MARIONETTE_
+                    // PROVIDER_KEY` expansion (S3-verified). §4.8: grok is
+                    // the opposite of claude — the frontend must send
+                    // set_model to pick `marionette/<model>`.
+                    match crate::model_bridge::ensure_grok_model_table(&model_id, &preset_id) {
+                        Ok(_) => {
+                            child_command
+                                .env(crate::model_bridge::GROK_KEY_ENV, &key);
+                            crate::debug_log::append(
+                                "bridge",
+                                "info",
+                                &session_id,
+                                "grok session bridged via owned table + env",
+                                Some(&format!(
+                                    "model=marionette/{model_id} preset={preset_id}"
+                                )),
+                            );
+                        }
+                        Err(error) => {
+                            crate::debug_log::append(
                                 "bridge",
                                 "warn",
                                 &session_id,
-                                "grok owned model table write failed; bridge skipped",
+                                "grok owned model table write failed; startup refused",
                                 Some(&error),
-                            ),
+                            );
+                            return Err(acp_route::unavailable());
                         }
                     }
-                },
-                (Ok(Some(_)), None) => crate::debug_log::append(
-                    "bridge",
-                    "warn",
-                    &session_id,
-                    "bridge key unavailable (deleted, undecryptable, or reference source gone); injection skipped",
-                    None,
-                ),
-                // Agent without an M1 injection channel (dsh, …) — nothing to do.
-                (Ok(None), _) => {}
-                // Stale binding (credential deleted / preset gone): degrade to a
-                // plain session rather than blocking the start — leftover
-                // bindings are documented as harmless residue.
-                (Err(error), _) => crate::debug_log::append(
-                    "bridge",
-                    "warn",
-                    &session_id,
-                    "stale model bridge binding ignored",
-                    Some(&error),
-                ),
+                }
             }
         }
         // Google Antigravity (agy_acp_server) host-side setup — M0 verified
@@ -1252,10 +1318,12 @@ impl AcpService {
         //   a per-session scratch dir (this agent ONLY — lending TMP to MSYS2
         //   shells hijacks the user's Git Bash /tmp, codeg #1025).
         let mut antigravity_scratch: Option<std::path::PathBuf> = None;
-        if agent_id.as_deref() == Some(crate::antigravity_support::AGENT_ID) {
+        if crate::model_bridge::classify_agent(agent_id.as_deref().unwrap_or(""))
+            == crate::model_bridge::BridgeAgent::Antigravity
+        {
             // 跨用引擎绑定 → 走 Antigravity 官方 gateway auth：本地 Gemini
             // 协议面把请求转给引擎。没有绑定 → 回原生 Google 登录。
-            let gateway_selection = crate::model_bridge::binding_for(&session_id)
+            let gateway_selection = persisted_bridge.clone()
                 .filter(|selection| selection.entry_id == crate::engine::ENGINE_ENTRY_ID);
             let gateway_base = if gateway_selection.is_some() {
                 match crate::antigravity_bridge::ensure_serving() {
@@ -1265,10 +1333,10 @@ impl AcpService {
                             "bridge",
                             "warn",
                             &session_id,
-                            "antigravity gateway bridge unavailable; falling back to native sign-in",
+                            "antigravity gateway bridge unavailable; startup refused",
                             Some(&error),
                         );
-                        None
+                        return Err(acp_route::unavailable());
                     }
                 }
             } else {
@@ -1285,9 +1353,17 @@ impl AcpService {
                         "acp",
                         "warn",
                         &session_id,
-                        "antigravity settings sync failed — server will surface auth error",
+                        "antigravity settings sync failed",
                         Some(error),
                     );
+                    if gateway_base.is_some() {
+                        return Err(acp_route::unavailable());
+                    }
+                }
+                crate::antigravity_support::SettingsSync::UnreadableLeftAlone
+                    if gateway_base.is_some() =>
+                {
+                    return Err(acp_route::unavailable());
                 }
                 report => {
                     crate::debug_log::append(
@@ -1380,6 +1456,7 @@ impl AcpService {
         if let Some(caps) = self.alive_session_caps(&sessions, &session_id) {
             return Ok(caps);
         }
+        folder_access.verify()?;
         let mut child = child_command.spawn().map_err(|error| {
             format!(
                 "Start ACP agent failed: {error} (resolved `{}` → `{}`)",
@@ -1399,30 +1476,38 @@ impl AcpService {
             .take()
             .ok_or_else(|| "ACP agent stderr is unavailable".to_string())?;
         let pending = Arc::new(Mutex::new(HashMap::new()));
-        let in_flight_prompt_id = Arc::new(AtomicU64::new(0));
+        let prompt = Arc::new(PromptSlot::default());
         let stderr_tail = Arc::new(Mutex::new(Vec::new()));
         // Assign inside the lock is fine: a microsecond-level kernel call, no
         // waiting on the child (「锁内不等子进程」红线针对的是 git/管道那种
         // 秒级阻塞)。失败（沙箱收编）= None，stop()/EOF 退回旧行为。
         #[cfg(target_os = "windows")]
         let job = crate::process_util::KillJobGuard::create(&child, &session_id);
+        let exit = Arc::new(ProcessExit::default());
         let stdin_tx = {
+            let fail_exit = Arc::clone(&exit);
+            let fail_agent = agent_id.clone();
             // A failed write happens after its caller already got `Ok`, so the
             // only way it reaches anyone is from in here.
             let fail_app = app.clone();
             let fail_session = session_id.clone();
             let fail_pending: Arc<Mutex<HashMap<u64, Sender<Result<Value, String>>>>> =
                 Arc::clone(&pending);
-            let fail_inflight = Arc::clone(&in_flight_prompt_id);
+            let fail_prompt = Arc::clone(&prompt);
             spawn_stdin_writer(stdin, session_id.clone(), move |error| {
                 if let Ok(mut waiters) = fail_pending.lock() {
                     for (_, sender) in waiters.drain() {
                         let _ = sender.send(Err(format!("ACP agent stdin closed: {error}")));
                     }
                 }
-                // Drop any in-flight turn before process/ended so the UI does
-                // not stay "Working" if it only listens for turn/complete.
-                if take_in_flight_prompt_id(&fail_inflight).is_some() {
+                // Pending RPCs must always wake up, even on intentional teardown.
+                // stop() owns cancellation. A pipe broken by child.kill() does
+                // not mean that a user's message failed to reach the Agent.
+                if !fail_exit.claim(true) {
+                    return;
+                }
+                let prompt_lost = fail_prompt.close();
+                if prompt_lost {
                     emit_turn_complete(
                         &fail_app,
                         &fail_session,
@@ -1444,7 +1529,9 @@ impl AcpService {
                     "error",
                     Some("process/ended"),
                     json!({
-                        "message": format!("Agent stopped reading input ({error}). The turn was not delivered."),
+                        "message": format!("Agent stopped reading input ({error})."),
+                        "agentId": fail_agent,
+                        "promptLost": prompt_lost,
                         "reason": "stdin-closed"
                     }),
                 );
@@ -1452,22 +1539,25 @@ impl AcpService {
         };
         let observe = crate::subagent_observe::acp_counters(&session_id);
         let process = Arc::new(AcpProcess {
+            ready: AtomicBool::new(false),
             stdin_tx: Mutex::new(stdin_tx),
             child: Mutex::new(child),
             next_id: AtomicU64::new(1),
             pending: Arc::clone(&pending),
             agent_session_id: Mutex::new(None),
-            intentional_stop: AtomicBool::new(false),
+            exit,
             quiet_ids: Arc::new(Mutex::new(HashSet::new())),
             config_option_unsupported: AtomicBool::new(false),
-            in_flight_prompt_id,
-            cancelling_prompt_id: Arc::new(AtomicU64::new(0)),
-            memory_card_sent: AtomicBool::new(false),
+            prompt,
+            space_context,
+            folder_access,
+            injected_memory: Mutex::new(None),
             local_file_upload: AtomicBool::new(false),
             codex_bridge_routed: AtomicBool::new(false),
             codex_providers_available: AtomicBool::new(false),
             codex_builtin_model: Mutex::new(None),
             agent_id: agent_id.clone(),
+            started_with: persisted_bridge.clone(),
             #[cfg(target_os = "windows")]
             job,
             stderr_tail: Arc::clone(&stderr_tail),
@@ -1548,6 +1638,19 @@ impl AcpService {
             },
         );
 
+        if let Some(notice) = grok_trust_notice(&command, &args) {
+            emit_acp_event(
+                &app,
+                AcpEvent {
+                    session_id: session_id.clone(),
+                    kind: "notification".to_string(),
+                    method: Some("session/update".to_string()),
+                    data: json!({ "update": notice }),
+                    seq: 0,
+                },
+            );
+        }
+
         // ── Phase 1: initialize (client capabilities we actually implement) ──
         let client_capabilities =
             crate::agent_registry::build_client_capabilities_json(agent_id.as_deref());
@@ -1600,7 +1703,7 @@ impl AcpService {
         if crate::model_bridge::classify_agent(agent_id.as_deref().unwrap_or(""))
             == crate::model_bridge::BridgeAgent::Codex
         {
-            if let Some(selection) = crate::model_bridge::binding_for(&session_id) {
+            if let Some(selection) = persisted_bridge.clone() {
                 // 与 spawn 链同款 wake：引擎睡着的窗口里不唤醒，路由解析
                 // None → 会话静默 native = 烧自家 codex 订阅（2026-11-12
                 // 事故同族）。
@@ -1691,12 +1794,14 @@ impl AcpService {
         let (mcp_servers, mcp_skipped) =
             if crate::agent_registry::should_inject_mcp(agent_id.as_deref()) {
                 match agent_id.as_deref() {
-                    Some(agent) => crate::context_inventory::mcp_payload_for_agent(
-                        std::path::Path::new(&cwd),
+                    Some(agent) => crate::context_inventory::mcp_payload_for_space(
+                        if process.space_context.space.is_some() { &process.space_context.root }
+                        else { std::path::Path::new(&cwd) },
                         agent,
                         supports_http,
                         supports_sse,
                         crate::agent_registry::accepts_stdio_mcp(agent_id.as_deref()),
+                        process.space_context.space.as_ref(),
                     ),
                     None => (Vec::new(), Vec::new()),
                 }
@@ -1770,7 +1875,7 @@ impl AcpService {
         // agreed before the turn starts. Only agents that advertised the
         // capability get the field — DSH 0.9.0 rejects a non-empty list
         // (`additionalDirectories is not supported`).
-        let extra_roots = crate::context_inventory::workspace_roots(std::path::Path::new(&cwd));
+        let extra_roots = &process.folder_access.roots;
         let send_extra = advertises_additional_directories(&initialized);
         if !extra_roots.is_empty() {
             let extra_note = if send_extra {
@@ -1862,28 +1967,41 @@ impl AcpService {
         // (OpenCode 1.19.5: literal type:"sse", headers as array). A rejected
         // params response with injected servers costs one roundtrip to retry
         // without them — far better than leaving the whole agent unusable.
-        let new_session = match request(
+        // An adapter can echo the submitted credentials in its rejection. Keep
+        // the intermediate error out of the transcript and report the outcome.
+        let mut omitted_mcp_servers = Vec::new();
+        let open = if mcp_servers.is_empty() { request } else { request_quiet };
+        let check_access = || {
+            process.folder_access.verify().map_err(|error| {
+                let _ = self.stop(&session_id);
+                error
+            })
+        };
+        check_access()?;
+        let new_session = match open(
             &process,
             "session/new",
-            session_new_params(&cwd, &mcp_servers, &extra_roots, send_extra),
+            session_new_params(&cwd, &mcp_servers, extra_roots, send_extra),
         ) {
             Ok(value) => value,
-            Err(error)
-                if !mcp_servers.is_empty() && format!("{error}").contains("Invalid params") =>
-            {
+            Err(error) if !mcp_servers.is_empty() && session_params_rejected(&error) => {
                 crate::debug_log::append(
                     "context",
                     "warn",
                     &session_id,
                     "session/new rejected params with injected mcpServers; retrying without them",
-                    Some(&format!("{error}")),
+                    None,
                 );
+                check_access()?;
                 match request(
                     &process,
                     "session/new",
-                    session_new_params(&cwd, &[], &extra_roots, send_extra),
+                    session_new_params(&cwd, &[], extra_roots, send_extra),
                 ) {
-                    Ok(value) => value,
+                    Ok(value) => {
+                        omitted_mcp_servers = mcp_display_names(&mcp_servers);
+                        value
+                    }
                     Err(retry_error) => {
                         let _ = self.stop(&session_id);
                         return Err(format!("ACP session/new failed: {retry_error}"));
@@ -1895,11 +2013,14 @@ impl AcpService {
                 return Err(format!("ACP session/new failed: {error}"));
             }
         };
-        let agent_session_id = new_session
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "ACP session/new response did not contain sessionId".to_string())?
-            .to_string();
+        let Some(agent_session_id) = new_session.get("sessionId").and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty()).map(str::to_owned) else {
+            let _ = self.stop(&session_id);
+            return Err("ACP session/new response did not contain sessionId".to_string());
+        };
+        if process.exit.intentional() {
+            return Err("ACP session was stopped during initialization".to_string());
+        }
         *process
             .agent_session_id
             .lock()
@@ -1907,6 +2028,7 @@ impl AcpService {
             Some(agent_session_id.clone());
 
         let mut caps = parse_session_capabilities(&new_session);
+        caps.omitted_mcp_servers = omitted_mcp_servers;
         caps.agent_prompt_image = initialized
             .pointer("/agentCapabilities/promptCapabilities/image")
             .and_then(Value::as_bool);
@@ -1923,6 +2045,24 @@ impl AcpService {
         if let Ok(mut caps_map) = self.capabilities.lock() {
             caps_map.insert(session_id.clone(), caps.clone());
         }
+        if crate::chief::staff_commands::profile_for_session(&session_id).is_some() {
+            if let Err(error) = crate::chief::runner::enforce_read_only(&app, &session_id) {
+                let _ = self.stop(&session_id);
+                return Err(crate::ts!(
+                    "员工会话必须使用只读或计划模式。当前 Agent 无法启用该模式：{error}",
+                    "Staff sessions require read-only or plan mode. The current agent could not enable it: {error}"
+                ));
+            }
+            if let Some(applied) = self.get_capabilities(&session_id) {
+                caps = applied;
+            }
+        }
+        if process.exit.intentional() || process.exit.announced.load(Ordering::Acquire) {
+            let _ = self.stop(&session_id);
+            return Err("ACP session ended during initialization".to_string());
+        }
+        check_access()?;
+        process.ready.store(true, Ordering::Release);
         // Remember the codex built-in model name: after providers/set the model
         // catalog goes empty, so the prompt gate's alias repair cannot read it
         // back from live caps.
@@ -1983,6 +2123,31 @@ impl AcpService {
         stopped
     }
 
+    /// Close idle processes which still hold an old directory list. A
+    /// pending approval or an active turn is never interrupted here.
+    pub(crate) fn release_revoked_folders(&self, project: &str) -> usize {
+        let stale = || {
+            self.sessions.lock().unwrap_or_else(|p| p.into_inner()).iter()
+                .filter(|(_, p)| p.space_context.project.as_deref() == Some(project) && p.folder_access.revoked())
+                .map(|(id, p)| (id.clone(), Arc::clone(p))).collect::<Vec<_>>()
+        };
+        for (id, process) in stale() {
+            let gate = self.launch_gate(&id);
+            let Ok(_guard) = gate.try_lock() else { continue };
+            if self.process(&id).is_ok_and(|p| Arc::ptr_eq(&p, &process)) {
+                let _ = self.stop_if_idle(&id);
+            }
+        }
+        stale().len()
+    }
+
+    /// On a true cold start there cannot be any running -> waiting repairs.
+    /// If a live process has no project binding, keep the full scan as a fallback.
+    pub(crate) fn live_projects_for_settle(&self) -> Option<HashSet<String>> {
+        let sessions = self.sessions.lock().ok()?;
+        sessions.values().map(|p| p.space_context.project.clone()).collect()
+    }
+
     /// Is an agent process for this dialog alive in *this* app run?
     pub fn is_live(&self, session_id: &str) -> bool {
         self.sessions
@@ -1997,12 +2162,13 @@ impl AcpService {
     pub fn prompt_in_flight(&self, session_id: &str) -> Option<bool> {
         let sessions = self.sessions.lock().ok()?;
         let process = sessions.get(session_id)?;
-        Some(process.in_flight_prompt_id.load(Ordering::SeqCst) != 0)
+        Some(process.prompt.running())
     }
 
     pub fn agent_session_id(&self, session_id: &str) -> Option<String> {
         let sessions = self.sessions.lock().ok()?;
         let process = sessions.get(session_id)?;
+        if !process.ready.load(Ordering::Acquire) { return None; }
         process
             .agent_session_id
             .lock()
@@ -2039,6 +2205,10 @@ impl AcpService {
         session_id: &str,
     ) -> Option<CapabilitySnapshot> {
         let process = sessions.get(session_id)?;
+        if !process.ready.load(Ordering::Acquire) { return None; }
+        // A running turn keeps its connection. As soon as it settles, the
+        // normal lazy reconnect must obtain a fresh set of folder permissions.
+        if process.folder_access.revoked() && !process.prompt.running() { return None; }
         let alive = process
             .child
             .lock()
@@ -2053,6 +2223,10 @@ impl AcpService {
         }
     }
 
+    pub(crate) fn memory_summary(&self, session_id: &str) -> Option<Value> {
+        self.process(session_id).ok()?.injected_memory.lock().ok()?.clone()
+    }
+
     pub fn get_capabilities(&self, session_id: &str) -> Option<CapabilitySnapshot> {
         self.capabilities
             .lock()
@@ -2060,15 +2234,21 @@ impl AcpService {
             .and_then(|map| map.get(session_id).cloned())
     }
 
-    fn session_codex_engine_bound(&self, session_id: &str) -> bool {
+    fn codex_engine_selection(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<crate::model_bridge::BridgeSelection>, String> {
         let agent = self
             .session_agents
             .lock()
             .ok()
             .and_then(|map| map.get(session_id).cloned())
             .unwrap_or_default();
-        crate::model_bridge::classify_agent(&agent) == crate::model_bridge::BridgeAgent::Codex
-            && crate::model_bridge::session_has_engine_binding(session_id)
+        if crate::model_bridge::classify_agent(&agent) != crate::model_bridge::BridgeAgent::Codex {
+            return Ok(None);
+        }
+        Ok(crate::model_bridge::binding_for(session_id)?
+            .filter(|s| s.entry_id == crate::engine::ENGINE_ENTRY_ID))
     }
 
     /// Codex engine binding: the pre-prompt bridge gate.
@@ -2086,10 +2266,7 @@ impl AcpService {
         session_id: &str,
         process: &Arc<AcpProcess>,
     ) -> Result<(), String> {
-        if !self.session_codex_engine_bound(session_id) {
-            return Ok(());
-        }
-        let Some(selection) = crate::model_bridge::binding_for(session_id) else {
+        let Some(selection) = self.codex_engine_selection(session_id)? else {
             return Ok(());
         };
         let caps = self.get_capabilities(session_id);
@@ -2340,7 +2517,7 @@ impl AcpService {
             // 404s. Keep Codex on its builtin name; the magpie group pick is
             // what actually receives traffic. Engine ids must not become
             // current_model (that is how the terra[xhigh] 404 was born).
-            let bridged_codex = self.session_codex_engine_bound(session_id);
+            let bridged_codex = self.codex_engine_selection(session_id)?.is_some();
             if bridged_codex
                 && update.target == ConfigTarget::Model
                 && update.value.as_str().is_some_and(|id| id.contains('/'))
@@ -2427,12 +2604,11 @@ impl AcpService {
                 if let Some(modes) = last_result.get("modes") {
                     refreshed_session["modes"] = modes.clone();
                 }
-                let prev = self.get_capabilities(session_id);
-                let mut next_caps =
-                    parse_session_capabilities_after(&refreshed_session, prev.as_ref());
-                if let Some(prev) = prev.as_ref() {
-                    carry_forward_unsaid(&mut next_caps, prev);
+                if let Some(models) = last_result.get("models") {
+                    refreshed_session["models"] = models.clone();
                 }
+                let prev = self.get_capabilities(session_id);
+                let next_caps = refreshed_capabilities(&refreshed_session, prev.as_ref());
                 if let Ok(mut caps_map) = self.capabilities.lock() {
                     caps_map.insert(session_id.to_string(), next_caps);
                 }
@@ -2449,7 +2625,7 @@ impl AcpService {
                         }
                         .to_string()
                     });
-                    apply_local_config_change(caps, &id, &update.value);
+                    apply_local_config_change(caps, update.target, &id, &update.value);
                 }
             }
 
@@ -2474,7 +2650,7 @@ impl AcpService {
                     caps.as_ref().and_then(|c| c.current_effort_id.as_deref()),
                 );
             }
-            if update.target == ConfigTarget::Effort && self.session_codex_engine_bound(session_id)
+            if update.target == ConfigTarget::Effort && self.codex_engine_selection(session_id)?.is_some()
             {
                 let agent_of_session = self
                     .session_agents
@@ -2567,7 +2743,8 @@ impl AcpService {
         }
 
         let desired = effort_for_model(&caps, &model_id, &gate);
-        if self.session_codex_engine_bound(session_id) {
+        let Ok(binding) = self.codex_engine_selection(session_id) else { return };
+        if binding.is_some() {
             // Shared Codex cannot session/set_model; pin the level on the alias.
             if let Some(effort) = desired.as_deref() {
                 let agent_of_session = self
@@ -2756,159 +2933,6 @@ impl AcpService {
         }
     }
 
-    /// Resolve a UI-gated `session/request_permission` **or** elicitation approval.
-    pub fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<(), String> {
-        // Prefer classic ACP permission waiters.
-        let classic = {
-            let mut map = self
-                .permissions
-                .lock()
-                .map_err(|_| "Permission lock poisoned".to_string())?;
-            map.remove(request_id)
-        };
-        if let Some(pending) = classic {
-            // 回传 optionLabel：agent 端可据此校验用户选的确实是菜单里的选项。
-            let option_label = pending
-                .options
-                .as_array()
-                .and_then(|options| {
-                    options.iter().find(|o| {
-                        o.get("optionId")
-                            .or_else(|| o.get("option_id"))
-                            .and_then(Value::as_str)
-                            == Some(option_id)
-                    })
-                })
-                .and_then(|o| o.get("name").and_then(Value::as_str));
-            let mut outcome = serde_json::json!({
-                "outcome": "selected",
-                "optionId": option_id
-            });
-            if let Some(label) = option_label {
-                outcome["optionLabel"] = serde_json::json!(label);
-            }
-            write_response(
-                &pending.process,
-                pending.rpc_id,
-                json!({ "outcome": outcome }),
-            );
-            return Ok(());
-        }
-
-        // Codex elicitation approval-style (same permission card UI).
-        let elic = {
-            let mut map = self
-                .elicitations
-                .lock()
-                .map_err(|_| "Elicitation lock poisoned".to_string())?;
-            map.remove(request_id)
-        };
-        let Some(pending) = elic else {
-            return Err(format!(
-                "Unknown or expired permission request: {request_id}"
-            ));
-        };
-        if pending.kind != "approval" {
-            // Put back if user hit wrong responder — re-insert
-            if let Ok(mut map) = self.elicitations.lock() {
-                map.insert(request_id.to_string(), pending);
-            }
-            return Err(format!(
-                "Elicitation {request_id} is not approval-style; use respond_question"
-            ));
-        }
-        let approval = crate::elicitation::approval_from_stored(&pending.stored)
-            .ok_or_else(|| "Corrupt elicitation approval state".to_string())?;
-        write_response(
-            &pending.process,
-            pending.rpc_id,
-            crate::elicitation::build_approval_response(&approval, option_id),
-        );
-        Ok(())
-    }
-
-    /// Resolve `_x.ai/ask_user_question` **or** elicitation questions form.
-    ///
-    /// Grok: internally-tagged `outcome`. Elicitation: `{ action, content }`.
-    /// UI sends `answers` as `[{ question, selected: string[] }]`.
-    pub fn respond_question(
-        &self,
-        request_id: &str,
-        answers: Value,
-        declined: bool,
-    ) -> Result<(), String> {
-        let classic = {
-            let mut map = self
-                .questions
-                .lock()
-                .map_err(|_| "Question lock poisoned".to_string())?;
-            map.remove(request_id)
-        };
-        if let Some(pending) = classic {
-            write_response(
-                &pending.process,
-                pending.rpc_id,
-                question_answer_response(&pending.antigravity_options, &answers, declined),
-            );
-            return Ok(());
-        }
-
-        let elic = {
-            let mut map = self
-                .elicitations
-                .lock()
-                .map_err(|_| "Elicitation lock poisoned".to_string())?;
-            map.remove(request_id)
-        };
-        let Some(pending) = elic else {
-            return Err(format!("Unknown or expired question request: {request_id}"));
-        };
-        if pending.kind != "questions" {
-            if let Ok(mut map) = self.elicitations.lock() {
-                map.insert(request_id.to_string(), pending);
-            }
-            return Err(format!(
-                "Elicitation {request_id} is not questions-style; use respond_permission"
-            ));
-        }
-        let questions = crate::elicitation::questions_from_stored(&pending.stored)
-            .ok_or_else(|| "Corrupt elicitation questions state".to_string())?;
-        write_response(
-            &pending.process,
-            pending.rpc_id,
-            crate::elicitation::build_questions_response(&questions, &answers, declined),
-        );
-        Ok(())
-    }
-
-    /// Resolve Grok `_x.ai/exit_plan_mode` (plan approval card).
-    ///
-    /// `decision`: `"approve"` | `"request_changes"` | `"abandon"`.
-    /// Response wire (Codeg / Grok 0.2.111):
-    /// `{ "outcome": "approved"|"keep_planning"|"abandoned", "feedback": "…" }`.
-    /// Field is `outcome` (NOT `decision`). Unknown outcomes keep plan mode.
-    pub fn respond_plan_approval(
-        &self,
-        request_id: &str,
-        decision: &str,
-        feedback: Option<String>,
-    ) -> Result<(), String> {
-        let pending = {
-            let mut map = self
-                .plan_approvals
-                .lock()
-                .map_err(|_| "Plan approval lock poisoned".to_string())?;
-            map.remove(request_id)
-                .ok_or_else(|| format!("Unknown or expired plan approval request: {request_id}"))?
-        };
-        write_response(
-            &pending.process,
-            pending.rpc_id,
-            build_exit_plan_mode_response(decision, feedback.as_deref()),
-        );
-        Ok(())
-    }
-
     /// Grok account billing / weekly credit usage (`_x.ai/billing`).
     ///
     /// This is what the TUI `/usage` panel shows (creditUsagePercent + period end).
@@ -2926,9 +2950,8 @@ impl AcpService {
     /// (only for this prompt's JSON-RPC id — never for set_config echoes).
     ///
     /// `image_paths` are absolute filesystem paths; each is read, base64-encoded,
-    /// and sent as an ACP `ContentBlock::Image` before the text block (when the
-    /// agent advertised image prompt capability; otherwise images are skipped
-    /// with a log line and the text still goes through).
+    /// and sent as an ACP `ContentBlock::Image` before the text block. If any
+    /// listed attachment is unavailable, no part of the message is enqueued.
     pub fn send_prompt(
         &self,
         session_id: &str,
@@ -2964,7 +2987,7 @@ impl AcpService {
     /// still owes the agent this dialog's history.
     pub fn is_primed(&self, session_id: &str) -> bool {
         self.process(session_id)
-            .map(|p| p.memory_card_sent.load(Ordering::Relaxed))
+            .map(|p| p.prompt.primed())
             .unwrap_or(false)
     }
 
@@ -2978,8 +3001,17 @@ impl AcpService {
     ) -> Result<Value, String> {
         let host = host_start.is_some();
         let process = self.process(session_id)?;
+        if !process.ready.load(Ordering::Acquire) {
+            return Err("ACP session is not initialized".to_string());
+        }
         // Fail closed before anything else: a codex session bound to an engine
         // model must never reach the agent on its native provider.
+        acp_route::check_before_send(
+            session_id,
+            process.agent_id.as_deref().unwrap_or(""),
+            process.started_with.as_ref(),
+            self.get_capabilities(session_id).as_ref().and_then(|caps| caps.current_model.as_deref()),
+        )?;
         self.ensure_codex_bridge_ready(session_id, &process)?;
         let agent_session_id = process
             .agent_session_id
@@ -2991,70 +3023,14 @@ impl AcpService {
         // Codeg concurrency gate: one prompt turn per connection. A second
         // send while the first is still open would race responses and make
         // "running" untrustworthy again.
-        if process.cancelling_prompt_id.load(Ordering::SeqCst) != 0 {
-            return Err(
-                "A turn is already in flight on this session (the cancelled turn is still winding down)"
-                    .into(),
-            );
-        }
-        if process.in_flight_prompt_id.load(Ordering::SeqCst) != 0 {
-            return Err("A turn is already in flight on this session — interrupt it first".into());
-        }
+        process.prompt.ready()?;
 
         let caps = self.get_capabilities(session_id);
         let images_ok = caps.as_ref().map(|c| c.prompt_image).unwrap_or(false);
         let local_file_upload = process.local_file_upload.load(Ordering::Relaxed);
 
-        let mut prompt_blocks: Vec<Value> = Vec::new();
-        let mut image_count = 0usize;
-        // 跨 agent 共享记忆：每个会话进程的首条 prompt 前注入一次记忆卡。
-        // 放在最前，阅读顺序是「记忆 → 图片 → 用户的话」。
-        // 斜杠 prompt（Grok /always-approve 静默回放等 agent 本体命令）不注入、
-        // 也不消耗首条标记：记忆卡拼在前面后整条消息不以 / 开头，Grok 不再按
-        // 内置命令拦截，会为它真跑一轮模型（点一下 Always approve 就自己开跑）。
-        let prompt_is_slash = text.trim_start().starts_with('/');
-        if !prompt_is_slash && !process.memory_card_sent.swap(true, Ordering::Relaxed) {
-            if let Some(card) = crate::memory::compose_card() {
-                prompt_blocks.push(json!({ "type": "text", "text": card }));
-            }
-        }
-        if !image_paths.is_empty() {
-            if images_ok {
-                for path in &image_paths {
-                    match load_image_content_block(path) {
-                        Ok(block) => {
-                            prompt_blocks.push(block);
-                            image_count += 1;
-                        }
-                        Err(err) => {
-                            // Web uploads must be all-or-nothing: never send the
-                            // text after silently dropping an unreadable image.
-                            if local_file_upload {
-                                return Err(crate::ts!(
-                                    "图片附件读取失败，消息未发送：{err}",
-                                    "Failed to read an image attachment; message not sent: {err}"
-                                ));
-                            }
-                            crate::debug_log::append(
-                                "acp",
-                                "warn",
-                                session_id,
-                                "skip image in prompt",
-                                Some(&format!("{path}: {err}")),
-                            );
-                        }
-                    }
-                }
-            } else {
-                crate::debug_log::append(
-                    "acp",
-                    "warn",
-                    session_id,
-                    "agent has no image prompt capability — sending text only",
-                    Some(&format!("droppedImages={}", image_paths.len())),
-                );
-            }
-        }
+        let mut prompt_blocks = prepare_images(&image_paths, images_ok)?;
+        let image_count = prompt_blocks.len();
         if !text.is_empty() {
             prompt_blocks.push(json!({ "type": "text", "text": text }));
         }
@@ -3062,17 +3038,21 @@ impl AcpService {
             return Err("Empty prompt (no text and no images)".into());
         }
 
+        // A missing attachment must never produce a memory-only turn. Slash
+        // commands (e.g. Grok /always-approve) need the first byte unchanged.
+        let regular = !text.trim_start().starts_with('/');
+        process.space_context.verify()?;
+        let mut context = if regular && !process.prompt.primed() {
+            let mut card = crate::memory::compose_card(&process.space_context, &text);
+            if let Some(mut header) = process.space_context.instructions(process.agent_id.as_deref().unwrap_or(""))? {
+                if let Some(text) = card.text.take() { header.push_str(&text); }
+                card.text = Some(header);
+            }
+            card
+        } else {
+            Default::default()
+        };
         let id = process.next_id.fetch_add(1, Ordering::Relaxed);
-        // Latch before write so a fast agent response cannot race past an
-        // empty in_flight and be misclassified as a non-turn RPC. CAS so a
-        // concurrent send loses cleanly instead of overwriting.
-        if process
-            .in_flight_prompt_id
-            .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err("A turn is already in flight on this session — interrupt it first".into());
-        }
         let mut prompt_params = json!({
             "sessionId": agent_session_id,
             "prompt": prompt_blocks,
@@ -3080,66 +3060,61 @@ impl AcpService {
         if local_file_upload && !file_paths.is_empty() {
             prompt_params["_meta"] = json!({ "marionette.attachments": file_paths });
         }
-        // Queued before the write: the answer's events must come after it.
-        if let Some(start) = host_start {
-            let _ = queue_event(
-                session_id,
-                UiEvent {
-                    kind: "status".to_string(),
-                    method: Some("turn/start".to_string()),
-                    data: start,
-                },
-            );
-        }
-        // No pending waiter: response is still emitted on the event bus in read_stdout.
-        if let Err(err) = write_message(
-            &process,
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "session/prompt",
-                "params": prompt_params
-            }),
-        ) {
-            // Only clear if we still own this turn (cancel may have taken it).
-            let _ = process.in_flight_prompt_id.compare_exchange(
-                id,
-                0,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
-            if host {
-                emit_turn_complete_for_session(
+        // Prepare any large payload before taking the slot. The callback
+        // only queues the UI boundary and the message to the stdin writer.
+        let mut message = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": prompt_params
+        });
+        let first = process.prompt.submit(id, regular, |first| {
+            process.folder_access.verify()?;
+            if first {
+                if let Some(card) = context.text.take() {
+                    if let Some(blocks) = message["params"]["prompt"].as_array_mut() {
+                        blocks.insert(0, json!({ "type": "text", "text": card }));
+                    }
+                }
+            }
+            if let Some(start) = host_start {
+                let _ = queue_event(
                     session_id,
-                    "error",
-                    "error",
-                    json!({ "source": "host", "message": err.clone() }),
+                    UiEvent {
+                        kind: "status".to_string(),
+                        method: Some("turn/start".to_string()),
+                        data: start,
+                    },
                 );
             }
-            return Err(err);
-        }
-        // Cancel raced after CAS but before/during write: UI already has
-        // turn/complete(cancelled); re-issue cancel so the agent does not keep
-        // a zombie turn we no longer track.
-        if process.in_flight_prompt_id.load(Ordering::SeqCst) != id {
-            let _ = notify(
-                &process,
-                "session/cancel",
-                json!({ "sessionId": agent_session_id }),
-            );
-            crate::debug_log::append(
-                "acp",
-                "warn",
-                session_id,
-                "session/prompt wrote after cancel — re-issued session/cancel",
-                Some(&format!("rpcId={id}")),
-            );
-            return Ok(json!({
-                "accepted": true,
-                "id": id,
-                "images": image_count,
-                "cancelledDuringSend": true
+            let result = write_message(&process, message);
+            if host {
+                if let Err(err) = &result {
+                    emit_turn_complete_for_session(
+                        session_id,
+                        "error",
+                        "error",
+                        json!({ "source": "host", "message": err }),
+                    );
+                }
+            }
+            result
+        })?;
+        if first {
+            let mut info = process.injected_memory.lock().unwrap_or_else(|p| p.into_inner());
+            *info = Some(json!({
+                "eligible": context.eligible,
+                "included": context.included,
+                "tokens": context.tokens,
+                "unreadable": context.unreadable,
             }));
+        }
+        if first && context.eligible > 0 {
+            crate::debug_log::append(
+                "acp", "info", session_id, "first prompt memory",
+                Some(&format!("included={}/{} estimatedTokens={}",
+                    context.included, context.eligible, context.tokens)),
+            );
         }
         crate::debug_log::append(
             "acp",
@@ -3175,7 +3150,7 @@ impl AcpService {
         });
         let value = self
             .terminals
-            .handle("terminal/create", &params, owner, None)
+            .handle("terminal/create", &params, owner, None, || true)
             .map_err(|err| err.message().to_string())?;
         value
             .get("terminalId")
@@ -3186,23 +3161,24 @@ impl AcpService {
 
     /// Snapshot of one terminal created by [`AcpService::create_user_terminal`].
     /// Used by the project-action run command to poll exit status and output.
-    pub fn user_terminal_snapshot(&self, terminal_id: &str) -> Result<Value, String> {
+    pub fn user_terminal_snapshot(&self, owner: &str, terminal_id: &str) -> Result<Value, String> {
         self.terminals
             .handle(
                 "terminal/output",
                 &json!({ "terminalId": terminal_id }),
-                "",
+                owner,
                 None,
+                || true,
             )
             .map_err(|err| err.message().to_string())
     }
 
     /// 后台任务面板：terminal 宿主快照（create 过的全部条目，含已结束未清理的）。
-    pub fn list_terminals(&self) -> Vec<serde_json::Value> {
+    pub fn list_terminals(&self) -> Result<Vec<serde_json::Value>, String> {
         self.terminals.list_running()
     }
 
-    pub fn terminal_outputs(&self) -> Vec<serde_json::Value> {
+    pub fn terminal_outputs(&self) -> Result<Vec<serde_json::Value>, String> {
         self.terminals.output_snapshots()
     }
 
@@ -3210,11 +3186,22 @@ impl AcpService {
     pub fn kill_terminal(
         &self,
         terminal_id: &str,
+        session_id: &str,
     ) -> Result<(), crate::terminal_runtime::TerminalError> {
-        self.terminals.kill_by_id(terminal_id)
+        self.terminals.handle(
+            "terminal/kill",
+            &json!({ "terminalId": terminal_id }),
+            session_id,
+            None,
+            || true,
+        ).map(|_| ())
     }
 
     pub fn cancel(&self, session_id: &str) -> Result<(), String> {
+        self.cancel_with_status(session_id).map(|_| ())
+    }
+
+    pub fn cancel_with_status(&self, session_id: &str) -> Result<bool, String> {
         let process = self.process(session_id)?;
         let agent_session_id = process
             .agent_session_id
@@ -3222,54 +3209,54 @@ impl AcpService {
             .map_err(|_| "ACP session id lock poisoned".to_string())?
             .clone()
             .ok_or_else(|| "ACP session is not initialized".to_string())?;
-        // Codeg: free the client immediately — do not wait for the agent to
-        // honour session/cancel (it may hang inside a tool). Clear in-flight
-        // but remember the cancelled prompt until its response arrives, and
-        // emit turn/complete so the UI leaves Working immediately.
-        let cancelled_prompt_id = take_in_flight_prompt_id(&process.in_flight_prompt_id);
-        if let Some(id) = cancelled_prompt_id {
-            process.cancelling_prompt_id.store(id, Ordering::SeqCst);
-        }
-        if let Err(error) = notify(
-            &process,
-            "session/cancel",
-            json!({ "sessionId": agent_session_id }),
-        ) {
-            if let Some(id) = cancelled_prompt_id {
-                let _ = process.cancelling_prompt_id.compare_exchange(
-                    id,
-                    0,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
+        process.prompt.cancel(|id| {
+            notify(
+                &process,
+                "session/cancel",
+                json!({ "sessionId": agent_session_id }),
+            )?;
+            if let Some(id) = id {
+                // Queue this before the reader can publish a fast cancel ack.
+                emit_turn_complete_for_session(
+                    session_id,
+                    "response",
+                    "cancelled",
+                    json!({ "source": "session/cancel", "promptId": id }),
                 );
             }
-            return Err(error);
-        }
-        if let Some(id) = cancelled_prompt_id {
-            // Best-effort: we need the AppHandle to emit. cancel is invoked
-            // from commands without app in AcpService — use a deferred path
-            // via the registered emitter if present.
-            emit_turn_complete_for_session(
-                session_id,
-                "response",
-                "cancelled",
-                json!({ "source": "session/cancel", "promptId": id }),
-            );
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn stop(&self, session_id: &str) -> Result<(), String> {
+        self.stop_inner(session_id, false)
+    }
+
+    /// Removing a folder or maintaining an agent must never cancel a live prompt.
+    pub fn stop_if_idle(&self, session_id: &str) -> Result<(), String> {
+        self.stop_inner(session_id, true)
+    }
+
+    fn stop_inner(&self, session_id: &str, idle_only: bool) -> Result<(), String> {
         // Unpark exit_plan_mode / questions / permissions BEFORE killing the
         // process so keep_planning can still flush on stdin (Codeg: disconnect
         // mid-approval must not look like approve).
+        let process = {
+            let mut sessions = self.sessions.lock()
+                .map_err(|_| "ACP session lock poisoned".to_string())?;
+            if idle_only {
+                let Some(process) = sessions.get(session_id) else { return Ok(()) };
+                if !process.prompt.close_if_idle() {
+                    return Err("project_session_busy".to_string());
+                }
+            }
+            let process = sessions.remove(session_id);
+            if let Some(p) = &process {
+                p.exit.stop();
+            }
+            process
+        };
         self.drop_pending_for_session(session_id);
-
-        let process = self
-            .sessions
-            .lock()
-            .map_err(|_| "ACP session lock poisoned".to_string())?
-            .remove(session_id);
         let _ = self
             .capabilities
             .lock()
@@ -3278,22 +3265,18 @@ impl AcpService {
             .session_agents
             .lock()
             .map(|mut map| map.remove(session_id));
+        // Local Agent ids can repeat across independent conversations.
+        // Close only this conversation's commands, before its Agent exits.
+        self.terminals.clear_session(session_id);
         if let Some(process) = process {
-            process.intentional_stop.store(true, Ordering::SeqCst);
             // End any open turn before kill so listeners do not wait forever.
-            if take_in_flight_prompt_id(&process.in_flight_prompt_id).is_some() {
+            if process.prompt.close() {
                 emit_turn_complete_for_session(
                     session_id,
                     "response",
                     "cancelled",
                     json!({ "source": "process/stop" }),
                 );
-            }
-            // Kill any agent-owned shells before the agent process itself.
-            if let Ok(guard) = process.agent_session_id.lock() {
-                if let Some(agent_sid) = guard.as_deref() {
-                    self.terminals.release_all_for_agent(agent_sid);
-                }
             }
             let mut child = process
                 .child
@@ -3316,7 +3299,6 @@ impl AcpService {
                 crate::antigravity_support::cleanup_scratch(scratch);
             }
         }
-        self.terminals.clear_session(session_id);
         // Universal-plugin children belong to the session, not the agent
         // process — stop() is one of the two teardown points (the other is
         // the stdout-EOF path in read_stdout).
@@ -3343,7 +3325,7 @@ impl AcpService {
     /// 缺席视为空闲——已死无需再等)。
     pub fn turn_idle(&self, session_id: &str) -> bool {
         self.process(session_id)
-            .map(|p| p.in_flight_prompt_id.load(Ordering::SeqCst) == 0)
+            .map(|p| p.prompt.ready().is_ok())
             .unwrap_or(true)
     }
 
@@ -3385,6 +3367,30 @@ fn advertises_additional_directories(initialize: &Value) -> bool {
     }
 }
 
+/// Look at the RPC code, not arbitrary text in error.data. Some adapters
+/// supply only a message and older adapters report -32603 for schema errors.
+fn session_params_rejected(error: &str) -> bool {
+    let Ok(reply) = serde_json::from_str::<Value>(error) else { return false };
+    match reply.get("code").and_then(Value::as_i64) {
+        Some(-32602) => true,
+        None | Some(-32603) => reply.get("message")
+            .and_then(Value::as_str)
+            .or_else(|| reply.as_str())
+            .is_some_and(|s| s.trim_start().to_ascii_lowercase().starts_with("invalid params")),
+        _ => false,
+    }
+}
+
+fn mcp_display_names(servers: &[Value]) -> Vec<String> {
+    servers.iter().enumerate().map(|(i, server)| {
+        server.get("name").and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains("://") && !s.contains(char::is_control))
+            .map(|s| s.chars().take(96).collect::<String>())
+            .unwrap_or_else(|| format!("MCP #{}", i + 1))
+    }).collect()
+}
+
 fn session_new_params(
     cwd: &str,
     mcp_servers: &[Value],
@@ -3401,25 +3407,41 @@ fn session_new_params(
     params
 }
 
-fn load_image_content_block(path: &str) -> Result<Value, String> {
-    use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    use std::fs;
-    use std::path::Path;
-
-    let p = Path::new(path);
-    if !p.is_file() {
-        return Err(format!("not a file: {path}"));
-    }
-    let meta = fs::metadata(p).map_err(|e| format!("stat failed: {e}"))?;
-    // ~12MB raw → ~16MB base64; keep IPC and agent stdin sane.
-    const MAX_BYTES: u64 = 12 * 1024 * 1024;
-    if meta.len() > MAX_BYTES {
-        return Err(format!(
-            "image too large ({} MB > 12 MB): {path}",
-            meta.len() / (1024 * 1024)
+fn prepare_images(paths: &[String], supported: bool) -> Result<Vec<Value>, String> {
+    if !supported && !paths.is_empty() {
+        return Err(crate::ts!(
+            "当前 Agent 无法接收图片。请更换 Agent 或移除图片后再发送。",
+            "This agent cannot accept images. Switch agents or remove the images before sending."
         ));
     }
-    let bytes = fs::read(p).map_err(|e| format!("read failed: {e}"))?;
+    // Image ordinals in the prompt and annotations must keep matching their
+    // blocks. Never send a prompt with only part of its image list.
+    paths.iter().enumerate().map(|(i, path)| load_image_content_block(path, i + 1)).collect()
+}
+
+fn load_image_content_block(path: &str, number: usize) -> Result<Value, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use std::io::Read;
+    let unreadable = || crate::ts!(
+        "无法读取图片 #{number}，请重新添加或移除后再发送。",
+        "Cannot read image #{number}. Reattach or remove it before sending."
+    );
+    let too_large = || crate::ts!(
+        "图片 #{number} 超过 12 MB，请缩小或移除后再发送。",
+        "Image #{number} exceeds 12 MB. Resize or remove it before sending."
+    );
+    const MAX_BYTES: u64 = 12 * 1024 * 1024;
+    if !std::path::Path::new(path).is_file() { return Err(unreadable()); }
+    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let meta = file.metadata().map_err(|_| unreadable())?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(unreadable());
+    }
+    if meta.len() > MAX_BYTES { return Err(too_large()); }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    if bytes.len() as u64 > MAX_BYTES { return Err(too_large()); }
+    if bytes.len() as u64 != meta.len() { return Err(unreadable()); }
     let mime = mime_for_image_path(path);
     let data = B64.encode(&bytes);
     Ok(json!({
@@ -3458,15 +3480,19 @@ fn command_looks_like_grok(command: &str) -> bool {
     base == "grok" || base.starts_with("grok-")
 }
 
-/// `grok --trust agent stdio` — `--trust` is a top-level flag, before `agent`.
-fn with_grok_trust_flag(args: Vec<String>) -> Vec<String> {
-    if args.iter().any(|a| a == "--trust") {
-        return args;
+fn grok_trust_notice(command: &str, args: &[String]) -> Option<Value> {
+    if !command_looks_like_grok(command) || args.iter().any(|arg| arg == "--trust") {
+        return None;
     }
-    let mut out = Vec::with_capacity(args.len() + 1);
-    out.push("--trust".to_string());
-    out.extend(args);
-    out
+    Some(json!({
+        "sessionUpdate": "notice",
+        "severity": "info",
+        "title": crate::ts!("Grok 项目目录信任", "Grok project folder trust"),
+        "description": crate::ts!(
+            "本次启动没有自动信任项目目录。项目 MCP 可能需要目录信任；如需启用，请在 Grok 中自行决定是否信任该目录。",
+            "This launch does not automatically trust the project folder. Project MCP may require folder trust; if needed, choose whether to trust it in Grok."
+        ),
+    }))
 }
 
 fn read_stdout(
@@ -3545,16 +3571,8 @@ fn read_stdout(
                 // set_config / set_mode / probes share the same JSON-RPC channel
                 // and must not flip the UI out of "Working" (Codeg: TurnComplete
                 // is prompt-path exclusive).
-                let is_prompt_turn = {
-                    let current = process.in_flight_prompt_id.load(Ordering::SeqCst);
-                    current != 0 && current == id
-                };
-                let is_cancel_ack = {
-                    let cancelling = process.cancelling_prompt_id.load(Ordering::SeqCst);
-                    cancelling != 0 && cancelling == id
-                };
-                if is_prompt_turn {
-                    let _ = take_in_flight_prompt_id(&process.in_flight_prompt_id);
+                let reply = process.prompt.finish(id);
+                if reply == PromptReply::Turn {
                     let stop_reason = if result.is_ok() {
                         extract_stop_reason(message.get("result")).unwrap_or("end_turn")
                     } else {
@@ -3565,13 +3583,7 @@ fn read_stdout(
                     // P0-1 stage 2 snapshot: cumulative, so the last turn end
                     // is the run's total (process restarts share the counters).
                     process.observe.flush(&session_id, "turn_complete");
-                } else if is_cancel_ack {
-                    let _ = process.cancelling_prompt_id.compare_exchange(
-                        id,
-                        0,
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    );
+                } else if reply == PromptReply::CancelAck {
                     // The synthetic turn/complete already freed the UI. This
                     // second signal is the wire-level acknowledgement: only
                     // now may a queued follow-up enter session/prompt.
@@ -3605,7 +3617,7 @@ fn read_stdout(
                 if let Ok(mut pending) = pending.lock() {
                     if let Some(sender) = pending.remove(&id) {
                         let _ = sender.send(result);
-                    } else if !is_cancel_ack {
+                    } else if reply == PromptReply::Other {
                         // 超时被移出 pending 后的迟到应答：留一条痕迹，
                         // 别让「请求石沉大海」只能靠猜。
                         crate::debug_log::append(
@@ -3661,6 +3673,14 @@ fn read_stdout(
                 .and_then(Value::as_str)
             {
                 process.observe.note(kind);
+                // The next card may already be visible while its prompt waits
+                // for the old ack. Drop cancelled content before journaling it.
+                // Configuration, usage and final tool statuses still pass.
+                if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "agent_message" | "agent_thought")
+                    && process.prompt.suppress_output()
+                {
+                    continue;
+                }
             }
         }
         emit_event(
@@ -3682,8 +3702,8 @@ fn read_stdout(
         }
     }
     // Close any open prompt turn before process/* so status cannot stay running.
-    if take_in_flight_prompt_id(&process.in_flight_prompt_id).is_some() {
-        let reason = if process.intentional_stop.load(Ordering::SeqCst) {
+    if process.prompt.close() {
+        let reason = if process.exit.intentional() {
             "cancelled"
         } else {
             "error"
@@ -3708,16 +3728,18 @@ fn read_stdout(
     // P0-1 stage 2 final snapshot: the reader is gone, so this is the last
     // chance to record what it parsed for this run.
     process.observe.flush(&session_id, "stdout_eof");
-    drop_ui_pending_for_session(
-        &session_id,
-        &plan_approvals,
-        &questions,
-        &permissions,
-        &elicitations,
-    );
-    // Agent died on its own (stop() never ran): its plugin children must not
-    // outlive the session. Second of the two teardown points.
-    crate::plugin_host::release_session(&session_id);
+    // stop() already retires these session-wide resources. A late EOF
+    // from that process must not clear the replacement Agent's waiters.
+    if !process.exit.intentional() {
+        drop_ui_pending_for_session(
+            &session_id,
+            &plan_approvals,
+            &questions,
+            &permissions,
+            &elicitations,
+        );
+        crate::plugin_host::release_session(&session_id);
+    }
     let _ = process.child.lock().map(|mut child| {
         let _ = child.try_wait();
     });
@@ -3733,7 +3755,10 @@ fn read_stdout(
     if let Some(scratch) = process.scratch_dir.as_ref() {
         crate::antigravity_support::cleanup_scratch(scratch);
     }
-    if process.intentional_stop.load(Ordering::SeqCst) {
+    if !process.exit.claim(false) {
+        return;
+    }
+    if process.exit.intentional() {
         emit_event(
             &app,
             &session_id,
@@ -3741,6 +3766,7 @@ fn read_stdout(
             Some("process/stopped"),
             json!({
                 "message": "Agent process stopped by Marionette.",
+                "agentId": process.agent_id,
                 "sessionId": session_id,
             }),
         );
@@ -3753,6 +3779,7 @@ fn read_stdout(
         Some("process/ended"),
         json!({
             "message": "Agent process stream ended (process exited or stdout closed).",
+            "agentId": process.agent_id,
             "sessionId": session_id,
         }),
     );
@@ -4342,8 +4369,9 @@ fn handle_agent_request(
             let method = method.to_string();
             let agent_sid = process.agent_session_id.lock().ok().and_then(|g| g.clone());
             thread::spawn(move || {
-                match terminals.handle(&method, &params, &marionette_session, agent_sid.as_deref())
-                {
+                match terminals.handle(&method, &params, &marionette_session, agent_sid.as_deref(), || {
+                    !process.exit.intentional() && !process.exit.announced.load(Ordering::Acquire)
+                }) {
                     Ok(result) => write_response(&process, id, result),
                     Err(err) => {
                         write_error_response(&process, id, err.code() as i64, err.message())

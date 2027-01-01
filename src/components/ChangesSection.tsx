@@ -3,6 +3,7 @@ import { memo, useState } from "react";
 import { openExternal, revealInFileManager, resolveLinkTarget } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { isDocPath, openInDocTabIfEligible } from "../lib/openFile";
+import { RailHeading, useRailDetails } from "./RailHeading";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { ChangedFile } from "../lib/types";
 
@@ -154,6 +155,7 @@ export const ChangesSection = memo(function ChangesSection({
   const [riskyOpenPath, setRiskyOpenPath] = useState<string | null>(null);
   const [fileActionNote, setFileActionNote] = useState<string | null>(null);
 
+  const details = useRailDetails("changes");
   const [expanded, setExpanded] = useState(false);
   const visibleFiles = expanded ? changedFiles : changedFiles.slice(0, CHANGES_PREVIEW);
   const hiddenFiles = changedFiles.length - visibleFiles.length;
@@ -167,14 +169,14 @@ export const ChangesSection = memo(function ChangesSection({
   return (
     <section className="rail-sec" id="context-changes" aria-label={t("rail.changes")}>
       <div className="rail-sh">
-        <span title={gitBranch ? t("rail.branch", { name: gitBranch }) : undefined}>
-          {t("rail.changes")}
-        </span>
-        {changedFiles.length > 0 && (
-          <span className="rail-sh__meta">
-            {counted ? <Delta added={added} deleted={deleted} /> : t("rail.changesCount", { count: changedFiles.length })}
-          </span>
-        )}
+        <RailHeading
+          details={details}
+          label={t("rail.changes")}
+          title={gitBranch ? t("rail.branch", { name: gitBranch }) : undefined}
+          meta={counted && (added || deleted) && details.open
+            ? <Delta added={added} deleted={deleted} />
+            : t("rail.changesCount", { count: changedFiles.length })}
+        />
         <span className="rail-act">
           {onCommitAndPush && changedFiles.length > 0 && (
             <button
@@ -200,7 +202,7 @@ export const ChangesSection = memo(function ChangesSection({
           )}
         </span>
       </div>
-      {changedFiles.length > 0 && (
+      {details.open && (
         <ul className="rail-list">
           {visibleFiles.map((file) => (
             <ChangedFileRow
@@ -214,7 +216,7 @@ export const ChangesSection = memo(function ChangesSection({
           ))}
         </ul>
       )}
-      {!expanded && hiddenFiles > 0 && (
+      {details.open && !expanded && hiddenFiles > 0 && (
         <div className="shelf-clip shelf-clip--lend">
           <div className="shelf-clip__fade" aria-hidden />
           <button
@@ -228,7 +230,7 @@ export const ChangesSection = memo(function ChangesSection({
           </button>
         </div>
       )}
-      {expanded && changedFiles.length > CHANGES_PREVIEW && (
+      {details.open && expanded && changedFiles.length > CHANGES_PREVIEW && (
         <div className="shelf-clip shelf-clip--lend shelf-clip--expanded">
           <button className="shelf-clip__more" type="button" onClick={() => setExpanded(false)}>
             {t("rail.showLess")}

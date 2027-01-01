@@ -36,7 +36,7 @@ export type AgentDependency = {
 
 /** How Marionette can put an agent's ACP command on the machine. */
 export type AgentInstallSpec = {
-  manager: "npm" | "manual";
+  manager: "npm" | "manual" | "binary";
   package: string | null;
   requires: AgentDependency[];
   note: string | null;
@@ -126,6 +126,8 @@ export type SessionPresentation = {
 export type Session = {
   id: string;
   projectId: string;
+  /** Local-only projection. The project does not own group membership. */
+  spaceId?: string | null;
   agentId: string;
   label: string;
   /** Persisted so an ACP title can replace an automatic first-prompt title,
@@ -185,6 +187,8 @@ export type Session = {
    * unread dot still shows. Absent / null / false = not muted.
    */
   muted?: boolean | null;
+  /** The agent was still marked running when its previous process disappeared. */
+  recoveredRunning?: boolean | null;
 };
 
 /** Snapshot of Composer model/mode/effort bound to a dialog. */
@@ -247,6 +251,10 @@ export type SessionEvent =
       providerLabel?: string;
       modeLabel?: string;
       effortLabel?: string;
+      /** Preserve the declared targets alongside the exact wire hints for editing. */
+      promptTargets?: import("./delegate").SubagentMentionBinding[];
+      /** Preserve paths with whitespace for a later edit, subject to the same grant. */
+      filePaths?: string[];
       /** Image attachments with optional marks (persisted for You-card overlay). */
       attachments?: import("./imageAttachments").ImageAttachment[];
       /**
@@ -291,6 +299,8 @@ export type SessionEvent =
   | {
       /** Agent/protocol advisory shown as a first-class conversation card. */
       type: "notice";
+      compaction?: import("./compaction").CompactionState;
+      localAction?: "stop";
       sessionId: string;
       text: string;
       severity: "info" | "warning" | "error";
@@ -339,7 +349,11 @@ export type SessionEvent =
   | {
       type: "handoff_prepared";
       sessionId: string;
+      /** Snapshot display names so old switches survive a rename or removal. */
+      sourceAgentId?: string;
+      sourceAgentLabel?: string;
       targetAgentId: string;
+      targetAgentLabel?: string;
       handoffPath: string;
       prompt: string;
       createdAt: string;
@@ -420,6 +434,7 @@ export type SessionEvent =
       planMarkdown: string;
       options?: Array<{ optionId: string; name: string; kind: string }>;
       status: "pending" | "answered" | "declined" | "timeout";
+      endReason?: "process_exit";
       /** optionId (permission) or approve / request_changes / abandon (Grok). */
       decision?: string;
       decisionLabel?: string;
@@ -444,6 +459,7 @@ export type SessionEvent =
         note?: boolean;
       }>;
       status: "pending" | "answered" | "declined" | "timeout";
+      endReason?: "process_exit";
       answers?: Array<{
         question: string;
         selected: string[];
@@ -577,6 +593,8 @@ export type UsageWindow = {
   providerSlug?: string | null;
 };
 
+export type EngineQuotaIssue = "offline" | "failed" | "rateLimited";
+
 export type UsageSnapshot = {
   agentId: string;
   agentLabel: string;
@@ -591,6 +609,7 @@ export type UsageSnapshot = {
   engineOnline?: boolean;
   /** 上一次 engine_quota 应答是旧快照（取数失败回退，数字非实时）。 */
   engineQuotaStale?: boolean;
+  engineQuotaIssue?: EngineQuotaIssue;
 };
 
 // ─── ACP Capability Types ───────────────────────────────────────────────────
@@ -685,6 +704,8 @@ export type CapabilitySnapshot = {
    * false = it takes none, null/absent = it did not say. See lib/imageSupport.ts.
    */
   agentPromptImage?: boolean | null;
+  /** Only this live process. Its adapter declined the list passed to session/new. */
+  omittedMcpServers?: string[];
   /**
    * Per-model "accepts images" from the agent's own model catalog, only for models whose
    * entry says so (best effort; ACP has no standard field). See lib/imageSupport.ts.

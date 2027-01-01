@@ -1,0 +1,170 @@
+/* Project groups stay on the existing shelf. No group-specific colors. */
+.space-section, .space-section__body { min-width: 0; }
+.space-section__head {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  margin-inline-start: 27px;
+  padding-inline-end: 4px;
+  border-radius: var(--radius);
+}
+.space-section__head button, .space-read-error, .space-dialog__from button, .space-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 3px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+.space-section__head .space-section__title {
+  min-width: 0;
+  flex: 1;
+  justify-content: flex-start;
+  color: var(--text);
+  font-size: var(--type-ui);
+  font-weight: 500;
+  text-align: start;
+  align-self: stretch;
+}
+.space-section__title.is-empty {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px; color: var(--text-muted);
+}
+.space-section__title:disabled { opacity: 1; cursor: default; }
+.space-section__title svg { flex-shrink: 0; color: var(--text-muted); }
+.space-section__title[aria-expanded=true] svg, .space-dialog details[open] summary svg { transform: rotate(90deg); }
+.space-section__title span, .space-dialog .space-route, .space-tools label span {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.space-section__head:hover, .space-section__head:focus-within { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.space-section__head button:not(.space-section__title):hover { background: var(--accent-soft); color: var(--text-strong); }
+@media (hover:hover) {
+  .space-section__head:not(:hover):not(:focus-within) button:last-child:not(:only-child) { opacity: 0; }
+}
+.space-state { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; margin-left: auto; background: var(--accent); }
+.space-state.is-error { background: var(--red); }
+.space-state.is-waiting { background: var(--tone-warn); }
+.space-state.is-running { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--accent); }
+.space-section__body { margin-inline-start: 18px; position: relative; }
+.space-section__body::before {
+  content: "";
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-start: 18px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--text-faint) 29%, transparent);
+  pointer-events: none;
+}
+.space-section + .session-row, .space-section + .session-row--empty { margin-block-start: 6px; }
+.space-section__body:empty { display: none; }
+.project-tree .is-space-drop { background: var(--accent-soft); outline: 1px solid var(--accent); outline-offset: -1px; border-radius: var(--radius); }
+.project-tree .is-space-drag { cursor: grabbing; opacity: 0.6; }
+.space-read-error { color: var(--tone-warn); font-size: var(--type-meta); }
+.project-dialog.space-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(490px, 100%);
+  max-height: min(740px, 100%);
+  min-height: 0;
+  gap: 14px;
+  padding: 18px;
+  color: var(--text);
+  font-size: var(--type-ui);
+}
+.space-dialog header, .space-dialog__path, .space-dialog .space-check,
+.space-dialog .space-dialog__from, .space-dialog .space-tools label, .space-dialog summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.space-dialog header { justify-content: space-between; }
+.space-dialog h2 { margin: 0; font-size: calc(var(--type-ui) + 3px); font-weight: 600; color: var(--text-strong); }
+.space-dialog__path { max-width: 45%; font-size: var(--type-meta); color: var(--text-muted); overflow-wrap: anywhere; }
+.space-dialog__path svg { flex-shrink: 0; }
+.space-dialog form, .space-dialog__body, .space-dialog fieldset, .space-dialog label {
+  display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0;
+}
+.space-dialog form { overflow: hidden; margin: -3px; padding: 3px; }
+.space-dialog__body { overflow: auto; padding: 3px 6px 3px 3px; margin: -3px; }
+.space-dialog__body > * { flex: none; }
+.space-dialog fieldset { padding: 0; margin: 0; border: 0; }
+.space-dialog label { gap: 5px; font-weight: 500; }
+.space-dialog p, .space-dialog summary span, .space-dialog footer span {
+  margin: 0; color: var(--text-muted); font-size: var(--type-meta); line-height: 1.55; overflow-wrap: anywhere;
+}
+.space-dialog p[role=alert] { color: var(--red); max-height: 5em; overflow-y: auto; }
+.space-dialog .panel-form__input {
+  width: 100%; min-width: 0; min-height: 32px; padding: 6px 8px;
+  color: var(--text); font: inherit; font-weight: 400; font-size: var(--type-ui); line-height: 1.5;
+  border-radius: var(--radius); border: 1px solid var(--border-strong); background: color-mix(in srgb, var(--bg) 18%, var(--panel) 82%);
+}
+.space-dialog textarea { resize: vertical; }
+.space-dialog .panel-form__input:disabled { opacity: 0.65; }
+.space-dialog .panel-form__input:focus { outline: 1px solid var(--accent); outline-offset: 0; }
+.space-dialog .space-dialog__pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.space-dialog .space-check, .space-dialog .space-tools label { flex-direction: row; font-weight: 400; }
+.space-check input[type=checkbox] { margin: 0; accent-color: var(--accent); }
+.space-dialog .space-check input[type=number] { width: 90px; margin-inline-start: auto; }
+.space-dialog summary { cursor: pointer; list-style: none; color: var(--text); min-height: 28px; }
+.space-dialog summary span { margin-inline-start: auto; }
+.space-dialog details + details { margin-top: -8px; }
+.space-dialog details[open] > *:not(summary) { margin-top: 10px; }
+.space-dialog summary svg { color: var(--text-muted); }
+.space-dialog__from { flex-wrap: wrap; justify-content: space-between; font-size: var(--type-meta); color: var(--text-muted); overflow-wrap: anywhere; }
+.space-dialog__from button, .space-reset { color: var(--accent); font-weight: 500; }
+.space-dialog__from button:hover, .space-reset:hover { background: var(--accent-soft); }
+.space-tools label { justify-content: space-between; margin-top: 6px; }
+.space-dialog .space-tools select { width: 146px; flex-shrink: 0; }
+.space-dialog .project-dialog__actions { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.space-dialog footer span { margin-inline-end: auto; }
+@media (max-width: 420px) {
+  .space-dialog .space-dialog__pair { grid-template-columns: minmax(0,1fr); }
+}
+
+.space-dialog .space-route { cursor: pointer; display: block; position: relative; text-align: start; padding-right: 22px; }
+.space-dialog .space-route::after {
+  position: absolute; right: 10px; top: calc(50% - 4px);
+  content: ""; width: 5px; height: 5px;
+  transform: rotate(45deg); border: solid var(--text-muted); border-width: 0 1px 1px 0;
+}
+.project-dialog.space-picker { width: min(462px,100%); gap: 12px; grid-template-rows: auto minmax(0, 1fr) auto; }
+.space-picker h2 { margin: 0; font-size: calc(var(--type-ui) + 2px); }
+:root[data-style] .space-picker .composer-menu--models { width: 100%; border: 1px solid var(--border); border-radius: var(--radius); }
+.space-picker .composer-menu__search { display: flex; align-items: center; }
+.space-picker .composer-menu__search input { width: 100%; background: transparent; border: 0; min-width: 0; }
+.space-picker .composer-menu--models button { border: 0; background: transparent; color: var(--text); border-radius: var(--radius); cursor: pointer; font: inherit; text-align: start; }
+.space-picker .composer-menu--models button:hover { background: var(--accent-soft); }
+.space-picker .composer-menu__bridge-note { padding: 10px; font-size: var(--type-meta); color: var(--text-muted); }
+
+.space-instructions { display: flex; align-items: flex-end; gap: 8px; }
+.space-instructions label { flex: 1; }
+.space-instructions button { flex: none; }
+
+.space-conflict {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.space-conflict button { flex: none; }
+
+.space-effort {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--type-secondary);
+}
+.space-dialog .space-effort .effort-scale { padding: 0; }
+.space-effort__saved { overflow-wrap: anywhere; color: var(--text-muted); }
+.space-effort .space-reset:disabled { color: var(--text-muted); opacity: .6; cursor: default; background: none; }
+@media (max-width: 420px) {
+  .space-effort { grid-template-columns: minmax(0, 1fr); }
+  .space-effort .space-reset { justify-self: end; }
+}

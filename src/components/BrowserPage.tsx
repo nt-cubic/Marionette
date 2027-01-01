@@ -1146,7 +1146,7 @@ export function BrowserPage({
                             {pickTargetLabel(row.info)}
                             {(row.info.text || row.info.placeholder) && (
                               <span className="browser-pick-row__text">
-                                「{row.info.text || row.info.placeholder}」
+                                {t("picker.quotedText", { text: row.info.text || row.info.placeholder || "" })}
                               </span>
                             )}
                           </>

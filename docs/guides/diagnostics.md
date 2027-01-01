@@ -85,3 +85,9 @@
 cd src-tauri
 cargo test --bin marionette diagnostics
 ~~~
+
+### 导出前后的隐私检查
+
+- 前端的结构化快照按字段逐项筛选。新字段需要同时更新 `src-tauri/src/diagnostics/privacy.rs` 的允许列表与测试，未知字段和意外的嵌套对象会被舍弃。
+- 本机诊断会尝试替换 Windows 绝对路径、机器名、常见令牌和带标签的消息内容。自由填写的描述和日志里可能仍有项目名称或未识别的私密信息。发送前请检查报告、清单和日志摘录。
+- 每次生成诊断包单独建立本地目录。生成文件不会向 Agent 发送消息。取消保存可运行 `node scripts/ui/diagnostic-export.mjs` 检查，桌面 S60 另验本地生成和三个文件的内容。

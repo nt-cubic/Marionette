@@ -1,8 +1,91 @@
 import { agentInkStyle } from "./agentInk";
+import { newAttachmentId, type ImageAttachment } from "./imageAttachments";
 import type { SubagentMentionBinding } from "./delegate";
 
 /** Unicode Object Replacement Character representing one inline pill in `draft`. */
 export const PILL_CHAR = "\uFFFC";
+
+/** A single editor position, kept separate from @ routing bindings.
+ * Only draft storage / the DOM adapter may see this private marker. */
+export const IMAGE_CHAR = "\uFFF9";
+
+export function cleanEditorText(text: string): string {
+  return text.replace(/[\uFFF9\uFFFC]/g, "");
+}
+
+/** Pre-inline drafts have images but no anchors. Recover them in attachment order. */
+export function withImageAnchors(text: string, count: number): string {
+  let left = count;
+  const cleaned = text.replace(/\uFFF9/g, () => {
+    if (left <= 0) return "";
+    left -= 1;
+    return IMAGE_CHAR;
+  });
+  return cleaned + IMAGE_CHAR.repeat(left);
+}
+
+export type EditorFragment = { text: string; images: ImageAttachment[]; pills: InlineSubagentPill[] };
+
+/** Keep the last rich selection window-local. Only the plain labels and a lookup
+ * token reach the clipboard. No client-supplied paths or routing data are trusted. */
+const clipboardFlavor = "application/x-marionette-editor";
+let clipboard: { key: string; fragment: EditorFragment; plain: string } | undefined;
+
+export function copyEditorRange(
+  data: DataTransfer, { text, caretStart: start, caretEnd: end }: EditorDomState,
+  pills: InlineSubagentPill[], images: ImageAttachment[], imageLabel: (n: number) => string,
+): boolean {
+  const selection = text.slice(start, end);
+  if (!selection.includes(IMAGE_CHAR) && !selection.includes(PILL_CHAR)) return false;
+  let image = text.slice(0, start).split(IMAGE_CHAR).length - 1;
+  const pill = text.slice(0, start).split(PILL_CHAR).length - 1;
+  const fragment = {
+    text: selection,
+    images: images.slice(image, image + selection.split(IMAGE_CHAR).length - 1),
+    pills: pills.slice(pill, pill + selection.split(PILL_CHAR).length - 1),
+  };
+  const plain = serializeDraftPlain(selection.replace(/\uFFF9/g, () => "[" + imageLabel(++image) + "]"), fragment.pills);
+  data.setData("text/plain", plain);
+  clipboard = { key: crypto.randomUUID(), fragment, plain };
+  data.setData(clipboardFlavor, clipboard.key);
+  return true;
+}
+
+export function readEditorRange(data: DataTransfer): EditorFragment | null {
+  if (!clipboard || data.getData(clipboardFlavor) !== clipboard.key ||
+      data.getData("text/plain").replace(/\r\n/g, "\n") !== clipboard.plain) return null;
+  const { text, images, pills } = clipboard.fragment;
+  return {
+    text,
+    images: images.map(image => ({ ...image, id: newAttachmentId() })),
+    pills: pills.map(binding => ({ ...binding, uid: nextPillUid() })),
+  };
+}
+
+/** Replace one editor range, removing exactly the bindings covered by the selection.
+ * File order must agree with the ACP image block order, including middle inserts. */
+export function replaceEditorRange(
+  text: string, pills: InlineSubagentPill[], images: ImageAttachment[],
+  start: number, end: number, insert: string | EditorFragment, added: ImageAttachment[] = [],
+) {
+  const before = text.slice(0, start);
+  const removed = text.slice(start, end);
+  const prefix = before + (typeof insert === "string"
+    ? IMAGE_CHAR.repeat(added.length) + cleanEditorText(insert)
+    : insert.text);
+  function splice<T>(items: T[], char: string, extra: T[] = []) {
+    if (!removed.includes(char) && !extra.length) return items;
+    const i = before.split(char).length - 1;
+    const n = removed.split(char).length - 1;
+    return [...items.slice(0, i), ...extra, ...items.slice(i + n)];
+  }
+  return {
+    text: prefix + text.slice(end),
+    caret: prefix.length,
+    pills: splice(pills, PILL_CHAR, typeof insert === "string" ? [] : insert.pills),
+    images: splice(images, IMAGE_CHAR, typeof insert === "string" ? added : insert.images),
+  };
+}
 
 export type InlineSubagentPill = SubagentMentionBinding & {
   uid: string;
@@ -17,6 +100,7 @@ export function nextPillUid(): string {
 export type EditorDomState = {
   text: string;
   pillUids: string[];
+  imageIds: string[];
   caretStart: number;
   caretEnd: number;
 };
@@ -43,6 +127,7 @@ export function getEditorState(root: HTMLElement): EditorDomState {
 
   let text = "";
   const pillUids: string[] = [];
+  const imageIds: string[] = [];
   let startOut = -1;
   let endOut = -1;
 
@@ -60,14 +145,14 @@ export function getEditorState(root: HTMLElement): EditorDomState {
       const node = children[i]!;
       if (node.nodeType === Node.TEXT_NODE) {
         const raw = node.textContent ?? "";
-        const clean = raw.replace(/\u200B/g, "");
+        const clean = cleanEditorText(raw.replace(/\u200B/g, ""));
         if (node === anchorNode) {
           const prefix = raw.slice(0, anchorOffset).replace(/\u200B/g, "");
-          startOut = text.length + prefix.length;
+          startOut = text.length + cleanEditorText(prefix).length;
         }
         if (node === focusNode) {
           const prefix = raw.slice(0, focusOffset).replace(/\u200B/g, "");
-          endOut = text.length + prefix.length;
+          endOut = text.length + cleanEditorText(prefix).length;
         }
         text += clean;
       } else if (node.nodeType === Node.ELEMENT_NODE) {
@@ -76,17 +161,20 @@ export function getEditorState(root: HTMLElement): EditorDomState {
           markPoint(el, 0, text.length);
           continue;
         }
-        const pillUid = el.dataset.pillUid;
-        if (pillUid) {
+        const { pillUid, imageId } = el.dataset;
+        if (pillUid || imageId) {
           if (anchorNode && el.contains(anchorNode)) startOut = text.length + 1;
           if (focusNode && el.contains(focusNode)) endOut = text.length + 1;
-          pillUids.push(pillUid);
-          text += PILL_CHAR;
+          if (imageId) imageIds.push(imageId);
+          else pillUids.push(pillUid!);
+          text += imageId ? IMAGE_CHAR : PILL_CHAR;
           continue;
         }
         if (el.tagName === "BR") {
           markPoint(el, 0, text.length);
-          text += "\n";
+          // Chromium leaves a lone <br> after Select All → Delete. Composer
+          // inserts actual line breaks as text, including on an empty line.
+          if (container !== root || children.length !== 1) text += "\n";
           continue;
         }
         if (isBlockElement(el)) {
@@ -120,7 +208,7 @@ export function getEditorState(root: HTMLElement): EditorDomState {
   const caretStart = Math.min(startOut, endOut);
   const caretEnd = Math.max(startOut, endOut);
 
-  return { text, pillUids, caretStart, caretEnd };
+  return { text, pillUids, imageIds, caretStart, caretEnd };
 }
 
 function locateOffset(
@@ -141,7 +229,7 @@ function locateOffset(
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       const el = node as HTMLElement;
       if (el.dataset.sentinel === "1") continue;
-      if (el.dataset.pillUid) {
+      if (el.dataset.pillUid || el.dataset.imageId) {
         if (pos === clamped) {
           return { node: root, offset: i };
         }
@@ -177,12 +265,61 @@ export function setEditorCaret(root: HTMLElement, start: number, end = start): v
   sel.addRange(range);
 }
 
-/** Render `text` + inline subagent pills into `root` without touching React children on typing. */
+export type InlineImage = {
+  id: string;
+  label: string;
+  title: string;
+  removeLabel: string;
+  marks: number;
+};
+
+function imageChip(image: InlineImage): HTMLSpanElement {
+  const chip = document.createElement("span");
+  chip.contentEditable = "false";
+  chip.dataset.imageId = image.id;
+  chip.className = "composer-image";
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "composer-image__open";
+  open.title = image.title;
+  open.setAttribute("aria-label", image.label + " · " + image.title);
+  open.setAttribute("aria-haspopup", "dialog");
+  // Static line icon. Pasting a screenshot should never decode the full-size bitmap.
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const stroke = document.createElementNS(svg.namespaceURI, "path");
+  stroke.setAttribute("d", "M3 2h10q1 0 1 1v10q0 1-1 1H3q-1 0-1-1V3q0-1 1-1Z M2 12l4-4 2.5 2.5L11 8l3 3 M11.2 5.5a.85.85 0 1 1-1.7 0 .85.85 0 1 1 1.7 0");
+  svg.append(stroke);
+  open.append(svg, document.createTextNode(image.label));
+  if (image.marks) {
+    const badge = document.createElement("span");
+    badge.className = "composer-image__marks";
+    badge.setAttribute("aria-hidden", "true");
+    const mark = svg.cloneNode(false) as SVGSVGElement;
+    const comment = document.createElementNS(svg.namespaceURI, "path");
+    comment.setAttribute("d", "M3 2.5h10q1 0 1 1v7q0 1-1 1H7l-3.8 2.6.5-2.6H3q-1 0-1-1v-7q0-1 1-1Z");
+    mark.append(comment);
+    badge.append(mark, document.createTextNode(String(image.marks)));
+    open.append(badge);
+  }
+  const remove = document.createElement("button");
+  remove.className = "composer-image__remove";
+  remove.type = "button";
+  remove.title = image.removeLabel;
+  remove.setAttribute("aria-label", image.removeLabel);
+  remove.textContent = "×";
+  chip.append(open, remove);
+  return chip;
+}
+
+/** Render `text` + inline image and subagent pills into `root` without touching React children on typing. */
 export function renderEditorContent(
   root: HTMLElement,
   text: string,
   pills: InlineSubagentPill[],
   opts: {
+    images?: InlineImage[];
     pillTag: string;
     defaultModel: string;
     removeLabel: (name: string) => string;
@@ -190,6 +327,7 @@ export function renderEditorContent(
 ): void {
   const frag = document.createDocumentFragment();
   let pillIdx = 0;
+  let imageIdx = 0;
   let buffer = "";
 
   const flushText = () => {
@@ -200,6 +338,14 @@ export function renderEditorContent(
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!;
+    if (ch === IMAGE_CHAR) {
+      const img = opts.images?.[imageIdx++];
+      if (img) {
+        flushText();
+        frag.appendChild(imageChip(img));
+      }
+      continue;
+    }
     if (ch !== PILL_CHAR) {
       buffer += ch;
       continue;
@@ -272,6 +418,7 @@ export function serializeDraftPlain(
   text: string,
   pills: SubagentMentionBinding[],
 ): string {
+  text = text.split(IMAGE_CHAR).join("");
   if (!text.includes(PILL_CHAR)) return text;
   let idx = 0;
   let out = "";
@@ -289,7 +436,7 @@ export function serializeDraftPlain(
 
 /** True when the user wrote actual prompt text (ignoring lone subagent pills/spaces). */
 export function hasSubstantialPromptText(text: string): boolean {
-  return text.split(PILL_CHAR).join("").trim().length > 0;
+  return cleanEditorText(text).trim().length > 0;
 }
 
 /** Remove the `pillIndex`-th `PILL_CHAR` (and a redundant adjacent space if helpful). */

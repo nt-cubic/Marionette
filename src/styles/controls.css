@@ -598,15 +598,23 @@
   z-index: 9970;
 }
 
-.confirm-dialog {
-  width: min(360px, 100%);
+.project-dialog.confirm-dialog {
+  width: min(388px, 100%);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
-.confirm-dialog__header {
+.confirm-dialog .confirm-dialog__header {
   justify-content: flex-start;
-  gap: 10px;
+  gap: 11px;
+  height: auto;
+  min-height: 32px;
+  margin: 0;
+  padding: 0;
 }
+.confirm-dialog__header > div { min-width: 0; overflow-wrap: anywhere; }
+.confirm-dialog__header strong { line-height: 1.4; }
+.confirm-dialog .project-dialog__actions { flex-wrap: wrap; row-gap: 6px; }
 
 .confirm-dialog__icon {
   display: grid;
@@ -615,26 +623,55 @@
   height: 30px;
   place-items: center;
   border-radius: var(--radius-sm);
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--text-muted);
+  background: var(--panel-muted);
 }
 
-.confirm-dialog__item {
-  display: block;
-  max-width: 260px;
-  overflow: hidden;
-  color: var(--text) !important;
-  font-size: 13px !important;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.confirm-dialog.is-danger .confirm-dialog__icon {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 9%, transparent);
 }
+
+.confirm-dialog .confirm-dialog__item {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: var(--type-ui);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.project-removal {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.project-removal__path {
+  color: var(--text);
+  background: var(--panel-muted);
+  box-shadow: var(--sh-sunk, none);
+  border-radius: var(--radius);
+  padding: 7px 10px;
+  line-height: var(--leading-secondary);
+  overflow-wrap: anywhere;
+  user-select: text;
+  max-height: 22vh;
+  overflow: auto;
+}
+.project-removal__counts { color: var(--text-strong); font-weight: 500; }
+.project-removal__issue { color: var(--tone-warn); }
+.project-dialog.confirm-dialog .project-dialog__submit:disabled { cursor: default; opacity: .55; }
 
 .confirm-dialog__desc {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--type-ui);
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .project-list,
@@ -1427,11 +1464,6 @@ body.is-project-reordering .project-list {
   background: var(--panel-soft);
 }
 
-.project-row__action--danger:hover {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 12%, transparent);
-}
-
 /*
  * Shelf collapse control — same language as tool-card ClippedBody:
  * soft bottom fade + translucent “Show more / Show less”.
@@ -1660,6 +1692,8 @@ body.is-project-reordering .project-list {
 
 /* Status shapes: waiting / error / unread-done, 6px at the row tail. */
 .shelf-row-status {
+  display: inline-block;
+  vertical-align: middle;
   flex: 0 0 auto;
   width: 6px;
   height: 6px;
@@ -1812,7 +1846,7 @@ body.is-project-reordering .project-list {
 
 .project-tree .project-row {
   position: relative;
-  grid-template-columns: 16px 22px minmax(0, 1fr);
+  grid-template-columns: 16px 22px minmax(0, 1fr) auto;
   min-height: 32px;
   border-radius: 6px;
 }
@@ -1846,36 +1880,25 @@ body.is-project-reordering .project-list {
 
 .project-tree .project-row.is-active {
   border-color: transparent;
-  border-left-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  background: transparent;
 }
 
-/* Do not reserve space for project actions while they are hidden. */
-.project-tree .project-row__actions {
-  position: absolute;
-  top: 50%;
-  right: 4px;
-  z-index: 2;
-  padding-left: 3px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--panel-raised) 96%, transparent);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-50%);
-  transition: opacity 120ms ease;
-}
-
+/* Keep the title hit area stable, even on a narrow shelf. */
+.project-tree .project-row__actions,
 .project-tree .project-row.is-active .project-row__actions {
+  flex: none;
   opacity: 0;
   pointer-events: none;
 }
 
-.project-tree .project-row:hover .project-row__actions,
-.project-tree .project-row:focus-within .project-row__actions,
-.project-tree .project-row.is-active:hover .project-row__actions,
-.project-tree .project-row.is-active:focus-within .project-row__actions {
+.project-tree .project-row:is(:hover, :focus-within, .is-more-open) .project-row__actions {
   opacity: 1;
   pointer-events: auto;
+}
+
+.project-tree .project-row__action:is(:focus-visible, [aria-expanded="true"]) {
+  background: var(--panel-muted);
+  color: var(--text-strong);
 }
 
 .project-tree .session-row {
@@ -1945,7 +1968,7 @@ body.is-project-reordering .project-list {
   grid-template-columns: 10px minmax(0, 1fr) auto;
 }
 
-/* Last active is not resident: it fades in only when the row is inspected. */
+/* A quiet end slot for the most important status or family summary. */
 .project-tree .session-row__time {
   color: var(--text-faint);
   font-size: 11px;
@@ -1953,26 +1976,7 @@ body.is-project-reordering .project-list {
   white-space: nowrap;
 }
 
-.project-tree .session-row__recency {
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 120ms ease;
-}
-
-.project-tree .session-row:hover .session-row__recency,
-.project-tree .session-row:focus-within .session-row__recency,
-.project-tree .session-row.is-more-open .session-row__recency {
-  opacity: 1;
-  visibility: visible;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .project-tree .session-row__recency {
-    transition: none;
-  }
-}
-
-/* Actions float over the metadata only when the row is being inspected. */
+/* Inspection uses the same slot, leaving the full title available at rest. */
 .project-tree .session-row__actions {
   position: absolute;
   top: 50%;
@@ -2196,31 +2200,42 @@ body.is-project-reordering .project-list {
 }
 
 /*
- * App-wide result toasts, bottom-right. Stacked: one cell, older ones tucked
+ * App-wide result toasts, below the title bar. Stacked: one cell, older ones tucked
  * behind by --toast-depth; pointed at: a plain column. Same panel chrome as menus.
  */
 .toast-stack {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  top: 64px;
+  max-height: max(72px, 42vh);
   z-index: 9985;
   display: grid;
-  align-items: end;
+  align-items: start;
   width: min(340px, calc(100vw - 32px));
 }
 
 .toast-stack:not(.is-fanned) > .toast {
   grid-area: 1 / 1;
-  transform: translateY(calc(var(--toast-depth) * -7px)) scale(calc(1 - var(--toast-depth) * 0.04));
-  transform-origin: bottom center;
+  transform: translateY(calc(var(--toast-depth) * 7px)) scale(calc(1 - var(--toast-depth) * 0.04));
+  transform-origin: top center;
   z-index: calc(10 - var(--toast-depth));
 }
 
-.toast-stack:not(.is-fanned) > .toast:not(:last-child) > * {
+.toast-stack:not(.is-fanned) > .toast:not(:first-child) {
+  height: 40px;
+  overflow: hidden;
+}
+
+.toast-stack:not(.is-fanned) > .toast:not(:first-child) > * {
   visibility: hidden;
 }
 
+.toast-stack:not(.is-fanned) > .toast:nth-child(n+4) { display: none; }
+.toast-stack .toast:first-child { transform: none; }
+.toast-stack .toast :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
 .toast-stack.is-fanned {
+  overflow-y: auto;
   gap: 6px;
 }
 
@@ -2263,6 +2278,10 @@ body.is-project-reordering .project-list {
   min-width: 0;
 }
 
+.toast__copy {
+  max-height: min(28vh, 190px);
+  overflow-y: auto;
+}
 .toast__text {
   overflow-wrap: anywhere;
 }
@@ -2483,6 +2502,24 @@ body.is-project-reordering .project-list {
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
 }
 
+.split-beside-menu.action-menu {
+  min-width: min(178px, 100vw - 16px);
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+}
+
+.split-beside-menu.action-menu button {
+  min-width: 0;
+  min-height: 30px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .split-beside-menu button {
   display: flex;
   align-items: center;
@@ -2592,7 +2629,7 @@ body.is-tab-detaching * {
   cursor: grabbing !important;
 }
 
-body.is-tab-detaching .floating-trigger {
+body.is-tab-detaching .rail-toggle {
   pointer-events: none;
 }
 
@@ -2649,10 +2686,6 @@ body.is-tab-detaching .floating-trigger {
 .workspace-grid.is-detached .left-rail {
   visibility: hidden;
   pointer-events: none;
-}
-
-.workspace-grid.is-detached .floating-trigger--center-left {
-  display: none;
 }
 
 .editor-tab__pulse {

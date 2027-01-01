@@ -1,8 +1,4 @@
-/* Soft shell layout (WP3). Classic is untouched: every rule is scoped to
- * :root[data-style="soft"]. Paint uses the percentage gradients from
- * soft/tokens.css so background-attachment: fixed lines up with the viewport
- * (plan 2.3). Compact falls back to --panel / radius 0 via tokens.css. */
-
+/* Fixed backgrounds align one wash across all three panes and the sticky footer. */
 /* Relaxed: the window is transparent and the gaps between the panels are
  * empty, so the desktop and other windows show through them. Compact (and
  * every detached window, which is always compact) keeps the solid underlay. */
@@ -31,8 +27,7 @@
 
 :root[data-style="soft"] .workspace-grid {
   gap: var(--soft-gap);
-  /* Keep the sidebar collapse transition; add the frame gap for relaxed<->compact. */
-  transition: grid-template-columns 0.15s ease, gap 200ms var(--ease-out);
+  transition: var(--rail-transitions), gap 200ms var(--ease-out);
 }
 
 /* Never animate column widths while the panel resizer is dragging. */
@@ -56,7 +51,7 @@
   border: 0;
 }
 
-/* The paint is pinned to the viewport, so all three panels share one wash. */
+/* Panel edges stay aligned across window modes. */
 :root[data-style="soft"] .left-rail,
 :root[data-style="soft"] .center-workspace,
 :root[data-style="soft"] .context-panel {
@@ -73,13 +68,9 @@
  * padding reserves the real right column (plus the grid gap) so the tab strip
  * is exactly the centre column's width even while the rail is resized. */
 :root[data-style="soft"] .workspace-grid {
-  --soft-win-w: calc(34px * 3);
-  --soft-right-col: var(--right-panel-width, 270px);
+  --soft-win-w: 116px;
+  --soft-right-col: max(var(--soft-win-w), var(--context-slot));
   grid-template-rows: 46px minmax(0, 1fr);
-}
-
-:root[data-style="soft"] .workspace-grid.is-right-collapsed {
-  --soft-right-col: 0px;
 }
 
 :root[data-style="soft"] .center-workspace {
@@ -174,7 +165,7 @@
 
 /* Right rail tabs stay left in the same row; keep their pill track clear of
  * the window buttons instead of stretching under them. */
-:root[data-style="soft"] .workspace-grid:not(.is-right-collapsed) .context-panel__tabs {
+:root[data-style="soft"] .workspace-grid .context-panel__tabs {
   align-self: flex-start;
   width: calc(100% - var(--soft-win-w) - 2px);
 }
@@ -248,12 +239,6 @@
   transform: scale(0.92);
 }
 
-/* With the rail collapsed the window buttons float over the end of the tab
- * strip; inset the tabs so the new-tab button never sits under them. */
-:root[data-style="soft"] .workspace-grid.is-right-collapsed .workspace-titlebar > .editor-tabs__tablist {
-  padding-right: calc(var(--soft-win-w) + 12px);
-}
-
 /* Inner scroll containers, lists and headers must be transparent so the
  * fixed panel paint shows through (plan 2.3 trap 2). Raised cards, sunk
  * wells and controls keep their own solid fills. */
@@ -319,10 +304,11 @@
   box-sizing: border-box;
 }
 
-:root[data-style="soft"] .workspace-titlebar .window-controls__btn.window-controls__btn {
+:root[data-style="soft"] .workspace-titlebar .window-controls__btn.window-controls__btn,
+:root[data-style="soft"] .workspace-titlebar .rail-toggle--right {
   display: grid;
   place-items: center;
-  width: 28px;
+  width: 26px;
   height: 28px;
   border-radius: 4px;
 }
@@ -353,4 +339,23 @@
 
 :root[data-style="soft"] .workspace-grid.is-split-lifted .workspace-titlebar__fill {
   pointer-events: none;
+}
+
+:root[data-style="soft"] .workspace-grid.is-split-lifted { transition: none; }
+:root[data-style="soft"] .workspace-grid.is-split-lifted.is-right-collapsed
+  .session-pane[data-window-corner] .session-pane__tabs {
+  padding-right: var(--soft-win-w);
+}
+
+:root[data-style="soft"] .workspace-grid .rail-toggle--left { top: 9px; left: 7px; }
+:root[data-style="soft"] .workspace-grid.is-left-collapsed .rail-toggle--left { left: calc(7px + var(--soft-gap)); }
+:root[data-style="soft"] .workspace-grid .project-tree .sidebar-title.titlebar-row { padding-left: 30px; }
+:root[data-style="soft"] .workspace-grid:not(.is-detached) .workspace-titlebar {
+  padding-left: max(0px, 34px - var(--shelf-slot));
+}
+:root[data-style="soft"] .workspace-grid.is-split-lifted.is-left-collapsed:not(.is-detached)
+  :is(.session-pane[data-window-start] .session-pane__tabs, .split-workspace__switch) { padding-left: 36px; }
+:root[data-style="soft"] .workspace-grid.is-split-lifted .split-workspace__switch { padding-right: 8px; }
+:root[data-style="soft"] .workspace-grid.is-split-lifted.is-right-collapsed .split-workspace__switch {
+  padding-right: var(--soft-win-w);
 }

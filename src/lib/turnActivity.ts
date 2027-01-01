@@ -1,3 +1,4 @@
+import { eventTimeMs } from "./sessionOrder";
 import type { SessionEvent } from "./types";
 import { isSubagentTool, isToolInProgress } from "./activityHealth";
 import { collectToolImageSrcs } from "./imageAttachments";
@@ -295,11 +296,22 @@ export function isSubagentEvent(event: SessionEvent): boolean {
 }
 
 /**
+ * Keep the end nearest the original page. Live runs grow forward, earlier
+ * pages grow backward, and a run spanning both keeps index zero.
+ */
+export function activityAnchorIndex(items: readonly { index: number }[], origin: number) {
+  const first = items[0]!.index + origin;
+  const last = items[items.length - 1]!.index + origin;
+  return Math.max(first, Math.min(last, 0));
+}
+
+/**
  * Consecutive thought + tool_call runs become one activity fold.
  * Even the first step is a group, with a stable key as the live run grows.
  */
 export function clusterActivityRuns(
   units: { key: string; event: SessionEvent; index: number }[],
+  indexOrigin = 0,
 ): ActivityClusterUnit[] {
   const clustered: ActivityClusterUnit[] = [];
   let i = 0;
@@ -324,9 +336,7 @@ export function clusterActivityRuns(
     const slice = units.slice(start, i);
     clustered.push({
       kind: "activity",
-      // Start index only — the run grows as tools stream in; a key that
-      // included the last index remounted the fold on every new tool.
-      key: `act-${slice[0]!.index}`,
+      key: `act-${activityAnchorIndex(slice, indexOrigin)}`,
       items: slice.map(({ event, index }) => ({ event, index })),
     });
   }
@@ -542,7 +552,7 @@ const TALLY_ORDER: ActivityKindBucket[] = [
   "other",
 ];
 
-export type ActivityTallySegment = { key: ActivityKindBucket; text: string };
+export type ActivityTallySegment = { key: ActivityKindBucket; count: number; text: string };
 
 /** The tally as segments: how many of each kind, canonical order. */
 export function tallySegments(items: ActivityDetailItem[]): ActivityTallySegment[] {
@@ -554,7 +564,7 @@ export function tallySegments(items: ActivityDetailItem[]): ActivityTallySegment
   }
   return TALLY_ORDER.filter((bucket) => counts.has(bucket)).map((bucket) => {
     const n = counts.get(bucket)!;
-    return { key: bucket, text: `${n} ${n === 1 ? tallyWord(bucket) : tallyPlural(bucket)}` };
+    return { key: bucket, count: n, text: `${n} ${n === 1 ? tallyWord(bucket) : tallyPlural(bucket)}` };
   });
 }
 
@@ -696,7 +706,7 @@ export type ActivityTimelineData = {
 
 function eventMs(value: string | undefined): number | null {
   if (!value) return null;
-  const ms = Date.parse(value);
+  const ms = eventTimeMs(value);
   return Number.isFinite(ms) ? ms : null;
 }
 
@@ -846,6 +856,41 @@ export function countFailed(items: ActivityDetailItem[]): number {
     if (item.event.type === "tool_call" && item.event.status === "failed") n += 1;
   }
   return n;
+}
+
+/** Only completed replies with evidence from this very turn show wall time.
+ * Keep durationMs (generation time) unchanged for streaming, tokens and cost. */
+export function replyTiming(events: readonly SessionEvent[], index: number) {
+  const reply = events[index];
+  if (reply?.type !== "assistant_message") return null;
+  const generated = reply.turnStats?.durationMs ?? reply.durationMs;
+  if (generated == null || !Number.isFinite(generated) || generated < 0) return null;
+  const first = reply.turnStats?.ttftMs;
+  if (first != null && Number.isFinite(first) && first >= 0) {
+    return { generated, elapsed: generated + first };
+  }
+  const ended = eventTimeMs(reply.endedAt ?? "");
+  const created = eventTimeMs(reply.createdAt);
+  if (ended >= created) {
+    for (let i = index - 1; i >= 0; i--) {
+      const item = events[i]!;
+      if (item.sessionId !== reply.sessionId) continue;
+      // A later re-entry doesn't belong to an already closed turn.
+      if (item.type === "assistant_message" && item.endedAt) break;
+      if (item.type !== "user_message") continue;
+      const sent = eventTimeMs(item.sentAt ?? "");
+      if (!item.synthetic && sent <= created && ended - sent >= generated) {
+        return { generated, elapsed: ended - sent };
+      }
+      break;
+    }
+  }
+  return { generated, elapsed: null };
+}
+
+export function formatReplyDuration(ms: number) {
+  if (ms < 100) return "<0.1s";
+  return ms < 60_000 ? (ms / 1000).toFixed(1) + "s" : formatStepDuration(ms);
 }
 
 /** One step's time: `0.4s`, `3.2s` under ten seconds, then the run format. */

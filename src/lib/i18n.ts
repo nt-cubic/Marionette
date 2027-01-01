@@ -121,10 +121,15 @@ const DICTS: Record<Locale, Readonly<Record<string, string>>> = {
  * to zh-CN, then to the key itself — typos stay visible instead of blank.
  */
 export function t(key: DictKey, params?: Params): string {
-  const dict = DICTS[currentLocale];
+  return translateFor(currentLocale, key, params);
+}
+
+/** Decode generated transcript labels even when the UI language has changed. */
+export function translateFor(locale: Locale, key: DictKey, params?: Params): string {
+  const dict = DICTS[locale];
   const count = params?.count;
   let text: string | undefined;
-  if (count !== undefined && currentLocale !== "zh-CN") {
+  if (count !== undefined && locale !== "zh-CN") {
     text = dict[`${key}_${count === 1 ? "one" : "other"}`];
   }
   text ??= dict[key] ?? zh[key] ?? key;

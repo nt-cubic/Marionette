@@ -88,6 +88,7 @@
 
 | 位置 | 性质 |
 |---|---|
+| [`plans/plan-memory-v2-and-spaces.md`](./plans/plan-memory-v2-and-spaces.md) | **路线图与设计蓝图（2026-12-31）**：四方竞品审计对账（Marionette v1.1.7 vs Orca / T3 Code / Codeg 的源码实证与勘误）+ **Memory 2.0 与项目分组（Spaces / 专业工作空间）合流方案**——七概念边界、四条架构红线（`cwd` 留项目根 vs `focusPaths`、左栏单层分组、Markdown/TOML 真相源 + FTS5 派生索引、随仓模板与本地私有层隔离）、Batch 0–3 分批施工清单、公开轻量化基准套件与明确不做边界 |
 | [`plans/plan-agent-friendly-modules.md`](./plans/plan-agent-friendly-modules.md) | **进行中（2026-12-17）**：按关注点拆大文件（App / SessionView / acp.rs / commands.rs）与 AGENTS.md 分页，测量、模块表、执行记录 |
 | [`plans/plan-session-links.md`](./plans/plan-session-links.md) | **已落地（2026-12-17）**：对话互看——发到 / 跟着看 / 做到达标的交互、投递规则与前后端契约 |
 | [`plans/plan-text-feel.md`](./plans/plan-text-feel.md) | **提案（2026-12-10）**：对话手感包——发送上移、流式帧合并/解析降频、贴底瞬时滚动、块状光标、数字/状态词滚轮（odometer）、思考中扫描光；明确不换渲染栈、不做界面整体缩放 |

@@ -1,5 +1,7 @@
+import { useRef } from "react";
+import { useModalFocus } from "./DialogShell";
 import { ShieldAlert } from "lucide-react";
-import { permissionOptionTone } from "../lib/permissionPlan";
+import { oneTimeRefusal, permissionOptionTone } from "../lib/permissionPlan";
 import { useT } from "../lib/i18n";
 
 export type PermissionOption = {
@@ -21,9 +23,9 @@ export type PermissionPrompt = {
 type PermissionDialogProps = {
   prompt: PermissionPrompt;
   busy?: boolean;
+  failed?: boolean;
   onChoose: (optionId: string) => void;
-  /** 哪个对话在问。只在它不是当前对话时传——后台 worker（AI 派活）的
-   *  请求要让人看得出处，否则弹窗像是凭空冒出来的。 */
+  /** Keep session and agent identity visible even when workspace focus moves. */
   sourceLabel?: string | null;
 };
 
@@ -41,16 +43,24 @@ function optionRank(opt: PermissionOption): number {
 export function PermissionDialog({
   prompt,
   busy = false,
+  failed = false,
   onChoose,
   sourceLabel = null,
 }: PermissionDialogProps) {
   const t = useT();
+  const root = useRef<HTMLDivElement>(null);
+  const once = oneTimeRefusal(prompt.options);
+  // Esc may only invoke a structured, one-time refusal. Unknown provider
+  // choices always need an explicit selection, regardless of their order.
+  useModalFocus(root, () => {
+    if (!busy && once) onChoose(once.optionId);
+  });
   const options = (
     prompt.options.length > 0
       ? prompt.options
       : [
-          { optionId: "allow", name: "Allow once", kind: "allow_once" },
-          { optionId: "reject", name: "Deny", kind: "reject_once" },
+          { optionId: "allow", name: t("perm.once"), kind: "allow_once" },
+          { optionId: "reject", name: t("perm.deny"), kind: "reject_once" },
         ]
   )
     .map((opt, index) => ({ opt, index }))
@@ -61,11 +71,13 @@ export function PermissionDialog({
   return (
     <div className="permission-dialog-backdrop" role="presentation">
       <div
+        ref={root}
+        tabIndex={-1}
         className="permission-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="permission-dialog-title"
-        aria-describedby="permission-dialog-desc"
+        aria-describedby={prompt.detail ? "permission-dialog-desc" : undefined}
       >
         <div className="permission-dialog__scroll">
           <div className="permission-dialog__header">
@@ -84,8 +96,18 @@ export function PermissionDialog({
             <pre className="permission-dialog__detail" id="permission-dialog-desc">{prompt.detail}</pre>
           )}
         </div>
+        {options.some(o => o.kind === "allow_always") && options.some(o => o.kind === "allow_once") && (
+          <p className="permission-dialog__scope">{t("perm.scopeAlways")}</p>
+        )}
+        {failed && <p role="alert" className="prompt-submit-error">{t("stream.replyFailed")}</p>}
         <div className="permission-dialog__actions">
           {options.map((opt, index) => {
+            // Localize generic ACP labels only. Provider-specific scopes must remain intact.
+            const generic = /^(?:allow once|allow|approve once|deny|reject|reject once|always allow|allow always|always deny)$/i.test(opt.name.trim());
+            const standard: Record<string, string> = {
+              allow_once: t("perm.once"), allow_always: t("perm.always"),
+              reject_once: t("perm.deny"), reject_always: t("perm.denyAlways"),
+            };
             const tone = permissionOptionTone(opt.kind, opt.name);
             // The allow group starts after the refusals; that gap is the split.
             const split = index === firstAllow && firstAllow > 0;
@@ -97,7 +119,7 @@ export function PermissionDialog({
                 disabled={busy}
                 onClick={() => onChoose(opt.optionId)}
               >
-                {opt.name || opt.optionId}
+                {((!opt.name || generic) && standard[opt.kind]) || opt.name || opt.optionId}
               </button>
             );
           })}

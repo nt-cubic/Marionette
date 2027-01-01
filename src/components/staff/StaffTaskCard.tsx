@@ -71,7 +71,8 @@ export function StaffTaskCard({
   const goalId = useId();
   const phase = staffTaskPhase(task);
   const actions = staffTaskActions(task);
-  const stateLabel = t(STAFF_PHASE_LABEL_KEY[phase] as never);
+  const needsReply = phase === "waiting" && task.waitingReason === "question";
+  const stateLabel = needsReply ? t("staff.wait.question") : t(STAFF_PHASE_LABEL_KEY[phase] as never);
   const lastEventAt = staffTaskEventAt(task);
   const lastSummary = task.lastSummary?.trim() ?? "";
   const project = task.projectId ? (projectName?.(task.projectId) ?? task.projectId) : "";
@@ -89,7 +90,7 @@ export function StaffTaskCard({
   // 一行结论：等你就说在等什么，失败就说为什么，其余给最近进展。
   let note: ReactNode = null;
   if (phase === "waiting") {
-    note = lastSummary || t("staff.task.waitingGeneric");
+    note = lastSummary || (needsReply ? null : t("staff.task.waitingGeneric"));
   } else if (phase === "failed") {
     note = task.error?.trim() || lastSummary || t("staff.task.failedGeneric");
   } else if (phase === "delivered") {
@@ -138,7 +139,7 @@ export function StaffTaskCard({
           {actions.includes("review") && onReview && (
             <button type="button" className="pill-action is-primary" onClick={() => onReview(task)}>
               <ArrowUpRight size={12} />
-              {t("staff.task.review")}
+              {t(needsReply ? "staff.task.reply" : "staff.task.review")}
             </button>
           )}
           {actions.includes("resume") && onResume && (

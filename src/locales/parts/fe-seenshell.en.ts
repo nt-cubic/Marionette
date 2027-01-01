@@ -21,8 +21,8 @@ export const en = {
   "seenImages.meta": "{total} · ≈ {tokens} tokens",
   "seenImages.partial": "Loaded part only · older images appear as you load earlier messages",
   "seenImages.tip": "{via} · {time}",
-  "seenImages.notSentModel": "The catalog lists the current model {model} as text-only: these images were not delivered to it.",
-  "seenImages.notSentAgent": "{agent} does not accept images: these images were not delivered to it.",
+  "seenImages.notSentModel": "The catalog lists the current model {model} as text-only.",
+  "seenImages.notSentAgent": "{agent} reports that it does not accept images.",
   "seenImages.switchModel": "Switch to a model that can see images",
   "seenImages.locateMissing": "Could not find the card for this image: earlier messages are not loaded yet. Load earlier messages first.",
 } satisfies Record<keyof typeof zh, string>;

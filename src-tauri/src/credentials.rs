@@ -737,6 +737,9 @@ pub struct AgentScan {
     /// "opencode" | "claude" | "codex" | "grok"
     pub agent: String,
     pub entries: Vec<CredentialEntry>,
+    /// A detected profile can use OS-bound credentials that we cannot confirm.
+    #[serde(default)]
+    pub restricted: bool,
     pub note: Option<String>,
     pub error: Option<String>,
 }
@@ -746,6 +749,7 @@ impl AgentScan {
         Self {
             agent: agent.to_string(),
             entries: Vec::new(),
+            restricted: false,
             note: None,
             error: None,
         }
@@ -756,6 +760,7 @@ impl AgentScan {
         Self {
             agent: agent.to_string(),
             entries: Vec::new(),
+            restricted: false,
             note: None,
             error: Some(reason.to_string()),
         }
@@ -776,6 +781,7 @@ fn absent(agent: &str, note: &str) -> AgentScan {
     AgentScan {
         agent: agent.to_string(),
         entries: Vec::new(),
+        restricted: false,
         note: Some(note.to_string()),
         error: None,
     }
@@ -1141,12 +1147,17 @@ pub fn scan_codex_at(home: &Path) -> AgentScan {
         // Windows 默认 secret_auth_storage：凭证在系统 secret store 里，读不到也
         // 不破解（§9 风险表），只留一条受限提示。
         let mut scan = AgentScan::new("codex");
+        scan.restricted = true;
+        scan.note = Some(crate::ts!(
+            "检测到 Codex 目录，未找到 auth.json。登录信息可能保存在系统中，暂时无法确认。",
+            "Found a Codex profile without auth.json. Sign-in may be stored by the OS and could not be verified."
+        ));
         scan.entries.push(scan_entry(
             "codex/login",
             CredentialKind::Subscription,
             &crate::ts!(
-                "Codex 登录（凭证在系统 secret storage，无法读取）",
-                "Codex login (credentials are in system secret storage, unreadable)"
+                "Codex 登录状态未确认（可能使用系统 secret storage）",
+                "Codex sign-in unverified (may use system secret storage)"
             ),
             "scan:codex",
             None,
@@ -2082,6 +2093,7 @@ mod tests {
         let home = temp_home("codex_file");
         write_file(&home.join(".codex").join("auth.json"), "{}");
         let scan = scan_codex_at(&home);
+        assert!(!scan.restricted);
         let entry = find_entry(&scan.entries, "codex/login");
         assert_eq!(entry.kind, CredentialKind::Subscription);
         assert_eq!(entry.label, "Codex 登录");
@@ -2091,6 +2103,9 @@ mod tests {
         let home = temp_home("codex_dir_only");
         fs::create_dir_all(home.join(".codex")).unwrap();
         let scan = scan_codex_at(&home);
+        assert!(scan.restricted);
+        assert!(scan.note.is_some());
+        assert_eq!(serde_json::to_value(&scan).unwrap()["restricted"], true);
         let entry = find_entry(&scan.entries, "codex/login");
         assert_eq!(entry.kind, CredentialKind::Subscription);
         assert!(
@@ -2102,6 +2117,7 @@ mod tests {
         // 什么都没有 → 缺失提示。
         let home = temp_home("codex_absent");
         let scan = scan_codex_at(&home);
+        assert!(!scan.restricted);
         assert!(scan.entries.is_empty());
         assert!(scan.note.is_some());
 

@@ -11,6 +11,8 @@ import {
   replayStartCursor,
 } from "../src/app/useSessionRails.ts";
 import { persistableEventsForSession } from "../src/lib/transcript.ts";
+import { TranscriptPager, type HistoryHead } from "../src/lib/transcriptPaging";
+import type { TranscriptPage } from "../src/lib/api";
 import {
   teeEventsAfterCursor,
   uncoveredTeeEvents,
@@ -111,6 +113,54 @@ check("a reopen after cursor advance replays nothing", secondBatch.length === 0)
 // 8. A failed flush must keep the cursor unadvanced, so the next open retries.
 const retryBatch = uncoveredTeeEvents(teeEventsAfterCursor(tee, firstCursor), 0);
 check("failed flush leaves the same span available for retry", retryBatch.length === 2);
+
+// Only successfully decoded, consecutive pages can advance the prefix.
+{
+  const id = "history";
+  let head: HistoryHead | null = { firstLine: 5, loading: false };
+  let errors = 0;
+  let stored = ["5"];
+  let resolve!: (page: TranscriptPage) => void;
+  const requests: string[] = [];
+  const pager = new TranscriptPager({
+    get: () => head ?? undefined,
+    set: (_, value) => { head = value; },
+    read: (_, start, count) => {
+      requests.push(start + ":" + count);
+      return new Promise(ok => { resolve = ok; });
+    },
+    prepend: (_, events) => { stored = [...events.map(e => e.createdAt), ...stored]; },
+    failed: () => { errors++; },
+  }, 2);
+  const page = (firstLine: number, ...indices: number[]) => ({
+    firstLine, totalLines: 6,
+    events: indices.map(n => ({ type:"user_message", sessionId:id, createdAt:String(n), text:"event " + n })),
+  });
+  const one = pager.previous(id), overlapping = pager.previous(id), write = pager.previous(id, true);
+  check("overlapping reads share one request", requests.join() === "3:2");
+  resolve(page(3,3));
+  check("short read prevents a waiting full rewrite", !await one && !await overlapping && !await write);
+  check("failed read retains exact origin", head?.firstLine === 5 && !head.loading && stored.join() === "5" && errors === 1);
+  const retry = pager.previous(id), full = pager.previous(id, true);
+  resolve(page(3,3,4));
+  await retry;
+  await Promise.resolve();
+  check("waiting full read requests only missing prefix", requests.join() === "3:2,3:2,0:3");
+  resolve(page(0,0,1,2));
+  check("combined load has no gaps or duplicates", await full && !head && stored.join() === "0,1,2,3,4,5");
+  head = { firstLine: 2, loading: false };
+  const discarded = pager.previous(id);
+  head = { firstLine: 5, loading: false };
+  resolve(page(0,0,1));
+  check("late read cannot enter a reloaded window", !await discarded && head.firstLine === 5 && stored.length === 6);
+  const foreign = pager.previous(id);
+  const mixed = page(3,3,4);
+  mixed.events[0]!.sessionId = "wrong";
+  resolve(mixed);
+  check("foreign events never replace a valid page", !await foreign && head.firstLine === 5 && stored.length === 6);
+  head = { firstLine: 0, loading: false, problem:"unavailable" };
+  check("unreadable tail prevents a rewrite even at offset zero", !await pager.previous(id,true));
+}
 
 if (failures > 0) {
   console.error(`\nverify-transcript-write-owner: ${failures} failure(s)`);

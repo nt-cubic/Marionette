@@ -2,7 +2,8 @@
  * P1-9 - launch handoff adapter.
  *
  * The current single-instance handoff writes a plain open-path string to
- * `pending-open-path.txt` and emits the same string on `marionette-open-path`.
+ * `pending-open-path.txt`. After the wake-up signal the mounted main window
+ * reads the request with `take_pending_open_path`.
  * P1-9 introduces a schema-versioned JSON request without breaking those
  * payloads:
  *

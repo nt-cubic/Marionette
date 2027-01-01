@@ -181,6 +181,17 @@ impl Target {
     }
 }
 
+pub(crate) fn matches_model(terms: &[String], id: &str, label: Option<&str>) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+    let id = id.to_ascii_lowercase();
+    let label = label.map(str::to_ascii_lowercase);
+    terms.iter().all(|term| {
+        id.contains(term) || label.as_ref().is_some_and(|text| text.contains(term))
+    })
+}
+
 pub(crate) struct Routing {
     settings: RoutingSettings,
     agents: Vec<AgentConfig>,
@@ -634,6 +645,30 @@ impl Routing {
         None
     }
 
+    /// A saved native/bridge choice has an exact identity. Never resolve a
+    /// native label to a similarly named shared model or switch accounts.
+    pub(crate) fn space_default(
+        &self, allowed: &[String], space: &crate::spaces::Space,
+    ) -> Result<Target, RouteError> {
+        let agent = space.default_agent_id.as_deref().ok_or_else(|| RouteError::new(
+            "agent_unavailable", "A saved group model requires its original agent."))?;
+        if !allowed.is_empty() && !allowed.iter().any(|id| id == agent) {
+            return Err(RouteError::new("agent_not_allowed", "The group agent is not allowed for this employee."));
+        }
+        let model = if let Some(route) = space.bridge.as_ref() {
+            if route.entry_id != crate::engine::ENGINE_ENTRY_ID {
+                return Err(RouteError::new("source_not_allowed", "This personal source is not available for delegation. Choose a worker model explicitly."));
+            }
+            Some(crate::model_bridge::worker_native_model_id(agent, &route.model_id).ok_or_else(||
+                RouteError::new("model_not_allowed", "The worker cannot use this group route."))?)
+        } else {
+            space.default_model.clone()
+        };
+        let target = Target { agent_id: agent.into(), model, bridge: space.bridge.clone(), reason: "spaceDefault" };
+        self.check(&target, true)?;
+        Ok(target)
+    }
+
     pub fn select(
         &self,
         project_agents: &[String],
@@ -769,25 +804,51 @@ impl Routing {
             .state::<crate::AppState>()
             .acp
             .agent_capability_snapshot(agent_id);
+        let models = live.as_ref().map(|caps| caps.models.as_slice()).unwrap_or_default();
+        self.matching_model_rows(agent_id, models, catalog, &[], usize::MAX).0
+    }
+
+    /// Filter before the response limit. Continue counting matches, but avoid
+    /// building routing and quota JSON for every item in a large catalog.
+    pub(crate) fn matching_model_rows(
+        &self,
+        agent_id: &str,
+        live: &[crate::acp::ModelDef],
+        catalog: &[CatalogModelRow],
+        terms: &[String],
+        limit: usize,
+    ) -> (Vec<Value>, usize) {
+        let engine_ids: BTreeSet<_> = catalog.iter().map(|row| row.id.as_str()).collect();
         let mut rows = Vec::new();
-        if let Some(live) = live {
-            for model in live.models.into_iter().filter(|model| {
-                !looks_bridged(&model.id) && !catalog.iter().any(|entry| entry.id == model.id)
-            }) {
-                rows.push(self.model_row(agent_id, model.id, model.label, None));
+        let mut total = 0;
+        for model in live {
+            if looks_bridged(&model.id) || engine_ids.contains(model.id.as_str())
+                || !matches_model(terms, &model.id, Some(&model.label))
+            {
+                continue;
+            }
+            total += 1;
+            if rows.len() < limit {
+                rows.push(self.model_row(agent_id, model.id.clone(), model.label.clone(), None));
             }
         }
         for entry in catalog {
+            if !matches_model(terms, &entry.id, None) {
+                continue;
+            }
             if let Some(native) = model_bridge::worker_native_model_id(agent_id, &entry.id) {
-                rows.push(self.model_row(
-                    agent_id,
-                    entry.id.clone(),
-                    entry.id.clone(),
-                    Some(native),
-                ));
+                total += 1;
+                if rows.len() < limit {
+                    rows.push(self.model_row(
+                        agent_id,
+                        entry.id.clone(),
+                        entry.id.clone(),
+                        Some(native),
+                    ));
+                }
             }
         }
-        rows
+        (rows, total)
     }
 
     fn model_row(&self, agent: &str, id: String, label: String, native: Option<String>) -> Value {
@@ -819,6 +880,10 @@ fn exhausted(window: &EngineQuotaWindow) -> bool {
 }
 
 pub(crate) fn check_task(task: &Task) -> Result<(), RouteError> {
+    if let Some(id) = task.space_id.as_deref() {
+        crate::spaces::worker_group(&task.project_id, id)
+            .map_err(|note| RouteError::new("space_unavailable", note))?;
+    }
     if let Some(staff_id) = task.staff_id.as_deref() {
         let staff =
             crate::chief::staff_commands::profile_for_staff_id(staff_id).ok_or_else(|| {
@@ -928,6 +993,31 @@ mod tests {
     }
 
     #[test]
+    fn route_search_counts_all_matches_before_clipping() {
+        let routing = policy();
+        let catalog: Vec<_> = (0..350).map(|i| CatalogModelRow {
+            id: format!("opencode-go/model-{i}"),
+            context_window: 128_000,
+            max_output: 8_000,
+            images: false,
+        }).collect();
+        let live = vec![
+            crate::acp::ModelDef { id: "test-native".into(), label: "Test Alpha".into(), description: None },
+            crate::acp::ModelDef { id: catalog[1].id.clone(), label: "Duplicate".into(), description: None },
+        ];
+        let lookup = |terms: &[String]| {
+            routing.matching_model_rows("codex", &live, &catalog, terms, 300)
+        };
+        let (rows, total) = lookup(&[]);
+        assert_eq!((rows.len(), total), (300, 351));
+        let (last, total) = lookup(&["go".into(), "model-349".into()]);
+        assert_eq!((last.len(), total), (1, 1));
+        assert_eq!(last[0]["id"], "opencode-go/model-349");
+        assert_eq!(lookup(&["alpha".into()]).0[0]["id"], "test-native");
+        assert_eq!(lookup(&["missing".into()]).1, 0);
+    }
+
+    #[test]
     fn routing_budget_defaults_survive_old_settings_and_clamp_to_host_limits() {
         let settings: RoutingSettings = serde_json::from_value(json!({
             "agents": [{ "agentId": "opencode" }]
@@ -992,6 +1082,26 @@ mod tests {
             balance: None,
             aliases: vec!["another-source".into()],
         }
+    }
+
+    #[test]
+    fn project_groups_cannot_elevate_employee_or_route_permissions() {
+        let mut routing = policy();
+        let mut group = crate::spaces::Space {
+            default_agent_id: Some("codex".into()),
+            default_model: Some("native-test".into()),
+            ..Default::default()
+        };
+        assert!(routing.space_default(&["claude-code".into()], &group).is_err());
+        assert!(routing.space_default(&[], &group).unwrap().bridge.is_none());
+        routing.settings.agents[0].allowed_models = Some(vec!["other".into()]);
+        assert!(routing.space_default(&[], &group).is_err());
+        routing.settings.agents[0].allowed_models = None;
+        group.bridge = Some(BridgeSelection { entry_id: "private".into(), model_id: "native-test".into() });
+        assert!(routing.space_default(&[], &group).is_err());
+        group.bridge = None;
+        routing.settings.agents[0].disabled = true;
+        assert!(routing.space_default(&[], &group).is_err());
     }
 
     #[test]

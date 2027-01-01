@@ -2078,18 +2078,18 @@ pub(crate) fn write_text_atomic_pub(path: &Path, body: &str) -> Result<(), Strin
 // ─── 绑定存储 `~/.marionette/bridge-bindings.json`（B）───────────────────────
 
 const BINDINGS_VERSION: u32 = 1;
+// Tauri commands can run concurrently. Protect the complete read/modify/replace.
+static BINDINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BindingFile {
     pub version: u32,
-    #[serde(default)]
     pub bindings: HashMap<String, BridgeSelection>,
 }
 
-/// 损坏的桥配置改名留档（`<stem>.corrupt-<ts>.json`）。绑定是可重选的
-/// 状态而非密钥，但立场仍与 credentials 一致：不覆盖原始字节、不静默清空，
-/// 留档排查。zcode/pi 的托管合并入口在「原文半写坏要整体重写」前也走这里。
+/// Archive malformed agent-managed config before a full rewrite. Binding
+/// files are read strictly and must never pass through this helper.
 fn archive_corrupt(path: &Path) -> Result<PathBuf, String> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2130,27 +2130,31 @@ fn empty_bindings() -> BindingFile {
     }
 }
 
-/// 读取绑定文件：缺失 / 空文件 → 空；解析失败 / 版本不认识 → 留档重建。
+/// Only a missing file means the user has no bindings.
 pub fn load_bindings_at(path: &Path) -> Result<BindingFile, String> {
-    if !path.is_file() {
-        return Ok(empty_bindings());
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(empty_bindings()),
+        Err(error) => return Err(crate::ts!(
+            "无法读取 bridge-bindings.json，已暂停切换模型。{error}",
+            "Could not read bridge-bindings.json. Model switch paused. {error}"
+        )),
+    };
+    // An empty or newer file must never look like an unbound conversation,
+    // even on a second read. Preserve the file for recovery or a newer app.
+    let file = serde_json::from_str::<BindingFile>(&text).map_err(|error| crate::ts!(
+        "无法读取模型绑定，已保留 bridge-bindings.json。{error}",
+        "Cannot read model bindings. Preserved bridge-bindings.json. {error}"
+    ))?;
+    if file.version != BINDINGS_VERSION || file.bindings.iter().any(|(id, pick)| {
+        id.trim().is_empty() || pick.entry_id.trim().is_empty() || pick.model_id.trim().is_empty()
+    }) {
+        return Err(crate::ts!(
+            "模型绑定格式无法识别，已保留 bridge-bindings.json。",
+            "Unrecognized model bindings. Preserved bridge-bindings.json."
+        ));
     }
-    let text = fs::read_to_string(path).map_err(|e| {
-        crate::ts!(
-            "读取 bridge-bindings.json 失败: {e}",
-            "Failed to read bridge-bindings.json: {e}"
-        )
-    })?;
-    if text.trim().is_empty() {
-        return Ok(empty_bindings());
-    }
-    match serde_json::from_str::<BindingFile>(&text) {
-        Ok(file) if file.version == BINDINGS_VERSION => Ok(file),
-        Ok(_) | Err(_) => {
-            archive_corrupt(path)?;
-            Ok(empty_bindings())
-        }
-    }
+    Ok(file)
 }
 
 pub fn save_bindings_at(path: &Path, file: &BindingFile) -> Result<(), String> {
@@ -2168,6 +2172,7 @@ pub fn save_bindings_at(path: &Path, file: &BindingFile) -> Result<(), String> {
 /// 清绑，受影响会话回落到 agent 原生默认模型。幂等；引擎里残留的 codex
 /// 别名组（`group/…`）不进任何菜单，且绑定已无、不会再被 sync 重建，无害。
 pub fn drop_auto_bindings_at(path: &Path) -> Result<usize, String> {
+    let _guard = BINDINGS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut file = load_bindings_at(path)?;
     let before = file.bindings.len();
     file.bindings
@@ -2203,62 +2208,64 @@ pub fn drop_auto_bindings() {
     }
 }
 
-/// 僵尸绑定清扫（2026-11-06）：绑定指向的会话已删除 → 该行作废。只删行、
-/// 幂等。**空世界守卫**：`alive` 为空而绑定非空时一律不清——清单读取失败
-/// 与「真没有会话」无法区分时，宁可多养引擎也不误删活绑定（fail-open）。
-pub fn drop_dead_bindings_at(
-    path: &Path,
-    alive: &std::collections::HashSet<String>,
-) -> Result<usize, String> {
+/// Only a confirmed deletion authorizes removing a binding. A project can be
+/// off the shelf for weeks and still own all of its conversations.
+fn forget_deleted_bindings_at(path: &Path, removed: &[String]) -> Result<usize, String> {
+    if removed.is_empty() {
+        return Ok(0);
+    }
+    let _guard = BINDINGS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut file = load_bindings_at(path)?;
-    if file.bindings.is_empty() {
-        return Ok(0);
-    }
-    if alive.is_empty() {
-        return Ok(0);
-    }
     let before = file.bindings.len();
-    file.bindings
-        .retain(|session_id, _| alive.contains(session_id));
-    let removed = before - file.bindings.len();
-    if removed > 0 {
+    for id in removed {
+        file.bindings.remove(id);
+    }
+    let count = before - file.bindings.len();
+    if count > 0 {
         save_bindings_at(path, &file)?;
     }
-    Ok(removed)
+    Ok(count)
 }
 
-/// `drop_dead_bindings_at` 的默认路径包装（main.rs setup，紧跟 auto 清扫）。
-pub fn drop_dead_bindings() {
+pub(crate) fn forget_deleted_bindings(removed: &[String]) {
     let Some(path) = bindings_path() else { return };
-    let Ok(storage) = crate::storage::StorageService::new() else {
-        return;
-    };
-    let alive = storage.known_session_ids();
-    match drop_dead_bindings_at(&path, &alive) {
-        Ok(removed) if removed > 0 => crate::debug_log::append(
-            "bridge",
-            "info",
-            "",
-            &format!(
-                "dropped {removed} dead binding(s) — bound sessions no longer exist (2026-11-06)"
-            ),
-            None,
-        ),
-        Ok(_) => {}
-        Err(error) => crate::debug_log::append(
-            "bridge",
-            "warn",
-            "",
-            "dead binding cleanup failed",
-            Some(&error),
-        ),
+    if let Err(error) = forget_deleted_bindings_at(&path, removed) {
+        crate::debug_log::append("bridge", "warn", "-", "could not prune deleted bindings", Some(&error));
     }
 }
 
-/// 查一个会话的绑定（acp.rs spawn 注入的入口；默认路径包装）。
-pub fn binding_for(session_id: &str) -> Option<BridgeSelection> {
-    let path = bindings_path()?;
-    binding_for_at(&path, session_id).ok().flatten()
+// Unlisted conversations must not keep a dormant engine alive. This set
+// affects only the idle policy and is never written back to the route file.
+static UNLISTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn mark_unlisted(ids: impl Iterator<Item = String>) {
+    UNLISTED.lock().unwrap_or_else(|p| p.into_inner()).extend(ids);
+}
+
+pub(crate) fn is_listed(id: &str) -> bool {
+    !UNLISTED.lock().unwrap_or_else(|p| p.into_inner()).contains(id)
+}
+
+pub(crate) fn reconcile_binding_visibility() {
+    let Some(path) = bindings_path() else { return };
+    let Ok(file) = load_bindings_at(&path) else { return };
+    if file.bindings.is_empty() {
+        return;
+    }
+    let Ok(storage) = crate::storage::StorageService::new() else { return };
+    let Ok(known) = storage.known_session_ids() else { return };
+    mark_unlisted(file.bindings.into_keys().filter(|id| !known.contains(id)));
+}
+
+pub fn binding_for(session_id: &str) -> Result<Option<BridgeSelection>, String> {
+    let path = bindings_path()
+        .ok_or_else(|| crate::ts!("无法定位用户目录", "Could not locate the user directory"))?;
+    let binding = binding_for_at(&path, session_id)?;
+    if binding.is_some() {
+        UNLISTED.lock().unwrap_or_else(|p| p.into_inner()).remove(session_id);
+    }
+    Ok(binding)
 }
 
 pub fn binding_for_at(path: &Path, session_id: &str) -> Result<Option<BridgeSelection>, String> {
@@ -2271,6 +2278,7 @@ fn put_binding_at(
     session_id: &str,
     selection: Option<&BridgeSelection>,
 ) -> Result<Option<BridgeSelection>, String> {
+    let _guard = BINDINGS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut file = load_bindings_at(path)?;
     let previous = file.bindings.remove(session_id);
     if let Some(selection) = selection {
@@ -2468,8 +2476,8 @@ fn resolve_bound_preset(
         return Ok(BoundPreset::Reference(preset));
     }
     Err(crate::ts!(
-        "绑定引用的凭证 `{entry_id}` 不存在（凭据库与 opencode auth.json 的扫描里都没有）",
-        "The credential `{entry_id}` referenced by this binding does not exist (absent from both the credential store and the opencode auth.json scan)"
+        "凭据 `{entry_id}` 已不存在。请恢复原账号，或在「模型来源」重新选择可用账号。",
+        "Credential `{entry_id}` does not exist. Restore the original account or select another account in Model sources."
     ))
 }
 
@@ -3489,19 +3497,19 @@ pub fn injection_for_agent_at(
     // ── M2 翻译引擎伪来源：不经 preset 表 —— claude 拿引擎根（引擎在根上
     //    服务 /v1/messages），grok 复用 owned 表机制但 base_url 指引擎的
     //    /v1、api_key 用字面量（见 ensure_grok_model_table 的 engine 分支）。
-    //    引擎不在 Running → Err（acp.rs 走残留绑定降级路径：warn + 普通会话）。
+    //    引擎不在 Running → Err；绑定存在时不允许回退到原生账号。
     if entry_id == crate::engine::ENGINE_ENTRY_ID {
         if !crate::engine::bridge_ready() {
             return Err(crate::ts!(
-                "翻译引擎未在运行（绑定 `{}` 已失效）— 降级为普通会话",
-                "The translation engine is not running (binding `{}` is stale) — falling back to a regular session",
+                "翻译引擎未在运行（绑定 `{}` 暂不可用），请检查模型设置。",
+                "The translation engine is offline. Check Model settings for the `{}` source.",
                 crate::engine::ENGINE_ENTRY_ID
             ));
         }
         let Some(port) = crate::engine::running_base().map(|(port, _)| port) else {
             return Err(crate::ts!(
-                "翻译引擎状态不可用 — 降级为普通会话",
-                "Translation engine status unavailable — falling back to a regular session"
+                "翻译引擎状态不可用，请检查模型设置。",
+                "The translation engine is unavailable. Check Model settings."
             ));
         };
         return Ok(match agent {
@@ -3548,8 +3556,8 @@ pub fn peek_reference_secret(entry: &CredentialEntry) -> Result<String, String> 
     })?;
     let text = fs::read_to_string(path).map_err(|e| {
         crate::ts!(
-            "读取 reference 源文件失败（`{provider}`）: {e}",
-            "Failed to read the reference source file (`{provider}`): {e}"
+            "无法读取 `{provider}` 的原始凭据文件。请恢复文件或在「模型来源」重新选择账号。{e}",
+            "Could not read the credentials file for `{provider}`. Restore it or choose an account in Model sources. {e}"
         )
     })?;
     let auth: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
@@ -3599,7 +3607,7 @@ fn peek_spawn_key_at(
         return Some(key);
     }
     // reference：扫描结果里按 id 匹配后现场读。匹配不到 / 读不出（源文件没了、
-    // 条目改成 OAuth）→ None —— acp.rs 侧配合 injection 的结果走降级路径。
+    // 条目改成 OAuth）→ None。已绑定的进程缺少密钥时必须拒绝启动。
     let entry = opencode_scan
         .entries
         .iter()
@@ -3888,10 +3896,6 @@ fn sync_codex_engine_alias_at(
     crate::engine::codex_alias_sync(session_id, current, &pick);
 }
 
-pub(crate) fn session_has_engine_binding(session_id: &str) -> bool {
-    binding_for(session_id).is_some_and(|s| s.entry_id == crate::engine::ENGINE_ENTRY_ID)
-}
-
 /// initialize 应答是否声明了 `agentCapabilities.providers`（providers/set 的
 /// 前置条件，S2 实测）。
 pub(crate) fn advertises_providers(initialize_result: &serde_json::Value) -> bool {
@@ -4071,10 +4075,34 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// 僵尸绑定清扫：只删「会话已不存在」的行；空世界守卫——清单意外为空
-    /// 时宁可不清（fail-open），防误删活绑定。
     #[test]
-    fn drop_dead_bindings_removes_only_unknown_sessions() {
+    fn concurrent_pickers_keep_each_others_routes() {
+        let dir = temp_dir("parallel-pickers");
+        let path = dir.join("bridge-bindings.json");
+        let start = std::sync::Barrier::new(12);
+        std::thread::scope(|scope| {
+            for i in 0..12 {
+                let path = &path;
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    put_binding_at(path, &format!("dialog-{i}"), Some(&BridgeSelection {
+                        entry_id: format!("source-{i}"),
+                        model_id: "same-name".to_string(),
+                    })).unwrap();
+                });
+            }
+        });
+        let file = load_bindings_at(&path).unwrap();
+        assert_eq!(file.bindings.len(), 12);
+        for i in 0..12 {
+            assert_eq!(file.bindings[&format!("dialog-{i}")].entry_id, format!("source-{i}"));
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_explicit_deletions_clear_bindings() {
         let dir = temp_dir("dead-bindings");
         let path = dir.join("bridge-bindings.json");
         let mut file = load_bindings_at(&path).unwrap();
@@ -4101,19 +4129,14 @@ mod tests {
         );
         save_bindings_at(&path, &file).unwrap();
 
-        let mut alive = std::collections::HashSet::new();
-        alive.insert("alive-1".to_string());
-        assert_eq!(drop_dead_bindings_at(&path, &alive).unwrap(), 2);
+        assert_eq!(forget_deleted_bindings_at(&path, &[]).unwrap(), 0);
+        assert_eq!(load_bindings_at(&path).unwrap().bindings.len(), 3);
+        let ids = vec!["dead-1".to_owned(), "dead-2".to_owned()];
+        assert_eq!(forget_deleted_bindings_at(&path, &ids).unwrap(), 2);
+        assert_eq!(forget_deleted_bindings_at(&path, &ids).unwrap(), 0);
         let after = load_bindings_at(&path).unwrap();
         assert_eq!(after.bindings.len(), 1);
         assert!(after.bindings.contains_key("alive-1"));
-        // 幂等。
-        assert_eq!(drop_dead_bindings_at(&path, &alive).unwrap(), 0);
-
-        // 空世界守卫：alive 为空且绑定非空 → 一个都不清。
-        let empty = std::collections::HashSet::new();
-        assert_eq!(drop_dead_bindings_at(&path, &empty).unwrap(), 0);
-        assert_eq!(load_bindings_at(&path).unwrap().bindings.len(), 1);
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -4340,24 +4363,17 @@ mod tests {
         )
         .unwrap();
 
-        // 损坏 → 留档重建，原始字节一份不丢。
-        let corrupt = r#"{"version":1,"bindings":{"sess-x":{"entryId":"#;
-        fs::write(&bindings, corrupt).unwrap();
-        let file = load_bindings_at(&bindings).unwrap();
-        assert!(file.bindings.is_empty());
-        let archives: Vec<String> = fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|name| name.starts_with("bridge-bindings.corrupt-"))
-            .collect();
-        assert_eq!(archives.len(), 1, "应恰好留档一份: {archives:?}");
-        assert_eq!(
-            fs::read_to_string(dir.join(archives.into_iter().next().unwrap())).unwrap(),
-            corrupt,
-            "留档必须逐字节保留"
-        );
-
+        // A failed read must not silently switch an existing route to native.
+        for bad in ["", "{", r#"{"version":1}"#, r#"{"version":2,"bindings":{}}"#,
+            r#"{"version":1,"bindings":{"x":{"entryId":"","modelId":"m"}}}"#] {
+            fs::write(&bindings, bad).unwrap();
+            for _ in 0..2 {
+                assert!(binding_for_at(&bindings, "sess-1").is_err());
+                assert!(drop_auto_bindings_at(&bindings).is_err());
+                assert!(put_binding_at(&bindings, "sess-2", None).is_err());
+                assert_eq!(fs::read_to_string(&bindings).unwrap(), bad);
+            }
+        }
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -5198,7 +5214,7 @@ official_marketplace_auto_installed = true\n";
         let bindings = dir.join("bridge-bindings.json");
         let grok_config = dir.join("config.toml");
 
-        // 不 Running：绑定拒绝、文件不动；注入解析走降级路径（Err 带指引）。
+        // 不 Running：绑定拒绝、文件不动；注入解析必须拒绝（Err 带指引）。
         // absent 守卫确保断言窗口内没有并行测试的 Running 缝。
         let absent = crate::engine::test_absent_guard();
         let error = bind_session_at(
@@ -5218,7 +5234,7 @@ official_marketplace_auto_installed = true\n";
         assert!(binding_for_at(&bindings, "s1").unwrap().is_none());
         let error =
             injection_for_agent_at(&credentials, &scan, "claude-code", "engine", "x").unwrap_err();
-        assert!(error.contains("降级"), "unexpected: {error}");
+        assert!(error.contains("未在运行") && !error.contains("降级"), "unexpected: {error}");
         drop(absent);
 
         // Running：绑定成功（不落 store、无 lastUsedAt 可记）。
@@ -7498,6 +7514,50 @@ Connection: close
     }
 
     // ─── 视图与掩码 ─────────────────────────────────────────────────────────
+
+    #[cfg(windows)]
+    #[test]
+    fn credential_rotation_and_revocation_stay_local() {
+        use crate::credentials::{add_key_plan_at, delete_entry_at, peek_secret_at, scan_opencode_at};
+        let dir = temp_dir("credential-rotation");
+        let store = dir.join("credentials.json");
+        let first = "fake-local-profile-one";
+        let second = "fake-local-profile-two";
+        for key in [first, second] {
+            add_key_plan_at(&store, "deepseek", "Example", key).unwrap();
+            let data = fs::read_to_string(&store).unwrap();
+            let view = list_entries_at(&store).unwrap();
+            let shown = serde_json::to_string(&view).unwrap();
+            assert!(data.contains("dpapi:"));
+            assert_eq!(view.len(), 1);
+            for sample in [first, second] {
+                assert!(!data.contains(sample) && !shown.contains(sample));
+            }
+            assert_eq!(peek_secret_at(&store, "deepseek").unwrap().as_deref(), Some(key));
+        }
+        delete_entry_at(&store, "deepseek").unwrap();
+        assert!(list_entries_at(&store).unwrap().is_empty());
+        assert!(peek_secret_at(&store, "deepseek").unwrap().is_none());
+
+        let source = dir.join(".local/share/opencode/auth.json");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let write = |key: &str| {
+            let auth = serde_json::json!({"deepseek": {"type":"api", "key":key}});
+            fs::write(&source, auth.to_string()).unwrap();
+        };
+        write(first);
+        let scan = scan_opencode_at(&dir);
+        let entry = scan.entries.iter().find(|row| row.id.contains("deepseek")).unwrap();
+        assert!(!serde_json::to_string(entry).unwrap().contains(first));
+        assert_eq!(peek_reference_secret(entry).unwrap(), first);
+        write(second);
+        assert_eq!(peek_reference_secret(entry).unwrap(), second);
+        fs::remove_file(&source).unwrap();
+        let err = peek_reference_secret(entry).unwrap_err();
+        assert!(err.contains("重新选择") || err.contains("choose an account"));
+        assert!(!err.contains(first) && !err.contains(second));
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn entries_are_masked_and_never_carry_plaintext() {

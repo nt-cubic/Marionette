@@ -94,11 +94,8 @@ export async function browserCleanupIdleTabs(
 
 export async function browserProbeLoopbackUrl(url: string): Promise<boolean> {
   if (!isTauriRuntime()) return false;
-  try {
-    return await invoke<boolean>("browser_probe_loopback_url", { url });
-  } catch {
-    return false;
-  }
+  // A failed IPC check is different from a confirmed connection refusal.
+  return invoke<boolean>("browser_probe_loopback_url", { url });
 }
 
 export async function browserNavigateTab(tabId: string, url: string): Promise<void> {

@@ -1005,21 +1005,31 @@ mod tests {
         std::fs::write(path, body).unwrap();
     }
 
-    /// Loopback vendor: one canned chat completion, headers only (the request
-    /// body is not inspected, so the server never blocks on it).
+    /// Read the complete POST before replying. Dropping a socket with an
+    /// unread request body can turn a successful response into a reset on Windows.
     fn completion_server(content: &'static str) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
+            if let Ok((mut stream, _)) = listener.accept() {
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
                 let mut head = Vec::new();
                 let mut byte = [0u8; 1];
                 while !head.ends_with(b"\r\n\r\n") {
-                    if stream.read(&mut byte).unwrap_or(0) != 1 {
-                        break;
+                    if head.len() >= 16 * 1024 || stream.read_exact(&mut byte).is_err() {
+                        return;
                     }
                     head.push(byte[0]);
+                }
+                let headers = String::from_utf8_lossy(&head);
+                let length = headers.lines().filter_map(|line| line.split_once(':'))
+                    .find(|(key, _)| key.eq_ignore_ascii_case("Content-Length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok());
+                let Some(length @ 1..=1_048_576) = length else { return };
+                let mut request = vec![0; length];
+                if stream.read_exact(&mut request).is_err() ||
+                    serde_json::from_slice::<serde_json::Value>(&request).is_err() {
+                    return;
                 }
                 let body = serde_json::json!({
                     "choices": [{ "message": { "content": content } }],

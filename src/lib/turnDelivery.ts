@@ -151,6 +151,7 @@ export function buildTurnDeliveries(
   sessionId: string,
   cwd: string,
   isRunning: boolean,
+  indexOrigin = 0,
 ): TurnDeliveryUnit[] {
   // renderUnits indexes live in the file_change-filtered space (visibleEvents).
   // Map every raw position to the index it occupies there so delivery anchors
@@ -285,7 +286,7 @@ export function buildTurnDeliveries(
     const anchorSource = nextBoundary !== undefined ? nextBoundary : -1;
     units.push({
       kind: "delivery",
-      key: `delivery-${openerAnchor}-${start}`,
+      key: `delivery-${openerAnchor}-${visibleIndexAt[start]! + indexOrigin}`,
       anchorIndex: anchorSource >= 0 ? visibleIndexAt[anchorSource]! : Number.MAX_SAFE_INTEGER,
       delivery: {
         files: orderedFiles,

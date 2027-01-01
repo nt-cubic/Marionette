@@ -102,4 +102,35 @@ assert.equal(
   -1,
 );
 
-console.log("verify-transcript-search: all locate checks passed");
+const { searchBatches, matchSpans } = await import("../src/lib/transcriptSearch");
+const candidates = Array.from({length: 93}, (_, i) => ({ id: String(i), label: "Title " + i }));
+const hit = (sessionId: string) => ({ sessionId, index: 1, snippet: "Hello", kind: "user_message", createdAt: "ts" });
+const visited: string[] = [];
+const progress: number[] = [];
+const results = await searchBatches([...candidates, candidates[0]!], 12, async group => {
+  const checked = group.slice(0, 2);
+  visited.push(...checked.map(s => s.id));
+  return { hits: checked.filter(s => s.id === "92").map(s => hit(s.id)), consumed: checked.length, failed: 0 };
+}, { signal: new AbortController().signal, progress: p => progress.push(p.checked) });
+assert.deepEqual(visited, candidates.map(s => s.id));
+assert.deepEqual(results, [hit("92")]);
+assert.deepEqual(progress.slice(-2), [90, 92]);
+
+const ctrl = new AbortController();
+let calls = 0;
+const stopped = await searchBatches(candidates, 12, async group => {
+  calls++;
+  if (calls === 2) ctrl.abort();
+  return { hits: [hit(group[0]!.id)], consumed: 2, failed: 0 };
+}, { signal: ctrl.signal, progress() {} });
+assert.equal(calls, 2);
+assert.deepEqual(stopped, [hit("0")]);
+let partial = "";
+await assert.rejects(searchBatches(candidates.slice(0,2), 12, async () => ({
+  hits: [hit("ok")], consumed: 2, failed: 1,
+}), { signal: new AbortController().signal, progress: p => partial = p.hits[0]!.sessionId }));
+assert.equal(partial, "ok");
+await assert.rejects(searchBatches(candidates, 12, async () => ({ hits: [], consumed: 0, failed: 0 })));
+assert.deepEqual(matchSpans("İß🔥TEST文本 test", "test"), [[4,8],[11,15]]);
+assert.deepEqual(matchSpans("İ你i", "i"), [[0,1],[2,3]]);
+console.log("verify-transcript-search: locate, cursor, cancellation, partial results and Unicode passed");

@@ -71,7 +71,7 @@ function isReplyBoundary(event: SessionEvent): boolean {
   );
 }
 
-function eventIdentity(event: SessionEvent, index: number): string {
+export function eventIdentity(event: SessionEvent, index: number): string {
   if (event.type === "assistant_message" || event.type === "thought") {
     return event.messageId || event.createdAt || `index-${index}`;
   }

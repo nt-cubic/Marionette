@@ -28,7 +28,7 @@ const chunk = (type, data) => {
 };
 
 /** A screenshot-sized PNG with enough noise to weigh about what a real one does. */
-function writePng(file, width, height, seed) {
+export function writePng(file, width, height, seed) {
   const stride = width * 3 + 1;
   const raw = Buffer.alloc(stride * height);
   let state = seed * 7919 + 1;

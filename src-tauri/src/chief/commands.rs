@@ -13,13 +13,13 @@ use crate::AppState;
 
 /// 全量任务清单（本地 UI 用：跨 chief、不过 MCP 门禁）。
 #[tauri::command(async)]
-pub fn chief_tasks_list_all() -> Value {
-    json!({
-        "tasks": store::load_tasks()
+pub fn chief_tasks_list_all() -> Result<Value, String> {
+    Ok(json!({
+        "tasks": store::try_load_tasks()?
             .iter()
             .map(super::broker::task_with_presentation)
             .collect::<Vec<_>>()
-    })
+    }))
 }
 
 /// 本地急停（与 Telegram 急停同路）。

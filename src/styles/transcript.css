@@ -264,9 +264,8 @@
   display: flex;
   flex-direction: row-reverse;
   align-items: flex-start;
-  gap: 0;
+  max-width: calc(100% - 18px);
   max-height: calc(100% - 20px);
-  pointer-events: auto;
 }
 
 .clean-surface__tools ~ .clean-surface__body .message-outline {
@@ -276,10 +275,11 @@
 
 .message-outline__rail {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 5px;
   align-items: center;
-  min-width: 14px;
+  min-width: 17px;
   max-height: min(220px, 40vh);
   padding: 8px 5px;
   overflow: hidden;
@@ -287,7 +287,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--panel) 88%, transparent);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-  cursor: default;
+  cursor: pointer;
 }
 
 .message-outline.is-open .message-outline__rail {
@@ -304,104 +304,99 @@
 }
 
 .message-outline__panel {
-  width: min(280px, 42vw);
+  display: flex;
+  flex-direction: column;
+  width: 378px;
+  min-width: 0;
+  max-height: inherit;
   margin-right: 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--panel-raised);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
   overflow: hidden;
 }
 
-.message-outline__panel[hidden] {
-  display: none !important;
+/* A glance keeps the original numbered, two-line history. Explicit search
+   reuses the same targets, with the matching time and a keyboard cursor. */
+.message-outline__panel.is-preview {
+  width: 280px;
 }
-
 .message-outline__panel-head,
 .message-outline__panel-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  background: var(--panel-soft);
-}
-
-.message-outline__panel-head strong {
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: none;
-  letter-spacing: 0;
-}
-
-.message-outline__panel-foot {
-  justify-content: center;
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 500;
-}
-
-.message-outline__list {
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.message-outline__item {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
-  width: 100%;
-  min-height: 34px;
-  padding: 7px 10px;
   border: 0;
-  border-bottom: 1px solid var(--border);
-  color: var(--text);
-  background: transparent;
+  color: var(--text-faint);
   font: inherit;
-  font-size: 12px;
-  line-height: 1.35;
-  text-align: left;
+  font-size: var(--type-meta);
+  font-weight: 400;
+  background: transparent;
+}
+.message-outline__panel-head {
+  width: 100%;
+  border-bottom: 1px solid var(--hairline);
   cursor: pointer;
 }
-
-.message-outline__item:last-child {
-  border-bottom: 0;
+.message-outline__panel-head strong {
+  margin-right: auto;
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
 }
-
-.message-outline__item:hover,
-.message-outline__item:focus-visible {
-  background: color-mix(in srgb, var(--accent) 10%, var(--panel-soft));
-  outline: none;
+.message-outline__panel-head:focus-visible {
+  outline: 2px solid var(--nav-focus);
+  outline-offset: -2px;
 }
-
+.message-outline__panel-head > svg { opacity: 0; }
+.message-outline__panel-head:is(:hover, :focus-visible) > svg { opacity: 1; }
+.message-outline__panel-foot {
+  justify-content: center;
+  border-top: 1px solid var(--hairline);
+}
+.message-outline__earlier {
+  flex: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.message-outline__earlier:hover:not(:disabled) {
+  color: var(--text-strong);
+  background: var(--nav-hover);
+}
+.message-outline__earlier:focus-visible {
+  outline: 2px solid var(--nav-focus);
+  outline-offset: -2px;
+}
+.message-outline__earlier:disabled { color: var(--text-faint); cursor: progress; }
+.message-outline__panel.is-preview .jump-list {
+  max-height: min(212px, 45vh);
+  padding: 0;
+}
+.message-outline__panel.is-preview .jump-list__row {
+  display: grid;
+  grid-template-columns: minmax(22px, max-content) minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-height: 34px;
+  padding: 7px 10px;
+  border-radius: 0;
+  font-size: var(--type-secondary);
+  line-height: 1.35;
+}
+.message-outline__panel.is-preview .jump-list__row + .jump-list__row {
+  border-top: 1px solid var(--hairline);
+}
 .message-outline__idx {
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--type-meta);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
 }
-
-.message-outline__text {
+.message-outline__panel.is-preview .jump-list__text {
   display: -webkit-box;
-  overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  color: var(--text);
-}
-
-.event-card.is-outline-flash {
-  outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
-  transition: background 0.3s ease, outline-color 0.3s ease;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .event-card__type-row {
@@ -2089,6 +2084,13 @@
   white-space: nowrap;
 }
 
+.handoff-rule--soft > :is(span, b):not(.handoff-rule__line),
+.handoff-rule__text > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .handoff-rule__dot {
   flex: 0 0 auto;
   width: 6px;
@@ -3472,6 +3474,7 @@
 
 /* ── 对话内查找浮条(Ctrl F / 命令面板) ────────────────────────────────── */
 .find-bar {
+  max-width: calc(100% - 24px);
   position: absolute;
   top: 10px;
   right: 12px;
@@ -3494,6 +3497,7 @@
 }
 
 .find-bar__input {
+  min-width: 0;
   width: 180px;
   height: 24px;
   border: none;
@@ -3538,44 +3542,57 @@
   cursor: default;
 }
 
-/* 跳到某条消息的快速列表（Ctrl+Alt+J）：与查找条共用外壳。 */
-.jump-list {
-  position: absolute;
-  top: 48px;
-  right: 12px;
-  z-index: 15;
+/* Hovering the outline and Ctrl+Alt+J use the same list. */
+.message-outline__panel .jump-bar {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
-  width: min(420px, calc(100% - 24px));
-  max-height: 300px;
-  overflow: auto;
-  padding: 4px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--panel-raised);
+  gap: 7px;
+  align-items: center;
+  padding: 7px 9px 7px 13px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--hairline);
 }
-
+.jump-bar .find-bar__input {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-ui);
+}
+.jump-bar :is(svg, .find-bar__count, .find-bar__btn) { flex: none; }
+.jump-list {
+  max-height: min(276px, 45vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+.jump-list:empty { display: none; }
 .jump-list__row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-ctl);
   background: transparent;
   color: var(--text);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--type-ui);
+  line-height: var(--leading-ui);
   text-align: left;
 }
-
-.jump-list__row:hover,
-.jump-list__row.is-active {
-  color: var(--text-strong);
-  background: var(--panel-soft);
+.jump-list__row:hover { color: var(--text-strong); background: var(--nav-hover); }
+.jump-list__row.is-active { color: var(--text-strong); background: var(--nav-active); }
+.jump-list__row.is-active .jump-list__text { font-weight: 550; }
+.jump-list__row:focus-visible, .message-outline__rail:focus-visible {
+  outline: 2px solid var(--nav-focus);
+  outline-offset: -2px;
 }
+@media (forced-colors: active) {
+  .jump-list__row.is-active { outline: 1px solid Highlight; outline-offset: -2px; }
+}
+.jump-list__empty { margin: 13px; color: var(--text-muted); font-size: var(--type-secondary); }
 
 .jump-list__text {
   flex: 1 1 auto;
@@ -3588,7 +3605,7 @@
 .jump-list__time {
   flex: 0 0 auto;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--type-meta);
   font-variant-numeric: tabular-nums;
 }
 

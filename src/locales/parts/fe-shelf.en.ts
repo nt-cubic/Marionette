@@ -130,7 +130,7 @@ export const en = {
   "shelf.removeProject": "Remove project",
   "shelf.deleteConversation": "Delete conversation",
   "shelf.confirmDelete": "Confirm",
-  "shelf.removeProjectDesc": "Removes it from the list only; files on disk stay.",
+  "shelf.removeProjectDesc": "Your files and conversations stay in the original folder. Add it again to continue.",
   "shelf.deleteConversationDesc": "You have 8 seconds to undo; after that the local conversation history is removed.",
   "shelf.sessionDeleted": "Deleted conversation “{label}”",
   "shelf.importedSuffix": " · Imported",

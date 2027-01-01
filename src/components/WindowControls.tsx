@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Square, X } from "lucide-react";
-import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { isTauriRuntime } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { previewScene } from "../lib/mockScene";
@@ -8,6 +8,7 @@ import { SoftClose, SoftWinMax, SoftWinMin, SoftWinRestore, useSoftStyle } from 
 
 type WindowControlsProps = {
   className?: string;
+  children?: ReactNode;
   /** Secondary surfaces stay mounted; their close control hides the window. */
   onClose?: () => void;
 };
@@ -16,7 +17,7 @@ type WindowControlsProps = {
  * Frameless chrome buttons. Must NOT sit under a parent with
  * `data-tauri-drag-region` — drag steals mousedown and clicks never fire.
  */
-export function WindowControls({ className = "", onClose }: WindowControlsProps) {
+export function WindowControls({ className = "", onClose, children }: WindowControlsProps) {
   const t = useT();
   const soft = useSoftStyle();
   const [maximized, setMaximized] = useState(false);
@@ -93,7 +94,9 @@ export function WindowControls({ className = "", onClose }: WindowControlsProps)
   }, [onClose]);
 
   // Browser preview: only the reference scene draws them (canvas comparison).
-  if (!isTauriRuntime() && previewScene() !== "ref") return null;
+  if (!isTauriRuntime() && previewScene() !== "ref") {
+    return children ? <div className="window-controls">{children}</div> : null;
+  }
 
   return (
     <div
@@ -103,6 +106,7 @@ export function WindowControls({ className = "", onClose }: WindowControlsProps)
       onMouseDown={guard}
       onPointerDown={guard}
     >
+      {children}
       <button
         className="window-controls__btn"
         type="button"

@@ -109,7 +109,7 @@
 
 :root[data-style="soft"] .command-palette__hint {
   color: var(--text-faint);
-  font-family: Inter, "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-size: 11px;
 }
 

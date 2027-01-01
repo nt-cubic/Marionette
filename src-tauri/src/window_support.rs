@@ -12,6 +12,117 @@ use tauri::{
     AppHandle, Manager,
 };
 
+// Only confirmed transcript write failures prompt on exit. Nothing on the
+// normal close path waits for a renderer or tries to destroy a WebView.
+#[derive(Default)]
+struct SaveFailures {
+    sessions: std::collections::BTreeSet<String>,
+    revision: u64,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct UnsavedExit {
+    revision: u64,
+    sessions: Vec<String>,
+}
+
+impl SaveFailures {
+    fn note(&mut self, session: &str, saved: bool) {
+        let changed = if saved {
+            self.sessions.remove(session)
+        } else {
+            self.sessions.insert(session.to_owned())
+        };
+        if changed {
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+
+    fn prompt(&self, confirmed: Option<u64>) -> Option<UnsavedExit> {
+        if self.sessions.is_empty() || confirmed == Some(self.revision) {
+            return None;
+        }
+        Some(UnsavedExit {
+            revision: self.revision,
+            sessions: self.sessions.iter().cloned().collect(),
+        })
+    }
+}
+
+static SAVE_FAILURES: std::sync::LazyLock<Mutex<SaveFailures>> =
+    std::sync::LazyLock::new(|| Mutex::new(SaveFailures::default()));
+
+pub(crate) fn note_transcript_save(session: &str, saved: bool) {
+    if let Ok(mut failures) = SAVE_FAILURES.lock() {
+        failures.note(session, saved);
+    }
+}
+
+/// Loading a missing prefix can prevent even starting a transcript write.
+/// Only the failing path needs this notification. A successful write clears it.
+#[tauri::command]
+pub fn mark_transcript_unsaved(session_id: String) {
+    note_transcript_save(&session_id, false);
+}
+
+pub(crate) fn request_quit(app: &AppHandle, confirmed: Option<u64>) {
+    use tauri::Emitter;
+    let prompt = SAVE_FAILURES
+        .lock()
+        .ok()
+        .and_then(|failures| failures.prompt(confirmed));
+    if let Some(prompt) = prompt {
+        show_main_window(app);
+        let _ = app.emit_to("main", "marionette-unsaved-exit", prompt);
+        return;
+    }
+    crate::shutdown_and_exit(app);
+}
+
+// A hidden detached renderer can be retired. Give it a chance to save its
+// unsaved conversation before handing its ownership back to the main window.
+pub(crate) fn retry_before_hiding(app: &AppHandle, label: &str) -> bool {
+    use tauri::Emitter;
+    let Some(id) = label.strip_prefix("detached-") else {
+        return false;
+    };
+    let failed = SAVE_FAILURES
+        .lock()
+        .is_ok_and(|failures| failures.sessions.contains(id));
+    if failed {
+        // Even if the listener is currently being reattached, a failed
+        // notification is not permission to discard the only live copy.
+        let _ = app.emit_to(label, "marionette-retry-before-hide", id);
+    }
+    failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_confirmation_is_scoped_to_the_set_of_failed_conversations() {
+        let mut failures = SaveFailures::default();
+        assert!(failures.prompt(None).is_none());
+        failures.note("a", false);
+        let first = failures.prompt(None).unwrap();
+        assert_eq!(first.sessions, ["a"]);
+        failures.note("a", false);
+        failures.note("b", true);
+        assert!(failures.prompt(Some(first.revision)).is_none());
+        failures.note("b", false);
+        let next = failures.prompt(Some(first.revision)).unwrap();
+        assert_eq!(next.sessions, ["a", "b"]);
+        failures.note("a", true);
+        assert_eq!(failures.prompt(Some(next.revision)).unwrap().sessions, ["b"]);
+        failures.note("b", true);
+        assert!(failures.prompt(None).is_none());
+        failures.note("a", false);
+        assert!(failures.prompt(Some(first.revision)).is_some());
+    }
+}
+
 static BACKGROUND_MODE: AtomicBool = AtomicBool::new(false);
 
 /// 托盘句柄：TrayIcon 被 drop 即移除图标，用 Option 持有做「常驻开/关 ↔
@@ -32,6 +143,9 @@ fn show_main_window(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.as_ref().show();
         let _ = main.show();
+        if main.is_minimized().unwrap_or(false) {
+            let _ = main.unminimize();
+        }
         let _ = main.set_focus();
     }
 }
@@ -103,7 +217,7 @@ fn tray_show(app: &AppHandle) {
         .on_menu_event(|tray, event| {
             let app = tray.app_handle();
             if event.id() == "tray-quit" {
-                crate::shutdown_and_exit(app);
+                request_quit(app, None);
             } else if event.id() == "tray-show" {
                 show_main_window(app);
             }
@@ -173,6 +287,6 @@ pub fn set_background_mode(app: AppHandle, enabled: bool) {
 
 /// Real exit from the UI: engine kill, stop agents, then exit.
 #[tauri::command]
-pub fn quit_app(app: AppHandle) {
-    crate::shutdown_and_exit(&app);
+pub fn quit_app(app: AppHandle, confirmed_revision: Option<u64>) {
+    request_quit(&app, confirmed_revision);
 }

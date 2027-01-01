@@ -139,6 +139,17 @@ check("parallel spawn_subagent tools stay as their own cards", () => {
   assert.ok(clustered.every((unit) => unit.kind === "row"));
 });
 
+check("fold identity survives new steps at both ends and across two earlier pages", () => {
+  const run = (start: number, count: number, origin: number) => clusterActivityRuns(
+    Array.from({ length: count }, (_, i) => ({ key: String(i), event: thought, index: start + i })),
+    origin,
+  )[0]!.key;
+  assert.equal(run(0, 2, 0), run(4, 12, -8));
+  assert.equal(run(0, 3, -8), run(5, 6, -16));
+  assert.equal(run(2, 3, 0), run(10, 6, -8));
+  assert.notEqual(run(0, 3, -8), run(4, 12, -8));
+});
+
 check("thought sits in the same cluster as following tools", () => {
   const units = [
     { key: "thought", event: thought, index: 0 },

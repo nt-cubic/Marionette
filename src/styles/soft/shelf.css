@@ -52,20 +52,7 @@
   color: var(--accent);
 }
 
-/* Section headers: quiet 11px caps with a 22px plus. */
-:root[data-style="soft"] .project-tree .shelf-group.shelf-group,
-:root[data-style="soft"] .project-tree .chat-section__header.chat-section__header {
-  height: 26px;
-  padding: 0 16px;
-}
-
-:root[data-style="soft"] .project-tree .shelf-group__label,
-:root[data-style="soft"] .project-tree .chat-section__title.chat-section__title {
-  color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 600;
-}
-
+/* All three section headers share a 22px action target. */
 :root[data-style="soft"] .project-tree .shelf-group__add.shelf-group__add,
 :root[data-style="soft"] .project-tree .chat-section__new.chat-section__new {
   border-radius: var(--radius-ctl);
@@ -107,37 +94,13 @@
   background-color: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
-/* Selected conversation: raised tile + 3px left agent-ink bar + bold title.
-   Use background-color so an active+running row composes cleanly with the hatch. */
+/* The raised surface marks the selection. Use the dot for agent and activity. */
 :root[data-style="soft"] .project-tree .session-row.session-row.is-active,
 :root[data-style="soft"] .project-tree .chat-row.chat-row.is-active {
   position: relative;
   background-color: var(--raised);
   box-shadow: var(--sh-raise);
   color: var(--text-strong);
-}
-
-:root[data-style="soft"] .project-tree .session-row.session-row.is-active::before,
-:root[data-style="soft"] .project-tree .chat-row.chat-row.is-active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 3px;
-  border-radius: 0 2px 2px 0;
-  background: var(--agent-ink, var(--accent));
-  pointer-events: none;
-}
-
-/* Running conversation: diagonal hatch texture only (no raised card) so
-   non-active running rows never impersonate the selected conversation. */
-:root[data-style="soft"] .project-tree .session-row.session-row.is-running,
-:root[data-style="soft"] .project-tree .session-row.session-row.is-starting,
-:root[data-style="soft"] .project-tree .chat-row.chat-row.is-running,
-:root[data-style="soft"] .project-tree .chat-row.chat-row.is-starting {
-  background-image: repeating-linear-gradient(135deg, var(--hatch) 0 1px, transparent 1px 6px);
-  border-radius: var(--radius-ctl);
 }
 
 /* Press a row: darker than hover. */
@@ -479,13 +442,12 @@
   color: var(--text-strong);
 }
 
-:root[data-style="soft"] .project-tree .session-row .session-row__time,
-:root[data-style="soft"] .project-tree .session-row .session-row__recency {
+:root[data-style="soft"] .project-tree .session-row .session-row__time {
   font-size: 11px;
   color: var(--text-faint);
 }
 
-/* Section heads (员工 / 项目 / 聊天): 26px, 11px 600 faint, text edge at 16px. */
+/* Section headers align with the first text column. */
 :root[data-style="soft"] .project-tree .shelf-group.shelf-group,
 :root[data-style="soft"] .project-tree .chat-section__header.chat-section__header {
   height: 26px;
@@ -496,9 +458,10 @@
 
 :root[data-style="soft"] .project-tree .shelf-group__label.shelf-group__label,
 :root[data-style="soft"] .project-tree .chat-section__title.chat-section__title {
-  font-size: 11px;
+  font-size: var(--type-secondary);
+  line-height: var(--leading-secondary);
   font-weight: 600;
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 
 :root[data-style="soft"] .project-tree .project-tree__body.project-tree__body {
@@ -622,7 +585,7 @@
 }
 
 :root[data-style="soft"] .project-tree .project-row.project-row {
-  grid-template-columns: 12px minmax(0, 1fr);
+  grid-template-columns: 12px minmax(0, 1fr) auto;
   column-gap: 9px;
 }
 
@@ -727,26 +690,12 @@
 
 /* 更多: 26px, text at the session indent. */
 :root[data-style="soft"] .project-tree .chat-section > .shelf-clip__more {
-  height: 26px;
+  height: 28px;
   margin: 1px 6px 0;
-  padding: 0 10px 0 28px;
+  padding: 0 10px 0 44px;
   font-size: 11px;
   color: var(--text-faint);
   justify-content: flex-start;
-}
-
-/* Section-head buttons (+ / 项目库) appear on hover, like the canvas .hd .ib. */
-:root[data-style="soft"] .project-tree .shelf-group .shelf-group__actions,
-:root[data-style="soft"] .project-tree .chat-section__header .chat-section__new {
-  opacity: 0;
-  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
-}
-
-:root[data-style="soft"] .project-tree .shelf-group:hover .shelf-group__actions,
-:root[data-style="soft"] .project-tree .shelf-group:focus-within .shelf-group__actions,
-:root[data-style="soft"] .project-tree .chat-section__header:hover .chat-section__new,
-:root[data-style="soft"] .project-tree .chat-section__header:focus-within .chat-section__new {
-  opacity: 1;
 }
 
 /* The open project is not marked in the Soft rail (no tint, no accent edge). */
@@ -756,10 +705,15 @@
   box-shadow: none;
 }
 
-/* Every conversation dot carries its agent ink (canvas), parked ones included. */
-:root[data-style="soft"] .project-tree .session-row.is-exited .session-row__dot,
-:root[data-style="soft"] .project-tree .chat-row.is-exited .chat-row__dot {
+/* A parked selection still shares its identity with the active tab. */
+:root[data-style="soft"] .project-tree .session-row.is-active .session-row__dot.is-ink,
+:root[data-style="soft"] .project-tree .chat-row.is-active .chat-row__dot {
   background: var(--agent-ink, var(--text-faint));
+}
+
+:root[data-style="soft"] .project-tree .session-row:not(.is-active) .session-row__dot.is-ink:not(.is-busy),
+:root[data-style="soft"] .project-tree .chat-row:not(.is-active) .chat-row__dot:not(.is-busy) {
+  background: color-mix(in srgb, var(--agent-ink, var(--text-faint)) 68%, var(--text-faint));
 }
 
 /* Vertical rhythm, measured against the canvas column (flex column, 1px gap):
@@ -802,7 +756,9 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding-top: 1px;
+  /* Keep the selected row's shadow and keyboard focus ring inside the scroll clip. */
+  padding-block: 4px 6px;
+  margin-block: -3px -6px;
 }
 
 /* Canvas rows have no border; a transparent 1px edge pushed every label down 1px. */
@@ -827,8 +783,7 @@
   margin-top: 10px;
 }
 
-/* Waiting / error / done tail dot (canvas .wt: 6px, flush right). The hidden age
-   collapses so the dot sits at the row end; hovering swaps in the age. */
+/* Waiting / error / done tail dot (6px, flush right). */
 :root[data-style="soft"] .project-tree .session-row__time .shelf-row-status,
 :root[data-style="soft"] .project-tree .chat-row .shelf-row-status {
   display: inline-block;
@@ -836,10 +791,6 @@
   height: 6px;
   margin: 0;
   vertical-align: middle;
-}
-
-:root[data-style="soft"] .project-tree .session-row:not(:hover):not(:focus-within):not(.is-more-open) .session-row__recency {
-  display: none;
 }
 
 /* Rows span the full rail (no reserved scrollbar lane, like the canvas). */
@@ -977,16 +928,6 @@
   overflow: visible;
 }
 
-:root[data-style="soft"] .project-tree__body > .sidebar-bottom.sidebar-bottom {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-  background: var(--soft-paint-side);
-  background-attachment: fixed;
-  background-size: 100vw 100vh;
-  background-repeat: no-repeat;
-}
-
 /* "更多" under a clipped list: the shared fade paints a solid --panel strip
    over the last rows. Soft's sidebar is see-through, so that strip reads as a
    white band. Fade the last row itself instead. */
@@ -1011,4 +952,47 @@
 /* Line "更多" up with the session titles above it (text starts 50px in). */
 :root[data-style="soft"] .project-tree .shelf-clip--sessions .shelf-clip__more.shelf-clip__more {
   padding-left: 50px;
+}
+
+/* Inactive rows keep the identity slot, so the titles never shift on hover.
+   Running work and action-required states remain visible at rest. */
+:root[data-style="soft"] .project-tree .session-row:not(:is(.is-active,:hover,:focus-within,.is-more-open)) .session-row__dot.is-ink:not(.is-busy),
+:root[data-style="soft"] .project-tree .chat-row:not(:is(.is-active,:hover,:focus-within,.is-more-open)) .chat-row__dot:not(.is-busy) {
+  opacity: 0;
+}
+:root[data-style="soft"] .project-tree :is(.chat-row,.session-row):not(:is(.is-active,.is-running,.is-selected,:focus-within,:hover)) :is(.session-row__content,.chat-row__content strong) {
+  color: color-mix(in srgb, var(--text) 68%, var(--text-muted));
+  font-weight: 400;
+}
+:root[data-style="soft"]:not([data-density]) .project-tree .chat-list { --chat-row-h: 35px; }
+:root[data-style="soft"]:not([data-density]) .project-tree .chat-row.chat-row,
+:root[data-style="soft"]:not([data-density]) .project-tree .chat-row .chat-row__select,
+:root[data-style="soft"]:not([data-density]) .project-tree .session-row.session-row:not(.session-row--empty),
+:root[data-style="soft"]:not([data-density]) .project-tree .session-row .session-row__select.session-row__select {
+  min-height: 35px;
+}
+:root[data-style="soft"]:not([data-density]) .project-tree .shelf-group.shelf-group,
+:root[data-style="soft"]:not([data-density]) .project-tree .chat-section__header.chat-section__header { min-height: 32px; }
+:root[data-style="soft"] .project-tree .chat-section button.chat-section__title {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0;
+  font-family: inherit;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-ctl);
+  cursor: pointer;
+}
+:root[data-style="soft"] .project-tree .chat-section button.chat-section__title:hover { color: var(--text-strong); }
+:root[data-style="soft"] .project-tree .chat-section button.chat-section__title:focus-visible { outline: 2px solid var(--accent); }
+:root[data-style="soft"] .chat-section__title .chat-section__chev { opacity: .65; transform: rotate(90deg); }
+:root[data-style="soft"] .chat-section__title[aria-expanded="false"] .chat-section__chev { transform: none; }
+:root[data-style="soft"] .project-tree .session-row__dot.is-ink:not(.is-busy),
+:root[data-style="soft"] .project-tree .chat-row__dot:not(.is-busy) { transition: opacity var(--dur-fast) var(--ease-out); }
+
+:root[data-style="soft"] .project-tree .chat-list:not(.is-expanded) {
+  /* Each visible row has a 1px gap, with 10px of focus-ring clearance. */
+  max-height: calc(var(--chat-list-preview, 5) * (var(--chat-row-h) + 1px) + 9px);
 }

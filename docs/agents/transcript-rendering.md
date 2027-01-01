@@ -8,6 +8,12 @@
 - 对话图片小节（2026-11-09，右栏「图片」+ 大图查看器）
 - 对话手感（2026-12-10：流式节拍 / 按块渲染 / 跟随与阅读 / 原地滚动）
 
+## 上下文压缩记录
+
+- 见 `src/lib/compaction.ts`。独立事件、摘要片段和 `session_info_update` 中的压缩记录写入 `notice`，同一会话、同一轮、同一压缩编号只生成一行。结束后忽略迟到的片段，完整摘要可补全同一结果。旧记录继续可读。
+- 只有 Agent 报告了正整数才显示前后数量。展开后用纯文本展示，复制按钮只复制摘要。中断后没有结束状态的记录在重开时显示结果未确认。原始消息和账本独立保留。
+- 回归覆盖 `scripts/verify-compaction.mts`、`node scripts/ui/workbench.mjs compact-row` 和 Windows S39。
+
 ## 富文本渲染管线（2026-10-26 接线定稿）
 
 MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成式卡片）。库件在 `5adf569` 入库、本次接线；改前先过这几条：
@@ -16,7 +22,8 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
 - **守卫式单美元行内公式（2026-11-09，移植 codeg inline-dollar-math）**：`inlineDollarMath.ts::normalizeInlineDollarMath` 在 `normalizeMathDelimiters` **之后**跑——紧贴、同行、像 TeX 的 `$…$`（`$x^2$`、`$E=mc^2$`、`$f(x)$`、纯字母符号）重写成 `$$…$$` 行内；货币对（`$5 to $10`）、shell 展开（`$HOME`/`${…}`/`$(…)`）、代码/行内代码/原始 HTML（mdast 按位屏蔽，含流式未闭围栏）、display 围栏内部、读不懂的一律保持字面。改守卫条件 = 先跑 `verify-inline-dollar.mts`（57 项，两个字面场景是刻意保护面）。
 - **math 归一化别动围栏内**：`normalizeMathDelimiters` 只在围栏外做两件事——`\[..\]`→`$$..$$`，**整行只有一对 `$$..$$`**（body 无 `$`）的转成多行 block 形式。后者是因为 micromark 的 math **flow**（display）要求 `$$` 后接行尾，单行 `$$E=mc^2$$` 原本只解析成段落内 text math（inline）。prose 里嵌着的 `$$..$$` 保持 inline。先跑 `prepareMarkdownForRender` 再归一化（修好围栏才判得准）。
 - **hooks 顺序红线**：`MarkdownBody` 的 hooks（scan/useMemo/useMathPack）必须在 `if (!text) return null` **之前**——text 在空/非空间翻转时早退会打断 hook 链。
-- **spec 卡片（生成式 UI）**：`SpecCard.tsx` 渲染 `specSchema.ts` 校验过的 card/table/steps/chart；chart 是零依赖手绘（bar=flex 条、line=SVG polyline、pie=stroke-dasharray 圆环），系列色走 `.md-spec__series-N` 自定义属性（主题 token 派生，深浅主题免费）。actions 按钮**只派发** `SPEC_ACTION_EVENT`（`marionette:spec-action`，detail=prompt 字符串），`App.tsx` 监听后 `prefillComposer`（只预填不自动发）。解析三道防护（JSON 容错/原型污染+深度/形状+尺寸上限）+ React 错误边界兜渲染异常；流式未完 JSON 安静显示「等待数据完整」+ 源码。
+- **spec 卡片（生成式 UI）**：`SpecCard.tsx` 渲染 `specSchema.ts` 校验过的 card/table/steps/chart/canvas。chart 是零依赖手绘（bar=flex 条、line=SVG polyline、pie=stroke-dasharray 圆环），系列色走 `.md-spec__series-N` 自定义属性（主题 token 派生，深浅主题免费）。actions 按钮**只派发** `SPEC_ACTION_EVENT`（`marionette:spec-action`，detail=prompt 字符串），`App.tsx` 按触发按钮所属的 `data-spec-session` 确定目标。只有直接发给 window 的旧快捷键事件使用焦点会话。结构化画布引用先在对应输入框内预览标题、目标和所选内容，明确追加前不改草稿，任何情况下都不自动发。筛选或收起分组时保留选择并提示隐藏计数。有效载荷变更才重置卡片，追加后续正文保留当前状态。`node scripts/ui/workbench.mjs canvas insert` 验证分屏与追加。解析三道防护（JSON 容错/原型污染+深度/形状+尺寸上限）+ React 错误边界兜渲染异常；流式未闭合的 spec 围栏只显示接收状态，停止后仍未闭合或数据非法才展示原文。用户输入、引用段落、思考和外层代码示例保留为代码。
+- **画布阅读位置**　`ConversationCanvas.tsx` 用 `CanvasOwner` 提供的消息对象做 WeakMap 键。按块和围栏位置区分同一条回复中的画布，校验内容一致后才恢复选择、筛选、折叠组与内部滚动位置。切换筛选条件回到第一项，折叠或虚拟列表回收不清除。只在内存中记住交互，重载记录、重启应用或替换消息对象后不保证保留。见 Windows S36 和 `scripts/ui/conversation-canvas.mjs`。
 - **类型坑**：`requireStr` 必须是 `{ok:true|false}` 判别联合——可选属性联合在真值检查下不收窄，`string|undefined` 会漏进严格调用点。CSS 导入类型来自 `src/vite-env.d.ts` 的 `vite/client`（katex css 动态 import 靠它）。`remarkPlugins` 里带配置的插件要显式元组类型，数组推断进不了 `PluggableList`。
 - 样式在 `src/styles/rich-markdown.css`（经 app.css @import，位于 transcript.css 之后）；shiki 双主题 span 颜色 = `var(--shiki-dark)`，`[data-theme="white"]` 下切 `--shiki-light`。
 - 回归：`npx tsx scripts/verify-rich-markdown.mts`（scan/归一化/spec schema，24 项）。
@@ -27,7 +34,7 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
 
 - **数据现算，不新增存储**：`lib/seenImages.ts::collectSeenImages` 从当前对话事件折出（You 卡 `attachments` + `tool_call` 的 `images` / 路径），同一张图只算一次、时间与定位取最近一次；`useSeenImages` 节流（1.5s 前沿 + 后沿，结果没变不换引用）——流式每个分块都会 bump events，别在 App 里直接 `useMemo` 扫。只统计**已加载**的对话（`isHeadTruncated` → 页脚提示），更早的随「加载更早」增加。**回复正文里的图也收（2026-12-16，`via:"reply"`）**：`replyImageTargets` 用 mdast 解析，代码块里的不算；只在回复里出现过的图标 `replyOnly`，不计入 token 估算。文案口径是「读到 / 附上的图」，**不是「模型看过」**——我们只知道发了什么。
 - **「在对话中定位」**：App 派发 `marionette-locate-seen`（`{sessionId, ref}`），SessionView 用 `findSeenEventIndex(visibleEvents, ref)` + 与查找命中同一套 renderUnit 定位，给该单元加 `is-locate-hit` 1.4s。**下标必须按 `visibleEvents`（去掉 file_change）算**，renderUnit 的 index 就是它的下标，别换成 displayEvents。图在折叠的过程卡里时闪的是整张过程卡。
-- **能不能看图 = 三态，只信别人报的**（`lib/imageSupport.ts`：`yes` / `no` / `unknown`，只有明确 `no` 才变灰并写「没送到它那里」，`unknown` 什么都不提示）。来源：agent 层是 ACP initialize 的 `promptCapabilities.image` → Rust `CapabilitySnapshot.agent_prompt_image: Option<bool>`（None = 没说）；模型层是 `availableModels[]` 里的 `model_entry_images`（尽力而为：布尔 `supportsImage(s)`/`vision`、`inputModalities`/`modalities[.input]`、`capabilities.*`，**没有任何按模型名猜的表**）→ `model_images`；桥接模型（`marionette/…`）走引擎目录的 `engine_model_images` 命令（读缓存目录，不拉起引擎）。**坑**：magpie 对没有任何元数据的条目（`context_window == 0`）把 `images` 默认成 false，那是「不知道」不是「不能」——`image_flags_from_rows` 只报 `images == true` 或带元数据的条目。**旧字段 `prompt_image: bool` 仍恒为 true（发送路径不变），别把它当 agent 的真实声明读**；agent 明确报 `image:false` 时发送仍会带图块（与以前一致），要不要拦是单独的产品决定。本机日志实测：目前见到的 agent 都报 `image:true`，原生 agent 的模型列表里没有见到任何模态字段，所以原生模型多数是 `unknown`。
+- **能不能看图 = 三态，只信别人报的**（`lib/imageSupport.ts`）。Agent、原生模型或共享模型目录任何一层明确拒绝图片都判为 `no`。其余情况下，模型目录明确支持就判为 `yes`，否则为 `unknown`。草稿有图片时对 `no` 标明限制来源，对 `unknown` 只提示尚未确认。移除最后一张图片后提示消失。查看历史时不根据当前能力推断以前是否送达。来源：agent 层是 ACP initialize 的 `promptCapabilities.image` → Rust `CapabilitySnapshot.agent_prompt_image: Option<bool>`（None = 没说）；模型层是 `availableModels[]` 里的 `model_entry_images`（尽力而为：布尔 `supportsImage(s)`/`vision`、`inputModalities`/`modalities[.input]`、`capabilities.*`，**没有任何按模型名猜的表**）→ `model_images`；桥接模型（`marionette/…`）走引擎目录的 `engine_model_images` 命令（读缓存目录，不拉起引擎）。**坑**：magpie 对没有任何元数据的条目（`context_window == 0`）把 `images` 默认成 false，那是「不知道」不是「不能」——`image_flags_from_rows` 只报 `images == true` 或带元数据的条目。**旧字段 `prompt_image: bool` 仍恒为 true（发送路径不变），别把它当 agent 的真实声明读**；agent 明确报 `image:false` 时发送仍会带图块（与以前一致），要不要拦是单独的产品决定。本机日志实测：目前见到的 agent 都报 `image:true`，原生 agent 的模型列表里没有见到任何模态字段，所以原生模型多数是 `unknown`。
 - **组件**在 `components/seen/`：`SeenThumb`（共用缩略图，左缘 2px 来源色条：绿 = 你附的、`--agent-ink` = 工具产生的）、`SeenImagesSection`（右栏小节：默认一行 4 张 + 「+N」，展开 3 列按「刚刚/今天/昨天/M·D」分组、可切 全部·你的·工具，一次最多 60 张；开合存 localStorage `marionette-seen-images-open`）、`SeenImageViewer`（← → 翻页、L 定位、Esc 关；缩放拖拽用 `lib/usePanZoom`，`ImageLightbox` 也改用同一个 hook，行为不变）。图片走 asset 协议懒加载（`SeenImageImg`，失败回退 Rust 读取），**别把整库解成 data URL 放进内存**。样式 `styles/seen-images/`，i18n 片段 `fe-seen{shell,rail,view}`。分区组件由 GLM 5.3 子代理按简报实现。
 - 回归：`npx tsx scripts/verify-seen-images.mts`（收集 / 去重 / 分组 / 定位 / 三态）+ `cargo test --bin marionette -- model_entry_images model_images_come_from image_flags_skip`。
 
@@ -101,7 +108,25 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
   （每个聊天都这样）；agent 自己做的事不动读者。按「末尾那条非 synthetic 的
   user_message 换了」识别，第一次看到某个对话（打开、切换、恢复）不跳。已经在底部时
   不走 `jumpToBottom`（省一次全量重测）。
-- **「回到底部」是弹簧滑行，不是瞬移**（2026-12-10，移植 Rune `Tx::scroll_to_bottom` +
+- **长对话更换可见行**。虚拟列表跳转可以在总条数、挂载条数都不变的情况下替换屏幕上的所有行。
+  `TranscriptView` 只监听列表的直接子节点增删，在尺寸回调前解除已卸载行的监听并接入新行。
+  桌面帧采样也要及时换掉它自己观察的尾行，否则测试本身会制造 `ResizeObserver loop` 错误。
+  流式测试记录这类错误并判为失败。保留浏览器的原始错误事件。
+- **减少动效**。不要全局设置正值的 `transition-duration` 来模拟关停。
+  默认的 `transition-property: all` 会让列表占位高度滞后一帧，放大窗口后可能持续来回跳。
+  `paged-history` 会检查前后两页、最后一行、占位高度和连续帧。动效打开时保留滑行。
+- **切换对话后保留阅读位置**。`SessionView` 让 `TranscriptView` 以 `session.id` 为 key。
+  让旧列表在自己的行卸载时记录滚动位置，避免读到新对话的高度。不要把这个 key 扩大到输入框。
+  `useSearchJump` 只让仍然有效的请求定位消息。跨对话查找失败或取消时，通知提供“返回原对话”。
+  用户自己切走后丢弃迟到的查找结果。回归场景见桌面 S33 和工作台 `jump`。
+- **向前翻页时保持读到的那一行**。磁盘读取期间用户可以继续滚动。
+  `VirtualRows` 在 React 提交前用 `getSnapshotBeforeUpdate` 记录首个可见行和它距列表顶部的偏移，
+  插入后在绘制前按差值调整一次。普通阅读仍交给浏览器。
+  `useHistoryOrigin` 分开跟踪可见事件和渲染行的起点，连续工具会并成一行。
+  保留 React key 时使用相对下标，查找、提问序号和跳转仍用当前实际下标。
+  `useVirtualWindow` 在选择窗口前平移已测行高，提交后才更新共享缓存。
+  回归用 `node scripts/ui/workbench.mjs paged-history locate` 和桌面 S32、S33。
+- **「回到底部」的滑动与落点**（2026-12-10，移植 Rune `Tx::scroll_to_bottom` +
   `motion::GLIDE`）：`jumpToBottom` 用临界阻尼弹簧（`GLIDE_SECONDS = 0.32`，ω = 2π/0.32，
   |位移| < 0.1pt 且速度 < 4pt/s 落地）每帧重定目标——路上量出来的行会把行程延长；超过
   `GLIDE_REACH = 2` 个视口先跳一段再滑（和 Rune 同值）。**滑行期间视口不跟内容**
@@ -111,6 +136,9 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
   就放手）；**虚拟窗口的尺寸补偿写在滚动事件里也算「应用自己的滚动」**
   （`useVirtualWindow` 的 `onCompensate` → `markOwnScroll` 标 `pinnedScrollTopRef`），否则
   滑行路上行的补偿会被当成读者滚动、把滑行取消在半路。
+  `stepBottomGlide` 保留小数位置，下一帧只加上浏览器实际位置相对上次写入回读值的变化，
+  避免在高刷屏上因取整而停在最后几像素。输出仍在增长时，距末尾 40px 内把位置和速度交回自动跟随。
+  系统开启减少动态效果时直接定位。用 `--feel --only F9` 检查回复结束前就能重新跟随。
 - **原地滚动**（`components/RollingText.tsx` + `lib/rollText.ts` + `lib/useDwelledValue.ts`）：
   只有变的那一截上下换，行高不动；运行中调用块的 tally 与状态词每个值至少停 500ms
   （`STATUS_DWELL_MS`），结束后立刻出最终状态。**只给低频、有意义的变化**，计时器
@@ -159,11 +187,14 @@ MarkdownBody 之上的懒加载富文本（公式/代码高亮/流程图/生成�
   运行中的标志是沿卡边顺时针绕行的一段光（`.activity-group.is-live::after`，6s 一轮），soft 样式曾把它关掉，别再关。
   这段光要**亮着绕完整一圈**（从左上起，4% 亮起、68% 开始淡出、75% 到 360°）：以前 8%–55% 才亮，宽卡上只看得见底边那一段（2026-12-18）。
 - **运行中的轨迹图 + 思考在回合转到回复时折掉，不是一帧消失**（`ActivityPanel` 的 `useTraceExit`，同折叠弹簧 0.26s）：
-  轨迹图和思考小窗在 tally 上方折掉，退出前通过 `onTraceExitStart` 先让视口以 tally 为锚；贴底时活动行每次尺寸变化都由 `snapTailToEnd` 精确钉住，不再先跳到上面再滑回来。思考小窗固定六行（`THOUGHT_MAX_PX`），和轨迹图隔 10px。
+  轨迹图和思考小窗在 tally 上方折掉，退出前通过 `onTraceExitStart` 先让视口以 tally 为锚；贴底时活动行每次尺寸变化都由 `snapTailToEnd` 精确钉住，不再先跳到上面再滑回来。思考预览默认两行（40px），展开实时轨迹后最多六行（`THOUGHT_MAX_PX`）。
+- **历史中展开工具卡**。较早的行可能在窗口滚动后才挂载。展开期间单独观察被点击的活动组，
+  收起、读者滚动或组件卸载时清理观察。柔和主题展开第一帧保持 32px 最小高度和垂直居中，
+  避免在列表顶端出现无处补偿的 2px 上移。测量时区分布局前的逐帧读数和布局修正后的实际位置。
 - **活动组以 tally 为底锚（2026-12-22）**：`ActivityPanel` 的外层 `details` 用 `display:flex; flex-direction:column-reverse` 让展开的 body 显示在 summary（tally）上方，DOM 顺序仍保持 summary 在前。`TranscriptView` 在 `ResizeObserver` 检测到活动行高度变化时，贴底走 `snapTailToEnd`（同一帧把 `scrollTop` 设为 `contentHeight - clientHeight`，取消 follow 帧与 spare），阅读历史走 `foldAnchorScrollTop` 把被点或刚结束的 tally 拉回原视口 Y；`beginFoldAnchor` 由手动开合、实时轨迹退场与回合结束触发，`ACTIVITY_FOLD_MS + 140` 后释放。最终回复和 tally 留在输入框上沿，轨迹和详情在其上方原地收起/展开。回归：`verify-activity-cluster`、`verify-transcript-scroll`、`--feel --trace` 的实时轨迹回合。
 - **短列表和长列表是同一个 `VirtualRows`**（`windowed`）：满 48 行开始开窗时不重挂、不丢真实行高。以前换组件，
   总高当场少 1600px。行高补偿按**元素自己的上次高度**算，不按下标——前面插一张卡，下标就全错位了。
-- **活动卡明细默认收起**（`activityFoldOpen`）：运行中和完成后都只有用户点击才展开；实时轨迹仍在 900ms 后独立出现，短促的工具调用始终只是一行。
+- **活动卡明细默认收起**（`activityFoldOpen`）：运行中和完成后都只有用户点击才展开；持续运行 900ms 后展示思考摘要与独立的实时轨迹开关，是否展开轨迹由 `marionette.liveTimeline` 记住。短促工具调用只占一行。
 - **回复卡底栏等回合结束才出现 = Rune 的收尾交接**（SessionView `footerState` + `.event-card__footer-slot`，
   opencode-rune `working/fade.rs`）：路由 · 耗时 · token 和分叉/复制按钮属于「答完的回复」——回复所在
   的回合还在跑时**底栏连位置都不占**（不渲染；2026-12-11 用户否掉了「先占位、看不见」的白条），回合

@@ -172,6 +172,67 @@ fn wake_inbox_rebuilds_from_undelivered_ledger_events() {
 }
 
 #[test]
+fn completed_worker_only_makes_its_owners_promise_due() {
+    use crate::chief::commitments::{self, Commitment, CommitmentStatus};
+    let guard = lock_sandbox();
+    let root = sandbox_root("condition-owner");
+    store::set_root_override_for_tests(Some(root.clone()));
+    staff::set_root_override_for_tests(Some(root.clone()));
+    commitments::set_root_override_for_tests(Some(root.clone()));
+    reset_for_tests();
+    let task = Task {
+        task_id: "delivery".into(),
+        chief_session_id: "old_session".into(),
+        staff_id: Some("staff_a".into()),
+        ..Default::default()
+    };
+    let mut registry = staff::StaffRegistry::new();
+    registry.add(staff::StaffProfile {
+        staff_id: "staff_b".into(),
+        session_id: "old_session".into(),
+        ..Default::default()
+    }).unwrap();
+    staff::save(&registry).unwrap();
+    assert_eq!(wake_target(&task, "old_session"), None);
+    registry.add(staff::StaffProfile {
+        staff_id: "staff_a".into(),
+        session_id: "new_session".into(),
+        ..Default::default()
+    }).unwrap();
+    staff::save(&registry).unwrap();
+    assert_eq!(wake_target(&task, "old_session").as_deref(), Some("new_session"));
+    commitments::with_ledger(|ledger| {
+        for id in ["staff_a", "staff_b"] {
+            ledger.add(Commitment {
+                commitment_id: format!("check_{id}"),
+                staff_id: id.into(),
+                condition: Some("task:delivery:completed".into()),
+                text: "验收测试报告".into(),
+                ..Default::default()
+            })?;
+        }
+        Ok(())
+    }).unwrap();
+    activate_task_condition(&task, TaskStatus::Interrupted);
+    assert_eq!(commitments::load().get("check_staff_a").unwrap().status, CommitmentStatus::Open);
+    activate_task_condition(&task, TaskStatus::Completed);
+    let saved = commitments::load();
+    let due = saved.get("check_staff_a").unwrap();
+    assert_eq!(due.status, CommitmentStatus::Due);
+    assert_eq!(due.completed_at, None);
+    assert_eq!(saved.get("check_staff_b").unwrap().status, CommitmentStatus::Open);
+    commitments::with_ledger(|ledger| ledger.complete("check_staff_a", now_ms())).unwrap();
+    activate_task_condition(&task, TaskStatus::Completed);
+    assert_eq!(commitments::load().get("check_staff_a").unwrap().status, CommitmentStatus::Done);
+    reset_for_tests();
+    commitments::set_root_override_for_tests(None);
+    staff::set_root_override_for_tests(None);
+    store::set_root_override_for_tests(None);
+    drop(guard);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn bootstrap_queue_keeps_only_the_latest_prompt() {
     let guard = lock_sandbox();
     reset_for_tests();
@@ -269,6 +330,7 @@ fn staff_worker_computer_use_follows_project_policy_and_fails_closed() {
         tasks.push(Task {
             staff_id: Some(profile.staff_id.clone()),
             chief_session_id: profile.session_id.clone(),
+            task_id: "task_worker_computer".into(),
             worker_session_id: Some("session_worker_computer".into()),
             project_id: "project_computer".into(),
             ..Default::default()
@@ -282,11 +344,50 @@ fn staff_worker_computer_use_follows_project_policy_and_fails_closed() {
     let mut enabled = profile;
     enabled.policy.allowed_projects[0].allow_computer_use = true;
     let mut registry = staff::load();
-    registry.update(enabled).unwrap();
+    registry.update(enabled.clone()).unwrap();
     staff::save(&registry).unwrap();
-    assert!(staff_commands::worker_computer_use_allowed(
-        "session_worker_computer"
-    ));
+    // A saved employee grant alone cannot restore a missing global grant.
+    assert!(!staff_commands::worker_computer_use_allowed("session_worker_computer"));
+    let mut global = crate::chief::types::ChiefConfig {
+        allowed_projects: enabled.policy.allowed_projects.clone(),
+        ..Default::default()
+    };
+    store::save_config(&global).unwrap();
+    assert!(staff_commands::worker_computer_use_allowed("session_worker_computer"));
+    let task = store::find_task("task_worker_computer").unwrap();
+    assert_eq!(recheck_start_mode(&task, RemoteMode::ReadOnly), Some(RemoteMode::ReadOnly));
+    assert_eq!(recheck_start_mode(&task, RemoteMode::ApproveWrites), Some(RemoteMode::ApproveWrites));
+    global.allowed_projects[0].remote_mode = RemoteMode::ReadOnly;
+    global.allowed_projects[0].allow_computer_use = false;
+    store::save_config(&global).unwrap();
+    let effective = staff_commands::config_for_staff(&enabled);
+    assert_eq!(effective.allowed_projects[0].remote_mode, RemoteMode::ReadOnly);
+    assert_eq!(recheck_start_mode(&task, RemoteMode::ApproveWrites), Some(RemoteMode::ReadOnly));
+    assert!(!staff_commands::worker_computer_use_allowed("session_worker_computer"));
+    assert!(staff_commands::worker_computer_use_allowed("ordinary_user"));
+    assert_eq!(staff::load().staff[0].policy.allowed_projects[0].remote_mode, RemoteMode::ApproveWrites);
+    global.allowed_projects[0].allowed_agents = vec!["different_agent".into()];
+    store::save_config(&global).unwrap();
+    assert!(active_staff_policy(&task).is_none());
+    global.allowed_projects[0].allowed_agents.clear();
+    global.allowed_projects[0].enabled = false;
+    store::save_config(&global).unwrap();
+    assert!(recheck_start_mode(&task, RemoteMode::ApproveWrites).is_none());
+    assert!(!staff_commands::config_for_staff(&enabled).allowed_projects[0].enabled);
+    let config = root.join("config.json");
+    assert!(config.exists());
+    std::fs::write(&config, "{").unwrap();
+    assert!(active_staff_policy(&task).is_none());
+    assert!(staff_commands::config_for_staff(&enabled).allowed_projects.is_empty());
+    global.allowed_projects = enabled.policy.allowed_projects.clone();
+    store::save_config(&global).unwrap();
+    assert!(staff_commands::worker_computer_use_allowed("session_worker_computer"));
+    let ledger = root.join("tasks.json");
+    let original = std::fs::read(&ledger).unwrap();
+    std::fs::write(&ledger, "{").unwrap();
+    assert!(!staff_commands::worker_computer_use_allowed("session_worker_computer"));
+    assert!(!staff_commands::notification_allowed("session_worker_computer", "task.completed"));
+    std::fs::write(&ledger, original).unwrap();
     staff::save(&staff::StaffRegistry {
         legacy_migration_completed_at: now_ms(),
         ..Default::default()
@@ -820,23 +921,40 @@ fn tasks_list_filters_by_chief_and_status() {
     let guard = lock_sandbox();
     let root = sandbox_root("tasks_list");
     store::set_root_override_for_tests(Some(root.clone()));
+    staff::set_root_override_for_tests(Some(root.clone()));
     reset_for_tests();
+    let mut registry = staff::StaffRegistry::new();
+    registry.add(staff::StaffProfile {
+        staff_id: "owner".into(),
+        session_id: "session_chief_list".into(),
+        ..Default::default()
+    }).unwrap();
+    staff::save(&registry).unwrap();
     let mine = Task {
+        task_id: "task_mine".into(),
         chief_session_id: "session_chief_list".into(),
         status: TaskStatus::Running,
         title: "我的任务".into(),
         ..Default::default()
     };
     let other = Task {
+        task_id: "task_other".into(),
         chief_session_id: "session_other".into(),
         status: TaskStatus::Running,
         ..Default::default()
     };
     store::with_tasks(|tasks| {
-        tasks.extend([mine.clone(), other]);
+        let stale = Task {
+            task_id: "task_reused".into(),
+            staff_id: Some("another_employee".into()),
+            ..mine.clone()
+        };
+        tasks.extend([mine.clone(), other, stale]);
         Ok(())
     })
     .unwrap();
+    let excluded = chief_task_status("session_chief_list", "task_reused");
+    assert_eq!(excluded["error"], "task_not_owned");
     let value = chief_tasks_list("session_chief_list", None, 20);
     assert_eq!(value.pointer("/ok"), Some(&serde_json::json!(true)));
     let listed = value.pointer("/tasks").unwrap().as_array().unwrap();
@@ -853,7 +971,28 @@ fn tasks_list_filters_by_chief_and_status() {
     let miss = chief_tasks_list("session_chief_list", Some("completed"), 20);
     assert_eq!(miss.pointer("/tasks").unwrap().as_array().unwrap().len(), 0);
     reset_for_tests();
+    staff::set_root_override_for_tests(None);
     store::set_root_override_for_tests(None);
     drop(guard);
     std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn previous_cancel_does_not_override_an_explicit_new_turn() {
+    let chunk = |body: &str| serde_json::json!({
+        "method":"session/update","data":{"params":{"update":{
+            "sessionUpdate":"agent_message_chunk","content":{"text":body}
+        }}}
+    });
+    let start = serde_json::json!({"method":"turn/start"});
+    let finish = serde_json::json!({"method":"turn/complete","data":{"stopReason":"end_turn"}});
+    let cancel = serde_json::json!({"method":"turn/complete","data":{"stopReason":"cancelled"}});
+    let mut events = vec![start.clone(), chunk("partial"), cancel, finish.clone()];
+    assert_eq!(last_turn_outcome(&events).0.as_deref(), Some("cancelled"));
+    events.extend([start.clone(), chunk("handoff"), finish.clone(), start]);
+    assert_eq!(last_turn_outcome(&events), (None, None));
+    assert_eq!(summarize_worker_events(&events).0, None);
+    events.extend([chunk("final"), finish]);
+    assert_eq!(last_turn_outcome(&events).0.as_deref(), Some("end_turn"));
+    assert_eq!(summarize_worker_events(&events).0.as_deref(), Some("final"));
 }

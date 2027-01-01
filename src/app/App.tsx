@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { ChevronLeft, ChevronRight, FolderOpen, Merge, UsersRound, X } from "lucide-react";
+import { Merge, PanelLeft, PanelRight, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, memo, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
 import { agents, projects, sessions } from "../lib/mockData";
@@ -53,8 +53,8 @@ import {
   shouldPublishChunk,
   unfinishedDelegateChildrenFromMeta,
 } from "../lib/acpRenderBudget";
-import { engineQuota as fetchEngineQuota, type EngineQuotaEntry } from "../lib/api";
-import { cacheEngineQuota, cachedEngineQuota } from "../lib/quotaCache";
+import { engineQuota as fetchEngineQuota } from "../lib/api";
+import { initialQuotaSnapshot, receiveEngineQuota } from "../lib/quotaCache";
 import {
   isGlobalQuotaFresh,
   loadGlobalQuota,
@@ -66,10 +66,32 @@ import {
 import { TELEGRAM_COMMAND_EVENT, telegramRemoteResult, type TelegramCommand } from "../lib/api";
 import { invalidateBridgeModels } from "../lib/bridge";
 import { useLatestCallback } from "../lib/useLatestCallback";
+import { withinShelfDeadline } from "../lib/shelfRead";
 import { noteAsk, type PreparedSend } from "../lib/links";
+import { RelayRefusal, reportDelivery, withdrawDeliveries } from "../lib/relayDelivery";
 import { useConversationLinks } from "./useConversationLinks";
+import { useSendQueues, useScheduledDelivery } from "./useSendQueues";
+import { useSessionRemoval } from "./useSessionRemoval";
+import { useProjectSharing } from "./useProjectSharing";
+import { useShelfRecovery } from "./useShelfRecovery";
+import { useLiveShelf } from "./useLiveShelf";
+import { indexMerge } from "../lib/liveShelf";
+import { draftRevision } from "../lib/promptDraft";
+import { whilePreparingPrompt } from "../lib/promptPreparation";
+import { mergeStartupProjects, mergeStartupSessions, startupInteractionChanged } from "../lib/shelfStartupMerge";
+import type { ComposerChipSnapshot, DeliveryTicket, QueuedSend } from "../lib/sendQueues";
+import { useComposerPrefill } from "./useComposerPrefill";
+import { usePromptEditors } from "./usePromptEditors";
+import { useSearchJump } from "./useSearchJump";
+import { SearchExcerpt } from "../components/SearchExcerpt";
+import { bridgeGetBinding } from "../lib/api";
+import { prepareReviewSession } from "../lib/reviewSession";
+import { checkReviewRoute, checkReviewSession, isReadOnlyMode, type ReviewModel } from "../lib/reviewTargets";
 import { startAcpInbox } from "./acp/acpInbox";
+import { createDeliveryIssues, interruptedReply, type DeliveryRetry } from "../lib/deliveryIssues";
+import { DeliveryNotice } from "../components/DeliveryNotice";
 import { applyPromptEvent, dropPromptCardsForSession, usePromptCards } from "./usePromptCards";
+import { oneTimeRefusal } from "../lib/permissionPlan";
 import {
   CANCEL_ACK_GRACE_MS,
   createTurnBook,
@@ -83,7 +105,7 @@ import {
 import { getCachedAgentVersions } from "../lib/agentVersionCache";
 import { buildDiagnosticUiState, type DiagnosticUiState } from "../lib/diagnostics";
 import { lastCapturedUiError } from "../lib/diagnosticCapture";
-import { addProject, appendDebugLog, loadTranscriptPageStrict, settleStaleSessions, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, engineModelImages, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgentCommands, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, pickFolder, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, revealInFileManager, openExternal, saveTodos, scanProjectContext, setUiLocale, sendAcpPrompt, setProjectContextEnabled, setProxyConfig, setSessionPinned, setSessionMuted, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, startGrokUpdate, stopAcpSession, takeLaunchOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type TranscriptSearchHit, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
+import { addProject, appendDebugLog, loadTranscriptPageStrict, settleStaleSessions, buildDiagnosticBundle, applyAppUpdateAndRelaunch, beginWorkspaceSnapshot, cancelAcpSession, checkAppUpdate, checkOutsideProjectPaths, createChildSession, createSession as createSessionApi, createChatSession, deleteProject as deleteProjectApi, deleteSession as deleteSessionApi, discardWorkspaceSnapshot, downloadAppUpdate, endWorkspaceSnapshot, getDefaultFolder, generateHandoff, getProxyConfig, getChangedFiles, getCurrentBranch, getFileDiff, getSessionCapabilities, grantWorkspaceRoot, isTauriRuntime, killAcpTerminal, listAcpTerminals, listAcpTerminalOutputs, listAgents, listProjects, listSessions, listTodos, loadTranscript, loadTranscriptPage, loadTranscriptWindow, listChatSessions, OPEN_PATH_EVENT, openHere, listProjectSessions, probeAcpBilling, probeAgentAuth, probeProviderUsage, projectContextPrompt, quitApp, refreshExternalSessions, reorderProjects as reorderProjectsApi, revealInFileManager, openExternal, saveTodos, setUiLocale, sendAcpPrompt, setProxyConfig, setSessionPinned, setSessionMuted, setSessionPresentation, startAcpSession, startAgentLogin, TELEGRAM_INBOUND_EVENT, telegramAck, type TelegramInbound, stopAcpSession, takeLaunchOpenPath, takePendingOpenPath, testProxy, trimSessionWorkingSet, updateAcpSession, updateSessionAgent, updateSessionLabel, updateSessionPrefs, updateSessionStatus, writeTranscript, chiefTeeConsume, chiefTeeCursor, chiefTeeReplay, chiefTeeHealth, chiefTeeReplaySegment, chiefTaskCancel, chiefTaskResume, chiefTaskSend, resolveLinkTarget, type ChiefTask, requestCheapSessionTitle, keepAwakeSet, transcriptSearch, type AppUpdateInfo, type OutsidePath, type TurnSnapshotEnd, type TurnSnapshotStart, CHAT_PROJECT_ID, DELEGATE_TASK_EVENT, type DelegateTaskEventPayload, delegationEnabled, setDelegationEnabled, delegationCancelTask, delegationInterruptTask, delegationSendTask } from "../lib/api";
 import {
   bindDetachedWindowReaper,
   DETACHED_HIDDEN_EVENT,
@@ -109,12 +131,13 @@ import {
   type DetachedSurfaceRef,
 } from "../lib/detachedWindow";
 import { broadcastSessionPatch, listenSessionPatches } from "../lib/sessionBus";
+import { createSessionStatusWriter } from "../lib/sessionStatusWriter";
 import {
   coldSessionIdsFromMap,
   collectHotSessionIds,
 } from "../lib/memoryHygiene";
 import { agentAuthSpec } from "../lib/agentAuth";
-import type { AcpEvent, AvailableCommand, CapabilitySnapshot, ChangedFile, HandoffResult, Project, ProjectContext, ProxyConfig, ProxyTestResult, Session, SessionComposerPrefs, SessionEvent, SessionViewMode, TurnStats, UsageSnapshot, UsageWindow } from "../lib/types";
+import type { AcpEvent, AvailableCommand, CapabilitySnapshot, ChangedFile, HandoffResult, Project, ProxyConfig, ProxyTestResult, Session, SessionComposerPrefs, SessionEvent, SessionViewMode, TurnStats, UsageSnapshot, UsageWindow } from "../lib/types";
 import {
   applyGrokLiveContext,
   applyModelContextSize,
@@ -143,15 +166,12 @@ import { recordTurnUsage, appendTurnSessionRow, applyTurnGitEdits } from "../lib
 import { isDeepSeekPeak } from "../lib/tokenPrices";
 import { digestTurn } from "../lib/usageDigest";
 import { useSeenImages } from "../lib/useSeenImages";
-import { bridgeCatalogId, resolveImageSupport } from "../lib/imageSupport";
-import { findSeenEventIndex, type SeenImage, type SeenImageRef } from "../lib/seenImages";
+import { useImageInput } from "../components/useImageInput";
+import { findSeenEventIndex, type SeenImage } from "../lib/seenImages";
 import { prettyModelTrigger } from "../lib/modelLabel";
-const SeenImageViewer = lazy(() =>
-  import("../components/seen/SeenImageViewer").then((m) => ({ default: m.SeenImageViewer })),
-);
-const ImageAnnotator = lazy(() =>
-  import("../components/ImageAnnotator").then((m) => ({ default: m.ImageAnnotator })),
-);
+import { ImageAnnotator, SeenImageViewer, SettingsContent } from "../components/DeferredDialogs";
+import { SettingsWorkspace } from "../components/SettingsWorkspace";
+import { useSettingsNavigation } from "./useSettingsNavigation";
 const UsageAnalysisDialog = lazy(() =>
   import("../components/UsageAnalysisDialog").then((m) => ({ default: m.UsageAnalysisDialog })),
 );
@@ -211,7 +231,7 @@ import {
 import { isStaffChatSession, staffChatIdentity } from "../lib/staffChat";
 import { staffDeliverablePath } from "../lib/staffWorkbench";
 import type { StaffChatWork } from "../components/staff/StaffTaskCard";
-import { useStaffController } from "./useStaffController";
+import { useStaffController, type StaffSessionReady } from "./useStaffController";
 
 /** 员工聊天还没有任何账本行时的空列表（保持引用稳定，单元 memo 才不白算）。 */
 const NO_STAFF_TASKS: ChiefTask[] = [];
@@ -239,8 +259,6 @@ import {
 import {
   readDevServerPreference,
   saveDevServerPreference,
-  scanDevServerUrls,
-  type DevServerCandidate,
 } from "../lib/devServer";
 import {
   nextBrowserIdleMinutes,
@@ -315,6 +333,8 @@ import {
 import { foldSessionStats, measureTurnDecodeMs } from "../lib/sessionStats";
 import { sessionChangeLines } from "../lib/sessionInfo";
 import { railEnvironment } from "../lib/sessionInfoRail";
+import { reviewLocalServices, serviceKey, serviceRowsForSession, servicesForSession, type LocalService } from "../lib/localServices";
+import { DEV_SERVER_PREFERENCE_CHANGED, normalizeLoopbackService } from "../lib/devServer";
 import { isRuntimeMetadataOnly } from "../lib/markdownText";
 import {
   isInjectedPromptText,
@@ -346,8 +366,10 @@ import {
   isCancelAckPendingError,
   isSessionNotRunningError,
   isTurnInFlightError,
+  PromptNotSent,
 } from "../lib/errors";
-import { prettyEffortLabel, prettyModelLabel } from "../lib/modelLabel";
+import { prettyModelLabel } from "../lib/modelLabel";
+import { effortSummary } from "../lib/effortScale";
 import { classifyToolCall } from "../lib/turnActivity";
 import { selectTurnWorkspaceChanges, type TurnWorkspaceChange } from "../lib/turnDelivery";
 import {
@@ -358,12 +380,12 @@ import {
 } from "../lib/usageSchedule";
 import {
   flushQuestionAttachmentFollowUps,
-  forgetQuestionAttachmentDrafts,
   forgetQuestionAttachmentFollowUps,
 } from "../lib/questionAttachments";
 import { parseLaunchHandoffPayload, type LaunchHandoff } from "../lib/launchHandoff";
 import { useWorkspaceAreaFocus } from "../lib/areaFocus";
-import type { PromptLink } from "../lib/promptLink";
+import { useAgentMaintenance, type ReleaseBlock } from "./useAgentMaintenance";
+import { usePromptLinks, type LinkHandoff } from "./usePromptLinks";
 import { captureShortcutMatchesEvent } from "../lib/captureShortcut";
 const WindowCaptureDialog = lazy(() =>
   import("../components/WindowCaptureDialog").then((m) => ({ default: m.WindowCaptureDialog })),
@@ -377,11 +399,10 @@ import {
 import {
   loadUiRestore,
   pickRestoredSession,
+  pendingWorkspaceTabs,
+  recoverBackgroundTabs,
+  workspaceView,
   saveUiRestore,
-  saveQueuedSends,
-  loadQueuedSends,
-  saveScheduledSends,
-  loadScheduledSends,
   saveClosedTabs,
   loadClosedTabs,
   type UiRestoreSnapshot,
@@ -425,21 +446,33 @@ import { planDeletedSessionTabs } from "../lib/sessionDeletion";
 import { planBatchClose } from "../lib/tabMenu";
 import type { QuotePin } from "../lib/quoteComment";
 import { canPark, lastActiveMs, shouldAutoSuspend, TRIM_QUIET_MS, TRIM_REPEAT_MS } from "../lib/sessionSuspend";
-import { listLiveSubagents, sessionHasLiveSubagents, sessionProcessAlive } from "../lib/liveSubagents";
+import { listLiveSubagents, noteWorkerHistory, sessionHasLiveSubagents, sessionProcessAlive } from "../lib/liveSubagents";
 import { forkCopyEvents, forkCutIndex } from "../lib/sessionFork";
 import { type AskQuestionPrompt } from "../components/AskQuestionCard";
 import { buildBackgroundTaskRows } from "../lib/backgroundTasks";
+import { SessionWorkers } from "../components/SessionWorkers";
+import { stopTarget } from "../lib/sessionWorkers";
 import {
   delegateCardFor,
   delegateGoalEventForStartedTask,
   ensureDelegateGoalEvent,
 } from "../lib/delegateCards";
 import type { AcpTerminalRow } from "../lib/api";
-import { Composer, transferEmptyDraft } from "../components/Composer";
+import { Composer } from "../components/Composer";
+import { ConversationEntry } from "../components/ConversationEntry";
+import { AddProjectDialog } from "../components/AddProjectDialog";
+import { mergeProjectSessions, projectIsClosing, recentProjectSession, removeProjectRegistration, upsertProject } from "../lib/projectLifecycle";
+import { createAppUpdateChecks } from "../lib/appUpdateChecks";
+import { createProjectOrderWriter } from "../lib/projectOrderWriter";
+import { DelegateRetries, applyRetryModel, bindRetryCard, retryCard, type RetryJob } from "../lib/delegateRetry";
 import { isAcpTranscriptMethod, parseCodexGoalSnapshot, type CodexGoalSnapshot } from "../lib/acpMeta";
 import { ContextPanel } from "../components/ContextPanel";
 import { PermissionDialog } from "../components/PermissionDialog";
+import { PathGrantDialog } from "../components/PathGrantDialog";
 import { UnifiedDiffView } from "../components/UnifiedDiffView";
+import { useProjectSpaces } from "./useProjectSpaces";
+import { createSpaceSession } from "../lib/api";
+import { reflectSpaces, type Space } from "../lib/projectSpaces";
 import { ProjectShelf } from "../components/ProjectShelf";
 import { CommandPalette } from "../components/CommandPalette";
 import { GettingStartedGuide } from "../components/GettingStartedGuide";
@@ -468,33 +501,26 @@ import { applyLocale, getLocale, nextLocale, useLocale, useT } from "../lib/i18n
 import { showToast, dismissToast } from "../lib/toast";
 import { copyText } from "../lib/clipboard";
 import { clearHoldNextSendScroll, holdNextSendScroll } from "../lib/transcriptScroll";
-import { removeStoredDraft } from "../lib/promptDraft";
+import { checkpointComposerBeforeClose, composerInputVersion, discardComposerDraft, rememberSubmittedDraft, restoreHeldDraft, returnSubmittedDraft, stagedComposerDraft, transferEmptyDraft } from "../lib/composerBuffer";
+import { getCachedDelegationSnapshot } from "../lib/subagentPresets";
+import { subagentPolicy } from "../lib/delegate";
+import { planMessageEdit, type MessageEdit } from "../lib/messageEdit";
+import { editedPrompt, promptSummary } from "../lib/promptPresentation";
+import { beginSessionTransition, isProcessStreamFailure, processExitAction, sessionTransition } from "../lib/sessionTransition";
+import { sessionRecency } from "../lib/sessionOrder";
+import { TranscriptPager, completePage, type HistoryHead } from "../lib/transcriptPaging";
 import { removePromptHistory } from "../lib/promptHistory";
 import { reclaimablePrompt, removeReclaimedPrompt } from "../lib/turnReclaim";
 import { chordMatchesEvent, effectiveChord } from "../lib/keybindings";
 import { exportSessionMarkdown } from "../lib/exportTranscript";
-import { OPEN_SETTINGS_EVENT, requestOpenEngine, requestOpenSettings, type SettingsSection } from "../lib/shellActions";
-const SettingsDialog = lazy(() =>
-  import("../components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })),
-);
+import { ViewBoundary } from "../components/ViewBoundary";
+import { useWorkerSessions } from "./useWorkerSessions";
+import { PendingMessages } from "../components/PendingMessages";
+import { RailResizer } from "../components/RailResizer";
+import { DOCK_WIDTH, useWorkspaceRails } from "./useWorkspaceRails";
+import { canSelectAgent, isMaintainingAgent, localAgentAfterScan, startAgentEnvironment, useFirstAvailableAgentId } from "../lib/agentEnvironment";
+import { requestOpenEngine, requestOpenSettings } from "../lib/shellActions";
 import { useAppearance, type Scheme, type Style } from "../lib/appearance";
-
-const LEFT_PANEL_MIN = 180;
-const LEFT_PANEL_MAX = 420;
-/** Soft (relaxed / compact) opens wider rails, matching the design canvas (248 / 292). */
-const SOFT_STYLE_ON_LOAD =
-  typeof document !== "undefined" && document.documentElement.getAttribute("data-style") === "soft";
-const LEFT_PANEL_DEFAULT = SOFT_STYLE_ON_LOAD ? 248 : 224;
-const RIGHT_PANEL_MIN = 220;
-/** Soft puts the 当前/共享/图片 tabs and the three window buttons in the rail's
- *  top row; narrower than this the tabs slid under the minimize button. */
-const RIGHT_PANEL_MIN_SOFT = 280;
-function rightPanelMin(): number {
-  return document.documentElement.getAttribute("data-style") === "soft" ? RIGHT_PANEL_MIN_SOFT : RIGHT_PANEL_MIN;
-}
-const RIGHT_PANEL_MAX = 480;
-const RIGHT_PANEL_DEFAULT = SOFT_STYLE_ON_LOAD ? 292 : 270;
-const LAYOUT_STORAGE_KEY = "marionette-layout";
 
 /** Popped-out dialog windows load `?detached=<sessionId>`. */
 const DETACHED_SESSION_ID = readDetachedSessionId();
@@ -502,45 +528,7 @@ const DETACHED_SESSION_ID = readDetachedSessionId();
 const DETACHED_SURFACE = readDetachedSurface();
 const IS_DETACHED_WINDOW = Boolean(DETACHED_SESSION_ID);
 
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
-}
-
-function readStoredPanelWidth(key: "leftWidth" | "rightWidth", fallback: number, min: number, max: number): number {
-  try {
-    const raw =
-      window.localStorage.getItem(LAYOUT_STORAGE_KEY) ??
-      window.localStorage.getItem("agentshell-layout");
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as { leftWidth?: number; rightWidth?: number };
-    const value = parsed[key];
-    return typeof value === "number" && Number.isFinite(value) ? clamp(value, min, max) : fallback;
-  } catch (err) {
-    console.warn("[layout] persisted layout read failed — using fallback", err);
-    return fallback;
-  }
-}
-
 type AgentBannerKind = "auth" | "upgrade";
-
-/**
- * Composer chip snapshot taken at send time. The parent must not re-derive
- * mode/model from stale sessionCapabilities — a chip may already show a pick
- * whose `set_config` echo has not landed. Effort rides along so a dialog whose
- * effort was inherited (never explicitly picked here) can persist it.
- */
-type ComposerChipSnapshot = {
-  /** Explicitly picked/dropped files; preserve through grants and queued sends. */
-  filePaths?: string[];
-  modeId?: string | null;
-  modeLabel?: string | null;
-  modelId?: string | null;
-  modelLabel?: string | null;
-  providerLabel?: string | null;
-  effortId?: string | null;
-  effort?: number | null;
-  effortLabel?: string | null;
-};
 
 /** Keep native title/taskbar details readable when an agent returns JSON. */
 function compactNotifyDetail(value: string | null | undefined, max = 160): string {
@@ -647,13 +635,6 @@ function markOpenTools(
   });
 }
 
-function effortLabel(value: number): string {
-  if (value <= 0.1) return "Low";
-  if (value >= 0.9) return "High";
-  if (Math.abs(value - 0.5) < 0.1) return "Auto";
-  return value < 0.5 ? "Medium" : "High";
-}
-
 /**
  * One prompt's workspace baseline: a content tree of the whole worktree taken
  * through a private git index (see `begin_workspace_snapshot`). The turn's file
@@ -706,9 +687,9 @@ function AppMain() {
     (previewScene() === "ref" ? sceneProjects : projects)[0]?.id ?? "",
   );
   const [currentSessionId, setCurrentSessionId] = useState("");
-  const staffSessionReadyRef = useRef<(sessionId: string) => void>(() => undefined);
+  const staffSessionReadyRef = useRef<StaffSessionReady>(async () => {});
   const staffController = useStaffController({
-    onSessionReady: (sessionId) => staffSessionReadyRef.current(sessionId),
+    onSessionReady: (...args) => staffSessionReadyRef.current(...args),
     activeSessionId: currentSessionId,
   });
   /** 员工 worker 的会话 id：它们弹审批卡时不再把主窗切走（名册的「等你」负责提醒）。 */
@@ -727,38 +708,12 @@ function AppMain() {
     if (!staffController.error) return;
     showToast({ text: staffController.error, tone: "error", duration: 8000 });
   }, [staffController.error]);
-  useEffect(() => {
-    const missingProjectIds = [
-      ...new Set(
-        staffController.tasks
-          .filter(
-            (task) =>
-              Boolean(task.workerSessionId) &&
-              !availableSessions.some((session) => session.id === task.workerSessionId),
-          )
-          .map((task) => task.projectId),
-      ),
-    ];
-    if (missingProjectIds.length === 0) return;
-    let cancelled = false;
-    void Promise.all(missingProjectIds.map((projectId) => listSessions(projectId)))
-      .then((groups) => {
-        if (cancelled) return;
-        const loaded = groups.flat().map(asIdleOnLoad);
-        if (loaded.length === 0) return;
-        setAvailableSessions((current) => {
-          const known = new Set(current.map((session) => session.id));
-          const additions = loaded.filter((session) => !known.has(session.id));
-          return additions.length > 0 ? [...additions, ...current] : current;
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [availableSessions, staffController.tasks]);
-  const [externalScanning, setExternalScanning] = useState(false);
+  useWorkerSessions(availableSessions, staffController.tasks, setAvailableSessions, asIdleOnLoad);
+  const [externalScanning, setExternalScanning] = useState<string | null>(null);
+  const scanningProject = useRef<string | null>(null);
+  const creatingProjectChats = useRef(new Set<string>());
   const [openSessionIds, setOpenSessionIds] = useState<string[]>([]);
+  const editorFor = usePromptEditors(openSessionIds);
   const [splitState, setSplitState] = useState<SplitWorkspaceState>(() => emptyWorkspace());
   const splitStateRef = useRef(splitState);
   splitStateRef.current = splitState;
@@ -788,41 +743,16 @@ function AppMain() {
   // View-mode state is write-only now: SessionView dropped the prop, and every
   // call site only ever resets to "clean" (kept for the reset semantics).
   const [, setViewMode] = useState<SessionViewMode>("clean");
-  const [leftCollapsed, setLeftCollapsed] = useState(IS_DETACHED_WINDOW);
   /** Ctrl+K palette: jump to any dialog / project, or run a shell action. */
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   /** 首次启动引导：Ctrl K「开始使用」可随时重开；首次无会话时自动弹一次。 */
   const [gettingStartedOpen, setGettingStartedOpen] = useState(false);
+  const [firstRun, setFirstRun] = useState(false);
   const [diagnosticOpen, setDiagnosticOpen] = useState(false);
   const [diagnosticSnapshot, setDiagnosticSnapshot] = useState<DiagnosticUiState | null>(null);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
-  const rightCollapsedRef = useRef(rightCollapsed);
-  rightCollapsedRef.current = rightCollapsed;
-  /** Whether the mouse is hovering near the collapsed sidebar edge — shows the floating trigger */
-  const [leftEdgeHover, setLeftEdgeHover] = useState(false);
-  const [rightEdgeHover, setRightEdgeHover] = useState(false);
-  const edgeHoverTimers = useRef<{ left?: ReturnType<typeof setTimeout>; right?: ReturnType<typeof setTimeout> }>({});
-  const wasNearLeft = useRef(false);
-  const wasNearRight = useRef(false);
-
-  const [leftWidth, setLeftWidth] = useState(() =>
-    readStoredPanelWidth("leftWidth", LEFT_PANEL_DEFAULT, LEFT_PANEL_MIN, LEFT_PANEL_MAX)
-  );
-  const [rightWidth, setRightWidth] = useState(() =>
-    readStoredPanelWidth("rightWidth", RIGHT_PANEL_DEFAULT, RIGHT_PANEL_MIN, RIGHT_PANEL_MAX)
-  );
-  /** Which rail is being dragged — set once per gesture (not every mouse move). */
-  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
-  const workspaceGridRef = useRef<HTMLDivElement>(null);
-  const leftWidthRef = useRef(leftWidth);
-  const rightWidthRef = useRef(rightWidth);
-  leftWidthRef.current = leftWidth;
-  rightWidthRef.current = rightWidth;
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   const [delegationRoutingOpen, setDelegationRoutingOpen] = useState(false);
-  const [projectPath, setProjectPath] = useState("");
-  const [projectError, setProjectError] = useState("");
   const [projectAdding, setProjectAdding] = useState(false);
   const { theme, scheme, style, setStyle, setScheme, compactWhenMaximized, setCompactWhenMaximized } = useAppearance();
   const [webReplyWidthPercent, setWebReplyWidthPercent] = useState(() => {
@@ -841,20 +771,14 @@ function AppMain() {
   );
   /** AI 派活工具面开关的镜像（真相在 Rust 的 AtomicBool；这里只管 UI 与下发）。 */
   const [delegationKitOn, setDelegationKitOn] = useState(true);
-  /** 设置 dialog page; null = closed (gear, Ctrl ,, Ctrl K, footer bell / Telegram). */
-  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  useEffect(startAgentEnvironment, []);
+  const settingsNav = useSettingsNavigation(IS_DETACHED_WINDOW);
+  const { section: settingsSection, active: settingsActive, navigate: navigateSettings } = settingsNav;
+  const [dockHost, setDockHost] = useState<HTMLElement | null>(null);
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void getVersion().then(setAppVersion).catch(() => undefined);
-  }, []);
-  useEffect(() => {
-    const open = (event: Event) => {
-      const detail = (event as CustomEvent<SettingsSection | undefined>).detail;
-      setSettingsSection(detail ?? "general");
-    };
-    window.addEventListener(OPEN_SETTINGS_EVENT, open);
-    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
   }, []);
   const [memoCount, setMemoCount] = useState(0);
   /** Bumped on memo writes outside the MemoBox (composer save-to-box) so any open box re-lists. */
@@ -926,7 +850,7 @@ function AppMain() {
   browserHandoffsRef.current = browserHandoffs;
   /** P1-9: a prompt link handed over at launch, applied once sessions land. */
   const pendingPromptLinkRef = useRef<LaunchHandoff | null>(null);
-  const applyPromptLinkRef = useRef<(link: PromptLink) => Promise<void>>(async () => {});
+  const applyPromptLinkRef = useRef<(handoff: LinkHandoff) => Promise<void>>(async () => {});
   /** The Computer Use share panel (Ctrl K entry). */
   const [computerShareOpen, setComputerShareOpen] = useState(false);
   /** P1-10: the user's capture-window-into-draft dialog. */
@@ -947,35 +871,25 @@ function AppMain() {
   const [proxyConfig, setProxyConfigState] = useState<ProxyConfig | null>(null);
   /** Main window only: a detached tab drag is hovering the tab strip. */
   const [mergeTargetActive, setMergeTargetActive] = useState(false);
-  // TEMP-VERIFY: fake caps so the Composer model menu renders in the plain
-  // browser harness. Revert before commit.
-  const [sessionCapabilities, setSessionCapabilities] = useState<CapabilitySnapshot | null>(() => {
-    if (isTauriRuntime()) return null;
-    if (previewScene() === "ref") return sceneGreetingCapabilities;
-    const providers = ["DeepSeek", "Local", "OpenCode", "xAI", "Z.AI", "ChatGPT", "GLM"];
-    const models = [] as import("../lib/types").ModelDef[];
-    for (const p of providers) {
-      for (let i = 1; i <= 6; i++) models.push({ id: `${p.toLowerCase()}-m${i}`, label: `${p} Model ${i}` });
-    }
-    return {
-      modes: [],
-      models,
-      thinkingEffort: null,
-      effortOptions: [
-        { id: "low", label: "Low" },
-        { id: "high", label: "High" },
-        { id: "max", label: "Max" },
-      ],
-      supportsCancel: true,
-      currentMode: null,
-      currentModel: "deepseek-m1",
-      currentEffort: null,
-      currentEffortId: "high",
-      modelConfigId: "model",
-      modeConfigId: null,
-      effortConfigId: "effort",
-    } as unknown as CapabilitySnapshot;
-  });
+  // A handshake belongs to exactly one conversation. A focus change, restore
+  // or background reconnect must not borrow the previous tab's permissions.
+  const sessionCapabilities = capsById[currentSessionId] ?? null;
+  // Slash commands belong to the advertising process, even if its tab survives a restart.
+  const [slashCommandsById, setSlashCommandsById] = useState<Record<string, AvailableCommand[]>>({});
+  const forgetCapabilities = useCallback((id: string) => {
+    setSlashCommandsById(current => {
+      if (!current[id]) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setCapsById(current => {
+      if (!current[id]) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }, []);
   const [eventsTick, setEventsTick] = useState<Record<string, number>>({});
   /** Per-session usage from ACP `usage_update` + opportunistic rate-limit text. */
   const [sessionUsageById, setSessionUsageById] = useState<Record<string, SessionUsageState>>((): Record<string, SessionUsageState> =>
@@ -996,8 +910,11 @@ function AppMain() {
   sessionUsageByIdRef.current = sessionUsageById;
   /** Per-session bookkeeping of the live turn (start, first chunk, end, cancel, probes): acp/turnBook.ts. */
   const [turns] = useState(createTurnBook);
-  /** Per-session ACP-advertised slash commands (`available_commands_update`). */
-  const [slashCommandsById, setSlashCommandsById] = useState<Record<string, AvailableCommand[]>>({});
+  const disarmCancelWatchdog = useCallback((sid: string) => {
+    const timer = turns.cancelWatchdogs.get(sid);
+    if (timer) clearTimeout(timer);
+    turns.cancelWatchdogs.delete(sid);
+  }, [turns]);
   /**
    * Per-session ACP `plan` update (full-replace). Session-scoped only —
    * not persisted; restart clears it (honest: live turn state).
@@ -1007,10 +924,18 @@ function AppMain() {
   );
   /** Project-level todos (`.marionette/todos.json`). */
   const [todoItems, setTodoItems] = useState<TodoItem[]>([]);
-  /** Active model id from Composer (`provider/model` for OpenCode). */
-  const [activeModelId, setActiveModelId] = useState<string | null>(null);
-  const activeModelIdRef = useRef(activeModelId);
-  activeModelIdRef.current = activeModelId;
+  /** Only the focused composer reports a selection. Scope it to the reporting
+   * conversation even during the frame before the next editor mounts. */
+  const [composerModel, setComposerModel] = useState<{ sessionId: string; id: string } | null>(null);
+  const setActiveModelId = useCallback((id: string | null) => {
+    setComposerModel(prev => {
+      if (!id) return null;
+      return prev?.sessionId === currentSessionId && prev.id === id ? prev : { sessionId: currentSessionId, id };
+    });
+  }, [currentSessionId]);
+  const modelForSession = useLatestCallback((sessionId: string) =>
+    composerModel?.sessionId === sessionId ? composerModel.id : null);
+  const activeModelId = modelForSession(currentSessionId);
   const providerProbeInflight = useRef(false);
   const lastProviderProbeKey = useRef("");
   /** Throttle auto usage refresh after each turn end. */
@@ -1033,6 +958,8 @@ function AppMain() {
   } | null>(null);
   /** Fresh ACP process needs local transcript injected once (no session/load yet). */
   const acpNeedsHistoryRef = useRef<Set<string>>(new Set());
+  // A send may have a card while the handshake/configuration is still pending.
+  const preparingPromptsRef = useRef(new Set<string>());
   /** Drop a re-entry segment's bookkeeping (timer included) — turn boundary, send, or teardown. */
   /** Set below, once the session setters exist (see `turn/start`). */
   const hostTurnStartedRef = useRef<(sessionId: string, data: unknown) => void>(() => undefined);
@@ -1058,6 +985,9 @@ function AppMain() {
   const acpSeqSeedRef = useRef<Map<string, number>>(new Map());
   /** ACP 事件入口里的补发函数（`requestAcpReplay`），装载转录后由这里触发。 */
   const acpReplayRef = useRef<((sessionId: string, sinceSeq: number) => void) | null>(null);
+  const acpRetryRef = useRef<DeliveryRetry | null>(null);
+  const [deliveryIssues] = useState(createDeliveryIssues);
+  const [exitPrompt, setExitPrompt] = useState<{ revision: number; sessions: string[] } | null>(null);
   const startupSettleDoneRef = useRef(false);
   /** Chief tee 回填（后端驱动的 chief/worker 会话打开时重建离线跨度）。 */
   const chiefBackfillRef = useRef<
@@ -1086,37 +1016,9 @@ function AppMain() {
    * a card inserted mid-stream would split the running reply) until
    * `turn/complete` frees the slot, then it is wired immediately.
    */
-  const pendingSendsRef = useRef<
-    Map<
-      string,
-      Array<{
-        composed: string;
-        imageAttachments: import("../lib/imageAttachments").ImageAttachment[];
-        composerSnap?: ComposerChipSnapshot;
-        /** true = Telegram 入站（无 Composer 快照）：flush 时继续走会话自身偏好，不读主窗口 Composer 态。 */
-        remote?: boolean;
-        /** S1: queued WITHOUT barging into the live turn — flush at its natural end. */
-        waitForTurn?: boolean;
-        /** Alt+Shift+Enter / Shift+click: keep the reader's scroll position on flush. */
-        keepScroll?: boolean;
-        relay?: PreparedSend;
-      }>
-    >
-  >(new Map());
-  /** Bumps to re-render the queued-strip (source of truth is pendingSendsRef). */
-  const [queuedStripTick, setQueuedStripTick] = useState(0);
-  const scheduledSendsRef = useRef<
-    Map<
-      string,
-      Array<{
-        id: string;
-        atMs: number;
-        composed: string;
-        imageAttachments: ImageAttachment[];
-        composerSnap?: ComposerChipSnapshot;
-      }>
-    >
-  >(new Map());
+  const { sendQueues, pendingSendsRef, scheduledSendsRef, queuedStripTick } = useSendQueues(!IS_DETACHED_WINDOW);
+  const { pendingDeleteIds, pendingDeletesRef, scheduleRemoval } = useSessionRemoval(id => commitSessionRemoval(id));
+  const detachedHidden = useRef(false);
   const runningTerminalSessionIdsRef = useRef<Set<string>>(new Set());
   const lastClosedTabsRef = useRef<string[]>(loadClosedTabs());
   /** 0.5 s guard after closing the last session tab (double-click / middle-click). */
@@ -1182,20 +1084,7 @@ function AppMain() {
       }
     >
   >(new Map());
-  /** Parent id → queued delegate jobs waiting for a free concurrency slot. */
-  const delegateQueueRef = useRef<
-    Map<
-      string,
-      Array<{
-        agentId: string;
-        agentLabel: string;
-        modelId?: string;
-        prompt: string;
-        projectId: string;
-      }>
-    >
-  >(new Map());
-  const MAX_DELEGATE_CONCURRENT = 2;
+  const [delegateRetries] = useState(() => new DelegateRetries());
   const DELEGATE_IDLE_TIMEOUT_MS = 600_000;
   /** Stable ref so the ACP listener can finalize children without rebinding. */
   const finalizeDelegateChildRef = useRef<
@@ -1206,7 +1095,6 @@ function AppMain() {
     Record<string, { kind: AgentBannerKind; message: string }>
   >({});
   const [signInBusy, setSignInBusy] = useState(false);
-  const [updateBusy, setUpdateBusy] = useState(false);
   const authPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /**
    * Stable per-agent setter so the ACP listener can raise/clear banners.
@@ -1256,23 +1144,12 @@ function AppMain() {
         return;
       }
       if (classified.kind === "upgrade") {
-        const grok = agentId === "grok-build" || agentId === "grok";
-        setAuthHintFor(
-          agentId,
-          grok
-            ? t("app.versionTooLowGrok")
-            : classified.actionHint || t("app.versionTooLow"),
-          "upgrade"
-        );
+        setAuthHintFor(agentId, t("agents.needVersion"), "upgrade");
       }
     },
     [setAuthHintFor]
   );
-  const [composerPrefill, setComposerPrefill] = useState<{
-    sessionId?: string;
-    text: string;
-    token: number;
-  } | null>(null);
+  const { requests: composerPrefills, requestPrefill, resolvePrefill } = useComposerPrefill();
   /** One-shot image pills from viewer annotation, routed to the matching Composer. */
   const [composerImageInjection, setComposerImageInjection] = useState<{
     sessionId: string;
@@ -1286,43 +1163,43 @@ function AppMain() {
   const imageInjectionTokenRef = useRef(0);
   const handleComposerImageAttachmentsChange = useCallback(
     (sessionId: string, attachments: ImageAttachment[]) => {
-      setComposerImageAttachmentsBySession((current) => ({
-        ...current,
-        [sessionId]: attachments,
-      }));
+      // Only the image viewer needs this mirror. The editor restores its own draft.
+      if (sessionId.startsWith("session-empty-")) return;
+      setComposerImageAttachmentsBySession(current => {
+        if (current[sessionId] === attachments || (!attachments.length && !(sessionId in current))) return current;
+        const next = { ...current };
+        if (attachments.length) next[sessionId] = attachments;
+        else delete next[sessionId];
+        return next;
+      });
     },
     [],
   );
   /** Inline Clean quote-comments (numbered pins) per dialog. */
   const [quotePinsById, setQuotePinsById] = useState<Record<string, QuotePin[]>>({});
-  const [lastHandoff, setLastHandoff] = useState<HandoffResult | null>(null);
+  const [lastHandoff, setLastHandoff] = useState<(HandoffResult & { sessionId: string }) | null>(null);
   const [changedFiles, setChangedFiles] = useState<ChangedFile[]>([]);
   const [changedFilesNote, setChangedFilesNote] = useState<string | null>(null);
   /** Current git branch for the active project (null = none / unknown). */
   const [gitBranch, setGitBranch] = useState<string | null>(null);
   const [diffPreview, setDiffPreview] = useState<{ path: string; text: string } | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateChecks] = useState(() => createAppUpdateChecks(checkAppUpdate));
   const [appUpdateBusy, setAppUpdateBusy] = useState(false);
   const [appUpdatePhase, setAppUpdatePhase] = useState<"download" | "restart" | null>(null);
   const [appUpdateError, setAppUpdateError] = useState<string | null>(null);
-  /** MCP servers + skills found for the active project (needs 5). */
-  const [projectContext, setProjectContext] = useState<ProjectContext | null>(null);
-  const [projectContextScanning, setProjectContextScanning] = useState(false);
+  const [sharingVisible, setSharingVisible] = useState(false);
   /** A reconnect tears down and re-warms the agent — the button must show it. */
-  const [reconnecting, setReconnecting] = useState(false);
-  /** Draft held back because it points outside the project. */
+  const reconnectingRef = useRef(new Set<string>());
+  const [reconnecting, setReconnecting] = useState<ReadonlySet<string>>(() => new Set());
+  // Leave the full draft in its originating editor while the user decides.
   const [pathGrantPrompt, setPathGrantPrompt] = useState<{
     paths: OutsidePath[];
-    text: string;
+    projectId: string;
     sessionId: string;
-    imageAttachments?: ImageAttachment[];
-    /** Composer chips at original submit — mode lags on caps, so keep the snapshot. */
-    composerSnap?: ComposerChipSnapshot;
-    /** Preserve the user's mid-turn choice while the path grant is pending. */
-    sendIntent?: "interrupt" | "wait";
-    /** Alt+Shift+Enter / Shift+click: keep the reader's scroll position. */
-    keepScroll?: boolean;
+    finish: (granted: boolean) => void;
   } | null>(null);
+  const grantingRef = useRef(false);
   const [pathGrantBusy, setPathGrantBusy] = useState(false);
   const lastEscAtRef = useRef(0);
   /** Last ACP activity timestamp per session — for heartbeat / stale-working UI. */
@@ -1363,7 +1240,6 @@ function AppMain() {
   const openSessionIdsRef = useRef(openSessionIds);
   const openSessionRef = useRef<(s: Session) => void>(() => undefined);
   const loadSessionTranscriptRef = useRef<(id: string) => Promise<void>>(async () => undefined);
-  const loadOlderTranscriptRef = useRef<(id: string) => Promise<void>>(async () => undefined);
   const pushDebugRef = useRef<(entry: {
     sessionId?: string;
     level?: "info" | "warn" | "error";
@@ -1386,6 +1262,10 @@ function AppMain() {
     leafCount(splitState) > 1;
   /** Full-page takeovers and single-pane surfaces both replace the two-row chat grid. */
   const centerUsesSingleSurface = workspaceSplit || focusedActiveTabKind !== "session";
+  const { leftRail, rightRail, leftCollapsed, rightCollapsed, setLeftCollapsed, setRightCollapsed } = useWorkspaceRails(
+    splitState.root, workspaceSplit && !councilOpen && !usageActive && !diffTabActive,
+    style === "classic", IS_DETACHED_WINDOW,
+  );
   const commitSplit = useLatestCallback((next: SplitWorkspaceState) => {
     splitStateRef.current = next;
     setSplitState(next);
@@ -1400,7 +1280,6 @@ function AppMain() {
       setCurrentSessionId(focused);
       const sess = sessionsRef.current.find((s) => s.id === focused);
       if (sess) setCurrentProjectId(sess.projectId);
-      setSessionCapabilities(capsByIdRef.current[focused] ?? null);
     }
   });
 
@@ -1587,6 +1466,9 @@ function AppMain() {
     // 员工 worker 的审批卡只提醒、不抢焦点：用户停在原来的对话里，
     // 对话框照常出现并标明发起者，去确认的入口在名册「等你」与任务卡上。
     if (staffWorkerSessionIdsRef.current.has(sessionId)) return;
+    // Keep a question being answered in view. A second conversation has its
+    // own pending indicator and mustn't take the composer out from under it.
+    if (needsYouIdsRef.current.includes(currentSessionIdRef.current)) return;
     const sess = sessionsRef.current.find((s) => s.id === sessionId);
     if (!sess) return;
     openSessionRef.current(sess);
@@ -1692,6 +1574,10 @@ function AppMain() {
       parentIdOf: parentIdOfSession,
     });
 
+  const ownsSendQueue = (sessionId: string) =>
+    !detachedHidden.current && ownsAcpSession(sessionId) &&
+    !pendingDeletesRef.current.has(sessionId) && !reloadingSessionsRef.current.has(sessionId) && !sessionTransition(sessionId);
+
   const currentPaintSet = (): Set<string> => {
     const tree = splitStateRef.current;
     const visible =
@@ -1780,9 +1666,9 @@ function AppMain() {
   // 用 useState 提交，实测在 boot 恢复路径上更新会静默丢失（updater 执行、
   // keysAfter 有值、后续渲染仍读到旧空对象——2026-10-31 哨兵缺失的根因）。
   // ref 直写 + tick bump 对并发渲染的更新丢弃免疫。
-  const olderHeadsRef = useRef<Record<string, { firstLine: number; loading: boolean }>>({});
+  const olderHeadsRef = useRef<Record<string, HistoryHead>>({});
   const [, bumpOlderHeadsTick] = useReducer((tick: number) => tick + 1, 0);
-  const writeOlderHead = (sessionId: string, head: { firstLine: number; loading: boolean } | null) => {
+  const writeOlderHead = (sessionId: string, head: HistoryHead | null) => {
     const current = olderHeadsRef.current;
     if (head == null) {
       if (!(sessionId in current)) return;
@@ -1796,7 +1682,7 @@ function AppMain() {
   };
   const ensureHeadForPersistRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
   const isHeadTruncated = useCallback(
-    (sessionId: string) => (olderHeadsRef.current[sessionId]?.firstLine ?? 0) > 0,
+    (sessionId: string) => !!olderHeadsRef.current[sessionId],
     [],
   );
   const ensureHeadForPersist = useCallback(
@@ -1808,13 +1694,15 @@ function AppMain() {
     shadowBySessionRef,
     livePaintSetRef,
     updateSessionEvents,
-    dropSessionRails,
+    dropSessionRails: removeRails,
+    prependFromDisk,
     applyStreamPart,
     publishedEventsForView,
     notePersisted,
     isPersistClean,
     flushSessionTranscript,
   } = useSessionRails({
+    onSaveResult: deliveryIssues.saveResult,
     transcriptSaveTimers,
     ownsAcpSession,
     reloadingSessionsRef,
@@ -1828,6 +1716,12 @@ function AppMain() {
     appliedSeq: (sessionId: string) =>
       acpSeqBySessionRef.current.get(sessionId) ?? acpSeqSeedRef.current.get(sessionId) ?? null,
   });
+
+  const dropSessionRails = (ids: Iterable<string>) => {
+    const dropped = [...ids];
+    for (const id of dropped) delete olderHeadsRef.current[id];
+    removeRails(dropped);
+  };
 
   /**
    * One workspace baseline per prompt. The delivery card's git truth is
@@ -2036,15 +1930,22 @@ function AppMain() {
     });
   }, []);
   pushDebugRef.current = pushDebug;
+  const [sessionStatusWriter] = useState(() => createSessionStatusWriter(
+    updateSessionStatus,
+    ownsAcpSession,
+    (sessionId, status, error) => pushDebug({
+      sessionId, source: "session", level: "warn",
+      summary: `Could not save session status ${status}`, detail: String(error),
+    }),
+  ));
   // Permission / question / plan cards and the user's answers: app/usePromptCards.ts.
   const promptCards = usePromptCards({ pushDebug, updateSessionEvents });
   const {
     permissionPrompt,
-    permissionBusy,
-    askPrompt,
-    askBusy,
-    planApproval,
-    planApprovalBusy,
+    permissions,
+    questions,
+    plans,
+    attention: promptAttention,
     setPermissionPrompt,
     setAskPrompt,
     setPlanApproval,
@@ -2113,55 +2014,22 @@ function AppMain() {
   /** Engine subscription quotas (`magpie quota`) merged into the Usage panel.
    * 懒启动配套（2026-11-06）：初始值从 localStorage 快照恢复；引擎停着
    * （absent/failed）不再清空——保留上次行 + 时间戳，面板标注离线快照。 */
-  const [engineQuotaRows, setEngineQuotaRows] = useState<EngineQuotaEntry[]>(
-    () => cachedEngineQuota()?.entries ?? [],
-  );
-  const [engineQuotaFetchedAt, setEngineQuotaFetchedAt] = useState<number | null>(
-    () => cachedEngineQuota()?.savedAt ?? null,
-  );
-  const engineQuotaFetchedAtRef = useRef<number | null>(engineQuotaFetchedAt);
-  engineQuotaFetchedAtRef.current = engineQuotaFetchedAt;
+  const [quotaSnapshot, setQuotaSnapshot] = useState(initialQuotaSnapshot);
+  const { entries: engineQuotaRows, savedAt: engineQuotaFetchedAt, stale: engineQuotaStale,
+    issue: engineQuotaIssue } = quotaSnapshot;
+  const quotaRef = useRef(quotaSnapshot);
   const lastEngineQuotaTurnRefreshRef = useRef(0);
-  const [engineOnline, setEngineOnline] = useState(false);
-  const engineOnlineRef = useRef(false);
-  // 上一次 engine_quota 应答是「两侧失败退回的旧快照」（2026-11-13 全量
-  // 审计批：断网/引擎崩时旧数字冒充实时值；stale 时 fetchedAt 不刷新，
-  // 面板按旧时间戳标注快照）。
-  const [engineQuotaStale, setEngineQuotaStale] = useState(false);
-  const setEngineOnlineTracked = (online: boolean) => {
-    engineOnlineRef.current = online;
-    setEngineOnline(online);
-  };
-  const refreshEngineQuota = useCallback((force = false): Promise<void> => {
-    const apply = (rows: EngineQuotaEntry[] | null | undefined, replaceEmpty: boolean, stale = false) => {
-      if (rows && rows.length > 0) {
-        setEngineQuotaRows(rows);
-        if (stale) {
-          // 旧快照：行照显示，但时间戳/在线状态/本地缓存都不动——
-          // 它们只描述「上一次真正取到的时刻」。
-          setEngineQuotaStale(true);
-          return;
-        }
-        const now = Date.now();
-        setEngineQuotaStale(false);
-        engineQuotaFetchedAtRef.current = now;
-        setEngineQuotaFetchedAt(now);
-        setEngineOnlineTracked(true);
-        cacheEngineQuota(rows);
-      } else if (replaceEmpty && engineOnlineRef.current) {
-        // 引擎在线却说没有配额行（订阅真没了/被清）才清空；引擎停着时
-        // engine_quota 空是「不在运行」，不是「没有配额」——保留快照。
-        setEngineQuotaRows([]);
-      }
-    };
-    if (force) {
-      return fetchEngineQuota(true)
-        .then((res) => apply(res.entries, true, res.stale))
-        .catch(() => undefined);
-    }
-    return fetchEngineQuota(false)
-      .then((res) => apply(res.entries, true, res.stale))
-      .catch(() => undefined);
+  const [engineOnline, setEngineOnlineTracked] = useState(false);
+  const quotaRequest = useRef(0);
+  const refreshEngineQuota = useCallback(async (force = false): Promise<void> => {
+    const request = ++quotaRequest.current;
+    const response = await fetchEngineQuota(force);
+    if (request !== quotaRequest.current) return;
+    const next = receiveEngineQuota(response, quotaRef.current);
+    quotaRef.current = next;
+    setQuotaSnapshot(next);
+    if (!next.stale && next.entries.length) setEngineOnlineTracked(true);
+    else if (next.issue === "offline") setEngineOnlineTracked(false);
   }, []);
   useEffect(() => {
     void refreshEngineQuota();
@@ -2182,7 +2050,7 @@ function AppMain() {
     }, POLL_MS);
     const onVisibility = () => {
       if (document.hidden) return;
-      const last = engineQuotaFetchedAtRef.current ?? 0;
+      const last = quotaRef.current.savedAt ?? 0;
       if (Date.now() - last >= VISIBILITY_STALE_MS) {
         void refreshEngineQuota(false);
       }
@@ -2215,6 +2083,7 @@ function AppMain() {
         setEngineOnlineTracked(true);
         refreshEngineQuota();
       } else if (state === "absent" || state === "failed") {
+        ++quotaRequest.current;
         setEngineOnlineTracked(false);
       }
     }).then((fn) => {
@@ -2297,20 +2166,22 @@ function AppMain() {
       engineQuotaFetchedAt,
       engineOnline,
       engineQuotaStale,
+      engineQuotaIssue,
       globalQuota,
     });
-  }, [availableAgents, availableSessions, currentSessionId, sessionUsageById, engineQuotaRows, engineQuotaFetchedAt, engineOnline, engineQuotaStale, globalQuota]);
+  }, [availableAgents, availableSessions, currentSessionId, sessionUsageById, engineQuotaRows, engineQuotaFetchedAt, engineOnline, engineQuotaStale, engineQuotaIssue, globalQuota]);
 
   // Portable app update check — delayed so it never stalls first paint.
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const t = window.setTimeout(() => {
-      void checkAppUpdate().then((info) => {
-        if (info?.updateAvailable || info?.note) setAppUpdate(info);
+    let disposed = false;
+    const timer = window.setTimeout(() => {
+      void updateChecks.startup().then((info) => {
+        if (!disposed && info) setAppUpdate(info);
       });
     }, 4000);
-    return () => window.clearTimeout(t);
-  }, []);
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [updateChecks]);
 
   const handleCheckAppUpdate = useCallback(() => {
     if (!isTauriRuntime() || appUpdateBusy) return;
@@ -2318,7 +2189,7 @@ function AppMain() {
     setAppUpdateBusy(true);
     void (async () => {
       try {
-        const info = await checkAppUpdate();
+        const info = await updateChecks.manual();
         if (!info) {
           pushDebug({
             source: "update",
@@ -2369,13 +2240,13 @@ function AppMain() {
           assetName: null,
           assetUrl: null,
           notes: null,
-          note: error instanceof Error ? error.message : String(error),
+          note: t("app.updateCheckFailed"),
         });
       } finally {
         setAppUpdateBusy(false);
       }
     })();
-  }, [appUpdateBusy, pushDebug]);
+  }, [appUpdateBusy, pushDebug, t, updateChecks]);
 
   /** Download the announced update and relaunch (footer 升级 / update banner). */
   const handleUpdateAndRelaunch = useCallback(() => {
@@ -2426,15 +2297,12 @@ function AppMain() {
    * Explorer "在此处打开 Marionette" / `--open-path`:
    * if folder has .marionette → project; otherwise → chat session.
    */
-  const openProjectAtPath = useCallback(async (rawPath: string) => {
+  const openProjectAtPath = useLatestCallback(async (rawPath: string) => {
     if (IS_DETACHED_WINDOW) return;
     const path = rawPath.trim();
     if (!path) return;
     try {
-      const agentId =
-        agentsRef.current[0]?.id ??
-        availableAgents[0]?.id ??
-        agents[0]!.id;
+      const agentId = await localAgentAfterScan(agentsRef.current) ?? agents[0]!.id;
       const result = await openHere(path, agentId);
       if (result.kind === "project") {
         const project = result.project;
@@ -2451,7 +2319,7 @@ function AppMain() {
         setAvailableProjects(nextProjects);
         setOpenHereProjectId(project.id);
         setCurrentProjectId(project.id);
-        const projectSessions = (await listSessions(project.id)).map(asIdleOnLoad);
+        const projectSessions = (await listProjectSessions(project.id)).map(asIdleOnLoad);
         setAvailableSessions((current) => {
           const others = current.filter(
             (s) => s.projectId !== project.id && s.projectId !== CHAT_PROJECT_ID,
@@ -2502,12 +2370,95 @@ function AppMain() {
         summary: "open here failed",
         detail: error instanceof Error ? error.message : String(error),
       });
+      showToast({ text: t("project.openHereFailed"), tone: "error" });
     }
-  // createSessionForProject / refreshProjectContext are stable enough via refs+latest render
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [availableAgents, pushDebug]);
+  });
+
+  // Only a retry of a partial boot may reconstruct the startup layout.
+  // Any newer input or rearrangement takes precedence over that snapshot.
+  const partialWorkspace = useRef<{
+    view: string;
+    session: string;
+    inputVersion: number;
+    changed: boolean;
+    snapshot: UiRestoreSnapshot | null;
+    tabs: ReturnType<typeof pendingWorkspaceTabs>;
+  } | null>(null);
+  const isStartupSurface = (id: string) => id === "memo" ? !!startupSurface?.memoOpen :
+    id.startsWith("document:") && (startupSurface?.documents ?? []).some(tab => tab.path === id.slice("document:".length));
+
+  const [shelfMounted, setShelfMounted] = useState(false);
+  const shelfRecovery = useShelfRecovery(({ projects: restoredProjects, sessions: rows, complete }) => {
+    const fresh = restoredProjects.filter(project => !projectsRef.current.some(p => p.id === project.id));
+    if (fresh.length) setAvailableProjects(existing => [...existing, ...fresh.filter(p => !existing.some(row => row.id === p.id))]);
+    const known = new Set([...projectsRef.current, ...fresh].map(project => project.id));
+    const found = rows.filter(row => !pendingDeletesRef.current.has(row.id) &&
+      (row.projectId === CHAT_PROJECT_ID || known.has(row.projectId))).map(asIdleOnLoad);
+    const append = (live: Session[]) => {
+      const ids = new Set(live.map(s => s.id));
+      return [...live, ...found.filter(s => !ids.has(s.id))];
+    };
+    const live = sessionsRef.current;
+    const merged = append(live);
+    sessionsRef.current = merged;
+    setAvailableSessions(append);
+
+    const pending = partialWorkspace.current;
+    pending?.tabs.available(merged);
+    if (complete) partialWorkspace.current = null;
+    const current = splitStateRef.current;
+    const active = currentSessionIdRef.current;
+    if (!pending && (active || openTabIds(current).length)) return;
+    const restored = pickRestoredSession(merged, {
+      detachedSessionId: DETACHED_SESSION_ID,
+      excludeSessionIds: detachedOwnedIdsRef.current,
+      maxLeaves: MAX_PANES,
+      snapshot: pending?.snapshot ?? startupUiRestore,
+      isKnownTab: isStartupSurface,
+    });
+    if (restored) {
+      const available = new Set(live.map(s => s.id));
+      const recovered = new Set(restored.openSessionIds.filter(id => !available.has(id)));
+      if (!recovered.size) return;
+      if (pending && !IS_DETACHED_WINDOW) {
+        pending.changed ||= pending.session !== active || pending.view !== workspaceView(current)
+          || pending.inputVersion !== composerInputVersion();
+        if (pending.changed) {
+          // Never reopen a tab the user deliberately closed or steal focus.
+          const base = surfaceTreeBase();
+          if (!openTabIds(base).length) return;
+          commitSplit(recoverBackgroundTabs(base, restored.splitState, recovered));
+          return;
+        }
+        pending.view = workspaceView(restored.splitState);
+        pending.session = restored.session.id;
+      }
+      setCurrentProjectId(restored.session.projectId);
+      currentSessionIdRef.current = restored.session.id;
+      setCurrentSessionId(restored.session.id);
+      commitSplit(restored.splitState);
+    } else if (complete && !IS_DETACHED_WINDOW && !known.size && merged.every(s => s.origin === "chief" && !s.startedAt)) {
+      setFirstRun(true);
+    }
+  }, () => new Set(sessionsRef.current.map(row => row.id)), () => projectsRef.current);
+  const shelfRecoveryRetry = useLatestCallback(() => shelfRecovery.notice?.retry());
+  const blockedByShelfRead = useLatestCallback((id: string) => {
+    const issue = shelfRecovery.notice;
+    if (!issue || !(id === CHAT_PROJECT_ID ? issue.chats : issue.projects || issue.groups.some(p => p.id === id))) return false;
+    issue.retry();
+    return true;
+  });
 
   useEffect(() => {
+    let disposed = false;
+    const startupSessions = sessionsRef.current;
+    const startupProjects = projectsRef.current;
+    const startupInteraction = { project: currentProjectIdRef.current, session: currentSessionIdRef.current,
+      view: workspaceView(splitStateRef.current), inputVersion: composerInputVersion() };
+    const userMovedSinceStart = () => startupInteractionChanged(startupInteraction, {
+      project: currentProjectIdRef.current, session: currentSessionIdRef.current,
+      view: workspaceView(splitStateRef.current), inputVersion: composerInputVersion(),
+    });
     void (async () => {
       const rawLaunch =
         !IS_DETACHED_WINDOW && isTauriRuntime()
@@ -2522,13 +2473,13 @@ function AppMain() {
       if (launchHandoff.kind === "prompt-link") pendingPromptLinkRef.current = launchHandoff;
 
       const [nextProjects, nextAgents, nextProxy] = await Promise.all([
-        listProjects(),
+        shelfRecovery.readProjects(),
         listAgents(),
         getProxyConfig(),
       ]);
-      let resolvedProjects = withoutGhostProjects(
-        nextProjects.length > 0 || isTauriRuntime() ? nextProjects : projects
-      );
+      let resolvedProjects = nextProjects == null ? [] :
+        nextProjects.length > 0 || isTauriRuntime() ? nextProjects : withoutGhostProjects(projects);
+      let incomplete = !nextProjects;
       const resolvedAgents = nextAgents.length > 0 ? nextAgents : agents;
       setAvailableAgents(resolvedAgents);
       setProxyConfigState(nextProxy);
@@ -2541,41 +2492,53 @@ function AppMain() {
           startupSettleDoneRef.current = true;
           await settleStaleSessions();
         }
-        const [projectSessionGroups, chats] = await Promise.all([
-          Promise.all(projectList.map((project) => listSessions(project.id))),
-          listChatSessions(),
-        ]);
-        return [
-          ...projectSessionGroups.flat(),
-          ...chats,
-        ].map(asIdleOnLoad);
+        // Prioritize the last active project without changing the persisted shelf order.
+        const preferred = startupUiRestore?.projectId;
+        const prioritized = preferred ? [...projectList].sort((a, b) =>
+          Number(b.id === preferred) - Number(a.id === preferred)) : projectList;
+        const { sessions: rows, issue } = await shelfRecovery.readSessions(prioritized, !nextProjects);
+        incomplete = !!issue;
+        if (issue && (IS_DETACHED_WINDOW || leftCollapsed)) {
+          showToast({ text: t("shelfRead.partial"), tone: "error",
+            action: { label: t("common.retry"), run: shelfRecoveryRetry } });
+        }
+        return rows.map(asIdleOnLoad);
       };
       // A user can click “新建对话” while the initial storage reads are still
       // in flight. Keep any such Chat rows that were not present in the read
       // result; otherwise the later restore pass would erase the new dialog.
       const setLoadedSessions = (loaded: Session[]): Session[] => {
-        const loadedById = new Map(loaded.map((session) => [session.id, session]));
-        // Prefer the in-memory row for a Chat created during startup: the
-        // backend read may have raced the create, and the async prefs write
-        // may not have landed yet.
-        for (const session of startupCreatedChatsRef.current) {
-          loadedById.set(session.id, session);
-        }
-        const loadedIds = new Set(loaded.map((session) => session.id));
-        const pendingChats = startupCreatedChatsRef.current.filter(
-          (session) => !loadedIds.has(session.id),
-        );
-        const merged = [...pendingChats, ...loadedById.values()];
-        setAvailableSessions(merged);
+        const merge = (current: Session[]) => mergeStartupSessions(startupSessions, current, loaded,
+          startupCreatedChatsRef.current, new Set(pendingDeletesRef.current.keys()));
+        const merged = merge(sessionsRef.current);
+        sessionsRef.current = merged;
+        setAvailableSessions(merge);
         void repairInjectedLabels(merged);
         return merged;
+      };
+
+      const rememberPartial = (rows: Session[], changed: boolean, tree = emptyWorkspace(), session = "") => {
+        if (!incomplete) return;
+        const snapshot = startupUiRestore ?? loadUiRestore();
+        partialWorkspace.current = {
+          view: workspaceView(tree),
+          session,
+          inputVersion: composerInputVersion(),
+          changed,
+          snapshot,
+          tabs: pendingWorkspaceTabs(snapshot, rows, {
+            excludeSessionIds: detachedOwnedIdsRef.current,
+            maxLeaves: MAX_PANES,
+            isKnownTab: isStartupSurface,
+          }),
+        };
       };
 
       // Cold start from Explorer / CLI. A folder that already owns
       // `.marionette` is a project; a plain folder becomes one Chat session.
       if (launchPath) {
         try {
-          const agentId = resolvedAgents[0]?.id ?? agents[0]!.id;
+          const agentId = await localAgentAfterScan(resolvedAgents) ?? agents[0]!.id;
           const result = await openHere(launchPath, agentId);
           if (result.kind === "project") {
             const project = result.project;
@@ -2589,12 +2552,13 @@ function AppMain() {
             } catch {
               /* best-effort pin */
             }
-            setAvailableProjects(resolvedProjects);
+            const listed = resolvedProjects;
+            resolvedProjects = mergeStartupProjects(startupProjects, projectsRef.current, listed);
+            setAvailableProjects(current => mergeStartupProjects(startupProjects, current, listed));
             setOpenHereProjectId(project.id);
-            setCurrentProjectId(project.id);
 
             const loadedSessions = await loadAllSessions(resolvedProjects);
-            setLoadedSessions(loadedSessions);
+            rememberPartial(setLoadedSessions(loadedSessions), true);
 
             const newSession = await createSessionApi(project.id, agentId);
             if (newSession) {
@@ -2621,23 +2585,30 @@ function AppMain() {
                 sessionWithPrefs,
                 ...current.filter((s) => s.id !== sessionWithPrefs.id),
               ]);
-              setOpenSessionIds([sessionWithPrefs.id]);
-              setCurrentSessionId(sessionWithPrefs.id);
-              setViewMode("clean");
+              if (!userMovedSinceStart()) {
+                setCurrentProjectId(project.id);
+                setOpenSessionIds([sessionWithPrefs.id]);
+                setCurrentSessionId(sessionWithPrefs.id);
+                setViewMode("clean");
+              }
             }
           } else {
             const session = asIdleOnLoad(result.session);
             const loadedSessions = await loadAllSessions(resolvedProjects);
-            setAvailableProjects(resolvedProjects);
-            setLoadedSessions([
+            const listed = resolvedProjects;
+            resolvedProjects = mergeStartupProjects(startupProjects, projectsRef.current, listed);
+            setAvailableProjects(current => mergeStartupProjects(startupProjects, current, listed));
+            rememberPartial(setLoadedSessions([
               session,
               ...loadedSessions.filter((item) => item.id !== session.id),
-            ]);
+            ]), true);
             setOpenHereProjectId(null);
-            setCurrentProjectId(CHAT_PROJECT_ID);
-            setCurrentSessionId(session.id);
-            setOpenSessionIds([session.id]);
-            setViewMode("clean");
+            if (!userMovedSinceStart()) {
+              setCurrentProjectId(CHAT_PROJECT_ID);
+              setCurrentSessionId(session.id);
+              setOpenSessionIds([session.id]);
+              setViewMode("clean");
+            }
           }
           // Context scan runs via currentProjectId effect after state commits.
           return;
@@ -2648,23 +2619,21 @@ function AppMain() {
             summary: "launch open-path failed",
             detail: error instanceof Error ? error.message : String(error),
           });
+          showToast({ text: t("project.openHereFailed"), tone: "error" });
           // Fall through to normal restore.
         }
       }
 
-      setAvailableProjects(resolvedProjects);
-      if (resolvedProjects.length > 0) {
-        setCurrentProjectId((current) =>
-          resolvedProjects.some((project) => project.id === current)
-            ? current
-            : resolvedProjects[0]!.id,
-        );
-      } else {
-        setCurrentProjectId("");
-      }
-
+      const listedProjects = resolvedProjects;
+      resolvedProjects = mergeStartupProjects(startupProjects, projectsRef.current, listedProjects);
+      setAvailableProjects(current => mergeStartupProjects(startupProjects, current, listedProjects));
       const loadedSessions = await loadAllSessions(resolvedProjects);
       const effectiveSessions = setLoadedSessions(loadedSessions);
+      // Mari has a built-in "chief" session even in a brand new profile. Decide
+      // once, after restore, so existing users never see the guide flash on boot
+      // or appear after closing the last chat.
+      setFirstRun(!incomplete && !IS_DETACHED_WINDOW && !launchPath && !pendingPromptLinkRef.current &&
+        !resolvedProjects.length && effectiveSessions.every(row => row.origin === "chief" && !row.startedAt));
       if (effectiveSessions.length > 0 || isTauriRuntime()) {
         // Focus the dialog the user last used (agent/model/mode/effort already
         // ride on the session row). Detached windows still pin to their URL id.
@@ -2689,21 +2658,12 @@ function AppMain() {
               detachedSessionId: DETACHED_SESSION_ID,
               excludeSessionIds,
               maxLeaves: MAX_PANES,
-              // Surface tabs ride the serialized tree; the gate trusts the
-              // snapshot's existence state. Browser NEVER restores — a cold
-              // start must not create a child WebView2.
-              isKnownTab: (tabId: string) => {
-                if (tabId === "memo") return Boolean(startupSurface?.memoOpen);
-                if (tabId.startsWith("document:")) {
-                  return (startupSurface?.documents ?? []).some(
-                    (tab) => tab.path === tabId.slice("document:".length),
-                  );
-                }
-                // Browser pages (and the legacy singleton) never restore.
-                if (tabId === "browser" || browserTabPageId(tabId) !== null) return false;
-                return false;
-              },
+              // Browser pages never restore. A cold start must not create child WebViews.
+              isKnownTab: isStartupSurface,
             });
+        const interacted = userMovedSinceStart();
+        rememberPartial(effectiveSessions, !!startupChat || interacted, restored?.splitState, restored?.session.id);
+        if (interacted && (!startupChat || (currentSessionIdRef.current && currentSessionIdRef.current !== startupChat.id))) return;
         if (restored) {
           const preferred = restored.session;
           setCurrentProjectId(preferred.projectId);
@@ -2732,36 +2692,81 @@ function AppMain() {
         }
       }
 
-    })();
+    })().then(() => {
+      if (!disposed && isTauriRuntime() && !IS_DETACHED_WINDOW) setShelfMounted(true);
+    });
+    return () => { disposed = true; };
   }, [pushDebug]);
 
-  // Second Marionette process handed us a folder while this UI is already open.
+  // While restoring or busy opening a prior request, leave the next one on
+  // disk. The host sends a wake-up signal until this window consumes it.
+  const handleOpenRequest = useLatestCallback(async () => {
+    const raw = await takePendingOpenPath();
+    if (!raw) return;
+    const handoff = parseLaunchHandoffPayload(raw);
+    if (handoff.kind === "open-path") await openProjectAtPath(handoff.path);
+    else if (handoff.kind === "prompt-link") await applyPromptLinkRef.current(handoff);
+    else if (handoff.kind === "invalid") {
+      showToast({ text: t("project.openHereFailed"), tone: "error" });
+    }
+  });
+  const openRequestFailed = useLatestCallback((error: unknown) => {
+    pushDebug({ source: "shell", summary: "open-path handoff failed", level: "warn", detail: String(error) });
+    showToast({ text: t("project.openHereFailed"), tone: "error" });
+  });
   useEffect(() => {
-    if (!isTauriRuntime() || IS_DETACHED_WINDOW) return;
+    if (!shelfMounted || !isTauriRuntime() || IS_DETACHED_WINDOW) return;
+    let disposed = false;
+    let busy = false;
+    let notified = false;
     let unlisten: (() => void) | undefined;
-    void listen<string>(OPEN_PATH_EVENT, (event) => {
-      const raw = typeof event.payload === "string" ? event.payload.trim() : "";
-      if (!raw) return;
-      const handoff = parseLaunchHandoffPayload(raw);
-      if (handoff.kind === "open-path") void openProjectAtPath(handoff.path);
-      else if (handoff.kind === "prompt-link") void applyPromptLinkRef.current(handoff.link);
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => unlisten?.();
-  }, [openProjectAtPath]);
+    const check = async () => {
+      if (disposed || busy) return;
+      busy = true;
+      try {
+        await handleOpenRequest();
+        notified = false;
+      } catch (error) {
+        if (!notified) openRequestFailed(error);
+        notified = true;
+      } finally {
+        busy = false;
+      }
+    };
+    void listen(OPEN_PATH_EVENT, check).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }, openRequestFailed);
+    return () => { disposed = true; unlisten?.(); };
+  }, [shelfMounted, handleOpenRequest, openRequestFailed]);
 
   // Keep "last window" fresh so a crash / quit mid-session still restores.
   // Detached shells must not overwrite the main window's restore target.
   useEffect(() => {
     if (IS_DETACHED_WINDOW) return;
+    if (!shelfRecovery.notice) partialWorkspace.current = null;
     if (!currentSessionId || currentSessionId.startsWith("session-empty-")) return;
     if (startupSurface && !surfaceRestoreAppliedRef.current) return;
+    let tree = splitState;
+    let ids = openSessionIds;
+    if (shelfRecovery.notice) {
+      const pending = partialWorkspace.current;
+      if (!pending) return;
+      // A flat strip mirrors its new selection into the tree one render later.
+      // Do not record this intermediate state, or the partial startup itself.
+      if (leafCount(tree) === 1 && !openTabIds(tree).some(isSurfaceTabId) &&
+          (focusedSessionTabIndex(tree) !== currentSessionId || tabIdsFromTree(tree).length !== ids.length)) return;
+      pending.changed ||= pending.session !== currentSessionId || pending.view !== workspaceView(tree);
+      if (!pending.changed) return;
+      pending.tabs.available(sessionsRef.current);
+      tree = pending.tabs.checkpoint(tree, detachedOwnedIdsRef.current);
+      ids = tabIdsFromTree(tree);
+    }
     saveUiRestore({
       sessionId: currentSessionId,
       projectId: currentProjectId,
-      openSessionIds,
-      splitLayout: serialize(splitState),
+      openSessionIds: ids,
+      splitLayout: serialize(tree),
       surface: {
         documents: docTabs,
         memoOpen,
@@ -2784,6 +2789,7 @@ function AppMain() {
     openSessionIds,
     splitState,
     startupSurface,
+    shelfRecovery.notice,
   ]);
 
   useEffect(() => {
@@ -2976,7 +2982,7 @@ function AppMain() {
   }, [currentSessionId]);
 
   const pruneColdSessionMemory = useCallback(async () => {
-    const hot = collectHotSessionIds({
+    const currentHot = () => collectHotSessionIds({
       currentSessionId: currentSessionIdRef.current,
       openSessionIds: openSessionIdsRef.current,
       visibleSessionIds: visibleIdsFromTree(splitStateRef.current),
@@ -2984,7 +2990,7 @@ function AppMain() {
       sessions: sessionsRef.current,
       delegateMeta: delegateMetaRef.current,
     });
-    const cold = coldSessionIdsFromMap(shadowBySessionRef.current, hot);
+    const cold = coldSessionIdsFromMap(shadowBySessionRef.current, currentHot());
     if (cold.length === 0) return;
 
     const flushed: string[] = [];
@@ -3018,7 +3024,13 @@ function AppMain() {
     }
     if (flushed.length === 0) return;
 
-    const drop = new Set(flushed);
+    // The user may have reopened a conversation or a new event may have
+    // arrived while a different rail was being written.
+    const hot = currentHot();
+    const drop = new Set(flushed.filter(id =>
+      !hot.has(id) && !transcriptLoadingRef.current.has(id) && isPersistClean(id)
+    ));
+    if (!drop.size) return;
     for (const id of drop) {
       transcriptLoadedRef.current.delete(id);
       // olderHeads 的截断起点随 rail 一起丢（重开时 tail 加载自动重播种；
@@ -3156,9 +3168,8 @@ function AppMain() {
       // wire slot safe for the queued follow-up.
       if (payload.sessionId && payload.method === "session/cancel/ack") {
         const sid = payload.sessionId;
-        const watchdog = turns.cancelWatchdogs.get(sid);
-        if (watchdog) clearTimeout(watchdog);
-        turns.cancelWatchdogs.delete(sid);
+        disarmCancelWatchdog(sid);
+        turns.streamSuppressed.delete(sid);
         turns.cancelIgnored.delete(sid);
         releaseTurnSlotWaiters(turns.slotWaiters, sid);
         pushDebug({
@@ -3202,6 +3213,8 @@ function AppMain() {
           payload.method === "turn/complete" &&
           (payload.data as { source?: unknown } | null)?.source === "session/cancel";
         if (!cancelStillUnwinding) {
+          disarmCancelWatchdog(payload.sessionId);
+          turns.cancelIgnored.delete(payload.sessionId);
           releaseTurnSlotWaiters(turns.slotWaiters, payload.sessionId);
         }
         turns.endedAt[payload.sessionId] = Date.now();
@@ -3218,15 +3231,14 @@ function AppMain() {
         // for the continuation let the normal turn/complete path below seal
         // and notify (it already sees status "running" from the arm).
         disarmAgentReentry(payload.sessionId);
-        turns.cancelIgnored.delete(payload.sessionId);
         // Keep suppressing late Thinking/Reply until a queued follow-up is
         // actually wired — cancel emits turn/complete immediately, before
-        // drain creates the next You card. Process death drops the queue.
+        // drain creates the next You card. Process death pauses the queue.
         const keepSuppressed =
           payload.method !== "process/ended" &&
           payload.method !== "process/stopped" &&
-          (pendingSendsRef.current.get(payload.sessionId) ?? []).length > 0;
-        if (!keepSuppressed) {
+          !!sendQueues.first(payload.sessionId);
+        if (!keepSuppressed && !cancelStillUnwinding) {
           turns.streamSuppressed.delete(payload.sessionId);
         }
         turns.finalize[payload.sessionId] = finalizeTurnFileChangesRef.current(payload.sessionId);
@@ -3316,7 +3328,7 @@ function AppMain() {
 
         const update = getSessionUpdate(payload.data);
         // compaction_update (stable ACP since v1.25; we advertise session.compaction):
-        // count completions for the turn's ledger entry. No summary text is kept.
+        // Count completions only. Summary text belongs to the transcript, never the ledger.
         if (update && getSessionUpdateKind(update) === "compaction_update" && (update as { status?: unknown }).status === "completed") {
           turns.compactions[payload.sessionId] = (turns.compactions[payload.sessionId] ?? 0) + 1;
         }
@@ -3776,24 +3788,28 @@ function AppMain() {
       }
       // Agent process stdout closed (crash / exit) — never leave the UI "Working" forever.
       if (payload.method === "process/ended" || payload.method === "process/stopped") {
-        const endedHard = payload.method === "process/ended";
+        const owner = sessionsRef.current.find(s => s.id === payload.sessionId);
+        const action = processExitAction(payload.method, payload.data, owner?.agentId,
+          !!sessionTransition(payload.sessionId) || acpBootstrapRef.current.has(payload.sessionId));
+        if (action === "ignore") return;
+        noteWorkerHistory(shadowBySessionRef.current.get(payload.sessionId) ?? EMPTY_EVENTS, payload.sessionId, false);
+        const endedHard = action === "stop";
         const detail =
           payload.data && typeof payload.data === "object"
             ? String((payload.data as { message?: unknown }).message ?? "Agent process ended")
             : endedHard
               ? "Agent process ended"
               : "Agent process stopped";
-        // Drop queued follow-ups — the process cannot receive them anymore.
-        pendingSendsRef.current.delete(payload.sessionId);
+        // Retain unsent work. Never dispatch to the next process without a decision.
+        sendQueues.pause(payload.sessionId);
         flushingSendRef.current.delete(payload.sessionId);
         turns.silent.delete(payload.sessionId);
         turns.probe.delete(payload.sessionId);
-        setQueuedStripTick((t) => t + 1);
         // Zombie Ask / Plan / Permission cards block the composer — clear for this session.
         dropPromptCardsForSession(promptCards, payload.sessionId);
         updateSessionEvents(
           payload.sessionId,
-          (current) => expirePendingPrompts(current, payload.sessionId, "timeout"),
+          (current) => expirePendingPrompts(current, payload.sessionId, "interrupted"),
           { publish: true },
         );
         // 空闲退出（上一轮已正常收尾，进程自己收摊——codex 空闲数分钟自退
@@ -3808,17 +3824,18 @@ function AppMain() {
           updateSessionEvents(sid, (current) => markOpenTools(current, sid, "failed"), {
             publish: true,
           });
-          const exitTitle = benignIdleExit ? t("app.agentIdleExited") : t("app.agentExited");
+          const lost = (payload.data as { promptLost?: boolean } | null)?.promptLost === true;
+          const exitTitle = lost ? t("app.turnNotDelivered")
+            : benignIdleExit ? t("app.agentIdleExited") : t("app.agentExited");
           updateSessionEvents(
             sid,
             (current) => [
               ...current,
-              {
-                type: "assistant_message" as const,
-                sessionId: sid,
-                text: `**${exitTitle}**\n\n${t("app.agentExitedDesc", { detail })}`,
-                createdAt: new Date().toISOString(),
-              },
+              sessionNoticeEvent(sid, {
+                severity: benignIdleExit && !lost ? "info" : "error",
+                title: exitTitle,
+                description: t("app.agentExitedDesc", { detail: t("switch.disconnected") }),
+              }),
             ],
             { publish: true },
           );
@@ -3837,16 +3854,15 @@ function AppMain() {
             setSessionStatusById(payload.sessionId, "exited");
           }
         }
-        if (payload.sessionId === currentSessionIdRef.current) {
-          setSessionCapabilities(null);
-        }
+        forgetCapabilities(payload.sessionId);
         if (endedHard) {
           // Mid-turn crashes are announced by the native `turn/complete(error)`
           // path. An idle CLI self-exit deliberately stays quiet.
           cancelScheduledDesktopNotify(payload.sessionId);
         }
-        // Drop dead process bookkeeping so the next warm can respawn cleanly.
-        void stopAcpSession(payload.sessionId).catch(() => undefined);
+        // process/stopped is already the acknowledgement of an explicit stop.
+        // Repeating it can kill the new process that now owns the same session.
+        if (action === "stop") void stopAcpSession(payload.sessionId).catch(() => undefined);
         pushDebug({
           sessionId: payload.sessionId,
           level: endedHard ? "error" : "info",
@@ -3863,7 +3879,7 @@ function AppMain() {
         // Surface auth/turn failures in Clean (Claude often returns
         // { error: { message: "Authentication required" } } with no message chunks).
         const errText = formatAcpRpcError(payload.data);
-        if (errText) {
+        if (errText && !isProcessStreamFailure(payload.data)) {
           const sess = sessionsRef.current.find((s) => s.id === payload.sessionId);
           const sessAgentId = sess?.agentId;
           const sessAgent = sessAgentId
@@ -3872,7 +3888,7 @@ function AppMain() {
           const caps = capsByIdRef.current[payload.sessionId];
           const currentModel =
             (payload.sessionId === currentSessionIdRef.current
-              ? activeModelIdRef.current
+              ? modelForSession(payload.sessionId)
               : null) ||
             sess?.preferredModel ||
             caps?.currentModel ||
@@ -3949,10 +3965,12 @@ function AppMain() {
             rawModeId && sessAgentId
               ? normalizeAgentModeId(sessAgentId, rawModeId)
               : rawModeId;
-          if (modeId && payload.sessionId === currentSessionIdRef.current) {
-            setSessionCapabilities((caps) =>
-              caps ? { ...caps, currentMode: modeId } : caps,
-            );
+          if (modeId) {
+            setCapsById(current => {
+              const caps = current[payload.sessionId];
+              if (!caps || caps.currentMode === modeId) return current;
+              return { ...current, [payload.sessionId]: { ...caps, currentMode: modeId } };
+            });
           }
         }
       }
@@ -3961,6 +3979,8 @@ function AppMain() {
     // Delivery (batching, seq-gap replay, history hold, catch-up): acp/acpInbox.ts.
     const inbox = startAcpInbox({
       handle: handleAcpEvent,
+      onDeliveryIssue: deliveryIssues.report,
+      onDeliveryRecovered: deliveryIssues.recovered,
       detachedSessionId: IS_DETACHED_WINDOW && DETACHED_SESSION_ID ? DETACHED_SESSION_ID : null,
       lastSeqBySession: acpSeqBySessionRef.current,
       seqSeed: acpSeqSeedRef.current,
@@ -3988,6 +4008,7 @@ function AppMain() {
       log: pushDebug,
       onListening: () => {
         if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
+          detachedHidden.current = false;
           void setDetachedSessionOwner(DETACHED_SESSION_ID, true);
           void emit(DETACHED_READY_EVENT, {
             sessionId: DETACHED_SESSION_ID,
@@ -3995,13 +4016,17 @@ function AppMain() {
         }
       },
       onDispose: () => {
-        if (acpReplayRef.current === inbox.requestReplay) acpReplayRef.current = null;
+        if (acpReplayRef.current === inbox.requestReplay) {
+          acpReplayRef.current = null;
+          acpRetryRef.current = null;
+        }
         if (IS_DETACHED_WINDOW && DETACHED_SESSION_ID) {
           void setDetachedSessionOwner(DETACHED_SESSION_ID, false);
         }
       },
     });
     acpReplayRef.current = inbox.requestReplay;
+    acpRetryRef.current = inbox.retrySession;
 
     return () => {
       inbox.dispose();
@@ -4028,6 +4053,7 @@ function AppMain() {
     void listen<string>(DETACHED_HIDDEN_EVENT, (event) => {
       const label = typeof event.payload === "string" ? event.payload : "";
       if (sessionIdFromDetachedLabel(label) !== DETACHED_SESSION_ID) return;
+      detachedHidden.current = true;
       const events = persistableEventsForSession(
         shadowBySessionRef.current.get(DETACHED_SESSION_ID) ?? EMPTY_EVENTS,
         DETACHED_SESSION_ID,
@@ -4045,7 +4071,7 @@ function AppMain() {
         release();
         return;
       }
-      void persistRailsNow(DETACHED_SESSION_ID).finally(release);
+      void persistRailsNow(DETACHED_SESSION_ID).then(release, release);
     }).then((fn) => {
       unlisten = fn;
     });
@@ -4074,7 +4100,7 @@ function AppMain() {
 
   /** Manual rename (shelf / tab) — always persists, stops future auto-title. */
   const handleRenameSession = useCallback((sessionId: string, label: string) => {
-    const next = label.trim() || "New session";
+    const next = label.trim() || t("app.newConversation");
     manuallyRenamedSessionIdsRef.current.add(sessionId);
     setAvailableSessions((current) =>
       current.map((s) => (s.id === sessionId ? { ...s, label: next, labelSource: "manual" } : s))
@@ -4104,13 +4130,13 @@ function AppMain() {
   const parkSessionProcess = useCallback(
     (sessionId: string, opts: { midTurnBanner?: string; debugSummary: string }) => {
       const midTurn = opts.midTurnBanner != null;
-      void stopAcpSession(sessionId)
-        .catch(() => undefined)
+      return stopAcpSession(sessionId, { idleOnly: !midTurn })
         .then(() => {
+          noteWorkerHistory(shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS, sessionId, false);
           acpBootstrapRef.current.delete(sessionId);
           acpNeedsHistoryRef.current.add(sessionId);
           setSessionStatusById(sessionId, "exited");
-          if (sessionId === currentSessionIdRef.current) setSessionCapabilities(null);
+          forgetCapabilities(sessionId);
           if (midTurn) {
             updateSessionEvents(sessionId, (current) => [
               ...current,
@@ -4129,6 +4155,14 @@ function AppMain() {
             source: "shelf",
             summary: opts.debugSummary,
           });
+          return true;
+        }).catch(error => {
+          if (midTurn) turns.streamSuppressed.delete(sessionId);
+          pushDebug({ sessionId, level: "warn", source: "shelf", summary: "park skipped", detail: String(error) });
+          if (!String(error).includes("project_session_busy")) {
+            showToast({ text: t("agents.stopFailed"), tone: "error" });
+          }
+          return false;
         });
     },
     // `setSessionStatusById` is a stable `useCallback` declared further down; it
@@ -4166,9 +4200,10 @@ function AppMain() {
    * banner 换成切换说明。midTurn 时同样先封口再杀。
    */
   const handleRestartAgentSession = useCallback(
-    (sessionId: string, banner: string) => {
+    async (sessionId: string, banner: string) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
-      if (!session || !canPark(session)) return;
+      if (!session) return false;
+      if (!canPark(session)) return true;
       const midTurn = session.status === "running" || session.status === "starting";
       if (midTurn) {
         turns.streamSuppressed.add(sessionId);
@@ -4176,7 +4211,7 @@ function AppMain() {
           sealOpenAssistantReplies(markOpenTools(current, sessionId, "cancelled"), sessionId),
         { publish: true });
       }
-      parkSessionProcess(sessionId, {
+      return parkSessionProcess(sessionId, {
         midTurnBanner: midTurn ? banner : undefined,
         debugSummary: "restarted agent process for bridge model switch",
       });
@@ -4191,24 +4226,19 @@ function AppMain() {
    */
   // 提示卡状态走 ref：挂起巡检的 60s 窗口不随提示出现/消失被重置
   // （键盘监听同理——见下方 Esc effect）。
-  const escPromptRef = useRef({
+  const focusedPromptSession = focusedActiveTabKind === "session" ? currentSessionId : "";
+  const promptContext = {
     permissionPrompt,
-    askPrompt,
-    planApproval,
+    askPrompt: questions.find(item => item.prompt.sessionId === focusedPromptSession)?.prompt ?? null,
+    planApproval: plans.find(item => item.prompt.sessionId === focusedPromptSession)?.prompt ?? null,
+    promptAttention,
     diffPreview,
     projectDialogOpen,
     projectAdding,
-  });
-  const layoutPersistWarnedRef = useRef(false);
+  };
+  const escPromptRef = useRef(promptContext);
   useEffect(() => {
-    escPromptRef.current = {
-      permissionPrompt,
-      askPrompt,
-      planApproval,
-      diffPreview,
-      projectDialogOpen,
-      projectAdding,
-    };
+    escPromptRef.current = promptContext;
   });
 
   // P1-9: F6 / Shift+F6 cycles focus across the visible workspace areas. The
@@ -4240,7 +4270,7 @@ function AppMain() {
     (sessionId: string): SessionPresentationSignals | undefined => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session) return undefined;
-      const { permissionPrompt, askPrompt, planApproval } = escPromptRef.current;
+      const { promptAttention } = escPromptRef.current;
       const events = shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS;
       const delegateBusy = [...delegateMetaRef.current.values()].some(
         (meta) => !meta.finished && meta.parentId === sessionId,
@@ -4249,9 +4279,8 @@ function AppMain() {
         status: session.status,
         delegated: delegateBusy || isDelegatedWorkerSession(session),
         unreadAttention: doneUnreadIdsRef.current.has(sessionId),
-        approvalPending:
-          permissionPrompt?.sessionId === sessionId || planApproval?.sessionId === sessionId,
-        questionPending: askPrompt?.sessionId === sessionId,
+        approvalPending: promptAttention.some(item => item.sessionId === sessionId && item.kind !== "ask"),
+        questionPending: promptAttention.some(item => item.sessionId === sessionId && item.kind === "ask"),
         activeBackgroundWork:
           sessionHasLiveSubagents(events, sessionId, {
             processAlive: sessionProcessAlive(session.status),
@@ -4372,14 +4401,9 @@ function AppMain() {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const timer = setInterval(() => {
-      const { permissionPrompt, askPrompt, planApproval } = escPromptRef.current;
       const now = Date.now();
-      const pendingSessionIds = new Set(
-        [permissionPrompt, askPrompt, planApproval]
-          .map((prompt) => prompt?.sessionId)
-          .filter((id): id is string => Boolean(id)),
-      );
-      const queuedSessionIds = new Set(pendingSendsRef.current.keys());
+      const pendingSessionIds = new Set(escPromptRef.current.promptAttention.map(item => item.sessionId));
+      const queuedSessionIds = new Set([...pendingSendsRef.current.keys()].filter(id => sendQueues.first(id)));
       const busySessionIds = new Set<string>();
       for (const session of sessionsRef.current) {
         if (!sessionProcessAlive(session.status)) continue;
@@ -4472,7 +4496,7 @@ function AppMain() {
       // are enforced on the Rust side — fail closed toward NOT holding.
       const anyKeepAwakeLive =
         sessionsRef.current.some((s) => s.status === "running" || s.status === "starting") ||
-        [...pendingSendsRef.current.values()].some((items) => items.length > 0) ||
+        [...pendingSendsRef.current.values()].some(items => items.some(item => !item.paused)) ||
         [...scheduledSendsRef.current.values()].some((items) => items.length > 0);
       void keepAwakeSet(anyKeepAwakeLive);
     }, 60_000);
@@ -4491,18 +4515,34 @@ function AppMain() {
       const source = sessionsRef.current.find((s) => s.id === sessionId);
       if (!source) return;
       // 截断态先补头：fork 的锚点若落在未加载的头部，rail 里找不到。
-      if (isHeadTruncated(sessionId)) await ensureFullTranscript(sessionId);
+      if (isHeadTruncated(sessionId)) {
+        try { await ensureFullTranscript(sessionId); }
+        catch {
+          showToast({ text: t("history.pageFailed"), tone: "error" });
+          return;
+        }
+      }
       const events = shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS;
-      // Nothing to copy means the anchor is gone (the reply was truncated or
-      // the transcript reloaded) — bail before creating a dialog.
-      if (forkCutIndex(events, anchor) < 0) return;
+      // Check before allocating a session. A stale or ambiguous reply must
+      // not bring the rest of this conversation across to the new agent.
+      if (forkCutIndex(events, anchor) < 0) {
+        showToast({ text: t("fork.stale"), tone: "error" });
+        return;
+      }
 
       const label = t("app.forkLabel", { label: source.label });
-      const created =
-        source.projectId === CHAT_PROJECT_ID
+      let created: Session | null;
+      try {
+        created = source.projectId === CHAT_PROJECT_ID
           ? await createChatSession(source.agentId, label, source.cwd || null)
-          : await createSessionApi(source.projectId, source.agentId);
-      if (!created) return;
+          : await createSessionApi(source.projectId, source.agentId, label);
+      } catch {
+        created = null;
+      }
+      if (!created) {
+        showToast({ text: t("fork.failed"), tone: "error" });
+        return;
+      }
 
       const forked: Session = {
         ...created,
@@ -4515,6 +4555,16 @@ function AppMain() {
         preferredSpeed: source.preferredSpeed ?? null,
         preferredAlwaysApprove: source.preferredAlwaysApprove ?? null,
       };
+      const copied = forkCopyEvents(events, anchor, forked.id);
+      if (!copied) {
+        showToast({ text: t("fork.stale"), tone: "error" });
+        return;
+      }
+      // This new rail already has its full history. Opening the tab must not
+      // load the initially empty file while the first write is still pending.
+      transcriptLoadedRef.current.add(forked.id);
+      updateSessionEvents(forked.id, () => copied, { publish: true });
+      acpNeedsHistoryRef.current.add(forked.id);
       setAvailableSessions((current) => [
         forked,
         ...current.filter((s) => s.id !== forked.id),
@@ -4532,19 +4582,16 @@ function AppMain() {
       }
       setCurrentProjectId(forked.projectId);
       setViewMode("clean");
-      setSessionCapabilities(capsByIdRef.current[forked.id] ?? null);
       setActiveModelId(null);
 
-      // Subtask cards and handoffs point at the old dialog's children and
-      // paths, so the copy drops them.
-      const copied = forkCopyEvents(events, anchor, forked.id);
-      if (!copied) return;
-      updateSessionEvents(forked.id, () => copied, { publish: true });
-      // The agent starts empty; the first send carries this transcript.
-      acpNeedsHistoryRef.current.add(forked.id);
-
       try {
-        await writeTranscript(forked.id, persistableEventsForSession(copied, forked.id));
+        if (IS_DETACHED_WINDOW && !ownsAcpSession(forked.id)) {
+          // A detached window owns only its source and its workers. It has
+          // no debounce writer for the newly allocated, independent dialog.
+          await writeTranscript(forked.id, persistableEventsForSession(copied, forked.id));
+        } else {
+          await persistRailsNow(forked.id);
+        }
         await updateSessionLabel(forked.id, label, "manual");
         await updateSessionPrefs(forked.id, {
           preferredModel: forked.preferredModel ?? null,
@@ -4562,6 +4609,8 @@ function AppMain() {
           summary: "fork copy failed",
           detail: error instanceof Error ? error.message : String(error),
         });
+        showToast({ text: t("fork.saveFailed"), tone: "error" });
+        return;
       }
       pushDebug({
         sessionId: forked.id,
@@ -4651,6 +4700,9 @@ function AppMain() {
   }, [pushDebug]);
 
   const loadSessionTranscriptOnce = useCallback(async (sessionId: string) => {
+    const previous = olderHeadsRef.current[sessionId];
+    const retrying = !!previous?.problem;
+    const before = shadowBySessionRef.current.get(sessionId);
     // 尾部优先：只装载末尾 TRANSCRIPT_TAIL_EVENTS 行。曾经整个 JSONL 一次性
     // 跨 IPC 传回 + 全量同步 parse（24MB 会话 = 启动即秒级白屏，缺页风暴下
     // 数分钟——2026-10-31 事故）。头部留在盘上，SessionView 顶部按需翻页。
@@ -4664,7 +4716,9 @@ function AppMain() {
       // 历史读不出来。给 append 账本播种「这条 rail 里什么都还没落盘」：
       // 之后的每次落盘都只追加，永远不会用它没见过的转录去覆盖文件。
       // 内存里的对话比磁盘上的短，等下次成功装载才补齐。
-      notePersisted(sessionId, []);
+      if (!transcriptLoadedRef.current.has(sessionId)) return;
+      if (!retrying) notePersisted(sessionId, []);
+      writeOlderHead(sessionId, { firstLine: previous?.firstLine ?? 0, loading: false, problem: "unavailable" });
       pushDebugRef.current({
         sessionId,
         level: "info",
@@ -4674,54 +4728,90 @@ function AppMain() {
       });
       return;
     }
+    if (!transcriptLoadedRef.current.has(sessionId)) return;
+    if (retrying && (olderHeadsRef.current[sessionId] !== previous ||
+        before !== shadowBySessionRef.current.get(sessionId))) {
+      if (olderHeadsRef.current[sessionId] === previous) writeOlderHead(sessionId, { ...previous, loading: false });
+      return;
+    }
     // 投递基线以磁盘为准（2026-12-06）：末行带着游标就丢掉内存里的旧基线
     // 改用游标，并立刻补收游标之后的事件——页面重载 / 渲染进程被杀 / 撕窗
     // 合并期间漏掉的那一段在这里回灌（补发结果走 inbox，叠加在刚装载的转录
     // 之上）；没有漏就是一次空往返。旧转录没有游标：退回「第一条到达的事件」。
     acpSeqBySessionRef.current.delete(sessionId);
     acpSeqSeedRef.current.delete(sessionId);
-    if (typeof page.appliedSeq === "number" && page.appliedSeq > 0) {
+    if (typeof page.appliedSeq === "number" && page.appliedSeq >= 0) {
       acpSeqSeedRef.current.set(sessionId, page.appliedSeq);
       acpReplayRef.current?.(sessionId, page.appliedSeq);
     }
     let parsed = parseTranscriptEvents(page.events);
-    const truncated = page.firstLine > 0;
-    writeOlderHead(sessionId, truncated ? { firstLine: page.firstLine, loading: false } : null);
+    // A short or undecodable tail may still be displayed. It must never
+    // become permission to overwrite the unread parts of the file.
+    const complete = !isTauriRuntime() || completePage(
+      page, parsed, page.firstLine, page.totalLines - page.firstLine, sessionId,
+    );
+    const truncated = page.firstLine > 0 || !complete;
+    writeOlderHead(sessionId, truncated ? {
+      firstLine: page.firstLine, loading: false,
+      ...(complete ? {} : { problem: "incomplete" as const }),
+    } : null);
     // If the agent process is gone, close orphan pending/in_progress tools so
     // Clean View does not treat a multi-hundred-tool history as still working
     // (that path used to force-open shell cards and freeze the WebView).
     const sess = sessionsRef.current.find((s) => s.id === sessionId);
     // Chief tee 回填：chief/worker 的离线跨度在 tee 里，空转录也要走回填。
     const chiefOrigin = isChiefOrigin(sess?.origin);
-    if (parsed.length === 0 && !chiefOrigin) return;
+    if (parsed.length === 0 && !chiefOrigin) {
+      if (!complete && !before?.length) notePersisted(sessionId, []);
+      return;
+    }
     const live =
       sess != null &&
       (sess.status === "running" ||
         sess.status === "starting" ||
         sess.status === "waiting");
+    if (!chiefOrigin && complete && page.appliedSeq == null && interruptedReply(sess, parsed[parsed.length - 1])) {
+      deliveryIssues.report({ sessionId, kind: "interrupted" });
+    }
+    let unchangedOnDisk: SessionEvent[] | undefined;
     if (
       !live &&
       parsed.some(
         (e) => e.type === "tool_call" && isToolInProgress(e.status),
       )
     ) {
+      const original = parsed;
       parsed = markOpenTools(parsed, sessionId, "cancelled");
       // 截断态只改内存 rail、不回写磁盘——宁留旧的开放工具标记，也不为它
       // 全量重写文件（回写守卫见 rails 的 flush 路径）。
-      if (!truncated) {
+      if (!truncated && ownsAcpSession(sessionId)) {
         const marked = persistableEventsForSession(parsed, sessionId);
-        notePersisted(sessionId, marked);
         // P0-2: this load-time rewrite must land before tee replay starts.
         // Otherwise the older full rewrite can race the replay append and drop
         // the very cards the replay just materialized.
-        await writeTranscript(sessionId, marked, page.appliedSeq ?? null).catch(() => undefined);
+        try {
+          await writeTranscript(sessionId, marked, page.appliedSeq ?? null);
+          deliveryIssues.saveResult(sessionId, true);
+        } catch (error) {
+          // The screen can show the corrected status, but the next save must
+          // still see the original snapshot and rewrite the affected rows.
+          unchangedOnDisk = original;
+          deliveryIssues.saveResult(sessionId, false);
+          pushDebugRef.current({
+            sessionId, source: "transcript", level: "warn",
+            summary: "could not save interrupted tool status",
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (!transcriptLoadedRef.current.has(sessionId)) return;
       }
     }
+    noteWorkerHistory(parsed, sessionId, live);
     const existing = shadowBySessionRef.current.get(sessionId);
-    if (!existing || existing.length === 0) {
+    if (!existing || existing.length === 0 || (retrying && before === existing && complete)) {
       updateSessionEvents(sessionId, () => parsed, { publish: true });
       // 播种 append 账本：文件里已有的 = 这段尾部的 persistable 视图。
-      notePersisted(sessionId, persistableEventsForSession(parsed, sessionId));
+      notePersisted(sessionId, persistableEventsForSession(unchangedOnDisk ?? parsed, sessionId));
     }
     // Seed lastTurnStats from persisted transcript so a restored dialog
     // still has per-turn token splits in memory (the Usage panel no longer
@@ -4804,6 +4894,20 @@ function AppMain() {
   }, [loadSessionTranscriptOnce]);
   loadSessionTranscriptRef.current = loadSessionTranscript;
   transcriptReadyRef.current = (sessionId) => loadSessionTranscript(sessionId);
+
+  const retryHistory = async (sessionId: string) => {
+    const head = olderHeadsRef.current[sessionId];
+    if (!head?.problem || head.loading || transcriptLoadingRef.current.has(sessionId)) return;
+    if (!ownsAcpSession(sessionId) || !isPersistClean(sessionId) || reloadingSessionsRef.current.has(sessionId)) {
+      showToast({ text: t("history.pending"), tone: "info" });
+      return;
+    }
+    writeOlderHead(sessionId, { ...head, loading: true });
+    transcriptLoadedRef.current.delete(sessionId);
+    await loadSessionTranscript(sessionId);
+    const latest = olderHeadsRef.current[sessionId];
+    if (latest?.problem && latest.loading) writeOlderHead(sessionId, { ...latest, loading: false });
+  };
 
   /**
    * Chief tee 回填（docs/research/telegram-chief/ 02 §6）。
@@ -5212,100 +5316,36 @@ function AppMain() {
   );
   retryTeeBackfillRef.current = retryTeeBackfill;
 
-  /** 向上翻页：SessionView 顶部「加载更早」→ 前插一段历史到 rail。 */
-  const loadOlderTranscript = useCallback(
-    async (sessionId: string) => {
-      const head = olderHeadsRef.current[sessionId];
-      if (!head || head.firstLine <= 0 || head.loading) return;
-      const first = Math.max(0, head.firstLine - TRANSCRIPT_TAIL_EVENTS);
-      const count = head.firstLine - first;
-      writeOlderHead(sessionId, { ...head, loading: true });
-      try {
-        const page = await loadTranscriptWindow(sessionId, first, count);
-        const parsed = parseTranscriptEvents(page.events);
-        if (parsed.length > 0) {
-          updateSessionEvents(sessionId, (current) => [...parsed, ...current], { publish: true });
-        }
-        writeOlderHead(
-          sessionId,
-          page.firstLine <= 0 ? null : { firstLine: page.firstLine, loading: false },
-        );
-      } catch (error) {
-        writeOlderHead(sessionId, { ...head, loading: false });
-        pushDebug({
-          sessionId,
-          level: "warn",
-          source: "transcript",
-          summary: "load older transcript failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      }
+  const historyPager = useMemo(() => new TranscriptPager({
+    get: id => olderHeadsRef.current[id],
+    set: writeOlderHead,
+    read: loadTranscriptWindow,
+    prepend: (id, events) => {
+      const owner = sessionsRef.current.find(session => session.id === id);
+      noteWorkerHistory(events, id, sessionProcessAlive(owner?.status));
+      prependFromDisk(id, events);
     },
-    [updateSessionEvents, pushDebug],
-  );
-  loadOlderTranscriptRef.current = loadOlderTranscript;
+    failed: (sessionId, error) => pushDebugRef.current({
+      sessionId, level: "warn", source: "transcript", summary: "load older transcript failed",
+      detail: error instanceof Error ? error.message : String(error),
+    }),
+  }, TRANSCRIPT_TAIL_EVENTS), []);
 
-  /**
-   * 补齐截断的头部（一次性把 [0, firstLine) 全部装入 rail）。全量回写前的
-   * 守卫：rail 只装了尾部，直接 writeTranscript 会把磁盘上的历史头吃掉。
-   * 编辑重发 / agent 交接 / 冷热淘汰这些结构性改动前必须先经过它。
-   */
-  const ensureFullTranscript = useCallback(
-    async (sessionId: string) => {
-      let head = olderHeadsRef.current[sessionId];
-      while (head && head.firstLine > 0) {
-        const page = await loadTranscriptWindow(sessionId, 0, head.firstLine);
-        const parsed = parseTranscriptEvents(page.events);
-        if (parsed.length > 0) {
-          // publish: true —— 补头必须立刻反映到视图：曾经静默进 shadow，装
-          // 完清掉 olderHeads 后哨兵消失、界面却还停在尾部窗口（2026-10-31
-          // 哨兵缺失的根因形态）。
-          updateSessionEvents(sessionId, (current) => [...parsed, ...current], { publish: true });
-        }
-        if (page.firstLine <= 0) {
-          writeOlderHead(sessionId, null);
-          head = undefined;
-        } else {
-          // 窗口没吃满（上游异常）——防死循环，标记到位后退出。
-          const nextHead = { firstLine: page.firstLine, loading: false };
-          writeOlderHead(sessionId, nextHead);
-          head = page.firstLine < head.firstLine ? nextHead : undefined;
-        }
-      }
-    },
-    [updateSessionEvents],
-  );
+  // A missing prefix never becomes a successful empty read. A simultaneous
+  // page scroll and edit share a single in-flight read.
+  const ensureFullTranscript = useCallback(async (id: string) => {
+    if (!await historyPager.previous(id, true) || isHeadTruncated(id)) {
+      throw new Error(t("edit.history"));
+    }
+  }, [historyPager, isHeadTruncated, t]);
   ensureHeadForPersistRef.current = ensureFullTranscript;
 
-  /**
-   * 统一的「立即落盘当前 rail」入口：显式全量写之前的截断守卫 + append 账本
-   * 同步。交接 / 撕窗 / 编辑重发 / 冷淘汰等直接写盘的路径一律走它。
-   */
-  const persistRailsNow = useCallback(
-    async (sessionId: string) => {
-      if (!isTauriRuntime()) return;
-      let events = persistableEventsForSession(
-        shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS,
-        sessionId,
-      );
-      if (events.length === 0) return;
-      if (isHeadTruncated(sessionId)) {
-        await ensureFullTranscript(sessionId);
-        events = persistableEventsForSession(
-          shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS,
-          sessionId,
-        );
-        if (events.length === 0) return;
-      }
-      notePersisted(sessionId, events);
-      await writeTranscript(
-        sessionId,
-        events,
-        acpSeqBySessionRef.current.get(sessionId) ?? null,
-      );
-    },
-    [isHeadTruncated, ensureFullTranscript],
-  );
+  // Explicit flushes and streaming saves use the same serialized writer.
+  // Do not record a clean snapshot until the IPC write has really landed.
+  const persistRailsNow = useCallback(async (id: string) => {
+    if (!isTauriRuntime()) return;
+    if (!await flushSessionTranscript(id)) throw new Error(t("history.saveFailed"));
+  }, [flushSessionTranscript, t]);
 
   // Restore Clean history for every visible pane (and the focused tab when unsplit).
   useEffect(() => {
@@ -5387,7 +5427,7 @@ function AppMain() {
     const sess = sid ? sessionsRef.current.find((s) => s.id === sid) : undefined;
     if (sess?.agentId === agentId) {
       const model = (
-        activeModelIdRef.current ||
+        modelForSession(sess.id) ||
         sess.preferredModel ||
         capsByIdRef.current[sess.id]?.currentModel ||
         ""
@@ -5431,9 +5471,10 @@ function AppMain() {
     [modelIdForAgentProbe, setAuthHintFor]
   );
 
+  const firstAvailableAgentId = useFirstAvailableAgentId(availableAgents);
   const probedAgentId =
     availableSessions.find((s) => s.id === currentSessionId)?.agentId ??
-    availableAgents[0]?.id ??
+    firstAvailableAgentId ??
     "";
 
   // Probe when the active agent changes — not on every status tick.
@@ -5458,27 +5499,6 @@ function AppMain() {
       }
     };
   }, [probedAgentId, refreshAgentAuth, setAuthHintFor]);
-
-  const handleGrokUpdate = useCallback(
-    async (agentId: string) => {
-      setUpdateBusy(true);
-      pushDebug({
-        level: "info",
-        source: "auth",
-        summary: "start grok update",
-      });
-      const result = await startGrokUpdate();
-      setUpdateBusy(false);
-      setAuthHintFor(
-        agentId,
-        result?.started
-          ? t("app.updateLaunched")
-          : result?.message || t("app.updateLaunchFailed"),
-        "upgrade"
-      );
-    },
-    [pushDebug, setAuthHintFor]
-  );
 
   const refreshProviderBalance = useCallback(
     async (sessionId: string, modelId: string | null | undefined) => {
@@ -5844,7 +5864,6 @@ function AppMain() {
     const model = activeModelId ?? sessionCapabilities?.currentModel ?? null;
     if (!model) return;
     const size = sizes[model];
-    if (typeof size !== "number") return;
     setSessionUsageById((current) => {
       const next = applyModelContextSize(current[sid], size);
       if (!next) return current;
@@ -5852,82 +5871,16 @@ function AppMain() {
     });
   }, [currentSessionId, sessionCapabilities, activeModelId]);
 
-  // Drag-resize: mutate CSS vars on the grid during move (no React re-render).
-  // Commit width to state + localStorage only on mouseup.
-  useEffect(() => {
-    if (!resizingSide) return;
-
-    let raf = 0;
-    const side = resizingSide;
-
-    const applyCss = (left: number, right: number) => {
-      const el = workspaceGridRef.current;
-      if (!el) return;
-      el.style.setProperty("--left-panel-width", `${left}px`);
-      el.style.setProperty("--right-panel-width", `${right}px`);
-    };
-
-    const onMove = (event: MouseEvent) => {
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        if (side === "left") {
-          leftWidthRef.current = clamp(event.clientX, LEFT_PANEL_MIN, LEFT_PANEL_MAX);
-        } else {
-          rightWidthRef.current = clamp(
-            window.innerWidth - event.clientX,
-            rightPanelMin(),
-            RIGHT_PANEL_MAX
-          );
-        }
-        applyCss(leftWidthRef.current, rightWidthRef.current);
-      });
-    };
-
-    const onUp = () => {
-      if (raf) cancelAnimationFrame(raf);
-      const nextLeft = leftWidthRef.current;
-      const nextRight = rightWidthRef.current;
-      setLeftWidth(nextLeft);
-      setRightWidth(nextRight);
-      try {
-        window.localStorage.setItem(
-          LAYOUT_STORAGE_KEY,
-          JSON.stringify({ leftWidth: nextLeft, rightWidth: nextRight })
-        );
-      } catch (err) {
-        // ignore quota / private mode — but say it once, not per pointermove.
-        if (!layoutPersistWarnedRef.current) {
-          layoutPersistWarnedRef.current = true;
-          console.warn("[layout] persist failed (quota / private mode)", err);
-        }
-      }
-      setResizingSide(null);
-    };
-
-    document.body.classList.add("is-panel-resizing");
-    window.addEventListener("mousemove", onMove, { passive: true });
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      document.body.classList.remove("is-panel-resizing");
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [resizingSide]);
-
-  const currentProject = useMemo(
-    () => {
-      const selected = availableProjects.find((project) => project.id === currentProjectId);
-      if (selected || currentProjectId === CHAT_PROJECT_ID) return selected;
-      return availableProjects[0] ?? (isTauriRuntime() ? undefined : projects[0]);
-    },
-    [availableProjects, currentProjectId]
+  // During index recovery another project can be available before the
+  // selected tab. Never expose a different conversation through its id.
+  const currentSession = useMemo(
+    () => availableSessions.find(session => session.id === currentSessionId),
+    [availableSessions, currentSessionId],
   );
-
-  const projectSessions = useMemo(
-    () => availableSessions.filter((session) => session.projectId === currentProject?.id),
-    [availableSessions, currentProject]
+  const selectedProjectId = currentSession?.projectId ?? currentProjectId;
+  const currentProject = useMemo(
+    () => availableProjects.find(project => project.id === selectedProjectId),
+    [availableProjects, selectedProjectId],
   );
 
   const shelfChatSplit = useMemo(
@@ -5954,37 +5907,52 @@ function AppMain() {
   );
 
   const [acpTerminals, setAcpTerminals] = useState<AcpTerminalRow[]>([]);
+  const acpTerminalsRef = useRef(acpTerminals);
+  acpTerminalsRef.current = acpTerminals;
+  const [localServices, setLocalServices] = useState<LocalService[]>([]);
+  const localServicesRef = useRef<LocalService[]>([]);
+  const terminalReadStale = useRef(false);
   const [backgroundTick, setBackgroundTick] = useState(0);
+  const refreshCommands = useRef<(() => Promise<void>) | null>(null);
+  const commandsStopping = useRef(new Set<string>());
+  const [terminalStatus, setTerminalStatus] = useState(() => ({ stale: false, stopping: new Set<string>() }));
   useEffect(() => {
-    let alive = true;
-    const pull = () => {
-      void listAcpTerminals().then((rows) => {
-        if (!alive) return;
-        const running = new Set<string>();
-        for (const row of rows) {
-          if (row.running) running.add(row.sessionId);
-        }
-        runningTerminalSessionIdsRef.current = running;
-        setAcpTerminals((prev) => (sameTerminals(prev, rows) ? prev : rows));
-      });
+    let latest = 0;
+    let reading = false;
+    const pull = async () => {
+      const request = ++latest;
+      reading = true;
+      const rows = await withinShelfDeadline(listAcpTerminals, 8000);
+      if (request !== latest) return;
+      reading = false;
+      const stale = !Array.isArray(rows);
+      terminalReadStale.current = stale;
+      setTerminalStatus(prev => prev.stale === stale ? prev : { ...prev, stale });
+      // A missing reply cannot retire a command or make a busy session
+      // eligible for suspension. Keep the last confirmed list until recovery.
+      if (stale) return;
+      runningTerminalSessionIdsRef.current = new Set(rows.filter(row => row.running).map(row => row.sessionId));
+      setAcpTerminals(prev => sameTerminals(prev, rows) ? prev : rows);
     };
     const gatedPull = () => {
-      // 窗口藏后台时暂停轮询（可见即恢复）——终端列表不是藏后台时要新鲜的。
-      if (document.hidden) return;
-      pull();
+      if (!document.hidden && !reading) void pull();
     };
-    pull();
+    refreshCommands.current = pull;
+    void pull();
     const id = window.setInterval(gatedPull, 3000);
+    document.addEventListener("visibilitychange", gatedPull);
     return () => {
-      alive = false;
+      latest++;
+      refreshCommands.current = null;
       window.clearInterval(id);
+      document.removeEventListener("visibilitychange", gatedPull);
     };
   }, []);
   useEffect(() => {
     // delegateMeta/delegateQueue/pendingSends 都是 ref——子代理启动/结束、
     // 排队入列都会 bump queuedStripTick，会话状态翻转走这里重算。
     setBackgroundTick((t) => t + 1);
-  }, [queuedStripTick, availableSessions, permissionPrompt, askPrompt, planApproval]);
+  }, [queuedStripTick, availableSessions, promptAttention]);
   const liveWorkSigRef = useRef("");
   useEffect(() => {
     const tick = () => {
@@ -6021,6 +5989,7 @@ function AppMain() {
         .map((task) => ({
           taskId: task.taskId,
           parentSessionId: task.chiefSessionId,
+          budget: task.budget,
           workerSessionId: task.workerSessionId ?? null,
           agentId: task.agentId,
           title: task.title,
@@ -6048,7 +6017,7 @@ function AppMain() {
     const queuedSends = new Map<string, number>();
     const queuedSendLabels = new Map<string, string>();
     for (const [sessionId, items] of pendingSendsRef.current) {
-      if (items.length > 0) queuedSends.set(sessionId, items.length);
+      if (items.length > 0 && sessionId !== currentSessionId) queuedSends.set(sessionId, items.length);
     }
     const sessionLabels = new Map<string, string>();
     for (const session of availableSessions) {
@@ -6070,12 +6039,13 @@ function AppMain() {
       );
     }
     for (const [sessionId, items] of scheduledSendsRef.current) {
+      if (sessionId === currentSessionId || !sessionLabels.has(sessionId)) continue;
       for (const item of items) {
         scheduledSends.push({
           sessionId,
           id: item.id,
           atMs: item.atMs,
-          preview: item.composed.length > 48 ? `${item.composed.slice(0, 48)}…` : item.composed,
+          preview: promptSummary({ text: item.composed, attachments: item.imageAttachments, promptTargets: item.composerSnap?.promptTargets }).slice(0, 64) || item.imageAttachments[0]?.name || "",
         });
       }
     }
@@ -6083,7 +6053,7 @@ function AppMain() {
     // 员工面板，不进这里——两处消费同一账本，各管各的族）。
     return buildBackgroundTaskRows({
       delegateMeta: delegateMetaRef.current,
-      delegateQueue: delegateQueueRef.current,
+      delegateQueue: delegateRetries.queued,
       terminals: acpTerminals,
       liveSubagents,
       queuedSends,
@@ -6091,13 +6061,10 @@ function AppMain() {
       scheduledSends,
       agentDelegates: agentDelegateSnapshots,
       currentSessionId,
-      permissionSessionId: permissionPrompt?.sessionId,
-      permissionTitle: permissionPrompt?.title ?? null,
-      askSessionId: askPrompt?.sessionId,
-      planSessionId: planApproval?.sessionId,
+      pendingPrompts: promptAttention,
       sessionLabels,
     });
-  }, [backgroundTick, acpTerminals, availableSessions, currentSessionId, permissionPrompt, askPrompt, planApproval, locale, agentDelegateSnapshots]);
+  }, [backgroundTick, queuedStripTick, acpTerminals, availableSessions, currentSessionId, promptAttention, locale, agentDelegateSnapshots]);
 
   /**
    * Delegated agents have their own section, as they do in T3 Code's thread
@@ -6116,9 +6083,34 @@ function AppMain() {
     [backgroundTasks],
   );
 
-  const handleKillBackgroundTerminal = useCallback((terminalId: string) => {
-    void killAcpTerminal(terminalId).catch(() => undefined);
-  }, []);
+  const reportWorkerError = useLatestCallback((cause: unknown) => {
+    showToast({ text: t("workbench.workerControlFailed"), detail: cause instanceof Error ? cause.message : String(cause), tone: "error" });
+  });
+  const cancelWorker = useLatestCallback((taskId: string) => {
+    void delegationCancelTask(taskId).then(({ ok }) => {
+      if (!ok) showToast({ text: t("workbench.workerControlFailed"), tone: "error" });
+    }).catch(reportWorkerError);
+  });
+
+  const handleKillBackgroundTerminal = useLatestCallback(async (terminalId: string, sessionId: string) => {
+    const stopping = commandsStopping.current;
+    if (stopping.has(terminalId)) return;
+    stopping.add(terminalId);
+    setTerminalStatus(prev => ({ ...prev, stopping: new Set(stopping) }));
+    try {
+      const confirmed = await withinShelfDeadline(
+        async () => { await killAcpTerminal(terminalId, sessionId); return true; }, 8000,
+      );
+      if (!confirmed && refreshCommands.current) {
+        showToast({ text: t("rail.commandStopFailed"), tone: "error" });
+      }
+      // Supersede any poll that took its snapshot before the stop.
+      await refreshCommands.current?.();
+    } finally {
+      stopping.delete(terminalId);
+      if (refreshCommands.current) setTerminalStatus(prev => ({ ...prev, stopping: new Set(stopping) }));
+    }
+  });
 
   const sessionLabelsForBackground = useMemo(() => {
     const labels = new Map<string, string>();
@@ -6152,20 +6144,49 @@ function AppMain() {
     [availableProjects]
   );
 
-  const currentSession = useMemo(
-    () =>
-      availableSessions.find((session) => session.id === currentSessionId) ??
-      (currentSessionId ? projectSessions[0] : undefined),
-    [availableSessions, currentSessionId, projectSessions]
-  );
+  useLiveShelf({
+    enabled: shelfMounted, projects: shelfProjects, issue: shelfRecovery.notice,
+    selected: selectedProjectId, snapshot: () => sessionsRef.current,
+    apply: (group, before, rows) => {
+      if (projectIsClosing(group.id) || scanningProject.current === group.id ||
+          (group.id !== CHAT_PROJECT_ID && !projectsRef.current.some(p =>
+            p.id === group.id && p.rootPath === group.rootPath && p.shelf !== "library"))) return;
+      const locked = new Set([...pendingDeletesRef.current.keys(), ...detachedOwnedIdsRef.current]);
+      const keep = new Set([...openSessionIdsRef.current, currentSessionIdRef.current]);
+      const incoming = new Set(rows.map(s => s.id));
+      for (const row of sessionsRef.current) {
+        if (row.projectId !== group.id) continue;
+        const id = row.id;
+        if (sendQueues.hasDelivery(id) || sessionTransition(id) || preparingPromptsRef.current.has(id) ||
+            reloadingSessionsRef.current.has(id) || transcriptLoadingRef.current.has(id)) locked.add(id);
+        if (!incoming.has(id) && draftRevision(id) !== null) keep.add(id);
+      }
+      const merge = indexMerge(group.id, before, rows, locked, keep);
+      const next = merge(sessionsRef.current);
+      if (next === sessionsRef.current) return;
+      sessionsRef.current = next;
+      setAvailableSessions(merge);
+    },
+  });
+
+  const projectSpaces = useProjectSpaces(shelfProjects, selectedProjectId, book => {
+    sessionsRef.current = reflectSpaces(sessionsRef.current, book);
+    setAvailableSessions(rows => reflectSpaces(rows, book));
+  }, id => {
+    if (!sessionsRef.current.some(row => row.id === id)) return;
+    acpBootstrapRef.current.delete(id);
+    forgetCapabilities(id);
+    acpNeedsHistoryRef.current.add(id);
+    setSessionStatusById(id, "exited");
+  });
 
   const displaySession = useMemo((): Session => {
     return (
       currentSession ?? {
         id: `session-empty-${currentProjectId || currentProject?.id || "none"}`,
         projectId: currentProject?.id ?? currentProjectId,
-        agentId: availableAgents[0]?.id ?? agents[0]!.id,
-        label: "New session",
+        agentId: firstAvailableAgentId ?? availableAgents[0]?.id ?? agents[0]!.id,
+        label: t("app.newConversation"),
         cwd: currentProject?.rootPath ?? (currentProjectId === CHAT_PROJECT_ID ? defaultFolderPath : ""),
         status: "exited" as const,
         processId: null,
@@ -6176,7 +6197,7 @@ function AppMain() {
         viewMode: "clean" as const,
       }
     );
-  }, [availableAgents, currentProject, currentProjectId, currentSession, defaultFolderPath]);
+  }, [availableAgents, currentProject, currentProjectId, currentSession, defaultFolderPath, firstAvailableAgentId, locale]);
 
   const activeStaff = useMemo(
     () => staffForSession(staffController.profiles, displaySession.id),
@@ -6204,31 +6225,33 @@ function AppMain() {
     availableProjects.find((project) => project.id === projectId)?.name ?? null;
 
   /** 打开任务的 worker 会话（「查看任务」与「去确认」共用；审批卡本身在 worker 会话里）。 */
+  const staffOpenRequest = useRef(0);
   const openStaffTaskWorker = (task: ChiefTask) => {
+    const source = currentSessionIdRef.current;
+    const seq = ++staffOpenRequest.current;
+    const currentRequest = () => seq === staffOpenRequest.current && source === currentSessionIdRef.current;
     void (async () => {
       let worker = task.workerSessionId
         ? availableSessions.find((session) => session.id === task.workerSessionId)
         : null;
       if (!worker && task.workerSessionId) {
-        const loaded = (await listSessions(task.projectId)).map(asIdleOnLoad);
-        const additions = loaded.filter(
-          (session) =>
-            session.id === task.workerSessionId &&
-            !availableSessions.some((current) => current.id === session.id),
-        );
-        if (additions.length > 0) {
-          setAvailableSessions((current) => {
-            const known = new Set(current.map((session) => session.id));
-            return [
-              ...additions.filter((session) => !known.has(session.id)),
-              ...current,
-            ];
-          });
+        const loaded = await listSessions(task.projectId);
+        if (!currentRequest()) return;
+        const match = loaded.find(session =>
+          session.projectId === task.projectId && session.id === task.workerSessionId);
+        if (match) {
+          const restored = asIdleOnLoad(match);
+          setAvailableSessions(current => current.some(session => session.id === restored.id)
+            ? current : [restored, ...current]);
+          worker = restored;
         }
-        worker = loaded.find((session) => session.id === task.workerSessionId) ?? null;
       }
-      if (worker) openSessionRef.current(worker);
-    })().catch(() => undefined);
+      if (!currentRequest()) return;
+      if (worker && worker.projectId === task.projectId) openSessionRef.current(worker);
+      else showToast({ text: t("staff.work.unavailable"), tone: "error" });
+    })().catch(() => {
+      if (currentRequest()) showToast({ text: t("staff.work.unavailable"), tone: "error" });
+    });
   };
 
   /** 停止是取消（终态）；继续是恢复已中断的任务（会重新下发原始目标）。拒绝是回执不是异常。 */
@@ -6251,7 +6274,8 @@ function AppMain() {
   const sendStaffTask = async (task: ChiefTask, message: string) => {
     const result = await chiefTaskSend(task.taskId, message);
     if (!result.ok) {
-      showToast({ text: result.note ?? result.error ?? "", tone: "error" });
+      throw new Error(result.error === "worker_busy" ? t("staff.work.busy")
+        : result.note || result.error || t("staff.work.sendFailed"));
     }
   };
   /** 打开交付物：worker 声明触及的第一个文件，按 worker 的工作目录解析。 */
@@ -6280,7 +6304,7 @@ function AppMain() {
   };
 
   const currentAgent = useMemo(
-    () => availableAgents.find((agent) => agent.id === displaySession.agentId) ?? availableAgents[0] ?? agents[0]!,
+    () => agentForView(availableAgents, displaySession.agentId),
     [availableAgents, displaySession]
   );
 
@@ -6356,28 +6380,8 @@ function AppMain() {
   // 现算（节流，不新增存储）。能不能看图是三态，只信 agent / 模型目录报的，不按名字猜。
   const seenImages = useSeenImages(currentEvents, displaySession.cwd, displaySession.id);
   const seenModelId = activeModelId ?? sessionCapabilities?.currentModel ?? null;
-  const [engineImages, setEngineImages] = useState<Record<string, boolean>>({});
-  useEffect(() => {
-    // 只有桥接模型（marionette/…）要查引擎目录；读缓存目录，不会拉起引擎。
-    if (!bridgeCatalogId(seenModelId)) return;
-    let alive = true;
-    void engineModelImages().then((flags) => {
-      if (alive) setEngineImages(flags);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [seenModelId]);
-  const seenImageSupport = useMemo(
-    () =>
-      resolveImageSupport({
-        agentPromptImage: sessionCapabilities?.agentPromptImage ?? null,
-        modelId: seenModelId,
-        modelImages: sessionCapabilities?.modelImages ?? null,
-        engineImages,
-      }),
-    [sessionCapabilities?.agentPromptImage, sessionCapabilities?.modelImages, seenModelId, engineImages],
-  );
+  const seenInput = useImageInput(seenModelId, sessionCapabilities);
+  const seenImageSupport = seenInput === "yes" || seenInput === "unknown" ? seenInput : "no";
   const [seenViewerIndex, setSeenViewerIndex] = useState<number | null>(null);
   const [annotatingSeenImage, setAnnotatingSeenImage] = useState<{
     sessionId: string;
@@ -6545,13 +6549,15 @@ function AppMain() {
    * the active dialog's agent + model/mode/effort so a new tab does not snap
    * back to the global default (OpenCode / first model).
    */
-  const createSessionForProject = async (
+  const createAndOpenProjectChat = async (
     projectId: string,
     agentId?: string,
     /** Use when React state has not yet committed a brand-new project. */
     projectHint?: Project,
     prefs?: SessionComposerPrefs | null,
+    space?: Space,
   ) => {
+    if (blockedByShelfRead(projectId)) return;
     const project =
       projectHint?.id === projectId
         ? projectHint
@@ -6560,14 +6566,14 @@ function AppMain() {
 
     // Prefer the open dialog when it belongs to this project; otherwise the
     // most recent session for the project. Falls back to the first agent.
-    const source =
-      (currentSession && currentSession.projectId === projectId ? currentSession : null) ??
-      availableSessions.find((s) => s.projectId === projectId) ??
-      null;
-    const resolvedAgentId =
-      agentId ??
-      source?.agentId ??
-      (availableAgents[0] ?? agents[0])!.id;
+    const compatible = (s: Session) => s.projectId === projectId && (s.spaceId ?? null) === (space?.id ?? null);
+    const source = (currentSession && compatible(currentSession) ? currentSession : null)
+      ?? availableSessions.find(compatible) ?? null;
+    const resolvedAgentId = space?.defaultAgentId ?? agentId ?? source?.agentId ?? await localAgentAfterScan(agentsRef.current);
+    if (!resolvedAgentId) {
+      requestOpenSettings("agent-management");
+      return;
+    }
     // Model/mode/effort only transfer when the agent is the same (or the
     // caller passed prefs explicitly). A different agent has a different catalog.
     const sameAgentAsSource = !source || source.agentId === resolvedAgentId;
@@ -6607,11 +6613,20 @@ function AppMain() {
                 : null;
             })();
 
-    const newSession = await createSessionApi(projectId, resolvedAgentId);
+    if (projectIsClosing(projectId)) return;
+    const book = projectSpaces.books.get(projectId);
+    if (space && (!book || !book.spaces.includes(space) || space.archived)) {
+      void projectSpaces.refresh(projectId);
+      throw new Error(t("space.changed"));
+    }
+    const newSession = space && book
+      ? await createSpaceSession(projectId, space.id, book.revision, resolvedAgentId)
+      : await createSessionApi(projectId, resolvedAgentId);
     if (!newSession) return;
+    if (space) void projectSpaces.refresh(projectId);
 
     let sessionWithPrefs = newSession;
-    if (resolvedPrefs) {
+    if (resolvedPrefs && !space) {
       const next = {
         ...newSession,
         preferredModel: resolvedPrefs.preferredModel ?? null,
@@ -6640,6 +6655,9 @@ function AppMain() {
       });
     }
 
+    if (displaySession.projectId === projectId) transferEmptyDraft(displaySession.id, sessionWithPrefs.id);
+    // A first keystroke can beat React's commit. Send must already know the workspace.
+    sessionsRef.current = [sessionWithPrefs, ...sessionsRef.current.filter(s => s.id !== sessionWithPrefs.id)];
     // Newest dialog sits at the top of the project shelf (and left of tabs).
     setAvailableSessions((current) => [
       sessionWithPrefs,
@@ -6664,55 +6682,87 @@ function AppMain() {
     }
     setCurrentProjectId(projectId);
     setViewMode("clean");
-    setSessionCapabilities(capsByIdRef.current[sessionWithPrefs.id] ?? null);
     setActiveModelId(null);
+    setComposerAutoFocus(true);
     return sessionWithPrefs;
   };
 
-  const handleRefreshExternal = useCallback(async (projectId: string) => {
-    if (!isTauriRuntime() || !projectId) return;
-    setExternalScanning(true);
+  // Every entry point (shelf, palette, memo and keyboard) shares one
+  // pending create per project. Ignore repeat taps until the IPC settles.
+  const createSessionForProject = async (...args: Parameters<typeof createAndOpenProjectChat>) => {
+    const [projectId, , hint] = args;
+    if (creatingProjectChats.current.has(projectId)) return;
+    creatingProjectChats.current.add(projectId);
     try {
-      const result = await refreshExternalSessions(projectId);
-      const importedIds = new Set(
-        result.sessions.filter((s) => s.id.startsWith("ext-")).map((s) => s.id),
-      );
-      const redirectTo = new Map(result.redirected.map((item) => [item.from, item.to]));
-      for (const id of importedIds) transcriptLoadedRef.current.delete(id);
-      for (const from of redirectTo.keys()) transcriptLoadedRef.current.delete(from);
-      dropSessionRails([...importedIds, ...redirectTo.keys()]);
-      setAvailableSessions((current) => [
-        ...current.filter((s) => s.projectId !== projectId),
-        ...result.sessions,
-      ]);
-      setOpenSessionIds((current) => {
-        const next: string[] = [];
-        for (const id of current) {
-          const mapped = redirectTo.get(id) ?? id;
-          if (!next.includes(mapped)) next.push(mapped);
-        }
-        return next;
-      });
-      const activeId = currentSessionIdRef.current;
-      const mappedActive = (activeId && redirectTo.get(activeId)) || activeId;
-      if (mappedActive && mappedActive !== activeId) {
-        setCurrentSessionId(mappedActive);
-        void loadSessionTranscriptRef.current(mappedActive);
-      } else if (activeId && importedIds.has(activeId)) {
-        void loadSessionTranscriptRef.current(activeId);
-      }
+      return await createAndOpenProjectChat(...args);
     } catch (error) {
-      pushDebug({
-        sessionId: "",
-        level: "warn",
-        source: "shelf",
-        summary: "refresh CLI sessions failed",
-        detail: error instanceof Error ? error.message : String(error),
-      });
+      if (hint || args[4]) throw error; // The calling dialog owns inline errors.
+      pushDebug({ level: "error", source: "project", summary: "new conversation failed", detail: String(error) });
+      const name = projectsRef.current.find(project => project.id === projectId)?.name ?? projectId;
+      showToast({ text: t("project.createIssue", { name }), tone: "error" });
     } finally {
-      setExternalScanning(false);
+      creatingProjectChats.current.delete(projectId);
     }
-  }, [pushDebug]);
+  };
+
+  const handleRefreshExternal = useLatestCallback(async (projectId: string): Promise<void> => {
+    const project = projectsRef.current.find(p => p.id === projectId);
+    if (!project || scanningProject.current || projectIsClosing(projectId) || blockedByShelfRead(projectId)) return;
+    const name = project.name;
+    scanningProject.current = projectId;
+    setExternalScanning(projectId);
+    try {
+      const existing = new Set<string>();
+      const protect = new Set([...openSessionIdsRef.current, ...detachedOwnedIdsRef.current]);
+      for (const row of sessionsRef.current) {
+        if (row.projectId !== projectId) continue;
+        existing.add(row.id);
+        if (pendingDeletesRef.current.has(row.id) || sendQueues.hasDelivery(row.id)
+          || sessionTransition(row.id) || preparingPromptsRef.current.has(row.id)
+          || transcriptLoadingRef.current.has(row.id)) protect.add(row.id);
+      }
+      const result = await refreshExternalSessions(projectId, [...protect].filter(id => existing.has(id)));
+      const { added, updated, preserved, failed } = result;
+      // Only invalidate rows actually extended by the import. Do not replace
+      // a live dialog, revive a concurrent deletion, or reorder the tab tree.
+      const changed = new Set(result.updatedIds.filter(id => !protect.has(id)));
+      const incoming = result.sessions.filter(row => row.projectId === projectId &&
+        (row.origin === "import" || row.id.startsWith("ext-")));
+      const fresh = new Map(incoming.map(row => [row.id, row]));
+      const merge = (live: Session[]) => {
+        const known = new Set(live.map(row => row.id));
+        const additions = incoming.filter(row => !existing.has(row.id) && !known.has(row.id));
+        return [...additions, ...live.map(row => changed.has(row.id) && row.status === "exited"
+          ? fresh.get(row.id) ?? row : row)];
+      };
+      sessionsRef.current = merge(sessionsRef.current);
+      setAvailableSessions(merge);
+      if (changed.size) {
+        for (const id of changed) transcriptLoadedRef.current.delete(id);
+        dropSessionRails(changed);
+        for (const id of changed) {
+          if (openSessionIdsRef.current.includes(id)) void loadSessionTranscriptRef.current(id);
+        }
+      }
+      const text = failed ? t("project.syncIssues", { name, added, updated, failed })
+        : added || updated ? t("project.syncUpdated", { name, added, updated })
+        : preserved ? t("project.syncProtected", { name, count: preserved })
+        : t("project.syncNone", { name });
+      showToast({
+        text,
+        detail: preserved && (added || updated || failed) ? t("project.syncSkip", { count: preserved }) : undefined,
+        tone: failed ? "error" : added || updated ? "ok" : "info",
+      });
+    } catch (error) {
+      pushDebug({ sessionId: "", level: "warn", source: "shelf",
+        summary: "refresh CLI sessions failed", detail: String(error) });
+      showToast({ text: t("project.syncFailed", { name }), tone: "error",
+        action: { label: t("common.retry"), run: () => void handleRefreshExternal(projectId) } });
+    } finally {
+      scanningProject.current = null;
+      setExternalScanning(null);
+    }
+  });
 
   /** 打开「Token 用量」伪标签页;与其它整页互斥(开它关其它,互为反向)。 */
   const openUsageTab = useCallback(() => {
@@ -6745,12 +6795,12 @@ function AppMain() {
           setPermissionPrompt({
             requestId,
             sessionId,
-            title: "运行命令：npm run build",
+            title: t("sample.build"),
             detail: "npm run build\n\ncwd: D:\\Projects\\Marionette",
             options: [
-              { optionId: "reject", name: "拒绝", kind: "reject_once" },
-              { optionId: "always", name: "总是允许", kind: "allow_always" },
-              { optionId: "once", name: "允许一次", kind: "allow_once" },
+              { optionId: "reject", name: t("sample.reject"), kind: "reject_once" },
+              { optionId: "always", name: t("sample.always"), kind: "allow_always" },
+              { optionId: "once", name: t("sample.once"), kind: "allow_once" },
             ],
           });
         } else if (page === "ask") {
@@ -6759,12 +6809,12 @@ function AppMain() {
             sessionId,
             questions: [
               {
-                question: "左上角的回合标牌放在哪里，才不挡住左侧主角？",
-                header: "标牌位置",
+                question: t("sample.placement"),
+                header: t("sample.position"),
                 options: [
-                  { label: "挪到顶部正中 (Recommended)", description: "做成纤细的横向标牌，完全让出左侧主角位" },
-                  { label: "挪到右上角", description: "放进蓝天空白处，保持原版块结构" },
-                  { label: "平时只留小角标", description: "只在回合切换时展开完整提示" },
+                  { label: t("sample.center"), description: t("sample.narrow") },
+                  { label: t("sample.right"), description: t("sample.sky") },
+                  { label: t("sample.badge"), description: t("sample.expand") },
                 ],
               },
             ],
@@ -6772,11 +6822,11 @@ function AppMain() {
           setAskPrompt(prompt);
           updateSessionEvents(sessionId, (cur) => upsertPromptEvent(cur, askPromptEvent(prompt)), { publish: true });
         } else {
-          const planMarkdown = "## 计划\n\n1. 把回合标牌挪到顶部正中\n2. 给标牌加 1px 细边和浅色底\n3. 跑一遍截图对比";
-          setPlanApproval({ requestId, sessionId, planMarkdown, title: "实施计划" });
+          const planMarkdown = t("sample.plan");
+          setPlanApproval({ requestId, sessionId, planMarkdown, title: t("sample.title") });
           updateSessionEvents(
             sessionId,
-            (cur) => upsertPromptEvent(cur, planPromptEvent({ sessionId, requestId, source: "plan_approval", title: "实施计划", planMarkdown })),
+            (cur) => upsertPromptEvent(cur, planPromptEvent({ sessionId, requestId, source: "plan_approval", title: t("sample.title"), planMarkdown })),
             { publish: true },
           );
         }
@@ -6815,7 +6865,6 @@ function AppMain() {
     setUsageActive(false);
     setDiffTabActive(false);
     setViewMode("clean");
-    setSessionCapabilities(capsByIdRef.current[nextSession.id] ?? null);
     setActiveModelId(null);
     void loadSessionTranscript(nextSession.id);
   };
@@ -6889,7 +6938,7 @@ function AppMain() {
   // every other tab lands in the background and its caller selects it after
   // the open command returns.
   useEffect(() => {
-    if (IS_DETACHED_WINDOW) return;
+    if (IS_DETACHED_WINDOW || !isTauriRuntime()) return;
     let known = new Set<string>();
     let receivedEvent = false;
     let disposed = false;
@@ -6996,7 +7045,7 @@ function AppMain() {
   }, [currentSessionId, startupSurface]);
 
   useEffect(() => {
-    if (IS_DETACHED_WINDOW) return;
+    if (IS_DETACHED_WINDOW || !isTauriRuntime()) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
     void onBrowserHandoff((request) => {
@@ -7030,91 +7079,90 @@ function AppMain() {
     };
   }, [activateBrowserPage]);
 
-  // Dev-server discovery: terminal output is only a claim. Probe the
-  // loopback socket before offering anything, then honor the explicit
-  // `open / notify / off` preference. The same origin is not re-offered for
-  // ten minutes unless the user opens it.
+  const openLocalService = useLatestCallback(async (origin: string, owner: string, automatic = false) => {
+    const safe = normalizeLoopbackService(origin);
+    if (!safe || safe.origin !== origin || readDevServerPreference() === "off") return;
+    const available = () => !terminalReadStale.current &&
+      servicesForSession(localServicesRef.current, acpTerminalsRef.current, currentSessionIdRef.current)
+        .some(service => service.origin === origin && serviceKey(service) === owner);
+    const live = available() && await withinShelfDeadline(() => browserProbeLoopbackUrl(origin), 2500);
+    if (readDevServerPreference() === "off") return;
+    if (!live || !available() || document.hidden) {
+      if (!automatic) showToast({ text: t("browser.serviceMoved"), tone: "info" });
+      return;
+    }
+    const existing = browserTabsRef.current.find(tab => tab.origin === origin || tab.url === origin);
+    if (existing) {
+      activateBrowserPage(existing.id);
+      return;
+    }
+    try {
+      const result = await browserOpenTab(origin, "workspace");
+      if (result) activateBrowserPage(result.tabId);
+    } catch (error) {
+      pushDebugRef.current({ level: "warn", source: "browser", summary: "dev-server preview open failed",
+        detail: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // Use only terminal-reported loopback services; never enumerate machine ports.
   useEffect(() => {
     if (!isTauriRuntime() || IS_DETACHED_WINDOW) return;
     let cancelled = false;
+    let generation = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const openService = (service: DevServerCandidate) => {
-      const existing = browserTabsRef.current.find(
-        (tab) => tab.url === service.url || tab.origin === service.origin,
-      );
-      if (existing) {
-        activateBrowserPage(existing.id);
-        return;
-      }
-      // The backend tab event also activates a fresh display=workspace page;
-      // calling again after the open returns is idempotent and covers the
-      // event/promise race. Never paint a BrowserPage before WebView2 exists.
-      void browserOpenTab(service.url, "workspace")
-        .then((result) => {
-          if (result) activateBrowserPage(result.tabId);
-        })
-        .catch((error) => {
-          pushDebugRef.current({
-            level: "warn",
-            source: "browser",
-            summary: "dev-server preview open failed",
-            detail: error instanceof Error ? error.message : String(error),
-          });
-        });
+    const clear = () => {
+      generation++;
+      localServicesRef.current = [];
+      setLocalServices([]);
     };
-
+    const preferenceChanged = () => {
+      if (readDevServerPreference() === "off") clear();
+    };
+    window.addEventListener(DEV_SERVER_PREFERENCE_CHANGED, preferenceChanged);
+    window.addEventListener("storage", preferenceChanged);
     const tick = async () => {
-      // Nothing to offer while the preference is off or the window is hidden:
-      // skip the terminal-tail dump every 4s (other polling ticks pause when
-      // hidden too).
-      if (document.hidden || readDevServerPreference() === "off") {
+      try {
+        if (readDevServerPreference() === "off") { clear(); return; }
+        if (document.hidden) return;
+        const stamp = ++generation;
+        const terminalsAtStart = acpTerminalsRef.current;
+        const outputs = await withinShelfDeadline(listAcpTerminalOutputs, 8000);
+        if (cancelled || stamp !== generation || document.hidden) return;
+        const found = await reviewLocalServices(terminalReadStale.current ? null : outputs,
+          terminalsAtStart, localServicesRef.current, browserProbeLoopbackUrl);
+        if (cancelled || stamp !== generation || document.hidden || readDevServerPreference() === "off") return;
+        const alive = acpTerminalsRef.current;
+        const next = found.filter(service => service.inactive || alive.some(row => row.running && row.sessionId === service.sessionId &&
+          row.terminalId === service.terminalId && row.startedAtMs === service.startedAtMs));
+        localServicesRef.current = next;
+        setLocalServices(next);
+        const now = Date.now();
+        for (const service of next) {
+          if (service.inactive || terminalReadStale.current || service.sessionId !== currentSessionIdRef.current) continue;
+          const owner = serviceKey(service);
+          if (now - (devServerSeenRef.current.get(owner) ?? 0) < 10 * 60_000) continue;
+          devServerSeenRef.current.set(owner, now);
+          if (readDevServerPreference() === "open") void openLocalService(service.origin, owner, true);
+          else showToast({ text: t("browser.serviceDetected", { url: service.origin }), tone: "info", duration: 10_000,
+            action: { label: t("browser.serviceOpen"), run: () => void openLocalService(service.origin, owner) } });
+        }
+        if (devServerSeenRef.current.size > 200) {
+          for (const [origin, at] of devServerSeenRef.current) if (at < now - 10 * 60_000) devServerSeenRef.current.delete(origin);
+        }
+      } finally {
         if (!cancelled) timer = setTimeout(() => void tick(), 4_000);
-        return;
       }
-      const outputs = await listAcpTerminalOutputs();
-      if (cancelled) return;
-      const now = Date.now();
-      for (const row of outputs) {
-        if (!row.running) continue;
-        for (const service of scanDevServerUrls(row.output, row.terminalId, row.sessionId)) {
-          const preference = readDevServerPreference();
-          if (preference === "off") continue;
-          const previous = devServerSeenRef.current.get(service.origin) ?? 0;
-          if (now - previous < 10 * 60_000) continue;
-          if (!(await browserProbeLoopbackUrl(service.url))) continue;
-          if (cancelled) return;
-          devServerSeenRef.current.set(service.origin, now);
-          if (preference === "open") {
-            openService(service);
-            continue;
-          }
-          showToast({
-            text: t("browser.serviceDetected", { url: service.origin }),
-            tone: "info",
-            duration: 10_000,
-            action: {
-              label: t("browser.serviceOpen"),
-              run: () => openService(service),
-            },
-          });
-        }
-      }
-      if (devServerSeenRef.current.size > 200) {
-        const cutoff = now - 10 * 60_000;
-        for (const [origin, at] of devServerSeenRef.current) {
-          if (at < cutoff) devServerSeenRef.current.delete(origin);
-        }
-      }
-      if (!cancelled) timer = setTimeout(() => void tick(), 4_000);
     };
-
     void tick();
     return () => {
       cancelled = true;
+      generation++;
       if (timer) clearTimeout(timer);
+      window.removeEventListener(DEV_SERVER_PREFERENCE_CHANGED, preferenceChanged);
+      window.removeEventListener("storage", preferenceChanged);
     };
-  }, [activateBrowserPage, t]);
+  }, [openLocalService, t]);
 
   // Idle cleanup is a frontend timer over backend-owned timestamps. Backend
   // eligibility also checks busy/waiting/ownership, so a stale render can
@@ -7146,7 +7194,7 @@ function AppMain() {
   // Control-level browser actions ask here (2 minutes of silence denies on
   // the Rust side; this is the answering end).
   useEffect(() => {
-    if (IS_DETACHED_WINDOW) return;
+    if (IS_DETACHED_WINDOW || !isTauriRuntime()) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
     const timers: number[] = [];
@@ -7220,6 +7268,31 @@ function AppMain() {
   };
   openSessionRef.current = openSession;
 
+  // Unlike arrival of a background question, pressing "Open conversation"
+  // explicitly asks to switch. Respect unsaved settings and any new owner.
+  const openPromptNotice = useLatestCallback(({ sessionId, requestId }: { sessionId: string; requestId: string }) => {
+    if (!sessionId || !requestId) return;
+    const open = () => {
+      promptCards.prioritizePrompt(sessionId, requestId);
+      if (IS_DETACHED_WINDOW) return;
+      const target = sessionsRef.current.find(item => item.id === sessionId);
+      if (target) openSessionRef.current(target);
+    };
+    if (IS_DETACHED_WINDOW) open();
+    else settingsNav.leave(open);
+  });
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    const ready = listen<{ sessionId: string; requestId: string }>("marionette-open-prompt", event => {
+      if (active) openPromptNotice(event.payload);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      void ready.then(off => off?.());
+    };
+  }, [openPromptNotice]);
+
   /** Reopen one entry from the closed-tab history (tab "..." palette / Ctrl+Shift+T). */
   const reopenClosedTab = useLatestCallback((id: string) => {
     const session = sessionsRef.current.find((s) => s.id === id);
@@ -7248,22 +7321,22 @@ function AppMain() {
   const openChatSession = useCallback((session: Session) => {
     openSessionRef.current(session);
   }, []);
-  staffSessionReadyRef.current = (sessionId) => {
-    const known = availableSessions.find((session) => session.id === sessionId);
-    if (known) {
-      openChatSession(known);
-      return;
-    }
-    void listChatSessions().then((chats) => {
-      const loaded = chats.find((session) => session.id === sessionId);
-      if (!loaded) return;
+  staffSessionReadyRef.current = async (sessionId, open, current, agentId) => {
+    let target = sessionsRef.current.find(session => session.id === sessionId);
+    if (!target || (agentId && target.agentId !== agentId)) {
+      const loaded = (await listChatSessions()).find(session => session.id === sessionId);
+      if (!loaded) throw new Error(t("hire.missing"));
+      if (target && loaded.agentId !== target.agentId) clearAgentRuntime(sessionId);
       const next = asIdleOnLoad(loaded);
-      setAvailableSessions((current) => [
-        next,
-        ...current.filter((session) => session.id !== next.id),
-      ]);
-      openChatSession(next);
-    });
+      const update = (sessions: Session[]) => [next, ...sessions.filter(session => session.id !== next.id)];
+      sessionsRef.current = update(sessionsRef.current);
+      setAvailableSessions(update);
+      target = next;
+    }
+    if (open && current()) {
+      if (settingsSection === "staff") settingsNav.close();
+      openChatSession(target);
+    }
   };
 
   /** Tab / shelf 「在右侧打开」/「在下方打开」. Only-tab of the target pane is a no-op. */
@@ -7321,7 +7394,7 @@ function AppMain() {
   // 具体哪个 SessionView 打开浮条由 marionette:open-find 的 sessionId 分发。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (chordMatchesEvent(effectiveChord("find"), event)) {
+      if (!settingsActive.current && chordMatchesEvent(effectiveChord("find"), event)) {
         event.preventDefault();
         window.dispatchEvent(
           new CustomEvent("marionette:open-find", { detail: { sessionId: displaySession.id } }),
@@ -7330,20 +7403,32 @@ function AppMain() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [displaySession.id]);
+  }, [displaySession.id, settingsActive]);
+
+  const chatPlaceholderId = (!displaySession.projectId || displaySession.projectId === CHAT_PROJECT_ID)
+    && displaySession.id.startsWith("session-empty-") ? displaySession.id : null;
 
   /** Create a new Chat session in the current/default working folder. `origin:
    *  "memo"` files it under the shelf's 收纳盒 group; `"diagnostic"` marks a
    *  triage chat started from the diagnostic bundle. */
   const handleCreateChatSession = useCallback(
     async (agentId?: string, opts?: { origin?: "memo" | "diagnostic"; label?: string }) => {
-    if (createChatInFlightRef.current) return createChatInFlightRef.current;
+    if (blockedByShelfRead(CHAT_PROJECT_ID)) return undefined;
+    const resolvedAgentId = typeof agentId === "string" && agentId ? agentId : await localAgentAfterScan(agentsRef.current);
+    if (!resolvedAgentId) {
+      if (agentsRef.current.some(a => a.enabled && a.id.startsWith("web-") && canSelectAgent(a.id))) {
+        setGettingStartedOpen(true);
+      } else {
+        requestOpenSettings("agent-management");
+      }
+      return undefined;
+    }
+    if (createChatInFlightRef.current) {
+      const pending = await createChatInFlightRef.current;
+      return pending?.agentId === resolvedAgentId && (pending.origin ?? undefined) === opts?.origin ? pending : undefined;
+    }
     const work = (async (): Promise<Session | undefined> => {
       try {
-        const resolvedAgentId =
-          typeof agentId === "string" && agentId
-            ? agentId
-            : (availableAgents[0]?.id ?? agents[0]!.id);
         const cwd = defaultFolderPath || (await getDefaultFolder());
         const session = await createChatSession(
           resolvedAgentId,
@@ -7374,7 +7459,8 @@ function AppMain() {
             preferredAlwaysApprove: sessionWithPrefs.preferredAlwaysApprove,
           }).catch(() => undefined);
         }
-        transferEmptyDraft(sessionWithPrefs.id);
+        if (chatPlaceholderId && !opts?.origin) transferEmptyDraft(chatPlaceholderId, sessionWithPrefs.id);
+        sessionsRef.current = [sessionWithPrefs, ...sessionsRef.current.filter(s => s.id !== sessionWithPrefs.id)];
         startupCreatedChatsRef.current = [
           sessionWithPrefs,
           ...startupCreatedChatsRef.current.filter((item) => item.id !== sessionWithPrefs.id),
@@ -7384,6 +7470,7 @@ function AppMain() {
           ...current.filter((item) => item.id !== sessionWithPrefs.id),
         ]);
         openSessionRef.current(sessionWithPrefs);
+        setComposerAutoFocus(true);
         return sessionWithPrefs;
       } catch (error) {
         pushDebug({
@@ -7401,7 +7488,37 @@ function AppMain() {
     } finally {
       createChatInFlightRef.current = null;
     }
-  }, [availableAgents, defaultFolderPath, pushDebug]);
+  }, [blockedByShelfRead, chatPlaceholderId, defaultFolderPath, pushDebug, t]);
+
+  // A focus, immediate send and Agent selection may all request the first
+  // conversation before the create IPC returns. Resolve only in its own project.
+  const openingPlaceholders = useRef(new Map<string, Promise<Session | undefined>>());
+  const openPlaceholder = async (id: string, agentId: string) => {
+    if (id !== displaySession.id || !id.startsWith("session-empty-")) return;
+    const opening = openingPlaceholders.current;
+    const pending = opening.get(id);
+    if (pending) {
+      const created = await pending;
+      return created?.agentId === agentId ? created : undefined;
+    }
+    const work = (async () => {
+      try {
+        return chatPlaceholderId
+          ? await handleCreateChatSession(agentId)
+          : await createSessionForProject(displaySession.projectId, agentId);
+      } catch {
+        return undefined;
+      }
+    })();
+    opening.set(id, work);
+    try {
+      const created = await work;
+      if (!created) showToast({ text: t("draft.creationFailed"), tone: "error" });
+      return created;
+    } finally {
+      opening.delete(id);
+    }
+  };
 
   // Ctrl K "Diagnose with agent": build the same redacted bundle as the export
   // dialog, write it under Marionette-owned diagnostics storage, then open an
@@ -7441,7 +7558,7 @@ function AppMain() {
         logTailLines: bundle.logTailLines,
         redactions: bundle.redactions,
       });
-      setComposerPrefill({ sessionId: created.id, text: prompt, token: Date.now() });
+      requestPrefill({ sessionId: created.id, text: prompt });
       setComposerAutoFocus(true);
       dismissToast(preparing);
       showToast({
@@ -7473,111 +7590,40 @@ function AppMain() {
     }
   });
 
-  // 批注抽屉的「发给对话」：Rust 已落盘的截图转附件药丸 + prompt 预填当前
-  // 会话（没有真实会话时先建一个，memo「开新对话」同路）。预填不自动发送，
-  // 用户在输入框里过目后再发。
-  /**
-   * P1-9: route a prompt link into a draft. The link may name a session, a
-   * project (path or id), an agent and a model. Nothing auto-sends and
-   * permissions are not representable in the link type (promptLink.ts
-   * contract); prefill replaces the target draft, like every other producer.
-   */
-  const applyPromptLink = useCallback(
-    async (link: PromptLink) => {
-      try {
-        let sessionId = "";
-        if (link.session) {
-          const found = sessionsRef.current.find((s) => s.id === link.session);
-          if (found) {
-            sessionId = found.id;
-            openSessionRef.current(found);
-          }
-        }
-        if (!sessionId && link.project) {
-          const wanted = link.project.toLowerCase();
-          const project =
-            projectsRef.current.find((p) => p.id === link.project) ??
-            projectsRef.current.find((p) => p.rootPath.toLowerCase() === wanted);
-          if (project) {
-            setCurrentProjectId(project.id);
-            const first = sessionsRef.current.find(
-              (s) => s.projectId === project.id && !isDelegatedWorkerSession(s),
-            );
-            if (first) {
-              sessionId = first.id;
-              openSessionRef.current(first);
-            } else {
-              const created = await createSessionForProject(project.id);
-              if (created) sessionId = created.id;
-            }
-          }
-        }
-        if (!sessionId) {
-          const created = await handleCreateChatSession(link.agent ?? undefined);
-          if (!created) return;
-          sessionId = created.id;
-        }
-        if (link.model) {
-          // Best-effort model hint; the send-side fail-closed guards still own
-          // the truth (an unavailable model refuses to send with a reason).
-          // Merge the row's other prefs: `update_session_prefs` writes every
-          // field it is given, and an omitted one comes back as null.
-          const row = sessionsRef.current.find((s) => s.id === sessionId);
-          void updateSessionPrefs(sessionId, {
-            preferredModel: link.model,
-            preferredMode: row?.preferredMode ?? null,
-            preferredEffort: row?.preferredEffort ?? null,
-            preferredEffortId: row?.preferredEffortId ?? null,
-            preferredSpeed: row?.preferredSpeed ?? null,
-            preferredAlwaysApprove: row?.preferredAlwaysApprove ?? null,
-          }).catch((error) => {
-            pushDebug({
-              sessionId,
-              level: "warn",
-              source: "launch",
-              summary: "prompt link model hint rejected",
-              detail: error instanceof Error ? error.message : String(error),
-            });
-          });
-        }
-        const token = Math.max(Date.now(), imageInjectionTokenRef.current + 1);
-        imageInjectionTokenRef.current = token;
-        setComposerPrefill({ sessionId, text: link.prompt, token });
-        setComposerAutoFocus(true);
-      } catch (error) {
-        pushDebug({
-          level: "warn",
-          source: "launch",
-          summary: "prompt link apply failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      }
+  const applyPromptLink = usePromptLinks({
+    sessions: availableSessions,
+    projects: availableProjects,
+    agents: availableAgents,
+    detached: id => detachedOwnedIdsRef.current.has(id),
+    open: session => openSessionRef.current(session),
+    newChat: handleCreateChatSession,
+    newProjectChat: createSessionForProject,
+    propose: request => {
+      requestPrefill(request);
+      setComposerAutoFocus(true);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [handleCreateChatSession, pushDebug],
-  );
-
+    failed: error => pushDebug({
+      level: "warn", source: "launch", summary: "prompt link apply failed",
+      detail: error instanceof Error ? error.message : String(error),
+    }),
+  });
   applyPromptLinkRef.current = applyPromptLink;
 
-  // S10: open the hit's conversation, then nudge the transcript to the event.
-  // The locate handler flashes the card; a hit older than the loaded tail
-  // simply opens the session (the locate path reports its absence honestly).
-  const handleOpenBodyHit = useCallback((hit: TranscriptSearchHit) => {
-    const target = sessionsRef.current.find((s) => s.id === hit.sessionId);
-    if (target) openSessionRef.current(target);
-    const ref: SeenImageRef =
-      hit.kind === "user_message"
-        ? { type: "user_message", messageId: hit.messageId, createdAt: hit.createdAt }
-        : hit.kind === "tool_call"
-          ? { type: "tool_call", createdAt: hit.createdAt }
-          : ({ type: hit.kind, messageId: hit.messageId, createdAt: hit.createdAt } as SeenImageRef);
-    window.setTimeout(() => {
-      window.dispatchEvent(
-        new CustomEvent("marionette-locate-seen", { detail: { sessionId: hit.sessionId, ref } }),
-      );
-    }, 450);
-  }, []);
-
+  const searchJump = useSearchJump({
+    currentId: currentSessionId,
+    detachedId: DETACHED_SESSION_ID,
+    isDetached: id => detachedOwnedIdsRef.current.has(id),
+    open: id => {
+      const target = sessionsRef.current.find(s => s.id === id);
+      if (!target) return false;
+      openSessionRef.current(target);
+      return true;
+    },
+    load: id => loadSessionTranscriptRef.current(id),
+    head: id => olderHeadsRef.current[id],
+    pager: historyPager,
+    pageSize: TRANSCRIPT_TAIL_EVENTS,
+  });
 
   // Cold-start prompt links wait for the launch load to land (one paint after
   // the session list changed), then prefill. Second-instance links skip this
@@ -7587,12 +7633,13 @@ function AppMain() {
     if (!pending || pending.kind !== "prompt-link") return;
     const timer = window.setTimeout(() => {
       pendingPromptLinkRef.current = null;
-      void applyPromptLinkRef.current(pending.link);
+      void applyPromptLinkRef.current(pending);
     }, 60);
     return () => window.clearTimeout(timer);
   }, [availableSessions]);
 
-  const sendBrowserPicksToChat = useCallback(    async (prompt: string, imagePaths: string[]): Promise<boolean> => {
+  const sendBrowserPicksToChat = useCallback(
+    async (prompt: string, imagePaths: string[]): Promise<boolean> => {
       let sessionId = currentSession?.id ?? "";
       try {
         if (!sessionId) {
@@ -7604,12 +7651,7 @@ function AppMain() {
         for (const path of imagePaths) {
           attachments.push(attachmentFromPath(path));
         }
-        const token = Math.max(Date.now(), imageInjectionTokenRef.current + 1);
-        imageInjectionTokenRef.current = token;
-        if (attachments.length > 0) {
-          setComposerImageInjection({ sessionId, token, attachments });
-        }
-        setComposerPrefill({ sessionId, text: prompt, token });
+        requestPrefill({ sessionId, text: prompt, attachments });
         setComposerAutoFocus(true);
         return true;
       } catch (error) {
@@ -7638,12 +7680,7 @@ function AppMain() {
           if (!created) return;
           sessionId = created.id;
         }
-        const token = Math.max(Date.now(), imageInjectionTokenRef.current + 1);
-        imageInjectionTokenRef.current = token;
-        if (payload.attachments.length > 0) {
-          setComposerImageInjection({ sessionId, token, attachments: payload.attachments });
-        }
-        setComposerPrefill({ sessionId, text: payload.text, token });
+        requestPrefill({ sessionId, text: payload.text, attachments: payload.attachments });
         setComposerAutoFocus(true);
       } catch (error) {
         pushDebug({
@@ -7658,9 +7695,13 @@ function AppMain() {
   );
 
   const setSessionStatusById = useCallback((sessionId: string, status: Session["status"]) => {
+    if (status === "running") deliveryIssues.recovered(sessionId, "interrupted");
     const apply = (current: Session[]) =>
       current.map((session) => {
         if (session.id !== sessionId) return session;
+        if (status === "running" && session.recoveredRunning) {
+          return { ...session, status, recoveredRunning: undefined };
+        }
         if (status === "exited" || status === "error") {
           return { ...session, status, processId: null };
         }
@@ -7675,10 +7716,8 @@ function AppMain() {
     // Cross-window (detached) + disk SSOT — list_sessions must match the live turn
     // so a torn-off window shows Interrupt instead of Send mid-reply.
     void broadcastSessionPatch({ sessionId, status });
-    if (ownsAcpSession(sessionId)) {
-      void updateSessionStatus(sessionId, status).catch(() => undefined);
-    }
-  }, []);
+    sessionStatusWriter.write(sessionId, status);
+  }, [sessionStatusWriter]);
 
   // ── 再次进入对话（agent re-entry, lib/agentReentry.ts）──────────────────
   // The agent resumed on its own after its turn ended (a background command
@@ -7858,20 +7897,17 @@ function AppMain() {
 
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session) return null;
-      const agent =
-        agentsRef.current.find((a) => a.id === session.agentId) ??
-        agentsRef.current[0] ??
-        agents[0]!;
-      if (agent.transport !== "acp") return null;
+      const agent = agentsRef.current.find(a => a.id === session.agentId);
+      if (!agent?.enabled || agent.transport !== "acp" || isMaintainingAgent(session.agentId)) return null;
 
-      // Already bootstrapped?
+      const stillBound = () => sessionTransition(sessionId)?.kind !== "agent"
+        && sessionsRef.current.find(s => s.id === sessionId)?.agentId === agent.id;
+      if (!stillBound()) return null;
       const existing = await getSessionCapabilities(sessionId);
+      if (!stillBound()) return null;
       if (existing) {
         const merged = mergeAcpCapabilities(agent.id, existing) ?? existing;
         setCapsById((current) => ({ ...current, [sessionId]: merged }));
-        if (sessionId === currentSessionIdRef.current) {
-          setSessionCapabilities(merged);
-        }
         if (session.status === "exited" || session.status === "error" || session.status === "starting") {
           setSessionStatusById(sessionId, "waiting");
         }
@@ -7884,6 +7920,10 @@ function AppMain() {
       const boot = (async () => {
         // Let the current paint/IME frame finish before status-driven re-renders.
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (!stillBound()) {
+          acpBootstrapRef.current.delete(sessionId);
+          return null;
+        }
         setSessionStatusById(sessionId, "starting");
         touchActivity(sessionId);
         pushDebug({
@@ -7906,11 +7946,9 @@ function AppMain() {
             agent.args,
             session.cwd
           );
+          if (!stillBound()) return null;
           const merged = mergeAcpCapabilities(agent.id, caps) ?? caps;
           setCapsById((current) => ({ ...current, [sessionId]: merged }));
-          if (sessionId === currentSessionIdRef.current) {
-            setSessionCapabilities(merged);
-          }
           setSessionStatusById(sessionId, "waiting");
           // New ACP session/new → agent has empty memory; reinject local history once.
           acpNeedsHistoryRef.current.add(sessionId);
@@ -7925,6 +7963,7 @@ function AppMain() {
           });
           return merged;
         } catch (error) {
+          if (!stillBound()) return null;
           setSessionStatusById(sessionId, "error");
           pushDebug({
             sessionId,
@@ -7948,10 +7987,10 @@ function AppMain() {
 
   const warmAcp = useCallback((sessionId?: string) => {
     const sid = sessionId ?? currentSessionIdRef.current;
-    if (!sid) return;
+    if (!sid || sessionTransition(sid)) return;
     const session = sessionsRef.current.find((s) => s.id === sid);
     const agent = agentsRef.current.find((a) => a.id === session?.agentId);
-    if (agent?.transport !== "acp") return;
+    if (agent?.transport !== "acp" || !agent.enabled || !canSelectAgent(agent.id)) return;
     void ensureAcpReady(sid).catch(() => undefined);
   }, [ensureAcpReady]);
 
@@ -8045,9 +8084,15 @@ function AppMain() {
     setOpenSessionIds(nextOpenIds);
     openSessionIdsRef.current = nextOpenIds;
     if (sessionId === currentSessionId) {
+      // Keep the strip in its current project when another tab is available
+      // there, even if the last visited tab belongs to a hidden project.
+      const sameProject = new Set(availableSessions
+        .filter(item => item.projectId === currentProjectId).map(item => item.id));
+      const nearby = nextOpenIds.filter(id => sameProject.has(id));
+      const candidates = nearby.length ? nearby : nextOpenIds;
       const nextId =
-        recentFocusedSessionIdsRef.current.find((id) => nextOpenIds.includes(id)) ??
-        nextOpenIds[nextOpenIds.length - 1];
+        recentFocusedSessionIdsRef.current.find((id) => candidates.includes(id)) ??
+        candidates[candidates.length - 1];
       const nextSession = availableSessions.find((session) => session.id === nextId);
       if (nextSession) {
         // Keep refs current so the prune below doesn't treat the new active as cold.
@@ -8129,6 +8174,16 @@ function AppMain() {
     void pruneColdSessionMemory();
   };
 
+  const projectOrderWriter = useRef<ReturnType<typeof createProjectOrderWriter<Project>>>();
+  if (!projectOrderWriter.current) {
+    projectOrderWriter.current = createProjectOrderWriter({
+      save: reorderProjectsApi,
+      read: async () => withoutGhostProjects(await listProjects(true)),
+      restore: merge => setAvailableProjects(merge),
+      failed: () => showToast({ text: t("shelfRead.orderSaveFailed"), tone: "error" }),
+    });
+  }
+
   const handleReorderProjects = useCallback(
     (fromProjectId: string, toProjectId: string, place: "before" | "after") => {
       setAvailableProjects((current) => {
@@ -8142,12 +8197,7 @@ function AppMain() {
         const next = [...current];
         const [item] = next.splice(from, 1);
         next.splice(insertAt, 0, item!);
-        void reorderProjectsApi(next.map((p) => p.id)).catch(() => {
-          void listProjects().then((projects) => {
-            const visible = withoutGhostProjects(projects);
-            if (visible.length > 0) setAvailableProjects(visible);
-          });
-        });
+        projectOrderWriter.current!(next.map((p) => p.id));
         return next;
       });
     },
@@ -8168,8 +8218,13 @@ function AppMain() {
       session.id,
     );
     if (pending.length > 0) {
-      void persistRailsNow(session.id).catch(() => undefined);
+      try { await persistRailsNow(session.id); }
+      catch {
+        showToast({ text: t("history.saveFailed"), tone: "error" });
+        return;
+      }
     }
+    await sessionStatusWriter.flush(session.id);
     const ok = await openDetachedSessionWindow(session, { atCursor: viaDrag });
     if (!ok) return;
     // Detached SPA boots async — re-push live status/label so Interrupt matches
@@ -8182,6 +8237,7 @@ function AppMain() {
     });
     // A second pulse after the secondary window has time to subscribe.
     window.setTimeout(() => {
+      if (!ownsAcpSession(session.id)) return;
       const again = sessionsRef.current.find((s) => s.id === session.id) ?? live;
       void broadcastSessionPatch({
         sessionId: again.id,
@@ -8241,15 +8297,39 @@ function AppMain() {
       session.id,
     );
     if (events.length > 0) {
-      await persistRailsNow(session.id).catch(() => undefined);
+      try { await persistRailsNow(session.id); }
+      catch {
+        if (deliveryIssues.current(session.id)?.issue.kind !== "save-failed") {
+          showToast({ text: t("history.saveFailed"), tone: "error" });
+        }
+        return;
+      }
     }
     await requestMergeBack(session.id);
   };
 
-  const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
-  const pendingDeletesRef = useRef<Map<string, { timer: ReturnType<typeof setTimeout> }>>(
-    new Map(),
-  );
+  const retryDetachedClose = useLatestCallback((id: string) => {
+    if (id !== DETACHED_SESSION_ID) return;
+    const session = sessionsRef.current.find(row => row.id === id);
+    if (session) void handleMergeBack(session);
+  });
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const active = IS_DETACHED_WINDOW
+      ? listen<string>("marionette-retry-before-hide", event => {
+          if (!disposed) retryDetachedClose(event.payload);
+        })
+      : listen<{ revision: number; sessions: string[] }>("marionette-unsaved-exit", event => {
+          if (!disposed) setExitPrompt(event.payload);
+        });
+    return () => {
+      disposed = true;
+      void active.then(unlisten => unlisten());
+    };
+  }, [retryDetachedClose]);
+
   const shelfVisibleSessions = useMemo(
     () =>
       pendingDeleteIds.size === 0
@@ -8279,7 +8359,7 @@ function AppMain() {
     [workerSessions, pendingDeleteIds],
   );
 
-  const deleteSessionNow = (sessionId: string) => {
+  const applySessionRemoval = useLatestCallback((sessionId: string) => {
     const currentSessions = sessionsRef.current;
     const activeSessionId = currentSessionIdRef.current;
     const deletedSession = currentSessions.find((session) => session.id === sessionId);
@@ -8303,19 +8383,17 @@ function AppMain() {
     );
     const deletedIds = new Set(deletedRows.map((session) => session.id));
     for (const session of deletedRows) {
-      if (session.status === "starting" || session.status === "running" || session.status === "waiting") {
-        void stopAcpSession(session.id).catch(() => undefined);
-      }
-      forgetQuestionAttachmentDrafts(session.id);
+      if (session.id !== sessionId) void stopAcpSession(session.id).catch(() => undefined);
+      dropPromptCardsForSession(promptCards, session.id);
       forgetQuestionAttachmentFollowUps(session.id);
-      removeStoredDraft(session.id);
+      discardComposerDraft(session.id);
       removePromptHistory(session.id);
       void browserCloseTabsForSession(session.id).catch(() => 0);
       manuallyRenamedSessionIdsRef.current.delete(session.id);
       transcriptLoadedRef.current.delete(session.id);
       acpNeedsHistoryRef.current.delete(session.id);
-      pendingSendsRef.current.delete(session.id);
-      scheduledSendsRef.current.delete(session.id);
+      withdrawDeliveries(pendingSendsRef.current.get(session.id));
+      sendQueues.forget(session.id);
       flushingSendRef.current.delete(session.id);
       const saveTimer = transcriptSaveTimers.current.get(session.id);
       if (saveTimer) {
@@ -8323,15 +8401,6 @@ function AppMain() {
         transcriptSaveTimers.current.delete(session.id);
       }
     }
-    void deleteSessionApi(deletedSession.projectId, sessionId).catch((error) => {
-      pushDebug({
-        sessionId,
-        level: "warn",
-        source: "session",
-        summary: "delete session failed",
-        detail: error instanceof Error ? error.message : String(error),
-      });
-    });
     startupCreatedChatsRef.current = startupCreatedChatsRef.current.filter(
       (session) => !deletedIds.has(session.id),
     );
@@ -8339,6 +8408,7 @@ function AppMain() {
     sessionsRef.current = remainingSessions;
     setAvailableSessions(remainingSessions);
     dropSessionRails([...deletedIds]);
+    deliveryIssues.forget(deletedIds);
     const closedHistory = lastClosedTabsRef.current.filter((id) => !removal.closedSessionIds.has(id));
     if (closedHistory.length !== lastClosedTabsRef.current.length) {
       lastClosedTabsRef.current = closedHistory;
@@ -8351,11 +8421,12 @@ function AppMain() {
       const tabs = openTabIds(removal.workspace);
       const activeId = findPane(removal.workspace, removal.workspace.focusedPaneId)?.activeTabId ?? "";
       const activePath = documentTabPath(activeId);
+      const checkpointTree = partialWorkspace.current?.tabs.checkpoint(removal.workspace, detachedOwnedIdsRef.current) ?? removal.workspace;
       saveUiRestore({
         sessionId: "",
         projectId: deletedSession.projectId,
-        openSessionIds: [],
-        splitLayout: serialize(removal.workspace),
+        openSessionIds: tabIdsFromTree(checkpointTree),
+        splitLayout: serialize(checkpointTree),
         surface: {
           documents: docTabs,
           memoOpen: tabs.includes(MEMO_TAB_ID),
@@ -8398,6 +8469,7 @@ function AppMain() {
     for (const id of deletedIds) {
       delegateMetaRef.current.delete(id);
       acpSeqBySessionRef.current.delete(id);
+      acpSeqSeedRef.current.delete(id);
       forgetTurn(turns, id);
       delete lastUsageRefreshAt.current[id];
     }
@@ -8407,7 +8479,6 @@ function AppMain() {
       currentSessionIdRef.current = nextSession?.id ?? "";
       setCurrentSessionId(nextSession?.id ?? "");
       setCurrentProjectId(nextSession?.projectId ?? targetProjectId);
-      setSessionCapabilities(nextSession ? capsByIdRef.current[nextSession.id] ?? null : null);
       setActiveModelId(null);
       if (!nextSession) {
         setViewMode("clean");
@@ -8425,53 +8496,62 @@ function AppMain() {
         }
       }
     }
+  });
+
+  const removalRows = (session: Session) => sessionsRef.current.filter(
+    s => s.id === session.id || (s.parentSessionId === session.id && s.projectId === session.projectId),
+  );
+
+  const canRemove = (rows: Session[]) => {
+    for (const row of rows) {
+      const { id } = row;
+      const busy = maintenanceBlock(row);
+      if (busy === "agents.detached") {
+        showToast({ text: t("removal.active"), tone: "info" });
+        return false;
+      }
+      if (row.status === "starting" || row.status === "running" || busy === "agents.blocked" ||
+        preparingPromptsRef.current.has(id) || flushingSendRef.current.has(id) || sendQueues.hasDelivery(id)) {
+        showToast({ text: t("removal.busy"), tone: "info" });
+        return false;
+      }
+      if (editorFor(id).current || !checkpointComposerBeforeClose(id)) {
+        showToast({ text: t("project.unfinished"), tone: "info" });
+        return false;
+      }
+    }
+    return true;
   };
 
-  // 1E: deleting a session hides its shelf row immediately and gives an
-  // 8-second Undo window before any destructive cleanup runs. Until the timer
-  // fires the transcript, draft and session metadata are untouched, so Undo
-  // is simply "show the row again".
-  const cancelPendingDelete = (sessionId: string) => {
-    const pending = pendingDeletesRef.current.get(sessionId);
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    pendingDeletesRef.current.delete(sessionId);
-    setPendingDeleteIds((current) => {
-      if (!current.has(sessionId)) return current;
-      const next = new Set(current);
-      next.delete(sessionId);
-      return next;
-    });
+  const commitSessionRemoval = async (id: string): Promise<void> => {
+    const session = sessionsRef.current.find(s => s.id === id);
+    if (!session) return;
+    const rows = removalRows(session);
+    if (!canRemove(rows)) return;
+    const releases: (() => void)[] = [];
+    try {
+      for (const row of rows) {
+        const finish = beginSessionTransition(row.id, { kind: "delete" });
+        if (!finish) throw new Error(t("removal.retry"));
+        releases.push(finish);
+      }
+      if (isTauriRuntime()) await Promise.all(rows.map(row => persistRailsNow(row.id)));
+      await deleteSessionApi(session.projectId, id);
+      // Recompute from the live split tree. A new tab may have opened while
+      // waiting for the host, especially on a slow or unavailable drive.
+      applySessionRemoval(id);
+    } catch (error) {
+      pushDebug({ source: "session.remove", sessionId: id, level: "error", summary: "Remove failed", detail: String(error) });
+      throw error;
+    } finally {
+      releases.forEach(finish => finish());
+    }
   };
 
   const deleteSession = (sessionId: string) => {
-    const session = sessionsRef.current.find((row) => row.id === sessionId);
-    if (!session || pendingDeletesRef.current.has(sessionId)) return;
-    setPendingDeleteIds((current) => {
-      const next = new Set(current);
-      next.add(sessionId);
-      return next;
-    });
-    const timer = setTimeout(() => {
-      pendingDeletesRef.current.delete(sessionId);
-      setPendingDeleteIds((current) => {
-        if (!current.has(sessionId)) return current;
-        const next = new Set(current);
-        next.delete(sessionId);
-        return next;
-      });
-      deleteSessionNow(sessionId);
-    }, 8000);
-    pendingDeletesRef.current.set(sessionId, { timer });
-    const label = session.label?.trim() || t("app.queuedSendFallback");
-    showToast({
-      text: t("shelf.sessionDeleted", { label }),
-      duration: 8000,
-      action: {
-        label: t("common.undo"),
-        run: () => cancelPendingDelete(sessionId),
-      },
-    });
+    const session = sessionsRef.current.find(row => row.id === sessionId);
+    if (!session || pendingDeletesRef.current.has(sessionId) || !canRemove(removalRows(session))) return;
+    scheduleRemoval(sessionId, session.label?.trim() || t("app.queuedSendFallback"));
   };
 
   const refreshChangedFiles = useCallback(async () => {
@@ -8513,51 +8593,10 @@ function AppMain() {
    * stale inventory would be worse than no inventory: the user installs a skill
    * in another tool and expects the panel to notice next time they look.
    */
-  const refreshProjectContext = useCallback(
-    async (projectId: string) => {
-      if (!projectId) {
-        setProjectContext(null);
-        return;
-      }
-      if (projectId === CHAT_PROJECT_ID) {
-        setProjectContext(null);
-        setProjectContextScanning(false);
-        return;
-      }
-      setProjectContextScanning(true);
-      try {
-        const scanned = await scanProjectContext(projectId);
-        setProjectContext(scanned);
-        if (scanned) {
-          pushDebug({
-            level: "info",
-            source: "context",
-            summary: `scan: ${scanned.inventory.mcpServers.length} mcp · ${scanned.inventory.skills.length} skills`,
-          });
-        }
-      } finally {
-        setProjectContextScanning(false);
-      }
-    },
-    [pushDebug]
-  );
-
-  useEffect(() => {
-    if (rightCollapsed) return; // nothing on screen to feed
-    void refreshProjectContext(currentProjectId);
-  }, [currentProjectId, rightCollapsed, refreshProjectContext]);
-
-  // Settings › MCP global switches filter the project inventory too.
-  useEffect(() => {
-    const refresh = () => {
-      if (currentProjectId && currentProjectId !== CHAT_PROJECT_ID) {
-        void refreshProjectContext(currentProjectId);
-      }
-    };
-    window.addEventListener("marionette:project-context-changed", refresh);
-    return () =>
-      window.removeEventListener("marionette:project-context-changed", refresh);
-  }, [currentProjectId, refreshProjectContext]);
+  const {
+    context: projectContext, scanning: projectContextScanning, failed: projectContextError,
+    refresh: refreshProjectContext, toggle: handleToggleProjectContext,
+  } = useProjectSharing(selectedProjectId === CHAT_PROJECT_ID ? "" : selectedProjectId, sharingVisible && !rightCollapsed);
 
   // Project todos — load when project changes.
   useEffect(() => {
@@ -8592,8 +8631,8 @@ function AppMain() {
   );
 
   const prefillComposer = useCallback((text: string) => {
-    setComposerPrefill({ text, token: Date.now() });
-  }, []);
+    requestPrefill({ sessionId: currentSessionIdRef.current, text });
+  }, [requestPrefill]);
 
   // Spec-card action buttons (```spec fences, SpecCard.tsx) only dispatch this
   // event; routing the prompt into the composer happens here. Prefill, never
@@ -8601,11 +8640,21 @@ function AppMain() {
   useEffect(() => {
     const onSpecAction = (event: Event) => {
       const prompt = (event as CustomEvent<string>).detail;
-      if (typeof prompt === "string" && prompt.trim()) prefillComposer(prompt);
+      if (typeof prompt !== "string" || !prompt.trim()) return;
+      // Window-level actions are intentionally untargeted (legacy shortcuts).
+      // A button in a split pane always belongs to its own conversation.
+      if (event.target === window) return prefillComposer(prompt);
+      if (!(event.target instanceof Element)) return;
+      const id = event.target.closest<HTMLElement>("[data-spec-session]")?.dataset.specSession;
+      const origin = id && sessionsRef.current.find(row => row.id === id);
+      if (!origin) return;
+      const canvas = !!event.target.closest("[data-spec-canvas]");
+      requestPrefill({ sessionId: origin.id, text: prompt, pending: canvas,
+        notice: canvas ? t("canvas.destination", { name: origin.label || t("app.queuedSendFallback") }) : undefined });
     };
     window.addEventListener(SPEC_ACTION_EVENT, onSpecAction);
     return () => window.removeEventListener(SPEC_ACTION_EVENT, onSpecAction);
-  }, [prefillComposer]);
+  }, [prefillComposer, requestPrefill, t]);
 
   const handleAbsorbPlan = useCallback(() => {
     const sid = currentSessionIdRef.current;
@@ -8634,35 +8683,6 @@ function AppMain() {
     return null;
   }, [planBySessionId, todoItems]);
 
-  const handleToggleProjectContext = useCallback(
-    async (kind: "mcp" | "skill", id: string, enabled: boolean) => {
-      if (!currentProjectId || currentProjectId === CHAT_PROJECT_ID) return;
-      // Optimistic: the checkbox must not lag behind a disk write.
-      setProjectContext((current) => {
-        if (!current) return current;
-        const selection = { ...current.selection };
-        if (kind === "skill") {
-          selection.skills = { ...selection.skills, [id]: enabled };
-        } else {
-          selection.mcpServers = { ...selection.mcpServers, [id]: enabled };
-        }
-        return { ...current, selection };
-      });
-      try {
-        await setProjectContextEnabled(currentProjectId, kind, id, enabled);
-      } catch (error) {
-        pushDebug({
-          level: "warn",
-          source: "context",
-          summary: "persist context selection failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-        void refreshProjectContext(currentProjectId);
-      }
-    },
-    [currentProjectId, pushDebug, refreshProjectContext]
-  );
-
   const handleOpenDiff = useCallback(
     async (path: string) => {
       if (!currentProjectId || currentProjectId === CHAT_PROJECT_ID) return;
@@ -8680,24 +8700,36 @@ function AppMain() {
   const handleAgentChange = async (agentId: string, sessionId?: string) => {
     const sid = sessionId ?? currentSessionId;
     const target = sessionsRef.current.find((s) => s.id === sid);
-    // If no current session, create one bound to this agent
-    if (!target || !sid || sid.startsWith("session-empty-")) {
-      if (currentProject) {
-        void createSessionForProject(currentProject.id, agentId);
-      } else {
-        setComposerAutoFocus(true);
-        void handleCreateChatSession(agentId);
-      }
+    if (!sid || sid.startsWith("session-empty-")) {
+      await openPlaceholder(sid || displaySession.id, agentId);
       return;
     }
+    if (!target || target.agentId === agentId) return;
+    const agent = availableAgents.find(item => item.id === agentId);
+    if (!agent?.enabled || !canSelectAgent(agentId)) return;
+    if (preparingPromptsRef.current.has(sid) || pendingSendsRef.current.get(sid)?.length || flushingSendRef.current.has(sid)) {
+      showToast({ text: t("switch.busy"), tone: "info" });
+      return;
+    }
+    const finish = beginSessionTransition(sid, { kind: "agent", label: agent.label });
+    if (!finish) return;
+    try {
+      await replaceSessionAgent(target, agentId);
+    } catch (error) {
+      pushDebug({ sessionId: sid, source: "session", level: "warn", summary: "Agent switch failed",
+        detail: error instanceof Error ? error.message : String(error) });
+      showToast({ text: t("switch.failed", { agent: agent.label }), tone: "error" });
+    } finally {
+      finish();
+    }
+  };
 
-    if (target.agentId === agentId) return;
-
+  const replaceSessionAgent = async (target: Session, agentId: string) => {
+    const sid = target.id;
     // HARD RULE: session.agentId is the only source of truth for which agent
     // owns this dialog. Persist it so reopening the tab cannot show OpenCode
     // while still listing Claude models.
     const sourceAgentId = target.agentId;
-    const oldAgent = availableAgents.find((a) => a.id === sourceAgentId);
 
     // Mid-turn switch: cancel the open prompt first so the old process does
     // not keep running after we tear it down (and so turn/complete frees UI).
@@ -8724,62 +8756,70 @@ function AppMain() {
     try {
       await persistRailsNow(sid);
     } catch {
-      // still attempt handoff from whatever is on disk
+      throw new Error(t("history.saveFailed"));
     }
 
-    // P1-B: handoff.md + composer prefill (never auto-send).
-    try {
-      const handoff = await generateHandoff({
-        projectId: target.projectId,
-        sessionId: sid,
-        targetAgentId: agentId,
-        sourceAgentId,
-      });
-      if (handoff) {
-        setLastHandoff(handoff);
-        // Never prefill the composer: the notes ride along with the next message
-        // the user actually sends (see pendingHandoffPrompt in handleSend).
-        updateSessionEvents(sid, (current) => [
-          ...sealOpenAssistantReplies(current, sid),
-          {
-            type: "handoff_prepared" as const,
-            sessionId: sid,
-            targetAgentId: agentId,
-            handoffPath: handoff.handoffPath,
-            prompt: handoff.prompt,
-            createdAt: new Date().toISOString(),
-          },
-        ], { publish: true });
-        pushDebug({
+    // Drain the old connection before publishing the new binding. The editor
+    // remount can warm immediately, and must never see the previous process.
+    const warming = acpBootstrapRef.current.get(sid);
+    await stopAcpSession(sid);
+    if (warming) await warming.catch(() => null);
+    setSessionStatusById(sid, "exited");
+    if (!sessionsRef.current.some(s => s.id === sid && s.agentId === sourceAgentId)) return;
+    // Do not publish the new owner until the old transcript is readable
+    // and the handoff has been saved. Null is reserved for a fresh dialog.
+    const handoff = await generateHandoff({
+      projectId: target.projectId,
+      sessionId: sid,
+      targetAgentId: agentId,
+      sourceAgentId,
+    });
+    if (!sessionsRef.current.some(s => s.id === sid && s.agentId === sourceAgentId)) return;
+    await updateSessionAgent(sid, agentId);
+    if (handoff) {
+      setLastHandoff({ ...handoff, sessionId: sid });
+      // Never prefill the composer: the notes ride along with the next message
+      // the user actually sends (see pendingHandoffPrompt in handleSend).
+      updateSessionEvents(sid, (current) => [
+        ...sealOpenAssistantReplies(current, sid),
+        {
+          type: "handoff_prepared" as const,
           sessionId: sid,
-          level: "info",
-          source: "handoff",
-          summary: `handoff → ${agentId}`,
-          detail: handoff.handoffPath,
-        });
-      } else {
-        // Fresh dialog (no messages yet) or generation failed: nothing to
-        // attach — drop the previous dialog's handoff card.
-        setLastHandoff(null);
-      }
-    } catch (error) {
+          sourceAgentId,
+          sourceAgentLabel: agentsRef.current.find(a => a.id === sourceAgentId)?.label,
+          targetAgentId: agentId,
+          targetAgentLabel: agentsRef.current.find(a => a.id === agentId)?.label,
+          handoffPath: handoff.handoffPath,
+          prompt: handoff.prompt,
+          createdAt: new Date().toISOString(),
+        },
+      ], { publish: true });
       pushDebug({
         sessionId: sid,
-        level: "warn",
+        level: "info",
         source: "handoff",
-        summary: "generate handoff failed",
-        detail: error instanceof Error ? error.message : String(error),
+        summary: `handoff → ${agentId}`,
+        detail: handoff.handoffPath,
       });
+    } else {
+      setLastHandoff(null);
     }
 
-    setSessionCapabilities(null);
-    setActiveModelId(null);
-    lastProviderProbeKey.current = "";
+    clearAgentRuntime(sid);
+    rebindAgent(sid, agentId);
+  };
+
+  const clearAgentRuntime = (sid: string) => {
+    if (currentSessionIdRef.current === sid) {
+      setActiveModelId(null);
+      lastProviderProbeKey.current = "";
+    }
+    forgetCapabilities(sid);
     // Pending cards belonged to the old process — do not answer them after switch.
     dropPromptCardsForSession(promptCards, sid);
     updateSessionEvents(
       sid,
-      (current) => expirePendingPrompts(current, sid, "timeout"),
+      (current) => expirePendingPrompts(current, sid, "interrupted"),
       { publish: true },
     );
     // Keep Clean history for this dialog; only the agent process is replaced.
@@ -8790,41 +8830,25 @@ function AppMain() {
     // previous agent after the new one is selected.
     disarmAgentReentry(sid);
     delete turns.endedAt[sid];
-    setViewMode("clean");
+    if (currentSessionIdRef.current === sid) setViewMode("clean");
+  };
+
+  const rebindAgent = (sid: string, agentId: string) => {
     // New agent, new catalog — but seed it with that agent's last-used chips so
     // switching agents does not snap back to the harness default.
     const agentDefaults = getLastUsedDefaults(agentId);
-    setAvailableSessions((current) =>
-      current.map((s) =>
-        s.id === sid
-          ? {
-              ...s,
-              agentId,
-              status: "exited" as const,
-              processId: null,
-              preferredModel: agentDefaults?.modelId ?? null,
-              preferredMode: agentDefaults?.modeId ?? null,
-              preferredEffort: agentDefaults?.effort ?? null,
-              preferredEffortId: agentDefaults?.effortId ?? null,
-              preferredAlwaysApprove: null,
-            }
-          : s
-      )
-    );
-    void updateSessionAgent(sid, agentId).catch((error) => {
-      pushDebug({
-        sessionId: sid,
-        level: "warn",
-        source: "session",
-        summary: "persist agentId failed",
-        detail: error instanceof Error ? error.message : String(error),
-      });
-    });
-
-    // Tear down previous transport (also unparks Ask/Plan/Permission with cancel).
-    if (oldAgent) {
-      void stopAcpSession(sid).catch(() => undefined);
-    }
+    const rebind = (s: Session): Session => s.id === sid ? {
+      ...s, agentId, status: "exited", processId: null,
+      preferredModel: agentDefaults?.modelId ?? null,
+      preferredMode: agentDefaults?.modeId ?? null,
+      preferredEffort: agentDefaults?.effort ?? null,
+      preferredEffortId: agentDefaults?.effortId ?? null,
+      preferredSpeed: null,
+      preferredAlwaysApprove: null,
+    } : s;
+    sessionsRef.current = sessionsRef.current.map(rebind);
+    setAvailableSessions(current => current.map(rebind));
+    if (currentSessionIdRef.current === sid) setComposerAutoFocus(true);
   };
 
   const handleSessionStatusChange = useCallback((status: Session["status"]) => {
@@ -8832,32 +8856,51 @@ function AppMain() {
     setSessionStatusById(currentSessionId, status);
   }, [currentSessionId, setSessionStatusById]);
 
-  const disarmCancelWatchdog = useCallback((sid: string) => {
-    const timer = turns.cancelWatchdogs.get(sid);
-    if (timer) clearTimeout(timer);
-    turns.cancelWatchdogs.delete(sid);
-  }, []);
-
   /**
    * Replace a wedged ACP process and make the next prompt carry the transcript.
    * Same dance as the path-grant restart below: a live agent cannot pick up new
    * state, so `session/new` is the only way back.
    */
-  const restartAcpProcess = useCallback(async (sid: string) => {
+  const restartAcpProcess = useCallback(async (sid: string, reason: "interrupt" | "edit" | "configuration" = "interrupt") => {
+    if (reason === "configuration") await stopAcpSession(sid, { idleOnly: true });
+    else if (reason === "edit") await stopAcpSession(sid);
+    else await stopAcpSession(sid).catch(() => undefined);
     disarmCancelWatchdog(sid);
     turns.cancelIgnored.delete(sid);
-    await stopAcpSession(sid).catch(() => undefined);
     acpBootstrapRef.current.delete(sid);
-    setSessionCapabilities(null);
+    forgetCapabilities(sid);
     setSessionStatusById(sid, "exited");
     acpNeedsHistoryRef.current.add(sid);
     pushDebug({
-      sessionId: sid,
-      level: "info",
-      source: "interrupt",
-      summary: "replaced wedged ACP process",
+      sessionId: sid, level: "info", source: reason,
+      summary: reason === "configuration" ? "released idle agent for configuration change" :
+        reason === "edit" ? "restarting for edited history" : "replaced wedged ACP process",
     });
   }, [disarmCancelWatchdog, pushDebug, setSessionStatusById]);
+
+  const maintenanceBlock = useLatestCallback((s: Session): ReleaseBlock | undefined => {
+    if (!ownsAcpSession(s.id)) return "agents.detached";
+    const signals = sessionPresentationSignals(s.id);
+    if (signals?.scheduledSend || pendingSendsRef.current.get(s.id)?.length) return "agents.queued";
+    if (s.status === "running" || s.status === "starting" || signals?.approvalPending ||
+        signals?.questionPending || signals?.activeBackgroundWork || needsYouIdsRef.current.includes(s.id) ||
+        preparingPromptsRef.current.has(s.id) || flushingSendRef.current.has(s.id) ||
+        reloadingSessionsRef.current.has(s.id) || acpBootstrapRef.current.has(s.id) ||
+        sessionTransition(s.id) || [...delegateMetaRef.current.values()].some(meta => !meta.finished && meta.parentId === s.id)) {
+      return "agents.blocked";
+    }
+  });
+  const { maintenance: agentMaintenance, refresh: refreshAgentConnections, beforeSend: applyAgentChanges } =
+    useAgentMaintenance({
+      sessions: () => sessionsRef.current,
+      current: () => currentSessionIdRef.current,
+      block: maintenanceBlock,
+      agents: availableAgents,
+      viewing: settingsSection === "agent-management",
+      setAgents: setAvailableAgents,
+      stopIdle: id => restartAcpProcess(id, "configuration"),
+      connect: ensureAcpReady,
+    });
 
   /**
    * Re-negotiate the agent connection so newly-reachable MCP servers attach.
@@ -8869,27 +8912,28 @@ function AppMain() {
    * `session/new`. Conversation context survives, because the replacement
    * session gets the local transcript replayed with the next message.
    */
-  const handleReconnectAgent = useCallback(async () => {
-    const sid = currentSessionIdRef.current;
-    if (!sid) return;
+  const handleReconnectAgent = useCallback(async (sid: string) => {
+    if (!sid || reconnectingRef.current.has(sid)) return;
     const session = sessionsRef.current.find((s) => s.id === sid);
     const agent = agentsRef.current.find((a) => a.id === session?.agentId);
-    if (agent?.transport !== "acp") return;
+    if (!session || agent?.transport !== "acp") return;
 
-    setReconnecting(true);
+    reconnectingRef.current.add(sid);
+    setReconnecting(new Set(reconnectingRef.current));
     try {
-      await refreshProjectContext(currentProjectId);
-      await restartAcpProcess(sid);
-      await ensureAcpReady(sid);
-      updateSessionEvents(sid, (current) => [
+      await refreshProjectContext(session.projectId);
+      const live = sessionsRef.current.find(s => s.id === sid);
+      if (!live || live.agentId !== agent.id || live.projectId !== session.projectId) return;
+      const reason = maintenanceBlock(live);
+      if (reason) {
+        showToast({ text: t(reason, { name: live.label }), tone: "info" });
+        return;
+      }
+      await restartAcpProcess(sid, "configuration");
+      if (!await ensureAcpReady(sid)) throw new Error(t("agents.reconnectFailed"));
+      updateSessionEvents(sid, current => [
         ...current,
-        {
-          type: "assistant_message" as const,
-          sessionId: sid,
-          text:
-            "**Reconnected.**\n\nMCP servers were re-negotiated for this session, so anything that started after the agent (Unity, UE, …) should be attached now. Your conversation is kept — it is replayed to the new session with your next message.",
-          createdAt: new Date().toISOString(),
-        },
+        sessionNoticeEvent(sid, { severity: "info", title: t("agents.reconnected"), description: t("agents.replayed") }),
       ], { publish: true });
       pushDebug({
         sessionId: sid,
@@ -8898,6 +8942,7 @@ function AppMain() {
         summary: "reconnected agent to pick up MCP servers",
       });
     } catch (error) {
+      showToast({ text: t(String(error).includes("project_session_busy") ? "agents.blocked" : "agents.reconnectFailed"), tone: "error" });
       pushDebug({
         sessionId: sid,
         level: "warn",
@@ -8906,9 +8951,10 @@ function AppMain() {
         detail: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      setReconnecting(false);
+      reconnectingRef.current.delete(sid);
+      setReconnecting(new Set(reconnectingRef.current));
     }
-  }, [currentProjectId, ensureAcpReady, pushDebug, refreshProjectContext, restartAcpProcess]);
+  }, [ensureAcpReady, maintenanceBlock, pushDebug, refreshProjectContext, restartAcpProcess, t]);
 
   /**
    * Replace the agent process after provider keys were edited, so it re-reads
@@ -8921,20 +8967,18 @@ function AppMain() {
    * constraint as `handleReconnectAgent` above: only a fresh `session/new`
    * picks up new state.
    */
-  const handleProviderKeysChanged = useCallback(async () => {
-    const sid = currentSessionIdRef.current;
+  const handleProviderKeysChanged = useCallback(async (sid: string) => {
     if (!sid || sid.startsWith("session-empty-")) return;
     const session = sessionsRef.current.find((s) => s.id === sid);
     const agent = agentsRef.current.find((a) => a.id === session?.agentId);
     if (agent?.transport !== "acp") return;
     try {
-      await restartAcpProcess(sid);
-      await ensureAcpReady(sid);
+      await refreshAgentConnections(agent.id, sid);
       pushDebug({
         sessionId: sid,
         level: "info",
         source: "session",
-        summary: "restarted agent to load new provider key",
+        summary: "scheduled agent refresh for provider key",
       });
     } catch (error) {
       pushDebug({
@@ -8945,42 +8989,7 @@ function AppMain() {
         detail: error instanceof Error ? error.message : String(error),
       });
     }
-  }, [ensureAcpReady, pushDebug, restartAcpProcess]);
-
-  /**
-   * After native login, the live ACP child still holds the old auth. Current
-   * session gets a fresh `session/new`; other same-agent sessions stop so the
-   * next send respawns. Do not clear current-session caps for those others.
-   */
-  const reconnectSessionsAfterLogin = useCallback(
-    async (agentId: string) => {
-      const currentSid = currentSessionIdRef.current;
-      const rows = sessionsRef.current.filter(
-        (s) => s.agentId === agentId && !s.id.startsWith("session-empty-")
-      );
-      const current = rows.find((s) => s.id === currentSid);
-      const others = rows.filter((s) => s.id !== currentSid);
-      for (const s of others) {
-        disarmCancelWatchdog(s.id);
-        turns.cancelIgnored.delete(s.id);
-        await stopAcpSession(s.id).catch(() => undefined);
-        acpBootstrapRef.current.delete(s.id);
-        setSessionStatusById(s.id, "exited");
-        acpNeedsHistoryRef.current.add(s.id);
-      }
-      if (current) {
-        await restartAcpProcess(current.id);
-        await ensureAcpReady(current.id);
-      }
-      pushDebug({
-        sessionId: current?.id,
-        level: "info",
-        source: "auth",
-        summary: `reconnected ${agentId} after login`,
-      });
-    },
-    [disarmCancelWatchdog, ensureAcpReady, pushDebug, restartAcpProcess, setSessionStatusById]
-  );
+  }, [pushDebug, refreshAgentConnections]);
 
   const handleAgentSignIn = useCallback(
     async (agentId: string) => {
@@ -9030,7 +9039,7 @@ function AppMain() {
         }
         if (reconnect) {
           try {
-            await reconnectSessionsAfterLogin(agentId);
+            await refreshAgentConnections(agentId);
           } catch (error) {
             pushDebug({
               level: "warn",
@@ -9078,7 +9087,7 @@ function AppMain() {
     [
       modelIdForAgentProbe,
       pushDebug,
-      reconnectSessionsAfterLogin,
+      refreshAgentConnections,
       refreshAgentAuth,
       setAuthHintFor,
     ]
@@ -9103,15 +9112,12 @@ function AppMain() {
       const agent = agentsRef.current.find((a) => a.id === session?.agentId);
       if (agent?.transport !== "acp") return;
       try {
-        await restartAcpProcess(sid);
-        await ensureAcpReady(sid);
+        await refreshAgentConnections(agent.id, sid);
         pushDebug({
           sessionId: sid,
           level: "info",
           source: "session",
-          summary: config.enabled
-            ? `restarted agent with proxy ${config.url}`
-            : "restarted agent (proxy off)",
+          summary: config.enabled ? "proxy enabled" : "proxy disabled",
         });
       } catch (error) {
         pushDebug({
@@ -9123,7 +9129,7 @@ function AppMain() {
         });
       }
     },
-    [ensureAcpReady, proxyConfig, pushDebug, restartAcpProcess]
+    [proxyConfig, pushDebug, refreshAgentConnections]
   );
 
   /** Verify the proxy path by round-tripping to OpenAI's API. */
@@ -9143,64 +9149,14 @@ function AppMain() {
   );
 
   /**
-   * Composer install/upgrade path: stop the live process so the binary can be
-   * replaced, then start a fresh ACP session so the dialog uses the new build
-   * without quitting the app.
+   * A locally synthesized turn/complete is not an acknowledgement. Arm
+   * before invoking cancel so a real prompt reply cannot beat the timer.
    */
-  const handleAgentBinaryUpdated = useCallback(
-    async (agentId: string, phase: "stop" | "restart") => {
-      const sid = currentSessionIdRef.current;
-      if (!sid || sid.startsWith("session-empty-")) return;
-      const session = sessionsRef.current.find((s) => s.id === sid);
-      if (session?.agentId !== agentId) return;
-      const agent = agentsRef.current.find((a) => a.id === agentId);
-      if (agent?.transport !== "acp") return;
-
-      if (phase === "stop") {
-        await restartAcpProcess(sid);
-        pushDebug({
-          sessionId: sid,
-          level: "info",
-          source: "session",
-          summary: "stopped agent before CLI upgrade",
-        });
-        return;
-      }
-
-      try {
-        await restartAcpProcess(sid);
-        await ensureAcpReady(sid);
-        pushDebug({
-          sessionId: sid,
-          level: "info",
-          source: "session",
-          summary: "restarted agent after CLI upgrade",
-        });
-      } catch (error) {
-        pushDebug({
-          sessionId: sid,
-          level: "warn",
-          source: "session",
-          summary: "restart after CLI upgrade failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      }
-    },
-    [ensureAcpReady, pushDebug, restartAcpProcess],
-  );
-
-  /**
-   * `session/cancel` is a notification the agent never replies to, so the only
-   * evidence it landed is the turn actually ending. If the turn is still open
-   * after the grace period, it is stuck inside the agent process where nothing
-   * on this side can reach it — flag the session so the next send starts over.
-   */
-  const armCancelWatchdog = useCallback((sid: string, cancelAt: number) => {
-    const previous = turns.cancelWatchdogs.get(sid);
-    if (previous) clearTimeout(previous);
+  const armCancelWatchdog = useCallback((sid: string) => {
+    disarmCancelWatchdog(sid);
     const timer = setTimeout(() => {
+      if (turns.cancelWatchdogs.get(sid) !== timer) return;
       turns.cancelWatchdogs.delete(sid);
-      if ((turns.endedAt[sid] ?? 0) > cancelAt) return; // cancel honoured
       turns.cancelIgnored.add(sid);
       pushDebug({
         sessionId: sid,
@@ -9210,17 +9166,13 @@ function AppMain() {
       });
       updateSessionEvents(sid, (current) => [
         ...current,
-        {
-          type: "assistant_message" as const,
-          sessionId: sid,
-          text:
-            "**The agent did not answer the cancel.**\n\nIt has stayed silent since the interrupt, so the turn is stuck inside the agent process — a hung tool or model call, which nothing on this side can reach.\n\nSend your next message as usual: Marionette will replace the agent process first and replay this conversation to the new one.",
-          createdAt: new Date().toISOString(),
-        },
+        sessionNoticeEvent(sid, {
+          severity: "warning", title: t("stop.noReply"), description: t("stop.restart"),
+        }),
       ], { publish: true });
     }, CANCEL_ACK_GRACE_MS);
     turns.cancelWatchdogs.set(sid, timer);
-  }, [pushDebug]);
+  }, [disarmCancelWatchdog, pushDebug, t, turns]);
 
   /**
    * Stop the live turn. `announce` paints the Interrupted card (Stop / Esc×2).
@@ -9236,8 +9188,7 @@ function AppMain() {
       const announce = opts?.announce === true;
       const session = sessionsRef.current.find((s) => s.id === sid);
       const midTurn = session?.status === "running";
-      const cancelAt = Date.now();
-      let cancelNote = "Cancel request sent to the agent.";
+      let failed = false;
       // Stop before the model answered: pull the unanswered You card back
       // into the composer so the user can edit and resend it. A queued
       // follow-up means the cancel is a barge-in, not a stop — leave it.
@@ -9245,9 +9196,9 @@ function AppMain() {
         shadowBySessionRef.current.get(sid) ??
         eventsBySessionRef.current.get(sid) ??
         EMPTY_EVENTS;
-      const pendingCount = pendingSendsRef.current.get(sid)?.length ?? 0;
-      const reclaim =
-        announce && midTurn && pendingCount === 0 ? reclaimablePrompt(currentEvents) : null;
+      const pendingCount = sendQueues.first(sid) ? 1 : 0;
+      const candidate = announce && midTurn && pendingCount === 0 ? reclaimablePrompt(currentEvents) : null;
+      const reclaim = candidate && returnSubmittedDraft(sid, candidate) ? candidate : null;
 
       turns.streamSuppressed.add(sid);
       updateSessionEvents(sid, (current) => {
@@ -9256,18 +9207,19 @@ function AppMain() {
       }, { publish: true });
       if (reclaim) {
         void flushSessionTranscript(sid);
-        setComposerPrefill({ sessionId: sid, text: reclaim.text, token: Date.now() });
         showToast({ text: t("app.promptReturned"), duration: 3000 });
       }
 
+      if (midTurn && announce) armCancelWatchdog(sid);
       try {
-        await cancelAcpSession(sid);
-        if (midTurn && announce && !reclaim) armCancelWatchdog(sid, cancelAt);
+        if (!(await cancelAcpSession(sid))) {
+          disarmCancelWatchdog(sid);
+          turns.streamSuppressed.delete(sid);
+        }
       } catch (error) {
+        disarmCancelWatchdog(sid);
         if (midTurn) turns.cancelIgnored.add(sid);
-        cancelNote = `Cancel request failed (${error instanceof Error ? error.message : String(error)}).${
-          midTurn ? " The agent will be restarted on your next message." : ""
-        }`;
+        failed = true;
         pushDebug({
           sessionId: sid,
           level: "warn",
@@ -9279,16 +9231,15 @@ function AppMain() {
 
       setSessionStatusById(sid, "waiting");
       touchActivity(sid);
-      if (announce && !reclaim) {
+      if (announce && (!reclaim || failed)) {
         updateSessionEvents(sid, (current) => [
           ...current,
-          {
-            type: "assistant_message" as const,
-            sessionId: sid,
-            text: `**Interrupted.**\n\n${cancelNote}\n\nYou can send a new message now.`,
-            createdAt: new Date().toISOString(),
-            durationMs: 0,
-          },
+          sessionNoticeEvent(sid, {
+            severity: failed ? "warning" : "info",
+            localAction: failed ? undefined : "stop",
+            title: t(failed ? "stop.noReply" : "stop.requested"),
+            description: t(failed ? "stop.restart" : candidate ? "stop.preserved" : "stop.continue"),
+          }),
         ], { publish: true });
       }
       pushDebug({
@@ -9303,7 +9254,7 @@ function AppMain() {
       });
       queueMicrotask(() => drainQueuedSendRef.current(sid));
     },
-    [armCancelWatchdog, pushDebug, setSessionStatusById, touchActivity, flushSessionTranscript, t],
+    [armCancelWatchdog, disarmCancelWatchdog, pushDebug, setSessionStatusById, touchActivity, flushSessionTranscript, t, turns],
   );
 
   const handleInterrupt = useCallback(async () => {
@@ -9316,59 +9267,14 @@ function AppMain() {
     await cancelLiveTurn(currentSessionId, { announce: true });
   }, [cancelLiveTurn, currentSessionId]);
 
-  useEffect(() => {
-    const stored = loadQueuedSends();
-    let restored = 0;
-    for (const [id, items] of Object.entries(stored)) {
-      if (!items.length) continue;
-      pendingSendsRef.current.set(
-        id,
-        items.map((item) => ({
-          composed: item.composed,
-          imageAttachments: (item.imageAttachments ?? []) as ImageAttachment[],
-          composerSnap: item.composerSnap,
-          waitForTurn: item.waitForTurn === true,
-          keepScroll: item.keepScroll === true,
-        })),
-      );
-      restored += 1;
-    }
-    const scheduled = loadScheduledSends();
-    for (const [id, items] of Object.entries(scheduled)) {
-      if (!items.length) continue;
-      scheduledSendsRef.current.set(
-        id,
-        items.map((item) => ({
-          id: item.id,
-          atMs: item.atMs,
-          composed: item.composed,
-          imageAttachments: (item.imageAttachments ?? []) as ImageAttachment[],
-          composerSnap: item.composerSnap,
-        })),
-      );
-      restored += 1;
-    }
-    if (restored > 0) setQueuedStripTick((t) => t + 1);
-  }, []);
-
-  useEffect(() => {
-    const map: Record<string, ReturnType<typeof loadQueuedSends>[string]> = {};
-    pendingSendsRef.current.forEach((items, id) => {
-      map[id] = items;
-    });
-    saveQueuedSends(map);
-    const scheduled: Record<string, ReturnType<typeof loadScheduledSends>[string]> = {};
-    scheduledSendsRef.current.forEach((items, id) => {
-      scheduled[id] = items;
-    });
-    saveScheduledSends(scheduled);
-  }, [queuedStripTick]);
-
   // P2-UX-3: double Esc → interrupt (after closing overlays).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (event.defaultPrevented) return;
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || settingsActive.current) {
+        lastEscAtRef.current = 0;
+        return;
+      }
       // 经 ref 读最新提示卡状态：监听器挂一次，不再随提示出现/消失反复卸载重挂。
       const {
         permissionPrompt,
@@ -9381,38 +9287,29 @@ function AppMain() {
 
       // Layered dismiss first — single Esc should not interrupt.
       if (permissionPrompt) {
-        // Prefer a reject option if present; otherwise clear UI only.
-        const reject =
-          permissionPrompt.options.find((o) =>
-            /reject|deny|cancel/i.test(`${o.kind} ${o.name} ${o.optionId}`)
-          ) ?? permissionPrompt.options[permissionPrompt.options.length - 1];
-        if (reject) {
-          void handlePermissionChoose(reject.optionId);
-        } else {
-          setPermissionPrompt(null);
-        }
+        // The focused dialog owns Escape. A global handler must never choose
+        // a provider's last option as a fallback.
         lastEscAtRef.current = 0;
         return;
       }
-      // Ask / Plan occupy the composer — Esc = skip / abandon (do not leave zombie cards).
-      if (askPrompt) {
-        void handleAskDecline();
+      // Escape belongs to the focused conversation only. Guard key repeat so
+      // a held Escape cannot cascade through consecutive requests.
+      if ((askPrompt || planApproval) && !diffPreview && !projectDialogOpen) {
         lastEscAtRef.current = 0;
-        return;
-      }
-      if (planApproval) {
-        const reject = (planApproval.permissionOptions ?? []).find((o) =>
-          /reject|deny|cancel|no[, ]|keep planning/i.test(`${o.kind} ${o.name} ${o.optionId}`),
-        );
-        if (reject) {
-          void handlePlanPermissionChoose(reject.optionId);
-        } else if (planApproval.permissionOptions?.length) {
-          const last = planApproval.permissionOptions[planApproval.permissionOptions.length - 1]!;
-          void handlePlanPermissionChoose(last.optionId);
-        } else {
-          void handlePlanApproval("abandon");
+        const target = event.target;
+        // Escape while editing a reply or another field is local to that
+        // editor. Never turn dismissal of a menu into a skipped question.
+        if (event.repeat || document.querySelector('[aria-modal="true"]') ||
+            (target instanceof HTMLElement && (target.isContentEditable ||
+              target.matches("input, textarea, select") ||
+              target.closest('[role="menu"], [role="listbox"]')))) return;
+        if (askPrompt) void handleAskDecline(askPrompt);
+        else if (planApproval?.permissionOptions) {
+          const reject = oneTimeRefusal(planApproval.permissionOptions);
+          if (reject) void handlePlanPermissionChoose(planApproval, reject.optionId);
+        } else if (planApproval) {
+          void handlePlanApproval(planApproval, "abandon").catch(() => undefined);
         }
-        lastEscAtRef.current = 0;
         return;
       }
       if (diffPreview) {
@@ -9451,7 +9348,7 @@ function AppMain() {
   // 撕窗实例不参与（标签逻辑属于主窗口）。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey || event.altKey)) return;
+      if (settingsActive.current || event.defaultPrevented || !(event.ctrlKey || event.metaKey || event.altKey)) return;
       if (chordMatchesEvent(effectiveChord("palette"), event) && !IS_DETACHED_WINDOW) {
         event.preventDefault();
         setPaletteOpen((open) => !open);
@@ -9459,7 +9356,7 @@ function AppMain() {
       }
       if (chordMatchesEvent(effectiveChord("settings"), event) && !IS_DETACHED_WINDOW) {
         event.preventDefault();
-        setSettingsSection((open) => (open ? null : "general"));
+        navigateSettings("general");
         return;
       }
       // Session / message navigation: next/prev conversation that needs you,
@@ -9556,11 +9453,21 @@ function AppMain() {
         void handleCreateChatSession();
         return;
       }
+      // A scoped strip groups and orders its buttons separately from the
+      // durable pane tree. Keyboard shortcuts follow exactly that visual order.
+      const visibleTabs = (paneTabs: readonly string[]) => {
+        const all = paneTabs.length ? paneTabs : openSessionIds;
+        const strip = document.querySelector(".workspace-titlebar:has(.project-tab-filter) .editor-tabs__tablist");
+        if (!strip) return all;
+        const allowed = new Set(all);
+        return Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"][data-tab-id]'))
+          .map(tab => tab.dataset.tabId!).filter(id => allowed.has(id));
+      };
       // Ctrl(+Shift)+Tab：在聚焦窗格的标签序列里循环（会话与 surface 混排）。
       if (chordMatchesEvent(effectiveChord("nextTab"), event) && !IS_DETACHED_WINDOW) {
         const tree = splitStateRef.current;
         const paneTabs = findPane(tree, tree.focusedPaneId)?.tabIds ?? [];
-        const tabIds = paneTabs.length > 0 ? paneTabs : openSessionIds;
+        const tabIds = visibleTabs(paneTabs);
         if (tabIds.length < 2) return;
         const current = findPane(tree, tree.focusedPaneId)?.activeTabId ?? currentSessionId ?? "";
         const idx = Math.max(0, tabIds.indexOf(current));
@@ -9573,7 +9480,7 @@ function AppMain() {
       if (chordMatchesEvent(effectiveChord("prevTab"), event) && !IS_DETACHED_WINDOW) {
         const tree = splitStateRef.current;
         const paneTabs = findPane(tree, tree.focusedPaneId)?.tabIds ?? [];
-        const tabIds = paneTabs.length > 0 ? paneTabs : openSessionIds;
+        const tabIds = visibleTabs(paneTabs);
         if (tabIds.length < 2) return;
         const current = findPane(tree, tree.focusedPaneId)?.activeTabId ?? currentSessionId ?? "";
         const idx = Math.max(0, tabIds.indexOf(current));
@@ -9587,11 +9494,11 @@ function AppMain() {
         const idx = Number(event.key) - 1;
         const tree = splitStateRef.current;
         const paneTabs = findPane(tree, tree.focusedPaneId)?.tabIds ?? [];
-        const tabIds = paneTabs.length > 0 ? paneTabs : openSessionIds;
+        const tabIds = visibleTabs(paneTabs);
         const nextId = tabIds[idx];
         if (!nextId) return;
-          event.preventDefault();
-          selectTabById(tree.focusedPaneId, nextId);
+        event.preventDefault();
+        selectTabById(tree.focusedPaneId, nextId);
         return;
       }
       if (chordMatchesEvent(effectiveChord("reopenTab"), event)) {
@@ -9622,178 +9529,101 @@ function AppMain() {
     diffTabActive,
     usageActive,
     selectTabById,
+    settingsActive,
+    navigateSettings,
     t,
   ]);
 
-  /** P2-UX-4: edit You → truncate following events for this session + resend. */
-  const handleEditResend = useCallback(
-    async (anchor: UserMessageAnchor, newText: string) => {
-      const sid = currentSessionIdRef.current;
-      if (!sid || !newText.trim()) return;
-      const session = sessionsRef.current.find((s) => s.id === sid);
-      const agent = agentsRef.current.find((a) => a.id === session?.agentId);
-      if (!session || !agent) return;
-
-      // Cancel in-flight turn first. Suppress late chunks until the new prompt
-      // goes out, or they would land after the resent You card.
-      if (session.status === "running") {
-        turns.streamSuppressed.add(sid);
-        try {
-          await cancelAcpSession(sid);
-        } catch {
-          // continue with local truncate
-        }
-      }
-
-      const findCutIndex = (events: SessionEvent[]) => {
-        if (anchor.messageId) {
-          return events.findIndex(
-            (e) =>
-              e.sessionId === sid &&
-              e.type === "user_message" &&
-              e.messageId === anchor.messageId
-          );
-        }
-        return events.findIndex(
-          (e) =>
-            e.sessionId === sid &&
-            e.type === "user_message" &&
-            e.createdAt === anchor.createdAt &&
-            e.text === anchor.text
-        );
-      };
-
-      const current = shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS;
-      const cut = findCutIndex(current);
-      if (cut < 0) {
-        turns.streamSuppressed.delete(sid);
-        pushDebug({
-          sessionId: sid,
-          level: "warn",
-          source: "edit-resend",
-          summary: "could not find message to edit",
-        });
-        return;
-      }
-      const kept = current.slice(0, cut);
-      const original = current[cut];
-      const fromOriginal =
-        original?.type === "user_message"
-          ? {
-              agentId: original.agentId,
-              agentLabel: original.agentLabel,
-              modelId: original.modelId,
-              modelLabel: original.modelLabel,
-              providerLabel: original.providerLabel,
-              modeLabel: original.modeLabel,
-              effortLabel: original.effortLabel,
-            }
-          : {};
-      const sendMeta = {
-        agentId: fromOriginal.agentId || session.agentId,
-        agentLabel: fromOriginal.agentLabel || agent.label,
-        modelId: fromOriginal.modelId || session.preferredModel || undefined,
-        modelLabel: fromOriginal.modelLabel,
-        providerLabel: fromOriginal.providerLabel,
-        modeLabel: fromOriginal.modeLabel,
-        effortLabel: fromOriginal.effortLabel,
-      };
-      // sendMetaRef is cleared on the first assistant chunk of a turn, so the
-      // resend path must not read it — that is how later Replies lost agentId
-      // and rendered as Notification.
-      sendMetaRef.current = sendMeta;
-      delete turns.startedAt[sid];
-      disarmAgentReentry(sid);
-      turns.sentAt[sid] = Date.now();
-      turns.grokUsage[sid] = emptyGrokTurnUsage();
-      cancelScheduledDesktopNotify(sid);
-      const nextEvents = [
-        ...kept,
-        userMessageEvent(sid, newText.trim(), {
-          ...sendMeta,
-          sentAt: new Date(turns.sentAt[sid]).toISOString(),
-        }),
-      ];
-      updateSessionEvents(sid, () => nextEvents, { publish: true });
-
-      // Persist truncated transcript immediately.
-      try {
-        await persistRailsNow(sid);
-      } catch (error) {
-        pushDebug({
-          sessionId: sid,
-          level: "warn",
-          source: "edit-resend",
-          summary: "write truncated transcript failed",
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      }
-
-      renameSessionFromText(sid, newText.trim());
-      pushDebug({
-        sessionId: sid,
-        level: "info",
-        source: "edit-resend",
-        summary: `edit&resend: ${newText.trim().slice(0, 80)}`,
-      });
-
-      try {
-        disarmCancelWatchdog(sid);
-        if (turns.cancelIgnored.has(sid)) {
-          await restartAcpProcess(sid);
-        }
-        await ensureAcpReady(sid);
-        let promptText = newText.trim();
-        if (acpNeedsHistoryRef.current.has(sid)) {
-          acpNeedsHistoryRef.current.delete(sid);
-          // History is everything kept before the resend user message.
-          const prefix = buildHistoryInjection(kept, sid);
-          promptText = withHistoryInjection(prefix, promptText);
-        }
-        setSessionStatusById(sid, "running");
-        turns.streamSuppressed.delete(sid);
-        await sendAcpPrompt(sid, promptText);
-      } catch (error) {
-        turns.streamSuppressed.delete(sid);
-        setSessionStatusById(sid, "error");
-        const sess = sessionsRef.current.find((s) => s.id === sid);
-        const agent = sess
-          ? agentsRef.current.find((a) => a.id === sess.agentId)
-          : undefined;
-        const classified = classifyAgentError(error, {
-          agentId: sess?.agentId,
-          agentLabel: agent?.label,
-          currentModel:
-            (sid === currentSessionIdRef.current
-              ? activeModelIdRef.current
-              : null) ||
-            sess?.preferredModel ||
-            capsByIdRef.current[sid]?.currentModel ||
-            undefined,
-        });
-        showQuotaLimitToast(classified, sid, sess?.label);
-        raiseClassifiedBanner(sess?.agentId, classified);
-        updateSessionEvents(sid, (events) => [
-          ...events,
-          {
-            type: "assistant_message" as const,
-            sessionId: sid,
-            text: formatClassifiedError(classified),
-            createdAt: new Date().toISOString(),
-          },
-        ], { publish: true });
-      }
-    },
-    [ensureAcpReady, pushDebug, raiseClassifiedBanner, renameSessionFromText, setSessionStatusById]
-  );
-
-  const countRunningDelegates = useCallback((parentId: string) => {
-    let n = 0;
-    for (const meta of delegateMetaRef.current.values()) {
-      if (meta.parentId === parentId && !meta.finished) n += 1;
+  const confirmMessagePaths = async (
+    sid: string, projectId: string, composed: string, droppedPaths: string[],
+  ) => {
+    // Images are inlined as ACP content blocks. Only explicit file paths and
+    // links in the prompt require a project grant. Chat has no project scope.
+    if (projectId === CHAT_PROJECT_ID) return true;
+    const candidates = [...new Set([
+      ...droppedPaths,
+      ...findLinkTargets(composed).filter(target => target.kind === "path").map(target => target.raw),
+    ])];
+    if (!candidates.length) return true;
+    let outside: OutsidePath[];
+    try {
+      outside = await checkOutsideProjectPaths(projectId, candidates);
+    } catch {
+      showToast({ text: t("perm.checkFailed"), tone: "error" });
+      return false;
     }
-    return n;
-  }, []);
+    if (!outside.length) return true;
+    if (grantingRef.current) return false;
+    grantingRef.current = true;
+    try {
+      return await new Promise<boolean>(finish => {
+        setPathGrantPrompt({ paths: outside, projectId, sessionId: sid, finish });
+      });
+    } finally {
+      grantingRef.current = false;
+    }
+  };
+
+  // Resolve against the pane which owns the card. The focused tab may change
+  // while a grant dialog, transcript read or Agent restart is in progress.
+  const handleEditResend = async (
+    sid: string, anchor: UserMessageAnchor, newText: string, keepLegacyHint: boolean,
+  ): Promise<boolean> => {
+    const blocked = () => {
+      const s = sessionsRef.current.find(item => item.id === sid);
+      return !s || s.status === "running" || preparingPromptsRef.current.has(sid) ||
+        flushingSendRef.current.has(sid) || !!pendingSendsRef.current.get(sid)?.length ||
+        reloadingSessionsRef.current.has(sid) || needsYouIdsRef.current.includes(sid);
+    };
+    const refuse = (key: "edit.busy" | "edit.stale" | "edit.history" | "edit.failed") => {
+      showToast({ text: t(key), tone: key === "edit.busy" ? "info" : "error" });
+      return false;
+    };
+    const session = sessionsRef.current.find(item => item.id === sid);
+    if (!session || blocked()) return refuse("edit.busy");
+    const finish = beginSessionTransition(sid, { kind: "edit" });
+    if (!finish) return refuse("edit.busy");
+    try {
+      if (isHeadTruncated(sid)) {
+        try { await ensureFullTranscript(sid); }
+        catch { return refuse("edit.history"); }
+      }
+      if (isHeadTruncated(sid)) return refuse("edit.history");
+      const events = () => shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS;
+      const edit = planMessageEdit(sid, events(), anchor);
+      if (!edit) return refuse("edit.stale");
+      const { composed, attachments, filePaths, targets } = editedPrompt(edit.original, newText, keepLegacyHint);
+      if (!composed.trim() && !attachments.length) return refuse("edit.failed");
+      if (targets.length) {
+        const allowed = subagentPolicy(getCachedDelegationSnapshot(), new Set(
+          agentsRef.current.filter(a => a.enabled && a.transport === "acp" && canSelectAgent(a.id)).map(a => a.id),
+        ));
+        const blockedTarget = targets.find(target => !allowed(target.agentId, target.modelId));
+        if (blockedTarget) {
+          showToast({ text: t("mention.unavailable", { name: blockedTarget.agentLabel }), tone: "error" });
+          return false;
+        }
+      }
+      if (!await confirmMessagePaths(sid, session.projectId || currentProjectId, composed, filePaths)) return false;
+      if (isTauriRuntime() && !await flushSessionTranscript(sid)) return refuse("edit.history");
+      const boot = acpBootstrapRef.current.get(sid);
+      if (boot) await boot.catch(() => undefined);
+      if (blocked()) return refuse("edit.busy");
+      if (!edit.unchanged(events())) return refuse("edit.stale");
+      // A live model remembers later turns. Give the replacement process only
+      // the history preceding the edited message through the normal send path.
+      await restartAcpProcess(sid, "edit");
+      if (blocked() || !edit.unchanged(events())) return refuse("edit.stale");
+      return await telegramPerformSendRef.current(sid, composed, attachments,
+        { filePaths, promptTargets: targets }, { edit }) === true;
+    } catch (error) {
+      pushDebug({ sessionId: sid, level: "warn", source: "edit-resend", summary: "edit unavailable",
+        detail: error instanceof Error ? error.message : String(error) });
+      return refuse("edit.failed");
+    } finally {
+      finish();
+    }
+  };
 
   const drainDelegateQueueRef = useRef<(parentId: string) => void>(() => undefined);
 
@@ -9806,6 +9636,7 @@ function AppMain() {
       const meta = delegateMetaRef.current.get(childId);
       if (!meta || meta.finished) return;
       meta.finished = true;
+      delegateRetries.release(childId);
       if (meta.idleTimer) clearTimeout(meta.idleTimer);
 
       const events = shadowBySessionRef.current.get(childId) ?? EMPTY_EVENTS;
@@ -9818,7 +9649,7 @@ function AppMain() {
         }
       }
       if (summary.length > 2000) summary = `${summary.slice(0, 2000)}…`;
-      if (!summary && status === "done") summary = "(no assistant reply)";
+      if (!summary && status === "done") summary = t("prompt.emptyReply");
       if (!summary && error) summary = error;
 
       const durationMs = Date.now() - meta.startedAt;
@@ -9843,7 +9674,7 @@ function AppMain() {
         drainDelegateQueueRef.current(parentId);
       }, 0);
     },
-    [],
+    [t],
   );
 
   const armDelegateIdleTimer = useCallback(
@@ -9858,216 +9689,73 @@ function AppMain() {
     [finalizeDelegateChild],
   );
 
-  const startDelegateChild = useCallback(
-    async (job: {
-      parentId: string;
-      projectId: string;
-      agentId: string;
-      agentLabel: string;
-      modelId?: string;
-      prompt: string;
-      queuedCard?: boolean;
-    }) => {
-      const { parentId, projectId, agentId, agentLabel, modelId, prompt } = job;
-      const agent =
-        availableAgents.find((a) => a.id === agentId) ??
-        agents.find((a) => a.id === agentId);
-      if (!agent || agent.transport !== "acp") {
-        updateSessionEvents(parentId, (current) => [
-          ...current,
-          {
-            type: "subtask_result" as const,
-            sessionId: parentId,
-            childSessionId: `failed-${Date.now()}`,
-            agentId,
-            status: "failed" as const,
-            summary: "",
-            error: t("app.agentUnavailable", { id: agentId }),
-            createdAt: new Date().toISOString(),
-          },
-        ], { publish: true });
+  const stopPendingRetry = useCallback((id: string, error: string, cancelled = false) => {
+    const job = delegateRetries.release(id);
+    if (!job) return;
+    updateSessionEvents(job.parentId, current => [...current, {
+      type: "subtask_result", sessionId: job.parentId, childSessionId: job.ticket,
+      agentId: job.agentId, status: cancelled ? "cancelled" : "failed",
+      summary: "", error, createdAt: new Date().toISOString(),
+    }], { publish: true });
+    queueMicrotask(() => drainDelegateQueueRef.current(job.parentId));
+  }, [delegateRetries]);
+
+  const startDelegateChild = useCallback(async (job: RetryJob) => {
+    const { parentId, projectId, agentId, agentLabel, modelId, prompt } = job;
+    const agent = agentsRef.current.find(a => a.id === agentId);
+    if (!agent?.enabled || agent.transport !== "acp" || !canSelectAgent(agentId)) {
+      stopPendingRetry(job.ticket, t("agents.unavailableBinding", { name: agentLabel }));
+      return;
+    }
+
+    const label = `→ ${agentLabel}${modelId ? `/${modelId}` : ""}: ${prompt.slice(0, 32)}`;
+    let child: Session | null;
+    try {
+      child = await createChildSession(projectId, parentId, agentId, label);
+    } catch (error) {
+      stopPendingRetry(job.ticket, error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (!child) {
+      stopPendingRetry(job.ticket, t("workbench.retryFailed"));
+      return;
+    }
+    const childId = child.id;
+    if (!delegateRetries.bind(job, childId)) return;
+    const meta = { parentId, agentId, agentLabel, modelId, prompt, startedAt: Date.now(), finished: false };
+    delegateMetaRef.current.set(childId, meta);
+    updateSessionEvents(parentId, current => bindRetryCard(current, job, childId), { publish: true });
+    armDelegateIdleTimer(childId);
+
+    try {
+      const caps = await startAcpSession(childId, agent.command, agent.args, child.cwd);
+      const active = () => !meta.finished && delegateMetaRef.current.get(childId) === meta;
+      const synced = await applyRetryModel(job, caps, patch => updateAcpSession(childId, patch), active);
+      if (!active()) {
+        void stopAcpSession(childId).catch(() => undefined);
         return;
       }
+      if (!synced) throw new Error(t("app.modelSyncFailed", { model: modelId ?? "" }));
+      await sendAcpPrompt(childId, prompt);
+    } catch (error) {
+      finalizeDelegateChild(childId, "failed", error instanceof Error ? error.message : String(error));
+    }
+  }, [armDelegateIdleTimer, delegateRetries, finalizeDelegateChild, stopPendingRetry, t]);
 
-      // Install check
-      try {
-        const statuses = await listAgentCommands();
-        const st = statuses.find((s) => s.id === agentId);
-        if (st && st.status !== "installed") {
-          updateSessionEvents(parentId, (current) => [
-            ...current,
-            {
-              type: "subtask_started" as const,
-              sessionId: parentId,
-              childSessionId: `fail-${Date.now()}`,
-              agentId,
-              agentLabel,
-              modelId,
-              prompt,
-              createdAt: new Date().toISOString(),
-            },
-            {
-              type: "subtask_result" as const,
-              sessionId: parentId,
-              childSessionId: `fail-${Date.now()}`,
-              agentId,
-              status: "failed" as const,
-              summary: "",
-              error: t("app.agentNotInstalled"),
-              createdAt: new Date().toISOString(),
-            },
-          ], { publish: true });
-          return;
-        }
-      } catch {
-        /* proceed; start will fail loudly */
-      }
-
-      const label = `→ ${agentLabel}${modelId ? `/${modelId}` : ""}: ${prompt.slice(0, 32)}`;
-      let child: Session | null = null;
-      try {
-        child = await createChildSession(projectId, parentId, agentId, label);
-      } catch (error) {
-        updateSessionEvents(parentId, (current) => [
-          ...current,
-          {
-            type: "subtask_result" as const,
-            sessionId: parentId,
-            childSessionId: `fail-${Date.now()}`,
-            agentId,
-            status: "failed" as const,
-            summary: "",
-            error: error instanceof Error ? error.message : String(error),
-            createdAt: new Date().toISOString(),
-          },
-        ], { publish: true });
-        return;
-      }
-      if (!child) return;
-
-      const startedAt = Date.now();
-      delegateMetaRef.current.set(child.id, {
-        parentId,
-        agentId,
-        agentLabel,
-        modelId,
-        prompt,
-        startedAt,
-        finished: false,
-      });
-
-      const started: SessionEvent = {
-        type: "subtask_started",
-        sessionId: parentId,
-        childSessionId: child.id,
-        agentId,
-        agentLabel,
-        modelId,
-        prompt,
-        createdAt: new Date().toISOString(),
-      };
-      updateSessionEvents(parentId, (current) => [...current, started], { publish: true });
-
-      armDelegateIdleTimer(child.id);
-
-      try {
-        const caps = await startAcpSession(child.id, agent.command, agent.args, child.cwd);
-        if (modelId && caps) {
-          const attempts = expandAcpConfigAttempts(agentId, { model: modelId }, caps);
-          for (const attempt of attempts) {
-            try {
-              await updateAcpSession(child.id, attempt);
-              break;
-            } catch {
-              /* try next shape */
-            }
-          }
-        }
-        // Child has no parent history by design.
-        await sendAcpPrompt(child.id, prompt);
-      } catch (error) {
-        finalizeDelegateChild(
-          child.id,
-          "failed",
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-    },
-    [availableAgents, armDelegateIdleTimer, finalizeDelegateChild],
-  );
-
-  const drainDelegateQueue = useCallback(
-    async (parentId: string) => {
-      while (countRunningDelegates(parentId) < MAX_DELEGATE_CONCURRENT) {
-        const q = delegateQueueRef.current.get(parentId);
-        if (!q?.length) break;
-        const job = q.shift()!;
-        await startDelegateChild({
-          parentId,
-          projectId: job.projectId,
-          agentId: job.agentId,
-          agentLabel: job.agentLabel,
-          modelId: job.modelId,
-          prompt: job.prompt,
-        });
-      }
-    },
-    [countRunningDelegates, startDelegateChild],
-  );
   drainDelegateQueueRef.current = (parentId: string) => {
-    void drainDelegateQueue(parentId);
+    let job: RetryJob | undefined;
+    while ((job = delegateRetries.take(parentId))) void startDelegateChild(job);
   };
   finalizeDelegateChildRef.current = finalizeDelegateChild;
 
-  const handleDelegate = useCallback(
-    async (
-      parentId: string,
-      projectId: string,
-      parsed: { agentId: string; modelId?: string; prompt: string },
-    ) => {
-      const agent =
-        availableAgents.find((a) => a.id === parsed.agentId) ??
-        agents.find((a) => a.id === parsed.agentId);
-      const agentLabel = agent?.label ?? parsed.agentId;
-
-      if (countRunningDelegates(parentId) >= MAX_DELEGATE_CONCURRENT) {
-        const q = delegateQueueRef.current.get(parentId) ?? [];
-        q.push({
-          agentId: parsed.agentId,
-          agentLabel,
-          modelId: parsed.modelId,
-          prompt: parsed.prompt,
-          projectId,
-        });
-        delegateQueueRef.current.set(parentId, q);
-        // Placeholder card so the user sees "排队中"
-        updateSessionEvents(parentId, (current) => [
-          ...current,
-          {
-            type: "subtask_started" as const,
-            sessionId: parentId,
-            childSessionId: `queued-${Date.now()}-${q.length}`,
-            agentId: parsed.agentId,
-            agentLabel,
-            modelId: parsed.modelId,
-            prompt: `${t("app.queuedPromptPrefix")}${parsed.prompt}`,
-            createdAt: new Date().toISOString(),
-          },
-        ], { publish: true });
-        return;
-      }
-
-      await startDelegateChild({
-        parentId,
-        projectId,
-        agentId: parsed.agentId,
-        agentLabel,
-        modelId: parsed.modelId,
-        prompt: parsed.prompt,
-      });
-    },
-    [availableAgents, countRunningDelegates, startDelegateChild],
-  );
+  const stopDelegate = useCallback((childId: string) => {
+    if (childId.startsWith("queued-")) {
+      stopPendingRetry(childId, t("app.stoppedByUser"), true);
+      return;
+    }
+    void cancelAcpSession(childId).catch(() => undefined);
+    finalizeDelegateChildRef.current(childId, "cancelled", t("app.stoppedByUser"));
+  }, [stopPendingRetry, t]);
 
   /**
    * Ask about paths outside the project *before* sending.
@@ -10077,7 +9765,7 @@ function AppMain() {
    * forever. The only moment we can widen the scope is `session/new`, which
    * means the answer has to be collected before the turn starts.
    */
-  const handleSend = async (
+  const handleSend = whilePreparingPrompt(async (
     text: string,
     droppedPaths: string[] = [],
     imageAttachments: ImageAttachment[] = [],
@@ -10091,13 +9779,14 @@ function AppMain() {
     const row = sessionsRef.current.find((s) => s.id === sid);
     if (!sid || sid.startsWith("session-empty-")) {
       setComposerAutoFocus(true);
-      const created = await handleCreateChatSession(row?.agentId ?? displaySession.agentId);
-      if (!created) return;
+      const created = await openPlaceholder(sid || displaySession.id, row?.agentId ?? displaySession.agentId);
+      if (!created) return false;
       sid = created.id;
     }
 
     const sess = sessionsRef.current.find((s) => s.id === sid) ?? row;
     const projectId = sess?.projectId || currentProjectId;
+    if (olderHeadsRef.current[sid]?.problem) return false;
 
     // `@alias` mentions are resolved as structured subagent target hints by Composer
     // and passed to the active conversation's agent (unified delegation UX).
@@ -10111,48 +9800,32 @@ function AppMain() {
         ? `${markBlock}\n\n${composed.trim()}`
         : markBlock;
     }
-    if (!composed.trim() && imageAttachments.length === 0) return;
-    // Image attachments are inlined as ACP `ContentBlock::Image` (base64);
-    // the agent never reads those files from disk, so their folders must
-    // not trigger a workspace grant / session/new. DSH rejects a non-empty
-    // `additionalDirectories` list.
-    const candidates = [
-      ...new Set([
-        ...droppedPaths,
-        ...findLinkTargets(composed)
-          .filter((target) => target.kind === "path")
-          .map((target) => target.raw),
-      ]),
-    ];
-    // Chat has a real cwd but no project-level `.marionette` scope. Its agent
-    // is already started in that cwd, so do not ask to persist a project grant.
-    const outside = (sess?.projectId ?? displaySession.projectId) === CHAT_PROJECT_ID
-      ? []
-      : await checkOutsideProjectPaths(projectId, candidates).catch(() => []);
-    if (outside.length > 0) {
-      setPathGrantPrompt({
-        paths: outside,
-        text: composed,
-        sessionId: sid,
-        imageAttachments,
-        composerSnap: opts ? { ...opts } : undefined,
-        sendIntent,
-        keepScroll,
-      });
-      return;
-    }
+    if (!composed.trim() && imageAttachments.length === 0) return false;
+    if (!await confirmMessagePaths(sid, projectId, composed, droppedPaths)) return false;
+    const bound = sessionsRef.current.find(s => s.id === sid);
+    if (!bound || bound.agentId !== sess?.agentId || sessionTransition(sid)) return false;
 
-    setQuotePinsById((current) => {
-      if (!(sid in current)) return current;
-      const next = { ...current };
-      delete next[sid];
-      return next;
+    const retryDraft = stagedComposerDraft(sid, pins.length ? formatPinsForSend(pins, "") : undefined);
+    // The editable draft is consumed when a queue entry or transcript card
+    // takes ownership. ACP acceptance is reported separately for relays.
+    return new Promise<boolean>((resolve, reject) => {
+      void telegramPerformSendRef.current(sid, composed, imageAttachments, opts, {
+        waitForTurn: sendIntent === "wait",
+        keepScroll,
+        retryDraft,
+        onStaged: (event) => {
+          if (event) rememberSubmittedDraft(sid, event, retryDraft);
+          setQuotePinsById(current => {
+            if (!(sid in current) || current[sid] !== pins) return current;
+            const next = { ...current };
+            delete next[sid];
+            return next;
+          });
+          resolve(true);
+        },
+      }).then(() => resolve(false), reject);
     });
-    await performSend(sid, composed, imageAttachments, opts, {
-      waitForTurn: sendIntent === "wait",
-      keepScroll,
-    });
-  };
+  });
 
   const handleScheduleSend = async (
     atMs: number,
@@ -10167,8 +9840,8 @@ function AppMain() {
     const row = sessionsRef.current.find((s) => s.id === sid);
     if (!sid || sid.startsWith("session-empty-")) {
       setComposerAutoFocus(true);
-      const created = await handleCreateChatSession(row?.agentId ?? displaySession.agentId);
-      if (!created) return;
+      const created = await openPlaceholder(sid || displaySession.id, row?.agentId ?? displaySession.agentId);
+      if (!created) return false;
       sid = created.id;
     }
     const pins = quotePinsById[sid] ?? [];
@@ -10177,34 +9850,40 @@ function AppMain() {
     if (markBlock) {
       composed = composed.trim() ? `${markBlock}\n\n${composed.trim()}` : markBlock;
     }
-    if (!composed.trim() && imageAttachments.length === 0) return;
-    if (!Number.isFinite(atMs) || atMs <= Date.now() + 5_000) {
-      await handleSend(text, droppedPaths, imageAttachments, opts, sid);
-      return;
+    if (!composed.trim() && imageAttachments.length === 0) return false;
+    const owner = sessionsRef.current.find(s => s.id === sid) ?? row;
+    if (!owner || !ownsSendQueue(sid)) return false;
+    if (!await confirmMessagePaths(sid, owner.projectId || currentProjectId, composed, droppedPaths)) return false;
+    if (sessionsRef.current.find(s => s.id === sid)?.agentId !== owner.agentId || !ownsSendQueue(sid)) return false;
+    // Delayed confirmation must never turn a schedule into an immediate send.
+    if (!Number.isFinite(atMs) || atMs <= Date.now()) {
+      showToast({ text: t("queue.timePassed"), tone: "info" });
+      return false;
     }
+    const queue = scheduledSendsRef.current.get(sid) ?? [];
+    queue.push({
+      id: crypto.randomUUID(), atMs, agentId: owner.agentId,
+      retryDraft: stagedComposerDraft(sid, pins.length ? formatPinsForSend(pins, "") : undefined),
+      composed, imageAttachments, composerSnap: opts,
+    });
+    queue.sort((a,b) => a.atMs - b.atMs);
+    scheduledSendsRef.current.set(sid, queue);
+    if (!sendQueues.persist(sid)) return false;
     setQuotePinsById((current) => {
-      if (!(sid in current)) return current;
+      if (!(sid in current) || current[sid] !== pins) return current;
       const next = { ...current };
       delete next[sid];
       return next;
     });
-    const queue = scheduledSendsRef.current.get(sid) ?? [];
-    queue.push({
-      id: `sched-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      atMs,
-      composed,
-      imageAttachments,
-      composerSnap: opts,
-    });
-    scheduledSendsRef.current.set(sid, queue);
-    setQueuedStripTick((t) => t + 1);
-    renameSessionFromText(sid, composed || imageAttachments[0]?.name || t("app.scheduledSend"));
+    renameSessionFromText(sid, promptSummary({ text: composed, attachments: imageAttachments, promptTargets: opts.promptTargets })
+      || (imageAttachments.length ? t("composer.inlineImage", { n: 1 }) : t("app.scheduledSend")));
     pushDebug({
       sessionId: sid,
       level: "info",
       source: "composer",
       summary: `scheduled send at ${new Date(atMs).toLocaleString()}`,
     });
+    return true;
   };
 
   // P1-8: the usage page's "schedule after reset" hands its payload here; the
@@ -10283,7 +9962,7 @@ function AppMain() {
     text: string,
     imagePaths: string[],
     filePaths: string[] = [],
-    history?: { events: SessionEvent[]; included: boolean },
+    history: { events: SessionEvent[]; included: boolean; beforeRetry: () => Promise<void> },
   ) => {
     let outboundText = text;
     let clearHistoryMarker = false;
@@ -10313,17 +9992,17 @@ function AppMain() {
           summary: "cancel acknowledgement timed out - replacing agent before resend",
         });
         await restartAcpProcess(sid);
-        await ensureAcpReady(sid);
-        if (history) {
-          if (!history.included) {
-            outboundText = withHistoryInjection(
-              buildHistoryInjection(history.events, sid),
-              outboundText,
-            );
-          }
-          clearHistoryMarker = true;
+        if (!history.included) {
+          outboundText = withHistoryInjection(
+            buildHistoryInjection(history.events, sid),
+            outboundText,
+          );
         }
+        clearHistoryMarker = true;
       }
+      // The first prompt was refused before dispatch. Never apply a config
+      // to a different, still-running turn while waiting for a free slot.
+      if (freed || clearHistoryMarker) await history.beforeRetry();
       pushDebug({
         sessionId: sid,
         level: freed ? "info" : "warn",
@@ -10338,12 +10017,16 @@ function AppMain() {
     }
   };
 
-  const performSend = async (
+  const performSend = whilePreparingPrompt(async (
     sid: string,
     composed: string,
     imageAttachments: ImageAttachment[] = [],
     composerSnap?: ComposerChipSnapshot,
     options?: {
+      onStaged?: (event?: SessionEvent) => void;
+      retryDraft?: QueuedSend["retryDraft"];
+      delivery?: DeliveryTicket;
+      edit?: MessageEdit;
       /** Flushing a queued follow-up: no card exists yet — create it now,
        *  right after the reply that just freed the slot. */
       flushQueued?: boolean;
@@ -10360,22 +10043,54 @@ function AppMain() {
       keepScroll?: boolean;
     },
   ) => {
+    let dispatchStarted = false;
+    let consumedHistory = false;
+    const edit = options?.edit;
+    let ownsPreparation = false;
+    let stagedMessageId: string | undefined;
+    let stagedAt: string | undefined;
+    const retryDraft = options?.retryDraft ?? options?.delivery?.retryDraft;
+    const transition = sessionTransition(sid);
+    if (transition && (!edit || transition.kind !== "edit")) {
+      reportDelivery(options?.relay, "failed", t("switch.busy"));
+      return false;
+    }
+    const loading = transcriptLoadingRef.current.get(sid);
+    if (loading) {
+      const agentBeforeRead = sessionsRef.current.find(row => row.id === sid)?.agentId;
+      await loading;
+      if (!agentBeforeRead || sessionTransition(sid) !== transition ||
+          sessionsRef.current.find(row => row.id === sid)?.agentId !== agentBeforeRead) {
+        reportDelivery(options?.relay, "failed", t("switch.busy"));
+        return false;
+      }
+    }
+    if (olderHeadsRef.current[sid]?.problem) {
+      if (options?.delivery) options.delivery.failure = "history";
+      reportDelivery(options?.relay, "failed", t("history.unavailable"));
+      return false;
+    }
+    const readable = promptSummary({ text: composed, attachments: imageAttachments, promptTargets: composerSnap?.promptTargets })
+      || (imageAttachments.length ? t("composer.inlineImage", { n: 1 }) : composed);
+
     try {
       // An agent switch leaves handoff notes waiting — attach them to this send
       // (the composer stays clean; only the wire payload carries them).
-      const handoff = pendingHandoff(
-        shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS,
+      const prepared = pendingHandoff(
+        edit?.before ?? shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS,
         sid,
       );
 
       const sendRow = sessionsRef.current.find((s) => s.id === sid);
-      const sendAgent =
-        agentsRef.current.find((a) => a.id === sendRow?.agentId) ??
-        agentsRef.current[0] ??
-        agents[0]!;
+      const route = composerSnap?.reviewRoute;
+      if (route) checkReviewSession(route, sendRow);
+      const sendAgent = agentsRef.current.find(a => a.id === sendRow?.agentId);
+      const handoff = prepared && prepared.targetAgentId === sendAgent?.id ? prepared : null;
+      if (!sendAgent?.enabled) throw new Error(t("app.agentUnavailable", { id: sendRow?.agentId ?? sid }));
+      if (isMaintainingAgent(sendAgent.id)) throw new Error(t("agents.busy"));
       // Prefer Composer chip snapshot (what the user saw at send). Caps.currentMode
       // lags on purpose after a mode switch — agent often still echoes the old mode.
-      const caps = capsByIdRef.current[sid] ?? (sid === currentSessionIdRef.current ? sessionCapabilities : null);
+      const caps = capsByIdRef.current[sid] ?? null;
       const modeIdRaw =
         composerSnap?.modeId?.trim() ||
         sendRow?.preferredMode?.trim() ||
@@ -10389,7 +10104,7 @@ function AppMain() {
         (modeId ? caps?.modes.find((m) => m.id === modeId)?.label ?? modeId : undefined);
       const modelId =
         composerSnap?.modelId?.trim() ||
-        (!options?.remote && sid === currentSessionIdRef.current ? activeModelId : null) ||
+        (!options?.remote && sid === currentSessionIdRef.current ? modelForSession(sid) : null) ||
         sendRow?.preferredModel?.trim() ||
         caps?.currentModel ||
         null;
@@ -10416,16 +10131,8 @@ function AppMain() {
           : typeof sendRow?.preferredEffort === "number"
             ? sendRow.preferredEffort
             : null;
-      const effortLabelVal =
-        composerSnap?.effortLabel?.trim() ||
-        (effortId
-          ? prettyEffortLabel(
-              caps?.effortOptions?.find((o) => o.id === effortId)?.label,
-              effortId,
-            )
-          : sendEffort != null
-            ? effortLabel(sendEffort)
-            : undefined);
+      const effortLabelVal = composerSnap?.effortLabel?.trim() ||
+        effortSummary(caps?.effortOptions, caps?.thinkingEffort, effortId, sendEffort);
       sendMetaRef.current = {
         agentId: sendAgent.id,
         agentLabel: sendAgent.label,
@@ -10435,17 +10142,11 @@ function AppMain() {
         modeLabel: modeLabel ?? undefined,
         effortLabel: effortLabelVal || undefined,
       };
-      delete turns.startedAt[sid];
-      // A user prompt takes over the turn lifecycle — any armed re-entry
-      // segment must stop owning the status (its quiet timer must not fire
-      // mid-prompt and free the composer under a live turn).
-      disarmAgentReentry(sid);
-
       // Show the user message immediately; wait for ACP only after that.
       // History injection uses events *before* this message.
-      const priorForInject = shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS;
+      const priorForInject = edit?.before ?? shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS;
       const liveStatus = sessionsRef.current.find((s) => s.id === sid)?.status;
-      const pendingQueue = pendingSendsRef.current.get(sid) ?? [];
+      const priorSend = sendQueues.first(sid);
       const flushing = flushingSendRef.current.has(sid);
       // One ACP prompt at a time. A send while a turn is live (or while a
       // follow-up is already flushing) queues; we then cancel the live turn
@@ -10453,14 +10154,20 @@ function AppMain() {
       // agent finishes the current reply on its own.
       const shouldQueue =
         !options?.flushQueued &&
-        (liveStatus === "running" || flushing || pendingQueue.length > 0);
+        (liveStatus === "running" || flushing || preparingPromptsRef.current.has(sid) || !!priorSend);
 
       // Follow-ups wait in a strip above the composer — a timeline card here
       // would sit mid-stream and split the running reply into two bubbles.
       // The card is created when the flush happens, right after cancel.
+      if (shouldQueue && edit) {
+        showToast({ text: t("edit.busy"), tone: "info" });
+        return false;
+      }
       if (shouldQueue) {
         const queue = pendingSendsRef.current.get(sid) ?? [];
         queue.push({
+          id: options?.delivery?.id ?? crypto.randomUUID(), agentId: sendAgent.id,
+          retryDraft,
           composed,
           imageAttachments,
           composerSnap,
@@ -10470,14 +10177,19 @@ function AppMain() {
           relay: options?.relay,
         });
         pendingSendsRef.current.set(sid, queue);
+        if (!sendQueues.persist(sid)) {
+          reportDelivery(options?.relay, "failed", t("queue.saveFailed"));
+          return false;
+        }
+        options?.onStaged?.();
+        reportDelivery(options?.relay, "queued");
         // Shelf order is recency-only: bump lastActiveAt only when the user sends.
         const activeAt = new Date().toISOString();
         setAvailableSessions((current) =>
           current.map((s) => (s.id === sid ? { ...s, lastActiveAt: activeAt } : s))
         );
-        renameSessionFromText(sid, composed || imageAttachments[0]?.name || "Image");
+        renameSessionFromText(sid, readable);
         touchActivity(sid);
-        setQueuedStripTick((t) => t + 1);
         pushDebug({
           sessionId: sid,
           level: "info",
@@ -10497,6 +10209,11 @@ function AppMain() {
         return;
       }
 
+      preparingPromptsRef.current.add(sid);
+      ownsPreparation = true;
+      // A follow-up is not a new turn until it leaves the queue.
+      delete turns.startedAt[sid];
+      disarmAgentReentry(sid);
       // The chips are this dialog's own choice even when they were inherited
       // (offline catalog / last-used defaults) and never explicitly picked here.
       // Persist what is actually being sent, or the next launch restores the
@@ -10506,7 +10223,8 @@ function AppMain() {
       // the config sync above) — the chip fell back to the agent default and
       // persisting it would rewrite the user's choice into that default
       // forever. The chip still rides the wire; only the disk write is skipped.
-      {
+      // Receiving a forwarded reply is not a new preference selection.
+      if (!options?.relay) {
         const prefsPatch: SessionComposerPrefs = {};
         // A saved pref the live catalog cannot show *this spawn* is transient
         // for account-scoped ids (zcode) and for bridge wire ids (engine asleep
@@ -10539,26 +10257,38 @@ function AppMain() {
       const um = userMessageEvent(sid, composed, {
         ...(sendMetaRef.current ?? {}),
         attachments: imageAttachments.length > 0 ? imageAttachments : undefined,
+        ...(composerSnap?.promptTargets?.length ? { promptTargets: composerSnap.promptTargets } : {}),
+        ...(composerSnap?.filePaths?.length ? { filePaths: composerSnap.filePaths } : {}),
         sentAt: new Date(turns.sentAt[sid] ?? Date.now()).toISOString(),
         ...(options?.relay ? { relay: options.relay.relay } : {}),
       });
-      // A round handed to a watcher is not the user changing the subject.
-      if (options?.relay?.relay.kind !== "round") noteAsk(sid, composed);
-      updateSessionEvents(sid, (current) => [...current, um], { publish: true });
-      // The prompt goes to disk now, not 450ms later: a page that dies inside
-      // the debounce window would otherwise come back to a reply with no
-      // question above it (the agent's events are journaled, the user's own
-      // row is not). The turn-end flush is the other half of this.
-      void flushSessionTranscript(sid);
+      const publishPrompt = () => {
+        if (um.type === "user_message") {
+          stagedMessageId = um.messageId;
+          stagedAt = um.createdAt;
+        }
+        // A prompt can be durable before the first ACP delivery. Seed only a
+        // new local send, never an imported transcript or a worker's tee.
+        // Otherwise reload has no cursor and can miss the entire first reply.
+        if (!edit && !options?.relay && !acpSeqBySessionRef.current.has(sid) &&
+            !acpSeqSeedRef.current.has(sid)) {
+          acpSeqSeedRef.current.set(sid, 0);
+        }
+        // A round handed to a watcher is not the user changing the subject.
+        if (options?.relay?.relay.kind !== "round") noteAsk(sid, readable);
+        updateSessionEvents(sid, current => [...current, um], { publish: true });
+        options?.onStaged?.(um);
+        void flushSessionTranscript(sid);
+      };
+      if (!edit && !options?.relay) publishPrompt();
       // Shelf order is recency-only: bump lastActiveAt only when the user sends
       // (selecting a dialog must not jump it to the top).
       const activeAt = new Date().toISOString();
       setAvailableSessions((current) =>
         current.map((s) => (s.id === sid ? { ...s, lastActiveAt: activeAt } : s))
       );
-      renameSessionFromText(sid, composed || imageAttachments[0]?.name || "Image");
+      if (!edit) renameSessionFromText(sid, readable);
       touchActivity(sid);
-      setQueuedStripTick((t) => t + 1);
       pushDebug({
         sessionId: sid,
         level: "info",
@@ -10577,20 +10307,32 @@ function AppMain() {
       if (turns.cancelIgnored.has(sid)) {
         await restartAcpProcess(sid);
       }
-      // Ensure agent is up (may already be warming from keystrokes).
-      await ensureAcpReady(sid);
+      // Every fresh process needs the same safety checks, including a replacement
+      // launched if the first process exits between configuration and dispatch.
+      const syncBeforePrompt = async () => {
+        await applyAgentChanges(sid, sendAgent.id);
+        await ensureAcpReady(sid);
+        if (route) {
+          const binding = route.model?.binding ? await bridgeGetBinding(sid) : null;
+          checkReviewRoute(route, sessionsRef.current.find(s => s.id === sid), binding);
+        }
 
-      // Codex (and friends) take approval+sandbox from the session mode on
-      // each turn. The chip is optimistic: Composer paints preferredMode /
-      // a menu pick before set_config finishes, and a fresh session/new
-      // always starts at the harness default ("agent" = workspace sandbox).
-      // If we prompt without re-pushing the chip, full access shows in the UI
-      // while Codex still asks for every shell/edit. Same pattern as child
-      // delegates: start → set config → prompt.
-      {
+        // Chips are optimistic. Codex reads sandbox and approval from the mode
+        // on every turn, and a fresh session starts at its harness default.
         const agentId = sendAgent.id;
         const live = await getSessionCapabilities(sid).catch(() => null);
         const liveCaps = mergeAcpCapabilities(agentId, live) ?? live;
+        // The edit card is still private at this point. The fresh handshake
+        // supplies the display name even on the first send after a relaunch.
+        if (edit && um.type === "user_message") {
+          const model = liveCaps?.models.find(item => item.id === (modelId ?? liveCaps.currentModel));
+          if (model) {
+            um.modelId = model.id;
+            um.modelLabel = prettyModelLabel(model);
+          }
+          const mode = liveCaps?.modes.find(item => item.id === (modeId ?? liveCaps.currentMode));
+          if (mode) um.modeLabel = mode.label;
+        }
         const pushConfig = async (patch: Record<string, unknown>) => {
           const attempts = expandAcpConfigAttempts(agentId, patch, liveCaps);
           let lastError: unknown = null;
@@ -10620,6 +10362,10 @@ function AppMain() {
         const codexMode = agentId === "codex" || agentId === "codex-acp";
         if (modeId && (codexMode || modeId !== liveCaps?.currentMode)) {
           const ok = await pushConfig({ mode: modeId });
+          if (!ok && (options?.relay || isReadOnlyMode(modeId) ||
+              liveCaps?.modes.some(m => m.id === modeId && isReadOnlyMode(m.label)))) {
+            throw new RelayRefusal("links.modeFailed");
+          }
           if (codexMode || modeId !== liveCaps?.currentMode) {
             pushDebug({
               sessionId: sid,
@@ -10688,28 +10434,34 @@ function AppMain() {
             await pushConfig({ speed: null });
           }
         }
-      }
+      };
+      await syncBeforePrompt();
+      const beforeRetry = async () => {
+        dispatchStarted = false;
+        await syncBeforePrompt();
+        dispatchStarted = true;
+      };
 
-      // The reconnect send already carries the whole transcript — then the
-      // handoff shrinks to a pointer instead of repeating the same context.
+      // Use the compact handoff only when local conversation is actually available.
       const willInjectHistory = acpNeedsHistoryRef.current.has(sid);
+      const localHistory = willInjectHistory ? buildHistoryInjection(priorForInject, sid) : null;
       let promptText = withHandoffAttachment(handoff, options?.relay?.wire ?? composed, {
-        compact: willInjectHistory,
+        compact: !!localHistory,
       });
       if (handoff) {
         pushDebug({
           sessionId: sid,
           level: "info",
           source: "handoff",
-          summary: `attached pending handoff to this send${willInjectHistory ? " (compact)" : ""}`,
+          summary: `attached pending handoff to this send${localHistory ? " (compact)" : ""}`,
           detail: handoff.handoffPath,
         });
       }
       if (acpNeedsHistoryRef.current.has(sid)) {
-        acpNeedsHistoryRef.current.delete(sid);
+        consumedHistory = acpNeedsHistoryRef.current.delete(sid);
         // Skills this agent does not ship with — a pointer list, once per
         // connection, so it can read the SKILL.md itself when relevant.
-        const skillsPrefix = sendRow?.projectId === CHAT_PROJECT_ID
+        const skillsPrefix = sendRow?.spaceId || sendRow?.projectId === CHAT_PROJECT_ID
           ? null
           : await projectContextPrompt(
               sendRow?.projectId || currentProjectId,
@@ -10725,19 +10477,35 @@ function AppMain() {
             detail: `chars=${skillsPrefix.length}`,
           });
         }
-        const prefix = buildHistoryInjection(priorForInject, sid);
-        promptText = withHistoryInjection(prefix, promptText);
-        if (prefix) {
+        promptText = withHistoryInjection(localHistory, promptText);
+        if (localHistory) {
           pushDebug({
             sessionId: sid,
             level: "info",
             source: "acp",
             summary: "injected local transcript into first prompt after reconnect",
-            detail: `prefixChars=${prefix.length}`,
+            detail: `prefixChars=${localHistory.length}`,
           });
         }
       }
 
+      if (edit) {
+        const current = shadowBySessionRef.current.get(sid) ?? EMPTY_EVENTS;
+        if (!edit.unchanged(current) || isHeadTruncated(sid) ||
+            sessionsRef.current.find(s => s.id === sid)?.agentId !== sendAgent.id) {
+          acpNeedsHistoryRef.current.add(sid);
+          showToast({ text: t("edit.stale"), tone: "info" });
+          return false;
+        }
+        updateSessionEvents(sid, events => edit.stage(events, um), { publish: false });
+        // The old tail is still intact. The staged card anchors any early stream
+        // chunks, including replies which beat the IPC acknowledgement.
+        void flushSessionTranscript(sid);
+      }
+      // Writing project context can yield to a change of recipient.
+      if (route) checkReviewSession(route, sessionsRef.current.find(s => s.id === sid));
+      // Only an authorized relay belongs in the recipient's history.
+      if (options?.relay) publishPrompt();
       setSessionStatusById(sid, "running");
       touchActivity(sid);
       armSendSilenceWatchdog(sid);
@@ -10753,12 +10521,13 @@ function AppMain() {
         startTurnBaseline(sid, projectId);
       }
       try {
+        dispatchStarted = true;
         await sendPromptWithTurnWait(
           sid,
           wireText,
           imagePaths,
           composerSnap?.filePaths,
-          { events: priorForInject, included: willInjectHistory },
+          { events: priorForInject, included: willInjectHistory, beforeRetry },
         );
       } catch (wireError) {
         if (!isSessionNotRunningError(wireError)) throw wireError;
@@ -10769,8 +10538,9 @@ function AppMain() {
           summary: "session/prompt: process gone — respawning and retrying",
           detail: wireError instanceof Error ? wireError.message : String(wireError),
         });
+        dispatchStarted = false;
         await restartAcpProcess(sid);
-        await ensureAcpReady(sid);
+        await syncBeforePrompt();
         // The replacement process starts empty. If this send did not already
         // carry history, replay the pre-message transcript before retrying.
         if (!willInjectHistory) {
@@ -10780,14 +10550,27 @@ function AppMain() {
           );
         }
         acpNeedsHistoryRef.current.delete(sid);
+        consumedHistory = true;
+        dispatchStarted = true;
         await sendPromptWithTurnWait(
           sid,
           wireText,
           imagePaths,
           composerSnap?.filePaths,
-          { events: priorForInject, included: true },
+          { events: priorForInject, included: true, beforeRetry },
         );
       }
+      if (edit) {
+        const current = shadowBySessionRef.current.get(sid);
+        const committed = updateSessionEvents(sid, edit.commit, { publish: true });
+        if (committed === current) showToast({ text: t("edit.savedBoth"), tone: "info" });
+        noteAsk(sid, readable);
+        renameSessionFromText(sid, readable);
+        void flushSessionTranscript(sid).then(saved => {
+          if (!saved && isTauriRuntime()) showToast({ text: t("edit.saveFailed"), tone: "error" });
+        });
+      }
+      reportDelivery(options?.relay, "accepted");
       const firstRealUser = !priorForInject.some(
         (event) =>
           event.sessionId === sid &&
@@ -10795,7 +10578,7 @@ function AppMain() {
           stripInjectedPromptText(event.text).length > 0,
       );
       if (firstRealUser) {
-        void requestCheapSessionTitle(sid, composed).catch(() => undefined);
+        void requestCheapSessionTitle(sid, readable).catch(() => undefined);
       }
       clearSendSilenceWatchdog(sid);
       touchActivity(sid);
@@ -10805,7 +10588,15 @@ function AppMain() {
         source: "composer",
         summary: `session/prompt accepted (streaming…)${imagePaths.length ? ` images=${imagePaths.length}` : ""}`,
       });
+      return true;
     } catch (error) {
+      if (options?.relay && !ownsPreparation && error instanceof RelayRefusal) {
+        // A stale handoff must not disrupt the live turn's baseline or watchdog.
+        if (!reportDelivery(options.relay, "failed", t(error.reason), error.reason)) {
+          showToast({ text: t(error.reason), tone: "error" });
+        }
+        return false;
+      }
       clearSendSilenceWatchdog(sid);
       flushingSendRef.current.delete(sid);
       dropTurnBaseline(sid);
@@ -10819,13 +10610,28 @@ function AppMain() {
         currentModel:
           composerSnap?.modelId?.trim() ||
           (!options?.remote && sid === currentSessionIdRef.current
-            ? activeModelIdRef.current
+            ? modelForSession(sid)
             : null) ||
           sess?.preferredModel ||
           capsByIdRef.current[sid]?.currentModel ||
           undefined,
       });
+      if (error instanceof PromptNotSent) dispatchStarted = false;
       showQuotaLimitToast(classified, sid, sess?.label);
+      if (edit) {
+        const uncertain = dispatchStarted && ["timeout", "network", "offline"].includes(classified.kind);
+        updateSessionEvents(sid, edit.reject, { publish: true });
+        // The replacement was started empty. Restore the history marker for
+        // the next send even if composing the wire payload already consumed it.
+        acpNeedsHistoryRef.current.add(sid);
+        void flushSessionTranscript(sid);
+        setSessionStatusById(sid, "error");
+        showToast({ text: t(uncertain ? "edit.uncertain" : "edit.failed"), tone: "error" });
+        raiseClassifiedBanner(sess?.agentId, classified);
+        pushDebug({ sessionId: sid, level: "error", source: "edit-resend",
+          summary: "edit failed (" + classified.kind + ")", detail: classified.message });
+        return false;
+      }
       // The one-turn gate refused us: a live turn this side failed to bookkeep
       // as "running" (missed boundary, reconnect window) still owns the
       // connection. That is the queue condition, not a failure — route into
@@ -10833,18 +10639,17 @@ function AppMain() {
       // the You card itself, so drop the one this attempt painted) instead of
       // an error card + toast + "error" status, which historically dropped the
       // message AND un-gated every following send into the same refusal.
-      if (classified.kind === "busy") {
-        updateSessionEvents(sid, (current) => {
-          for (let i = current.length - 1; i >= 0; i -= 1) {
-            const e = current[i]!;
-            if (e.type === "user_message" && e.text === composed) {
-              return [...current.slice(0, i), ...current.slice(i + 1)];
-            }
-          }
-          return current;
-        }, { publish: true });
+      const unstage = () => {
+        if (!stagedMessageId) return;
+        updateSessionEvents(sid, current => current.filter(e =>
+          e.type !== "user_message" || e.messageId !== stagedMessageId), { publish: true });
+        void flushSessionTranscript(sid);
+      };
+      if (classified.kind === "busy" && !(error instanceof RelayRefusal)) {
         const queue = pendingSendsRef.current.get(sid) ?? [];
         queue.push({
+          id: options?.delivery?.id ?? crypto.randomUUID(), agentId: sess?.agentId,
+          retryDraft,
           composed,
           imageAttachments,
           composerSnap,
@@ -10854,7 +10659,12 @@ function AppMain() {
           relay: options?.relay,
         });
         pendingSendsRef.current.set(sid, queue);
-        setQueuedStripTick((t) => t + 1);
+        if (!sendQueues.persist(sid)) {
+          reportDelivery(options?.relay, "failed", t("queue.saveFailed"));
+          return false;
+        }
+        unstage();
+        reportDelivery(options?.relay, "queued");
         pushDebug({
           sessionId: sid,
           level: "info",
@@ -10867,6 +10677,57 @@ function AppMain() {
           void cancelLiveTurn(sid, { announce: false });
         }
         return;
+      }
+      const uncertain = dispatchStarted && ["timeout", "network", "offline"].includes(classified.kind);
+      if (uncertain && options?.delivery) options.delivery.failure = "uncertain";
+      // Refusals happen before the prompt enters the writer. Return an
+      // untouched local draft, or hold it for explicit retry if the user
+      // already started the next one. Never re-inject it as sent history.
+      if (!dispatchStarted && consumedHistory) acpNeedsHistoryRef.current.add(sid);
+      if (!dispatchStarted && (options?.relay || options?.delivery)) unstage();
+      const refusal = !dispatchStarted && error instanceof RelayRefusal ? error.reason : undefined;
+      const reported = reportDelivery(options?.relay, uncertain ? "uncertain" : "failed",
+        refusal ? t(refusal) : classified.title, refusal);
+      if (options?.relay && refusal) {
+        // Nothing left this window. Do not add a fictitious assistant response
+        // or mark a healthy recipient as failed. Restored items have no observer.
+        if (stagedMessageId) setSessionStatusById(sid, "waiting");
+        if (!reported) showToast({ text: t(refusal), tone: "error" });
+        return false;
+      }
+      if (!dispatchStarted && (options?.delivery || options?.relay)) {
+        // The queue or the relay receipt owns the rejected request. A local
+        // validation error must not appear as the agent's next answer.
+        if (stagedMessageId) setSessionStatusById(sid, "error");
+        raiseClassifiedBanner(sess?.agentId, classified);
+        if (!reported) showToast({
+          text: t("queue.notSent"), detail: compactNotifyDetail(classified.message), tone: "error",
+        });
+        return false;
+      }
+      if (!dispatchStarted && options?.onStaged && stagedMessageId && stagedAt) {
+        const returned = returnSubmittedDraft(sid, { text: composed, createdAt: stagedAt });
+        let held = false;
+        if (!returned) {
+          const queue = pendingSendsRef.current.get(sid) ?? [];
+          queue.unshift({
+            id: crypto.randomUUID(), agentId: sess?.agentId, paused: "failed",
+            composed, imageAttachments, composerSnap, retryDraft,
+            waitForTurn: options.waitForTurn, keepScroll: options.keepScroll,
+          });
+          pendingSendsRef.current.set(sid, queue);
+          held = sendQueues.persist(sid);
+        }
+        if (returned || held) {
+          unstage();
+          setSessionStatusById(sid, "error");
+          raiseClassifiedBanner(sess?.agentId, classified);
+          showToast({
+            text: t(returned ? "draft.notSent" : "draft.held"),
+            detail: compactNotifyDetail(classified.message), tone: "error",
+          });
+          return false;
+        }
       }
       setSessionStatusById(sid, "error");
       const label = sess?.label?.trim() || "Session";
@@ -10892,8 +10753,11 @@ function AppMain() {
         summary: `send failed (${classified.kind})`,
         detail: classified.message,
       });
+      return false;
+    } finally {
+      if (ownsPreparation) preparingPromptsRef.current.delete(sid);
     }
-  };
+  });
 
   // Telegram 入站（手机发来的文字）：先把目标会话切到前台（回来电脑时看得见
   // 刚才在手机上驱动的对话），再走与本地 Composer 相同的 performSend 管线
@@ -10904,32 +10768,16 @@ function AppMain() {
   const telegramPerformSendRef = useRef(performSend);
   telegramPerformSendRef.current = performSend;
 
-  useEffect(() => {
-    const fireDue = () => {
-      const now = Date.now();
-      let fired = false;
-      for (const [sessionId, items] of [...scheduledSendsRef.current.entries()]) {
-        const due = items.filter((item) => item.atMs <= now);
-        if (due.length === 0) continue;
-        const rest = items.filter((item) => item.atMs > now);
-        if (rest.length === 0) scheduledSendsRef.current.delete(sessionId);
-        else scheduledSendsRef.current.set(sessionId, rest);
-        fired = true;
-        for (const item of due) {
-          void telegramPerformSendRef.current(
-            sessionId,
-            item.composed,
-            item.imageAttachments,
-            item.composerSnap,
-          );
-        }
-      }
-      if (fired) setQueuedStripTick((t) => t + 1);
-    };
-    fireDue();
-    const id = window.setInterval(fireDue, 1000);
-    return () => window.clearInterval(id);
-  }, []);
+  useScheduledDelivery(sendQueues, queuedStripTick, {
+    canSend: (sid, item) => {
+      if (!ownsSendQueue(sid)) return false;
+      const session = sessionsRef.current.find(s => s.id === sid);
+      return !!session && session.status !== "starting" && (!item.agentId || item.agentId === session.agentId);
+    },
+    prepare: sid => loadSessionTranscriptRef.current(sid),
+    send: (sid, item, delivery) => telegramPerformSendRef.current(sid, item.composed, item.imageAttachments,
+      item.composerSnap, { waitForTurn: true, delivery }),
+  });
   useEffect(() => {
     if (!isTauriRuntime() || IS_DETACHED_WINDOW) return;
     let unlisten: (() => void) | undefined;
@@ -10956,8 +10804,8 @@ function AppMain() {
       });
       void telegramPerformSendRef
         .current(sid, text, [], undefined, { remote: true })
-        .then(() => {
-          const failed =
+        .then(result => {
+          const failed = result === false ||
             sessionsRef.current.find((s) => s.id === sid)?.status === "error";
           void telegramAck(
             !failed,
@@ -10985,6 +10833,27 @@ function AppMain() {
   // 会自然进转录）。
   const delegateCardAppendRef = useRef<(payload: DelegateTaskEventPayload) => void>(() => undefined);
   delegateCardAppendRef.current = (payload) => {
+    if (payload.kind.startsWith("task.budget_") || payload.kind === "task.progress" || payload.kind === "task.waiting_user") {
+      void staffController.refresh();
+    }
+    if (!IS_DETACHED_WINDOW) {
+      const { task, kind } = payload;
+      const warn = kind === "task.budget_warn";
+      if (warn || kind === "task.budget_paused") {
+        const label = t(warn ? "budget.warn" : "budget.paused");
+        const target = sessionsRef.current.find(row => row.id === payload.sessionId);
+        showToast({
+          text: label, detail: task.title, tone: "info", duration: 9000,
+          action: target ? { label: t("budget.open"), run: () => {
+            const parent = sessionsRef.current.find(row => row.id === payload.sessionId);
+            if (parent) openSessionRef.current(parent);
+          } } : undefined,
+        });
+        scheduleDesktopNotify("worker:" + task.taskId, "question", label + " · " + task.title, 0);
+      } else if (kind === "task.completed" || kind === "task.failed") {
+        scheduleDesktopNotify("worker:" + task.taskId, kind === "task.completed" ? "reply" : "error", task.title);
+      }
+    }
     const goal = delegateGoalEventForStartedTask(payload);
     if (goal) {
       updateSessionEvents(
@@ -11000,12 +10869,14 @@ function AppMain() {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     void listen<DelegateTaskEventPayload>(DELEGATE_TASK_EVENT, (event) => {
-      delegateCardAppendRef.current(event.payload);
+      if (!disposed) delegateCardAppendRef.current(event.payload);
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => { disposed = true; unlisten?.(); };
     // 只订阅一次；回调走 ref。主窗与 detached 窗都听——「本窗已加载该会话」
     // 的 rail 守卫天然保证只有持有会话的窗口落卡。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -11125,29 +10996,38 @@ function AppMain() {
   drainQueuedSendRef.current = (sessionId: string) => {
     void (async () => {
       if (flushingSendRef.current.has(sessionId)) return;
-      const queue = pendingSendsRef.current.get(sessionId);
-      if (!queue?.length) return;
+      const first = sendQueues.first(sessionId);
+      if (!first || !ownsSendQueue(sessionId)) return;
       const status = sessionsRef.current.find((s) => s.id === sessionId)?.status;
       // Wait until the live turn slot is free.
       if (status === "running" || status === "starting") return;
 
       flushingSendRef.current.add(sessionId);
       try {
-        const next = queue.shift()!;
-        if (queue.length === 0) pendingSendsRef.current.delete(sessionId);
-        else pendingSendsRef.current.set(sessionId, queue);
-        await performSend(
+        await loadSessionTranscriptRef.current(sessionId);
+        await sendQueues.deliver(sessionId, "pending", first.id, () => {
+          const session = sessionsRef.current.find(s => s.id === sessionId);
+          if (!session || !ownsSendQueue(sessionId) ||
+              session.status === "running" || session.status === "starting") return false;
+          if (!first.relay && first.agentId && first.agentId !== session.agentId) {
+            showToast({ text: t("queue.changedAgent"), tone: "info" });
+            return false;
+          }
+          return true;
+        }, (next, delivery) => performSend(
           sessionId,
           next.composed,
           next.imageAttachments,
           next.composerSnap,
           {
             flushQueued: true,
+            delivery,
             remote: next.remote,
             relay: next.relay,
+            waitForTurn: next.waitForTurn,
             keepScroll: next.keepScroll,
           },
-        );
+        ));
       } finally {
         flushingSendRef.current.delete(sessionId);
       }
@@ -11157,13 +11037,28 @@ function AppMain() {
   // A5: per-item queue controls. pendingSendsRef stays the single source of
   // truth; every mutation bumps queuedStripTick so the strip re-renders and
   // the persistence effect (which depends on the tick) writes it out.
+  const restoreQueuedSend = useLatestCallback((sid: string, id: string) => {
+    const list = pendingSendsRef.current.get(sid);
+    const index = list?.findIndex(item => item.id === id) ?? -1;
+    const item = list?.[index];
+    if (!list || !item?.retryDraft || item.paused !== "failed" || item.relay || item.remote) return;
+    if (quotePinsById[sid]?.length || !restoreHeldDraft(sid, item.retryDraft)) {
+      showToast({ text: t("queue.editBusy"), tone: "info" });
+      return;
+    }
+    list.splice(index, 1);
+    if (!list.length) pendingSendsRef.current.delete(sid);
+    sendQueues.persist(sid);
+  });
+
   const removeQueuedSend = useLatestCallback((sessionId: string, index: number) => {
     const list = pendingSendsRef.current.get(sessionId);
     const item = list?.[index];
     if (!list || !item) return;
     list.splice(index, 1);
     if (list.length === 0) pendingSendsRef.current.delete(sessionId);
-    setQueuedStripTick((n) => n + 1);
+    if (!sendQueues.persist(sessionId)) return;
+    reportDelivery(item.relay, "withdrawn");
     showToast({
       text: t("app.queuedRemoved"),
       duration: 8000,
@@ -11173,7 +11068,7 @@ function AppMain() {
           const restored = pendingSendsRef.current.get(sessionId) ?? [];
           restored.splice(Math.min(index, restored.length), 0, item);
           pendingSendsRef.current.set(sessionId, restored);
-          setQueuedStripTick((n) => n + 1);
+          if (sendQueues.persist(sessionId)) reportDelivery(item.relay, "queued");
         },
       },
     });
@@ -11186,14 +11081,15 @@ function AppMain() {
     const [moved] = list.splice(from, 1);
     if (!moved) return;
     list.splice(to, 0, moved);
-    setQueuedStripTick((n) => n + 1);
+    sendQueues.persist(sessionId);
   });
 
   const clearQueuedSends = useLatestCallback((sessionId: string) => {
     const list = pendingSendsRef.current.get(sessionId);
     if (!list?.length) return;
     pendingSendsRef.current.delete(sessionId);
-    setQueuedStripTick((n) => n + 1);
+    if (!sendQueues.persist(sessionId)) return;
+    withdrawDeliveries(list);
     showToast({
       text: t("app.queueCleared"),
       duration: 8000,
@@ -11202,26 +11098,32 @@ function AppMain() {
         run: () => {
           const current = pendingSendsRef.current.get(sessionId) ?? [];
           pendingSendsRef.current.set(sessionId, [...list, ...current]);
-          setQueuedStripTick((n) => n + 1);
+          if (sendQueues.persist(sessionId)) list.forEach(item => reportDelivery(item.relay, "queued"));
         },
       },
     });
   });
 
-  const clearScheduledSends = useLatestCallback((sessionId: string) => {
-    const list = scheduledSendsRef.current.get(sessionId);
-    if (!list?.length) return;
-    scheduledSendsRef.current.delete(sessionId);
-    setQueuedStripTick((n) => n + 1);
+  const clearScheduledSends = useLatestCallback((sessionId: string, id?: string) => {
+    const rows = scheduledSendsRef.current.get(sessionId) ?? [];
+    const list = id ? rows.filter(item => item.id === id) : rows;
+    if (!list.length) return;
+    if (rows.length === list.length) scheduledSendsRef.current.delete(sessionId);
+    else scheduledSendsRef.current.set(sessionId, rows.filter(item => item.id !== id));
+    if (!sendQueues.persist(sessionId)) return;
     showToast({
-      text: t("app.scheduledCleared"),
+      text: t(id ? "queue.cancelled" : "app.scheduledCleared"),
       duration: 8000,
       action: {
         label: t("common.undo"),
         run: () => {
           const current = scheduledSendsRef.current.get(sessionId) ?? [];
-          scheduledSendsRef.current.set(sessionId, [...list, ...current]);
-          setQueuedStripTick((n) => n + 1);
+          if (list.some(item => item.atMs <= Date.now())) {
+            showToast({ text: t("queue.timePassed"), tone: "info" });
+            return;
+          }
+          scheduledSendsRef.current.set(sessionId, [...list, ...current].sort((a,b) => a.atMs - b.atMs));
+          sendQueues.persist(sessionId);
         },
       },
     });
@@ -11231,11 +11133,16 @@ function AppMain() {
     const list = pendingSendsRef.current.get(sessionId);
     const item = list?.[index];
     if (!list || !item) return;
+    if (olderHeadsRef.current[sessionId]?.problem) {
+      showToast({ text: t("history.unavailable"), tone: "info" });
+      return;
+    }
     list.splice(index, 1);
+    delete item.paused;
     item.waitForTurn = false;
     list.unshift(item);
     pendingSendsRef.current.set(sessionId, list);
-    setQueuedStripTick((n) => n + 1);
+    if (!sendQueues.persist(sessionId)) return;
     const status = sessionsRef.current.find((s) => s.id === sessionId)?.status;
     if (status === "running" || status === "starting") {
       void cancelLiveTurn(sessionId, { announce: false });
@@ -11268,209 +11175,143 @@ function AppMain() {
     }
   }, [availableSessions]);
 
-  /** Dismiss outside-project prompt without sending; restore draft to Composer. */
   const cancelPathGrant = useCallback(() => {
-    const prompt = pathGrantPrompt;
-    if (!prompt || pathGrantBusy) return;
+    if (!pathGrantPrompt || pathGrantBusy) return;
     setPathGrantPrompt(null);
-    // Composer already cleared the draft on submit — put the held text back.
-    setComposerPrefill({ text: prompt.text, token: Date.now() });
+    pathGrantPrompt.finish(false);
   }, [pathGrantPrompt, pathGrantBusy]);
 
-  /** Grant the folders, restart the agent if it is live, then send the held draft. */
-  const resolvePathGrant = useCallback(
-    async () => {
-      const prompt = pathGrantPrompt;
-      if (!prompt || pathGrantBusy) return;
-      setPathGrantBusy(true);
-      try {
-        let mustRestart = false;
-        const projectId =
-          sessionsRef.current.find((s) => s.id === prompt.sessionId)?.projectId ||
-          currentProjectId;
-        for (const item of prompt.paths) {
-          try {
-            const result = await grantWorkspaceRoot(projectId, item.dir, prompt.sessionId);
-            mustRestart = mustRestart || result.restartNeeded;
-          } catch (error) {
-            pushDebug({
-              sessionId: prompt.sessionId,
-              level: "warn",
-              source: "context",
-              summary: "grant workspace root failed",
-              detail: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-        if (mustRestart) {
-          // Scope is fixed at session/new — the live process cannot learn it.
-          await stopAcpSession(prompt.sessionId).catch(() => undefined);
-          acpBootstrapRef.current.delete(prompt.sessionId);
-          setSessionCapabilities(null);
-          setSessionStatusById(prompt.sessionId, "exited");
-          acpNeedsHistoryRef.current.add(prompt.sessionId);
-          pushDebug({
-            sessionId: prompt.sessionId,
-            level: "info",
-            source: "context",
-            summary: "reconnecting to apply new workspace roots",
-          });
-        }
-        void refreshProjectContext(projectId);
-        setQuotePinsById((current) => {
-          const sid = prompt.sessionId;
-          if (!(sid in current)) return current;
-          const next = { ...current };
-          delete next[sid];
-          return next;
-        });
-        setPathGrantPrompt(null);
-        // 经 ref 走最新 performSend（闭包不随渲染过期；telegram 管线同款做法）。
-        await telegramPerformSendRef.current(
-          prompt.sessionId,
-          prompt.text,
-          prompt.imageAttachments ?? [],
-          prompt.composerSnap,
-          { waitForTurn: prompt.sendIntent === "wait", keepScroll: prompt.keepScroll },
-        );
-      } finally {
-        setPathGrantBusy(false);
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pathGrantPrompt, pathGrantBusy, currentProjectId, pushDebug, refreshProjectContext, setSessionStatusById]
-  );
-
-  const handleAddProject = async () => {
-    const path = projectPath.trim();
-    if (!path) {
-      setProjectError("Enter a project folder path.");
-      return;
-    }
-    setProjectAdding(true);
-    setProjectError("");
+  const resolvePathGrant = useCallback(async () => {
+    const prompt = pathGrantPrompt;
+    if (!prompt || pathGrantBusy) return;
+    setPathGrantBusy(true);
+    const { sessionId, projectId, paths } = prompt;
+    let granted = false;
     try {
-      const project = await addProject(path);
-      setAvailableProjects((current) => [...current.filter((item) => item.id !== project.id), project]);
-      setCurrentProjectId(project.id);
-      setProjectDialogOpen(false);
-      setProjectPath("");
-      // Auto-open a conversation so ACP/composer are usable immediately.
-      await createSessionForProject(project.id, availableAgents[0]?.id ?? agents[0]!.id, project);
-      // First look at a new folder: show what this machine can lend it.
-      void refreshProjectContext(project.id);
+      const dirs = [...new Set(paths.map(item => item.dir))];
+      const result = await grantWorkspaceRoot(projectId, dirs, sessionId);
+      if (result.restartNeeded) {
+        try {
+          await restartAcpProcess(sessionId, "configuration");
+        } catch {
+          showToast({ text: t("perm.reconnectFailed"), tone: "error" });
+          return;
+        }
+      }
+      granted = true;
     } catch (error) {
-      setProjectError(String(error));
+      const detail = error instanceof Error ? error.message : String(error);
+      pushDebug({ sessionId, level: "warn", source: "context", summary: "grant workspace root failed", detail });
+      showToast({ text: t("perm.grantFailed"), tone: "error" });
     } finally {
-      setProjectAdding(false);
+      void refreshProjectContext(projectId);
+      setPathGrantBusy(false);
+      setPathGrantPrompt(null);
+      prompt.finish(granted);
     }
+  }, [pathGrantPrompt, pathGrantBusy, pushDebug, refreshProjectContext, restartAcpProcess, t]);
+
+  const handleAddProject = async (path: string) => {
+    const project = await addProject(path);
+    if (projectIsClosing(project.id)) return "project.inUse" as const;
+    let loaded: Session[];
+    try {
+      loaded = (await listProjectSessions(project.id)).map(asIdleOnLoad);
+    } catch (error) {
+      pushDebug({ level: "warn", source: "project", summary: "read project sessions failed", detail: String(error) });
+      return "project.readFailed" as const;
+    }
+    if (projectIsClosing(project.id)) return "project.inUse" as const;
+    const next = mergeProjectSessions(sessionsRef.current, loaded, project.id);
+    sessionsRef.current = next;
+    setAvailableSessions(current => mergeProjectSessions(current, loaded, project.id));
+    setAvailableProjects(current => upsertProject(current, project));
+    setOpenHereProjectId(project.id);
+    const existing = recentProjectSession(next, project.id, currentSessionIdRef.current);
+    if (existing) {
+      openSession(existing);
+    } else {
+      try {
+        await createSessionForProject(project.id, undefined, project);
+      } catch (error) {
+        pushDebug({ level: "warn", source: "project", summary: "open first conversation failed", detail: String(error) });
+        return "project.chatFailed" as const;
+      }
+    }
+    void refreshProjectContext(project.id);
   };
 
-  const handleDeleteProject = (projectId: string) => {
-    const project = availableProjects.find((item) => item.id === projectId);
-    if (!project) return;
-
-    const projectSessions = availableSessions.filter((session) => session.projectId === projectId);
-    for (const session of projectSessions) {
-      if (session.status === "starting" || session.status === "running" || session.status === "waiting") {
-        void stopAcpSession(session.id).catch(() => undefined);
-      }
-      // P1-2: same teardown as single-session delete.
-      forgetQuestionAttachmentDrafts(session.id);
-      forgetQuestionAttachmentFollowUps(session.id);
-      void deleteSessionApi(projectId, session.id).catch(() => undefined);
-      void browserCloseTabsForSession(session.id).catch(() => 0);
+  const handleDeleteProject = async (projectId: string, ticket: number) => {
+    const project = projectsRef.current.find(row => row.id === projectId);
+    if (!project || projectId === CHAT_PROJECT_ID || projectIsClosing(projectId)) return;
+    if (scanningProject.current === projectId || creatingProjectChats.current.has(projectId) || shelfRecovery.notice?.busy) {
+      showToast({ text: t("project.changing"), tone: "info" });
+      return;
     }
-
-    void deleteProjectApi(projectId).catch(() => undefined);
-
-    const remainingProjects = availableProjects.filter((item) => item.id !== projectId);
-    const removedSessionIds = new Set(projectSessions.map((session) => session.id));
-
-    setAvailableProjects(remainingProjects);
-    setAvailableSessions((current) => current.filter((session) => session.projectId !== projectId));
-    setOpenSessionIds((current) => current.filter((id) => !removedSessionIds.has(id)));
-    setSessionUsageById((current) => {
-      let changed = false;
-      const next = { ...current };
-      for (const id of removedSessionIds) {
-        if (id in next) {
-          delete next[id];
-          changed = true;
+    const result = await removeProjectRegistration(projectId, {
+      sessions: () => sessionsRef.current,
+      block: ({ id }) => {
+        if (!ownsAcpSession(id)) return "project.detached";
+        if (editorFor(id).current || pendingDeletesRef.current.has(id)) return "project.unfinished";
+        const signals = sessionPresentationSignals(id);
+        if (signals?.scheduledSend || pendingSendsRef.current.get(id)?.length) return "project.pending";
+        if (signals?.approvalPending || signals?.questionPending || signals?.activeBackgroundWork ||
+          preparingPromptsRef.current.has(id) || flushingSendRef.current.has(id) ||
+          reloadingSessionsRef.current.has(id) || acpBootstrapRef.current.has(id) ||
+          [...delegateMetaRef.current.values()].some(meta => !meta.finished && meta.parentId === id)) {
+          return "project.inUse";
         }
-      }
-      return changed ? next : current;
+      },
+      flush: id => isTauriRuntime() ? flushSessionTranscript(id) : Promise.resolve(true),
+      unregister: id => deleteProjectApi(id, ticket),
     });
-
-    if (currentProjectId === projectId) {
-      const nextProject = remainingProjects[0];
-      if (nextProject) {
-        setCurrentProjectId(nextProject.id);
-        const nextSession = availableSessions.find(
-          (session) => session.projectId === nextProject.id && !removedSessionIds.has(session.id)
-        );
-        if (nextSession) {
-          openSession(nextSession);
-        } else {
-          void createSessionForProject(nextProject.id);
-        }
-      } else {
-        setCurrentProjectId("");
-        setCurrentSessionId("");
-        setOpenSessionIds([]);
-        setViewMode("clean");
-        setSessionCapabilities(null);
-      }
-    }
-  };
-
-  // ── Center-workspace edge hover — detects mouse near chat area edges ──
-  const handleCenterMove = useCallback((e: React.MouseEvent) => {
-    // Selecting / dragging: never pop rail toggles under the pointer — that
-    // steals hit-testing and jumps the text selection (esp. right→left drags).
-    if (e.buttons !== 0) {
-      wasNearLeft.current = false;
-      wasNearRight.current = false;
-      if (edgeHoverTimers.current.left) clearTimeout(edgeHoverTimers.current.left);
-      if (edgeHoverTimers.current.right) clearTimeout(edgeHoverTimers.current.right);
-      setLeftEdgeHover(false);
-      setRightEdgeHover(false);
+    if (!result.ok) {
+      if (result.error) pushDebug({ level: "warn", source: "project", summary: "remove project failed", detail: String(result.error) });
+      showToast({ text: t(result.reason), tone: result.reason === "project.removeFailed" ? "error" : "info" });
       return;
     }
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const distLeft = e.clientX - rect.left;
-    const distRight = rect.right - e.clientX;
-    const nearLeft = distLeft < 32;
-    const nearRight = distRight < 32;
-
-    if (nearLeft) {
-      if (edgeHoverTimers.current.left) clearTimeout(edgeHoverTimers.current.left);
-      setLeftEdgeHover(true);
-      wasNearLeft.current = true;
-    } else if (wasNearLeft.current) {
-      wasNearLeft.current = false;
-      edgeHoverTimers.current.left = setTimeout(() => setLeftEdgeHover(false), 600);
+    const { ids } = result;
+    shelfRecovery.forgetProject(projectId);
+    const remaining = sessionsRef.current.filter(session => session.projectId !== projectId);
+    const removedFocus = ids.has(currentSessionIdRef.current);
+    const after = closeTabs(surfaceTreeBase(), [...ids]).state;
+    sessionsRef.current = remaining;
+    setAvailableSessions(current => current.filter(session => session.projectId !== projectId));
+    setAvailableProjects(current => current.filter(item => item.id !== projectId));
+    lastClosedTabsRef.current = lastClosedTabsRef.current.filter(id => !ids.has(id));
+    saveClosedTabs(lastClosedTabsRef.current);
+    commitSplit(after);
+    dropSessionRails(ids);
+    deliveryIssues.forget(ids);
+    setSessionUsageById(current => {
+      const next = { ...current };
+      for (const id of ids) delete next[id];
+      return next;
+    });
+    for (const id of ids) {
+      transcriptLoadedRef.current.delete(id);
+      acpSeqBySessionRef.current.delete(id);
+      acpSeqSeedRef.current.delete(id);
+      forgetTurn(turns, id);
+      void browserCloseTabsForSession(id).catch(() => 0);
     }
-
-    if (nearRight) {
-      if (edgeHoverTimers.current.right) clearTimeout(edgeHoverTimers.current.right);
-      setRightEdgeHover(true);
-      wasNearRight.current = true;
-    } else if (wasNearRight.current) {
-      wasNearRight.current = false;
-      edgeHoverTimers.current.right = setTimeout(() => setRightEdgeHover(false), 600);
+    if (removedFocus && !focusedSessionTabIndex(after)) {
+      const next = remaining.find(row => tabIdsFromTree(after).includes(row.id));
+      currentSessionIdRef.current = next?.id ?? "";
+      setCurrentSessionId(next?.id ?? "");
+      setCurrentProjectId(next?.projectId ?? "");
+      setActiveModelId(null);
+      setViewMode("clean");
+      if (!openTabIds(after).length) {
+        const fallback = remaining.find(row => !isDelegatedWorkerSession(row) && !row.presentation);
+        if (fallback) openSession(fallback);
+      }
+    } else if (currentProjectIdRef.current === projectId && !focusedSessionTabIndex(after)) {
+      setCurrentProjectId(remaining.find(row => row.id === currentSessionIdRef.current)?.projectId ?? "");
     }
-  }, []);
-
-  const handleCenterLeave = useCallback(() => {
-    wasNearLeft.current = false;
-    wasNearRight.current = false;
-    if (edgeHoverTimers.current.left) clearTimeout(edgeHoverTimers.current.left);
-    if (edgeHoverTimers.current.right) clearTimeout(edgeHoverTimers.current.right);
-    edgeHoverTimers.current.left = setTimeout(() => setLeftEdgeHover(false), 600);
-    edgeHoverTimers.current.right = setTimeout(() => setRightEdgeHover(false), 600);
-  }, []);
+    showToast({ text: t("project.removed", { name: project.name }), tone: "ok" });
+  };
 
   const tabGhostHint = useMemo(
     () => ghostHintForDrop(tabDropPreview, { atMax: leafCount(splitState) >= MAX_PANES }),
@@ -11620,15 +11461,22 @@ function AppMain() {
       setScheme(next);
     })),
     onAddProject: useLatestCallback(() => {
+      if (shelfRecovery.notice?.projects) return shelfRecovery.notice.retry();
       setProjectDialogOpen(true);
-      setProjectError("");
+    }),
+    onNewSpaceSession: useLatestCallback(async (space: Space) => {
+      try {
+        await createSessionForProject(space.projectId, undefined, undefined, null, space);
+      } catch (error) {
+        showToast({ text: t("space.createFailed"), detail: String(error), tone: "error" });
+      }
     }),
     onNewSession: useLatestCallback((projectId: string) => {
       createSessionForProject(projectId);
     }),
     onProjectSelect: useLatestCallback((projectId: string) => {
-      setCurrentProjectId(projectId);
-      const nextSession = availableSessions.find((session) => session.projectId === projectId);
+      if (projectIsClosing(projectId) || blockedByShelfRead(projectId)) return;
+      const nextSession = recentProjectSession(availableSessions, projectId, currentSessionIdRef.current);
       if (nextSession) {
         openSession(nextSession);
       } else {
@@ -11651,7 +11499,16 @@ function AppMain() {
     onNewChat: useLatestCallback(() => {
       void handleCreateChatSession();
     }),
-    onOpenPalette: useLatestCallback(() => setSettingsSection("general")),
+    onOpenCommands: useLatestCallback(() => setPaletteOpen(true)),
+    onOpenSettings: useLatestCallback(() => navigateSettings(settingsActive.current ? null : "general")),
+    onHome: useLatestCallback(() => {
+      setUsageActive(false);
+      setDiffTabActive(false);
+      setCouncilActive(false);
+      leaveWorkspaceSurface();
+      if (leftCollapsed) setLeftCollapsed(false);
+    }),
+    onUsage: useLatestCallback(() => openUsageTab()),
     onExportSession: useLatestCallback((session: Session) => {
       void handleExportTranscript(session);
     }),
@@ -11709,34 +11566,23 @@ function AppMain() {
   };
 
   /** A dialog beside `source` whose job is to look at it. */
-  const createWatcherBeside = async (source: Session, agentId: string) => {
-    const label = t("links.newLabel", { label: source.label });
-    const created =
-      source.projectId === CHAT_PROJECT_ID
-        ? await createChatSession(agentId, label, source.cwd || null)
-        : await createSessionApi(source.projectId, agentId);
-    if (!created) return null;
-    // Model and effort as last used with this agent. Permissions are not
-    // carried over: a reviewer has no business inheriting a bypass.
-    const last = getLastUsedDefaults(agentId);
-    const prefs: SessionComposerPrefs = last
-      ? {
-          preferredModel: last.modelId,
-          preferredEffort: last.effort,
-          preferredEffortId: last.effortId,
-        }
-      : {};
-    const row: Session = { ...created, label, labelSource: "manual", ...prefs };
-    void updateSessionLabel(row.id, label, "manual").catch(() => undefined);
-    if (last) void updateSessionPrefs(row.id, prefs).catch(() => undefined);
-    // `ensureAcpReady` reads the ref; the state commit comes a render later.
-    sessionsRef.current = [row, ...sessionsRef.current];
-    setAvailableSessions((current) => [row, ...current.filter((s) => s.id !== row.id)]);
+  const createWatcherBeside = async (source: Session, agentId: string, choice?: ReviewModel) => {
+    const agent = agentsRef.current.find(a => a.id === agentId && a.enabled && a.transport === "acp");
+    if (!agent || !canSelectAgent(agentId)) throw new Error(t("app.agentUnavailable", { id: agentId }));
+    const present = (id: string) => sessionsRef.current.some(s => s.id === id);
+    const ready = await prepareReviewSession(source, agent, choice,
+      () => present(source.id) && canSelectAgent(agentId) &&
+        agentsRef.current.some(a => a.id === agentId && a.enabled), present);
+    if (!ready) return null;
+    const { session: row, caps } = ready;
+    const publish = (current: Session[]) => [row, ...current.filter(s => s.id !== row.id)];
+    sessionsRef.current = publish(sessionsRef.current);
+    setAvailableSessions(publish);
+    setCapsById(current => ({ ...current, [row.id]: caps }));
     if (window.innerWidth >= 1100) {
-      const tree =
-        leafCount(splitStateRef.current) > 1
-          ? splitStateRef.current
-          : migrateFromFlat(openSessionIdsRef.current, currentSessionIdRef.current);
+      const tree = leafCount(splitStateRef.current) > 1
+        ? splitStateRef.current
+        : migrateFromFlat(openSessionIdsRef.current, currentSessionIdRef.current);
       const pane = paneOfSession(tree, source.id)?.id ?? tree.focusedPaneId;
       const next = splitPane(tree, pane, "right", row.id, { maxLeaves: MAX_PANES });
       if (next === tree) openSession(row);
@@ -11744,22 +11590,16 @@ function AppMain() {
     } else {
       openSession(row);
     }
-    const caps = await ensureAcpReady(row.id);
-    // Only a real read-only mode. Plan modes end in an approval card, which is
-    // not what a reviewer is for.
-    const readOnly = caps?.modes.find((mode) => /read[-_ ]?only|只读/i.test(`${mode.id} ${mode.label}`));
-    if (readOnly) persistComposerPrefs(row.id, { preferredMode: readOnly.id });
-    return { session: row, readOnly: Boolean(readOnly) };
+    return ready;
   };
 
-  const needsYouKey = [permissionPrompt, askPrompt, planApproval]
-    .flatMap((prompt) => (prompt?.sessionId ? [prompt.sessionId] : []))
-    .join("|");
+  const needsYouKey = [...new Set(promptAttention.map(prompt => prompt.sessionId))].join("|");
   const needsYouIds = useMemo(() => needsYouKey.split("|").filter(Boolean), [needsYouKey]);
   needsYouIdsRef.current = needsYouIds;
 
   const conversationLinks = useConversationLinks({
     mainWindow: !IS_DETACHED_WINDOW,
+    projects: availableProjects,
     sessions: availableSessions,
     agents: availableAgents,
     visibleIds: visibleIdsFromTree(splitStateRef.current),
@@ -11768,10 +11608,12 @@ function AppMain() {
     isStaffChat: isStaffChatSession,
     open: openSession,
     createWatcher: createWatcherBeside,
-    send: async (sid, prepared) => {
+    send: async (sid, prepared, route) => {
       // The card must land on the dialog's history, not on an empty rail.
       await loadSessionTranscriptRef.current(sid);
-      await performSend(sid, prepared.text, [], undefined, {
+      await performSend(sid, prepared.text, [], route ? {
+        reviewRoute: route, modelId: route.model?.id, modelLabel: route.model?.label, modeId: route.mode,
+      } : undefined, {
         remote: true,
         waitForTurn: true,
         relay: prepared,
@@ -11779,11 +11621,69 @@ function AppMain() {
     },
   });
 
+  const cancelSessionWorker = useLatestCallback(async (row: import("../lib/backgroundTasks").BackgroundTaskRow) => {
+    const target = stopTarget(row);
+    if (target?.type === "ledger") {
+      const task = delegateTasksById.get(target.id);
+      if (!task || task.chiefSessionId !== row.parentId || (task.workerSessionId ?? undefined) !== row.workerId
+        || !["proposed", "starting", "running", "waiting_user"].includes(task.status)) throw new Error(t("crew.stale"));
+      if (!(await delegationCancelTask(target.id)).ok) throw new Error(t("workbench.workerControlFailed"));
+    } else if (target?.type === "manual") {
+      const meta = delegateMetaRef.current.get(target.id);
+      const queued = row.parentId && delegateRetries.queued.get(row.parentId)?.some(job => job.ticket === target.id);
+      if (!queued && (!meta || meta.finished || meta.parentId !== row.parentId)) throw new Error(t("crew.stale"));
+      stopDelegate(target.id);
+    } else throw new Error(t("crew.stale"));
+  });
+
   const renderConversation = (session: Session) => {
+    const openWorker = (childId: string) => {
+      const known = availableSessions.find((item) => item.id === childId);
+      if (known) {
+        if (
+          !IS_DETACHED_WINDOW &&
+          window.innerWidth >= 1100 &&
+          !paneOfSession(splitStateRef.current, known.id)
+        ) {
+          handleOpenBeside(known, "right");
+        } else {
+          openSession(known);
+        }
+        return;
+      }
+      const loadWorker = session.projectId && session.projectId !== CHAT_PROJECT_ID
+        ? listSessions(session.projectId)
+        : listChatSessions();
+      void loadWorker.then((sessions) => {
+        const loaded = sessions.find((item) => item.id === childId);
+        if (!loaded) {
+          showToast({ text: t("workbench.workerGone"), tone: "error" });
+          return;
+        }
+        const next = asIdleOnLoad(loaded);
+        setAvailableSessions((current) => [
+          next,
+          ...current.filter((item) => item.id !== next.id),
+        ]);
+        if (
+          !IS_DETACHED_WINDOW &&
+          window.innerWidth >= 1100 &&
+          !paneOfSession(splitStateRef.current, next.id)
+        ) {
+          handleOpenBeside(next, "right");
+        } else {
+          openSession(next);
+        }
+      }).catch(reportWorkerError);
+    };
     void eventsTick[session.id];
     const events = eventsBySessionRef.current.get(session.id) ?? EMPTY_EVENTS;
     // A prompt only removes the composer once its card is actually on the rail;
     // hiding it for a card that never rendered leaves no way to answer.
+    const ask = questions.find(item => item.prompt.sessionId === session.id);
+    const plan = plans.find(item => item.prompt.sessionId === session.id);
+    const askPrompt = ask?.prompt ?? null;
+    const planApproval = plan?.prompt ?? null;
     const askOnRail = promptCardOnRail(events, askPrompt?.requestId);
     const planOnRail = promptCardOnRail(events, planApproval?.requestId);
     const hidesComposer = sessionHidesComposer(
@@ -11792,20 +11692,11 @@ function AppMain() {
       planOnRail ? planApproval : null,
     );
     const allEvents = publishedEventsForView(session.id);
-    const agent =
-      availableAgents.find((item) => item.id === session.agentId) ??
-      availableAgents[0] ??
-      agents[0]!;
-    const caps = capsById[session.id] ?? (session.id === currentSessionId ? sessionCapabilities : null);
+    const agent = agentForView(availableAgents, session.agentId);
+    const caps = capsById[session.id] ?? null;
     const queuedSends = pendingSendsRef.current.get(session.id) ?? [];
     const scheduledSends = scheduledSendsRef.current.get(session.id) ?? [];
-    const prefill =
-      composerPrefill &&
-      (composerPrefill.sessionId
-        ? composerPrefill.sessionId === session.id
-        : session.id === currentSessionId)
-        ? composerPrefill
-        : null;
+    const prefill = composerPrefills.find(item => item.sessionId === session.id);
     const ownerTask = staffController.tasks.find(
       (task) => task.workerSessionId === session.id,
     );
@@ -11854,7 +11745,7 @@ function AppMain() {
             onResume: resumeStaffTask,
             onOpenDeliverable: openStaffDeliverable,
             onExample: (text) => {
-              setComposerPrefill({ sessionId: session.id, text, token: Date.now() });
+              requestPrefill({ sessionId: session.id, text });
               setComposerAutoFocus(true);
             },
             projects: sessionStaff.allowedProjects
@@ -11864,8 +11755,8 @@ function AppMain() {
           }
         : null;
     return (
-      <>
-        <div className="conversation-surface">
+      <ConversationEntry>
+        <div className="conversation-surface" data-spec-session={session.id}>
         {delegatedParent ? (
           <div className="staff-worker-breadcrumb">
             <span>{t("agents.fromParent", { name: delegatedParent.label })}</span>
@@ -11906,6 +11797,22 @@ function AppMain() {
             }
           />
         ) : null}
+        {searchJump.busy && searchJump.sessionId === session.id && (
+          <div className="search-location" role="status">
+            <span>{t("palette.locating")}</span>
+            <button type="button" onClick={searchJump.cancel}>{t("common.cancel")}</button>
+          </div>
+        )}
+        <DeliveryNotice key={session.id} sessionId={session.id} store={deliveryIssues} retry={acpRetryRef} save={flushSessionTranscript} />
+        {olderHeadsRef.current[session.id]?.problem && (
+          <div className="conversation-history-error" role="alert">
+            <span>{t(olderHeadsRef.current[session.id]?.problem === "incomplete" ? "history.incomplete" : "history.unavailable")}</span>
+            <button type="button" disabled={olderHeadsRef.current[session.id]?.loading}
+              onClick={() => void retryHistory(session.id)}>
+              {t(olderHeadsRef.current[session.id]?.loading ? "history.retrying" : "history.reload")}
+            </button>
+          </div>
+        )}
         <SessionView
           agent={agent}
           events={conversationEvents}
@@ -11913,9 +11820,10 @@ function AppMain() {
           session={session}
           staffIdentity={staffIdentity}
           staffWork={staffChatWork}
-          olderCount={olderHeadsRef.current[session.id]?.firstLine ?? 0}
+          searchAnchor={searchJump.sessionId === session.id ? searchJump.anchor : null}
+          olderCount={olderHeadsRef.current[session.id]?.problem ? 0 : olderHeadsRef.current[session.id]?.firstLine ?? 0}
           olderLoading={olderHeadsRef.current[session.id]?.loading ?? false}
-          onLoadOlder={() => void loadOlderTranscriptRef.current(session.id)}
+          onLoadOlder={() => historyPager.previous(session.id)}
           webReplyWidthPercent={webReplyWidthPercent}
           onWebReplyWidthChange={(value) => {
             setWebReplyWidthPercent(value);
@@ -11931,20 +11839,17 @@ function AppMain() {
               : undefined
           }
           signInBusy={signInBusy}
-          onUpdate={
-            agent.id === "grok-build" || agent.id === "grok"
-              ? () => void handleGrokUpdate(agent.id)
-              : undefined
-          }
-          updateBusy={updateBusy}
+          onManageAgent={() => requestOpenSettings("agent-management")}
           onSessionStatusChange={handleSessionStatusChange}
-          onEditResend={(anchor, text) => void handleEditResend(anchor, text)}
+          promptEditor={editorFor(session.id)}
+          onEditResend={(anchor, text, keepHint) => handleEditResend(session.id, anchor, text, keepHint)}
           onForkReply={(anchor) => void handleForkFromReply(session.id, anchor)}
           onShareReply={
             conversationLinks.canShare(session)
               ? (text, at) => conversationLinks.openMenu(session, at, text)
               : undefined
           }
+          receiptFor={conversationLinks.receiptFor}
           sendBack={conversationLinks.sendBackFor(session)}
           onOpenRelaySource={conversationLinks.openById}
           quotePins={quotePinsById[session.id] ?? []}
@@ -11955,58 +11860,18 @@ function AppMain() {
           projectId={session.projectId || currentProjectId}
           onFilesRestored={() => void refreshChangedFiles()}
           allEvents={allEvents}
-          onSubtaskStop={(childId) => {
-            void cancelAcpSession(childId).catch(() => undefined);
-            finalizeDelegateChildRef.current(childId, "cancelled", t("app.stoppedByUser"));
-          }}
-          onAgentSubtaskStop={(taskId) => {
-            void delegationCancelTask(taskId).catch(() => undefined);
-          }}
+          onSubtaskStop={stopDelegate}
+          onAgentSubtaskStop={cancelWorker}
           onAgentSubtaskInterrupt={(taskId) => {
-            void delegationInterruptTask(taskId).catch(() => undefined);
+            void delegationInterruptTask(taskId).catch(reportWorkerError);
           }}
-          onAgentSubtaskSend={(taskId, text) => {
-            void delegationSendTask(taskId, text, true).catch(() => undefined);
+          onAgentSubtaskSend={async (taskId, text) => {
+            await delegationSendTask(taskId, text, true);
           }}
-          onAgentSubtaskOpen={(childId) => {
-            const known = availableSessions.find((item) => item.id === childId);
-            if (known) {
-              if (
-                !IS_DETACHED_WINDOW &&
-                window.innerWidth >= 1100 &&
-                !paneOfSession(splitStateRef.current, known.id)
-              ) {
-                handleOpenBeside(known, "right");
-              } else {
-                openSession(known);
-              }
-              return;
-            }
-            const loadWorker = session.projectId && session.projectId !== CHAT_PROJECT_ID
-              ? listSessions(session.projectId)
-              : listChatSessions();
-            void loadWorker.then((sessions) => {
-              const loaded = sessions.find((item) => item.id === childId);
-              if (!loaded) return;
-              const next = asIdleOnLoad(loaded);
-              setAvailableSessions((current) => [
-                next,
-                ...current.filter((item) => item.id !== next.id),
-              ]);
-              if (
-                !IS_DETACHED_WINDOW &&
-                window.innerWidth >= 1100 &&
-                !paneOfSession(splitStateRef.current, next.id)
-              ) {
-                handleOpenBeside(next, "right");
-              } else {
-                openSession(next);
-              }
-            }).catch(() => undefined);
-          }}
+          onAgentSubtaskOpen={openWorker}
           onSubtaskQuote={(summary) => {
             const block = `> ${summary.replace(/\n/g, "\n> ").slice(0, 2000)}\n\n`;
-            setComposerPrefill({ sessionId: session.id, text: block, token: Date.now() });
+            requestPrefill({ sessionId: session.id, text: block });
           }}
           onSubtaskRetry={(childId) => {
             const startEv = (
@@ -12018,15 +11883,25 @@ function AppMain() {
                 e.sessionId === session.id,
             );
             if (!startEv || startEv.type !== "subtask_started") return;
-            const projectId = session.projectId || currentProjectId;
-            void handleDelegate(session.id, projectId, {
+            const job = delegateRetries.enqueue({
+              sourceId: childId,
+              parentId: session.id,
+              projectId: session.projectId || currentProjectId,
               agentId: startEv.agentId,
+              agentLabel: startEv.agentLabel || startEv.agentId,
               modelId: startEv.modelId,
-              prompt: startEv.prompt.replace(t("app.queuedPromptPrefix"), ""),
+              prompt: startEv.prompt,
             });
+            if (!job) {
+              showToast({ text: t("workbench.retryBusy"), tone: "info" });
+              return;
+            }
+            updateSessionEvents(session.id, current => [...current, retryCard(job)], { publish: true });
+            drainDelegateQueueRef.current(session.id);
           }}
           streamPrompt={{
-            liveAsk: askPrompt?.sessionId === session.id ? askPrompt : null,
+            liveAsk: askPrompt,
+            planDraftOwner: planApproval,
             livePlan:
               planApproval?.sessionId === session.id
                 ? {
@@ -12041,124 +11916,27 @@ function AppMain() {
                         .join("\n"),
                   }
                 : null,
-            askBusy,
-            planBusy: planApprovalBusy,
-            onAskSubmit: (answers) => void handleAskSubmit(answers),
-            onAskDecline: () => void handleAskDecline(),
-            onPlanAnswer: (decision, feedback) => handlePlanApproval(decision, feedback),
-            onPlanPermissionChoose: (optionId) => void handlePlanPermissionChoose(optionId),
+            askBusy: ask?.busy,
+            planBusy: plan?.busy,
+            askFailed: ask?.failed,
+            planFailed: plan?.failed,
+            onAskSubmit: (answers, followUp) => void handleAskSubmit(askPrompt, answers, followUp),
+            onAskDecline: () => void handleAskDecline(askPrompt),
+            onPlanAnswer: (decision, feedback) => handlePlanApproval(planApproval, decision, feedback),
+            onPlanPermissionChoose: (optionId) => void handlePlanPermissionChoose(planApproval, optionId),
           }}
         />
         </div>
         {conversationLinks.stripsFor(session)}
         <div className="composer-slot">
-        <div className="composer-slot__notices">
-        {queuedSends.length > 0 && (() => {
-          const waitsForTurn = queuedSends.every((q) => q.waitForTurn === true);
-          return (
-            <div
-              className="queued-strip queued-strip--list"
-              title={t(waitsForTurn ? "app.queuedWaitTitle" : "app.interjectTitle")}
-            >
-              <div className="queued-strip__head">
-                <span className="queued-strip__badge">
-                  {t(waitsForTurn ? "app.queuedWaitCount" : "app.interjectCount", {
-                    n: queuedSends.length,
-                  })}
-                </span>
-                <span className="queued-strip__text">
-                  {t("app.queueDragHint")}
-                </span>
-                <button
-                  type="button"
-                  className="queued-strip__dismiss"
-                  title={t(waitsForTurn ? "app.cancelQueuedWait" : "app.cancelInterject")}
-                  onClick={() => clearQueuedSends(session.id)}
-                >
-                  {t("common.cancel")}
-                </button>
-              </div>
-              <ol className="queued-strip__list">
-                {queuedSends.map((q, index) => {
-                  const preview =
-                    q.composed.length > 64 ? `${q.composed.slice(0, 64)}…` : q.composed;
-                  return (
-                    <li
-                      key={`${index}:${q.composed.slice(0, 24)}`}
-                      className="queued-strip__row"
-                      draggable
-                      onDragStart={(event) => {
-                        event.dataTransfer.effectAllowed = "move";
-                        event.dataTransfer.setData("text/plain", String(index));
-                      }}
-                      onDragOver={(event) => {
-                        event.preventDefault();
-                        event.dataTransfer.dropEffect = "move";
-                      }}
-                      onDrop={(event) => {
-                        event.preventDefault();
-                        const from = Number(event.dataTransfer.getData("text/plain"));
-                        if (Number.isInteger(from)) reorderQueuedSend(session.id, from, index);
-                      }}
-                    >
-                      <span className="queued-strip__grip" aria-hidden>
-                        ⋮⋮
-                      </span>
-                      <span className="queued-strip__row-text" title={q.composed}>
-                        {preview}
-                      </span>
-                      <span className="queued-strip__tag">
-                        {t(q.waitForTurn ? "app.queueTagWait" : "app.queueTagInterject")}
-                      </span>
-                      <button
-                        type="button"
-                        className="queued-strip__action"
-                        title={t("app.sendQueuedNow")}
-                        onClick={() => sendQueuedSendNow(session.id, index)}
-                      >
-                        {t("app.sendNow")}
-                      </button>
-                      <button
-                        type="button"
-                        className="queued-strip__action"
-                        title={t("common.remove")}
-                        aria-label={t("common.remove")}
-                        onClick={() => removeQueuedSend(session.id, index)}
-                      >
-                        ×
-                      </button>
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-          );
-        })()}
-        {scheduledSends.length > 0 && (() => {
-          const pad = (n: number) => String(n).padStart(2, "0");
-          const fmt = (ms: number) => {
-            const d = new Date(ms);
-            return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-          };
-          const preview = scheduledSends
-            .map((item) => `${fmt(item.atMs)} ${item.composed.length > 28 ? `${item.composed.slice(0, 28)}…` : item.composed}`)
-            .join(t("common.listSep"));
-          return (
-            <div className="queued-strip" title={t("app.scheduledTitle")}>
-              <span className="queued-strip__badge">{t("app.scheduledCount", { n: scheduledSends.length })}</span>
-              <span className="queued-strip__text">{preview}</span>
-              <button
-                type="button"
-                className="queued-strip__dismiss"
-                title={t("app.cancelSchedule")}
-                onClick={() => clearScheduledSends(session.id)}
-              >
-                {t("common.cancel")}
-              </button>
-            </div>
-          );
-        })()}
-        </div>
+        {(queuedSends.length > 0 || scheduledSends.length > 0) && (
+          <div className="composer-slot__notices">
+            <PendingMessages key={session.id} session={session} agent={agent.label} revision={queuedStripTick}
+              pending={queuedSends} scheduled={scheduledSends}
+              send={sendQueuedSendNow} edit={restoreQueuedSend} remove={removeQueuedSend} reorder={reorderQueuedSend}
+              clear={clearQueuedSends} cancel={clearScheduledSends} />
+          </div>
+        )}
         <div
           className={
             hidesComposer
@@ -12167,6 +11945,8 @@ function AppMain() {
           }
           aria-hidden={hidesComposer}
         >
+        {!hidesComposer && <SessionWorkers key={session.id} sessionId={session.id}
+          tasks={backgroundTasks} events={conversationEvents} onOpen={openWorker} onCancel={cancelSessionWorker} />}
         <Composer
           key={`${session.id}:${session.agentId}`}
           agent={agent}
@@ -12180,8 +11960,7 @@ function AppMain() {
             setMemoRevision((rev) => rev + 1);
             void memoList().then((rows) => setMemoCount(rows.length));
           }}
-          contextUsed={sessionUsageById[session.id]?.contextUsed ?? null}
-          contextSize={sessionUsageById[session.id]?.contextSize ?? null}
+          contextUsage={sessionUsageById[session.id]}
           getSessionInfo={() => {
             // The focused dialog reuses the live fold the usage state already
             // drives; another pane's dialog is folded on demand (popover open).
@@ -12190,9 +11969,15 @@ function AppMain() {
                 ? sessionStats
                 : foldSessionStats(events, session.id, { settled: true, agentId: session.agentId });
             const lines = sessionChangeLines(events, session.id);
-            return { stats, changeAdd: lines?.add ?? null, changeDel: lines?.del ?? null };
+            const recovery = agent.transport !== "acp" || staffIdentity ? undefined
+              : pendingHandoff(events, session.id) ? "handoff"
+              : events.some(e => e.type === "user_message" && e.sessionId === session.id) ? "local"
+              : undefined;
+            return { stats, changeAdd: lines?.add ?? null, changeDel: lines?.del ?? null, recovery };
           }}
           onRestartAgentSession={handleRestartAgentSession}
+          onReconnectAgent={handleReconnectAgent}
+          reconnecting={reconnecting.has(session.id)}
           autoFocus={
             composerAutoFocus &&
             session.id === currentSessionId &&
@@ -12200,24 +11985,14 @@ function AppMain() {
           }
           isFocused={session.id === currentSessionId}
           onEmptyActivate={() => {
-            if (session.id.startsWith("session-empty-") || !session.id) {
-              setComposerAutoFocus(true);
-              void handleCreateChatSession(session.agentId);
+            if ((session.id.startsWith("session-empty-") || !session.id) && canSelectAgent(session.agentId)) {
+              void openPlaceholder(session.id, session.agentId);
             }
           }}
-          onProviderKeysChanged={handleProviderKeysChanged}
-          onAgentBinaryUpdated={handleAgentBinaryUpdated}
-          onAgentsReload={async () => {
-            try {
-              const next = await listAgents();
-              if (next.length > 0) setAvailableAgents(next);
-            } catch {
-              /* ignore */
-            }
-          }}
+          onProviderKeysChanged={() => handleProviderKeysChanged(session.id)}
           capabilities={caps}
-          prefillText={prefill?.text ?? null}
-          prefillToken={prefill?.token ?? 0}
+          prefill={prefill}
+          onPrefill={resolvePrefill}
           imageAttachmentInjection={
             composerImageInjection?.sessionId === session.id
               ? {
@@ -12231,7 +12006,6 @@ function AppMain() {
               current?.token === token ? null : current,
             );
           }}
-          initialImageAttachments={composerImageAttachmentsBySession[session.id] ?? []}
           onImageAttachmentsChange={handleComposerImageAttachmentsChange}
           sessionPrefs={{
             preferredModel: session.preferredModel,
@@ -12249,16 +12023,19 @@ function AppMain() {
           onPasteText={(text) => conversationLinks.notePaste(session, text)}
           onInterrupt={() => void cancelLiveTurn(session.id, { announce: true })}
           onSend={(text, droppedPaths, imageAttachments, opts, _sessionId, sendIntent, keepScroll) =>
-            void handleSend(text, droppedPaths, imageAttachments, opts, session.id, sendIntent, keepScroll)
+            handleSend(text, droppedPaths, imageAttachments, opts, session.id, sendIntent, keepScroll)
           }
           onScheduleSend={(atMs, text, droppedPaths, imageAttachments, opts) =>
-            void handleScheduleSend(atMs, text, droppedPaths, imageAttachments, opts, session.id)
+            handleScheduleSend(atMs, text, droppedPaths, imageAttachments, opts, session.id)
           }
           onActiveModelChange={session.id === currentSessionId ? setActiveModelId : undefined}
           sessionEvents={events}
           availableCommands={slashCommandsById[session.id] ?? null}
           onWarmAgent={() => warmAcp(session.id)}
-          onEnsureAgentReady={async () => {
+          onEnsureAgentReady={async modelSwitch => {
+            const active = sessionTransition(session.id);
+            if ((active && !(modelSwitch && active.kind === "model")) ||
+                sessionsRef.current.find(s => s.id === session.id)?.agentId !== agent.id) return false;
             if (agent.transport !== "acp") return true;
             try {
               await ensureAcpReady(session.id);
@@ -12271,7 +12048,7 @@ function AppMain() {
         />
         </div>
         </div>
-      </>
+      </ConversationEntry>
     );
   };
 
@@ -12437,7 +12214,7 @@ function AppMain() {
               : createSessionForProject(projectId);
           void create.then((session) => {
             if (!session) return;
-            setComposerPrefill({ sessionId: session.id, text: memoPrompt(picked, intent), token: Date.now() });
+            requestPrefill({ sessionId: session.id, text: memoPrompt(picked, intent) });
           });
         }}
       />
@@ -12503,21 +12280,46 @@ function AppMain() {
   );
 
   return (
-    <main className="app-shell">
+    <main className={IS_DETACHED_WINDOW ? "app-shell" : "app-shell has-app-dock"}
+      style={{ "--app-dock-width": DOCK_WIDTH + "px" } as CSSProperties}>
+      {!IS_DETACHED_WINDOW && <nav className="app-dock" ref={setDockHost} aria-label={t("workspace.navigation")} />}
       <div
-        ref={workspaceGridRef}
+        {...(settingsSection ? { inert: "", "aria-hidden": true } : {})}
         className={`workspace-grid${leftCollapsed || IS_DETACHED_WINDOW ? " is-left-collapsed" : ""}${rightCollapsed ? " is-right-collapsed" : ""}${IS_DETACHED_WINDOW ? " is-detached" : ""}${workspaceSplit && !(councilOpen && !IS_DETACHED_WINDOW) ? " is-split-lifted" : ""}`}
         style={
           {
-            "--left-panel-width": `${leftWidth}px`,
-            "--right-panel-width": `${style === "classic" ? rightWidth : Math.max(rightWidth, RIGHT_PANEL_MIN_SOFT)}px`,
+            "--left-panel-width": `${leftRail.width}px`,
+            "--right-panel-width": `${rightRail.width}px`,
           } as CSSProperties
         }
       >
+        {!IS_DETACHED_WINDOW && (
+          <button
+            className={leftCollapsed && doneUnreadIds.size ? "rail-toggle rail-toggle--left is-done" : "rail-toggle rail-toggle--left"}
+            type="button"
+            aria-expanded={!leftCollapsed}
+            aria-label={t(leftCollapsed ? "palette.expandLeft" : "palette.collapseLeft")}
+            title={leftCollapsed && doneUnreadIds.size ? t("app.doneUnreadHint") :
+              t(leftCollapsed ? "palette.expandLeft" : "palette.collapseLeft")}
+            onClick={() => setLeftCollapsed(!leftCollapsed)}
+          >
+            <PanelLeft size={15} strokeWidth={1.6} aria-hidden />
+          </button>
+        )}
         {/* Left sidebar: full height (spans both rows) */}
-        <aside className={leftCollapsed || IS_DETACHED_WINDOW ? "left-rail is-collapsed" : "left-rail"} aria-label="Projects and sessions">
+        <aside className={leftCollapsed || IS_DETACHED_WINDOW ? "left-rail is-collapsed" : "left-rail"}
+          {...(leftCollapsed || IS_DETACHED_WINDOW ? { inert: "" } : {})}
+          aria-label={t("workspace.sidebar")}>
           {!IS_DETACHED_WINDOW && (
           <MemoProjectShelf
+            dockHost={dockHost}
+            dockPage={settingsSection ? "settings" : usageActive ? "usage" : councilActive ? "council" : memoActive ? "memo" : "home"}
+            leaveSettings={settingsNav.leave}
+            onHome={shelfStable.onHome}
+            onUsage={shelfStable.onUsage}
+            spaces={projectSpaces}
+            onNewSpaceSession={shelfStable.onNewSpaceSession}
+            recovery={shelfRecovery.notice}
             agents={availableAgents}
             projects={shelfProjects}
             sessions={shelfVisibleSessions}
@@ -12563,7 +12365,8 @@ function AppMain() {
             memoSessions={shelfVisibleMemoSessions}
             onChatSessionSelect={openChatSession}
             onNewChat={shelfStable.onNewChat}
-            onOpenPalette={shelfStable.onOpenPalette}
+            onOpenCommands={shelfStable.onOpenCommands}
+            onOpenSettings={shelfStable.onOpenSettings}
             onExportSession={shelfStable.onExportSession}
             sessionPresentationSignals={shelfStable.sessionPresentationSignals}
             needsYouIds={needsYouIds}
@@ -12579,22 +12382,12 @@ function AppMain() {
             onToggleStaffPause={shelfStable.onToggleStaffPause}
           />
           )}
-          {!leftCollapsed && !IS_DETACHED_WINDOW && (
-            <button
-              type="button"
-              className={resizingSide === "left" ? "panel-resizer panel-resizer--left is-dragging" : "panel-resizer panel-resizer--left"}
-              aria-label="Resize projects panel"
-              title="Drag to resize"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                setResizingSide("left");
-              }}
-            />
-          )}
+          {!leftCollapsed && !IS_DETACHED_WINDOW && <RailResizer rail={leftRail} />}
         </aside>
 
         <ToastStack />
         {conversationLinks.menuNode}
+        {searchJump.excerpt && <SearchExcerpt excerpt={searchJump.excerpt} onClose={searchJump.clear} />}
         {paletteOpen && (
           <CommandPalette
             sessions={projectOnlySessions.filter(
@@ -12607,18 +12400,18 @@ function AppMain() {
                 session.presentation?.state !== "archived" &&
                 !pendingDeleteIds.has(session.id),
             )}
-            bodySearch={(query) =>
+            bodySearch={(query, run) =>
               transcriptSearch(
                 query,
                 [...projectOnlySessions, ...chatSessions, ...memoSessions]
-                  .filter((s) => !pendingDeleteIds.has(s.id))
-                  .map((s) => ({
-                    id: s.id,
-                    label: s.label,
-                  })),
+                  .filter(s => s.presentation?.state !== "archived" && !pendingDeleteIds.has(s.id))
+                  .sort((a, b) => sessionRecency(b) - sessionRecency(a))
+                  .map(({ id, label }) => ({ id, label })),
+                12,
+                run,
               )
             }
-            onOpenBodyHit={handleOpenBodyHit}
+            onOpenBodyHit={searchJump.open}
             sessionLabelById={(id) =>
               projectOnlySessions.find((s) => s.id === id)?.label ??
               chatSessions.find((s) => s.id === id)?.label ??
@@ -12631,12 +12424,7 @@ function AppMain() {
             agentLabel={(agentId) => availableAgents.find((a) => a.id === agentId)?.label ?? agentId}
             onOpenSession={openSession}
             onOpenChat={openChatSession}
-            onSelectProject={(projectId) => {
-              setCurrentProjectId(projectId);
-              const nextSession = availableSessions.find((session) => session.projectId === projectId);
-              if (nextSession) openSession(nextSession);
-              else void createSessionForProject(projectId);
-            }}
+            onSelectProject={shelfStable.onProjectSelect}
             onClose={() => setPaletteOpen(false)}
             actions={[
               // 前两项固定：开始使用（引导）与模型设置（2026-11-27 用户定案）。
@@ -12662,6 +12450,13 @@ function AppMain() {
                 primary: true,
                 group: "settings",
                 run: () => openModelSettings(),
+              },
+              {
+                id: "agent-management",
+                label: t("agents.manage"),
+                hint: t("agents.manageHint"),
+                group: "settings",
+                run: () => requestOpenSettings("agent-management"),
               },
               {
                 id: "delegation-routing",
@@ -12722,7 +12517,7 @@ function AppMain() {
                 hint: t("allPlugins.paletteOpenHint"),
                 group: "workspace",
                 run: () => {
-                  setRightCollapsed(false);
+                  setRightCollapsed(false, false);
                   window.setTimeout(() => {
                     window.dispatchEvent(new CustomEvent("marionette:reveal-plugins"));
                   }, 160);
@@ -12762,7 +12557,7 @@ function AppMain() {
                 hint: t("palette.openModelShareHint"),
                 group: "workspace",
                 run: () => {
-                  if (leftCollapsed) setLeftCollapsed(false);
+                  if (leftCollapsed) setLeftCollapsed(false, false);
                   window.setTimeout(() => requestOpenEngine(), leftCollapsed ? 80 : 0);
                 },
               },
@@ -12922,7 +12717,6 @@ function AppMain() {
                 group: "create",
                 run: () => {
                   setProjectDialogOpen(true);
-                  setProjectError("");
                 },
               },
               ...(lastClosedTabsRef.current.length > 0
@@ -12947,13 +12741,13 @@ function AppMain() {
                 id: "toggle-left",
                 label: leftCollapsed ? t("palette.expandLeft") : t("palette.collapseLeft"),
                 group: "workspace",
-                run: () => setLeftCollapsed((value) => !value),
+                run: () => setLeftCollapsed(!leftCollapsed),
               },
               {
                 id: "toggle-right",
                 label: rightCollapsed ? t("v2dialogs.expandRight") : t("v2dialogs.collapseRight"),
                 group: "workspace",
-                run: () => setRightCollapsed((value) => !value),
+                run: () => setRightCollapsed(!rightCollapsed),
               },
               {
                 id: "appearance",
@@ -12976,7 +12770,7 @@ function AppMain() {
               {
                 id: "language",
                 // Bilingual label so the entry stays searchable in both locales.
-                label: "切换语言 / Switch language",
+                label: t("palette.languageSwitch"),
                 group: "settings",
                 run: () => void applyLocale(nextLocale(getLocale())),
               },
@@ -13016,10 +12810,14 @@ function AppMain() {
 
         <GettingStartedGuide
           agents={availableAgents}
-          hasSessions={availableSessions.length > 0 || chatSessions.length > 0 || memoSessions.length > 0}
+          firstRun={firstRun}
           open={gettingStartedOpen}
-          onClose={() => setGettingStartedOpen(false)}
-          onCreateChat={() => void handleCreateChatSession()}
+          suspended={!!settingsSection}
+          onClose={() => { setGettingStartedOpen(false); setFirstRun(false); }}
+          onCreateChat={async (id) => {
+            const created = await handleCreateChatSession(id);
+            return created?.agentId === id;
+          }}
         />
 
         {diagnosticOpen && diagnosticSnapshot && (
@@ -13038,6 +12836,8 @@ function AppMain() {
         <div className="workspace-titlebar">
           {!workspaceSplit ? (
           <MemoSessionTabs
+            projectFilterId={IS_DETACHED_WINDOW ? undefined : displaySession.projectId}
+            onProjectFilterChange={IS_DETACHED_WINDOW ? undefined : shelfStable.onProjectSelect}
             openSessions={openSessions}
             session={displaySession}
             doneUnreadIds={doneUnreadIds}
@@ -13189,45 +12989,25 @@ function AppMain() {
             </>
           )}
           <div className="workspace-titlebar__spacer" data-tauri-drag-region />
-          <WindowControls />
+          <WindowControls>
+            <button
+              className="rail-toggle rail-toggle--right"
+              type="button"
+              aria-expanded={!rightCollapsed}
+              aria-label={t(rightCollapsed ? "v2dialogs.expandRight" : "v2dialogs.collapseRight")}
+              title={t(rightCollapsed ? "v2dialogs.expandRight" : "v2dialogs.collapseRight")}
+              onClick={() => setRightCollapsed(!rightCollapsed)}
+            >
+              <PanelRight size={15} strokeWidth={1.6} aria-hidden />
+            </button>
+          </WindowControls>
         </div>
 
-        {/* Center workspace — hover edges to reveal sidebar toggle buttons */}
+        {/* Center workspace */}
         <section
           className={`center-workspace${centerUsesSingleSurface ? " is-split" : ""}${mergeTargetActive ? " is-merge-target" : ""}`}
-          aria-label="Active workspace"
-          onMouseMove={handleCenterMove}
-          onMouseLeave={handleCenterLeave}
+          aria-label={t("workspace.active")}
         >
-          {/* Absolute inside center: always inset from the seam, never overlaps the rail border */}
-          {(leftCollapsed || leftEdgeHover) && (
-            <button
-              type="button"
-              className={`floating-trigger floating-trigger--center-left${leftEdgeHover ? " is-visible" : ""}${leftCollapsed && doneUnreadIds.size > 0 ? " is-done" : ""}`}
-              onClick={() => setLeftCollapsed(!leftCollapsed)}
-              aria-label={leftCollapsed ? "Show projects and sessions" : "Hide projects and sessions"}
-              title={
-                leftCollapsed && doneUnreadIds.size > 0
-                  ? t("app.doneUnreadHint")
-                  : leftCollapsed
-                    ? "Show projects and sessions"
-                    : "Hide projects and sessions"
-              }
-            >
-              {leftCollapsed ? <ChevronRight size={12} /> : <ChevronLeft size={12} />}
-            </button>
-          )}
-          {(rightCollapsed || rightEdgeHover) && (
-            <button
-              type="button"
-              className={`floating-trigger floating-trigger--center-right${rightEdgeHover ? " is-visible" : ""}`}
-              onClick={() => setRightCollapsed(!rightCollapsed)}
-              aria-label={rightCollapsed ? "Show information panel" : "Hide information panel"}
-              title={rightCollapsed ? "Show information panel" : "Hide information panel"}
-            >
-              {rightCollapsed ? <ChevronLeft size={12} /> : <ChevronRight size={12} />}
-            </button>
-          )}
           {councilActive && !IS_DETACHED_WINDOW ? (
             // 圆桌 as a tab page: only the conversation-flow column switches
             // (shelf and context panel stay). Esc / × closes the tab.
@@ -13280,6 +13060,8 @@ function AppMain() {
           ) : workspaceSplit ? (
             <SplitWorkspace
               state={splitState}
+              paneLabel={(id) => availableSessions.find(s => s.id === id)?.label ??
+                (id === "memo" ? t("session.memoBox") : documentTabPath(id)?.split(/[\\/]/).pop() ?? t("browser.tabTitle"))}
               dropPreview={tabDropPreview}
               dropPanes={dropPanes}
               geometry="per-pane"
@@ -13383,6 +13165,7 @@ function AppMain() {
           </Suspense>
         )}
 
+        <ViewBoundary area="rail" owner={currentSessionId}>
         <ContextPanel
           collapsed={rightCollapsed}
           onCollapse={() => setRightCollapsed(true)}
@@ -13396,7 +13179,7 @@ function AppMain() {
           changedFilesNote={changedFilesNote}
           onRefreshChangedFiles={() => void refreshChangedFiles()}
           gitBranch={gitBranch}
-          {...(previewScene() === "ref"
+          {...(previewScene() === "ref" && displaySession.id === SCENE_SESSION_GREET_ID
             ? {}
             : {
                 sessionInfoEnvironment: railEnvironment({
@@ -13405,19 +13188,23 @@ function AppMain() {
                   isChat: displaySession.projectId === CHAT_PROJECT_ID,
                   branch: gitBranch,
                   changeCount: changedFiles.length,
+                  devServers: serviceRowsForSession(localServices, acpTerminals, displaySession.id, terminalStatus.stale),
                 }),
               })}
           onOpenSessionProject={() => {
             if (currentProject?.rootPath) void revealInFileManager(currentProject.rootPath).catch(() => undefined);
           }}
           onOpenSessionChanges={() => openDiffTab()}
+          onOpenSessionDevServer={server => {
+            if (server.origin && server.serviceKey && !server.unavailable) void openLocalService(server.origin, server.serviceKey);
+          }}
           onCommitAndPush={handleCommitAndPush}
           onOpenDiff={(path) => void handleOpenDiff(path)}
           seenImages={seenImages}
           seenImagesSupport={seenImageSupport}
           seenImagesNotSentText={
             seenImageSupport === "no"
-              ? sessionCapabilities?.agentPromptImage === false
+              ? seenInput === "agent"
                 ? t("seenImages.notSentAgent", { agent: currentAgent.label })
                 : t("seenImages.notSentModel", { model: prettyModelTrigger(null, seenModelId) })
               : null
@@ -13425,12 +13212,17 @@ function AppMain() {
           seenImagesTruncated={isHeadTruncated(displaySession.id)}
           onOpenSeenImage={setSeenViewerIndex}
           projectRoot={currentProject?.rootPath ?? null}
-          handoff={lastHandoff}
+          handoff={lastHandoff?.sessionId === currentSessionId && lastHandoff.projectId === selectedProjectId
+            && lastHandoff.targetAgentId === currentAgent.id ? lastHandoff : null}
+          contextProjectId={selectedProjectId === CHAT_PROJECT_ID ? undefined : selectedProjectId}
+          contextProjectName={selectedProjectId === CHAT_PROJECT_ID ? undefined : currentProject?.name}
+          onSharingVisible={setSharingVisible}
+          projectContextError={projectContextError}
           projectContext={projectContext}
           projectContextScanning={projectContextScanning}
-          onRescanProjectContext={() => void refreshProjectContext(currentProjectId)}
-          onReconnectAgent={() => void handleReconnectAgent()}
-          reconnecting={reconnecting}
+          onRescanProjectContext={() => void refreshProjectContext(selectedProjectId)}
+          onReconnectAgent={() => void handleReconnectAgent(currentSessionId)}
+          reconnecting={reconnecting.has(currentSessionId)}
           onToggleProjectContext={(kind, id, enabled) =>
             void handleToggleProjectContext(kind, id, enabled)
           }
@@ -13450,6 +13242,9 @@ function AppMain() {
           checkAppUpdateBusy={appUpdateBusy}
           appUpdateAvailable={Boolean(appUpdate?.updateAvailable)}
           activeSessionId={currentSessionId}
+          spaceRevision={projectSpaces.books.get(displaySession.projectId)?.revision}
+          ownerLabel={workspaceSplit || councilActive || usageActive || diffTabActive || memoActive ||
+            isSurfaceTabId(focusedActiveTabId) ? displaySession.label : undefined}
           activeStaff={activeStaff}
           staffTasks={staffController.tasks}
           onEditStaff={staffController.openEdit}
@@ -13470,8 +13265,10 @@ function AppMain() {
             dropSessionRails([sessionId]);
             transcriptLoadedRef.current.delete(sessionId);
             acpNeedsHistoryRef.current.delete(sessionId);
+            withdrawDeliveries(pendingSendsRef.current.get(sessionId));
             pendingSendsRef.current.delete(sessionId);
             scheduledSendsRef.current.delete(sessionId);
+            sendQueues.persist(sessionId);
             flushingSendRef.current.delete(sessionId);
             const saveTimer = transcriptSaveTimers.current.get(sessionId);
             if (saveTimer) {
@@ -13483,7 +13280,6 @@ function AppMain() {
               setCurrentSessionId("");
               setOpenSessionIds([]);
               setViewMode("clean");
-              setSessionCapabilities(null);
             }
           }}
           onOpenStaffTask={openStaffTaskWorker}
@@ -13493,35 +13289,32 @@ function AppMain() {
           onResumeStaffTask={resumeStaffTask}
           onOpenStaffDeliverable={openStaffDeliverable}
           onSendStaffTask={sendStaffTask}
-          resizeDragging={resizingSide === "right"}
-          onResizeStart={() => setResizingSide("right")}
+          rightRail={rightRail}
           backgroundTasks={nonAgentBackgroundTasks}
           agentTasks={currentAgentTasks}
           sessionLabels={sessionLabelsForBackground}
           onOpenBackgroundTask={handleOpenBackgroundTask}
           onKillBackgroundTerminal={handleKillBackgroundTerminal}
-          onStopAgentDelegate={(taskId) => {
-            void delegationCancelTask(taskId).catch(() => undefined);
-          }}
-          onStopDelegate={(childId) => {
-            void cancelAcpSession(childId).catch(() => undefined);
-            finalizeDelegateChildRef.current(childId, "cancelled", t("app.stoppedByUser"));
-          }}
+          terminalStatus={terminalStatus}
+          onStopAgentDelegate={cancelWorker}
+          onStopDelegate={stopDelegate}
         />
+        </ViewBoundary>
       </div>
       {/* Window-level: draw as soon as the prompt exists. Do not wait for pane focus. */}
       {permissionPrompt && (
         <PermissionDialog
+          key={permissionPrompt.requestId}
           prompt={permissionPrompt}
-          busy={permissionBusy}
+          busy={permissions[0]?.busy}
+          failed={permissions[0]?.failed}
           onChoose={(optionId) => void handlePermissionChoose(optionId)}
-          // 不是当前对话在问（后台 worker / 别的标签）时标出处。
-          sourceLabel={
-            permissionPrompt.sessionId !== currentSessionId
-              ? (availableSessions.find((session) => session.id === permissionPrompt.sessionId)?.label ??
-                null)
-              : null
-          }
+          sourceLabel={(() => {
+            const source = availableSessions.find(row => row.id === permissionPrompt.sessionId);
+            const agent = availableAgents.find(a => a.id === source?.agentId);
+            return source ? [agent?.label ?? source.agentId, source.label].filter(Boolean).join(" · ")
+              : permissionPrompt.sessionId;
+          })()}
         />
       )}
       {browserPermission && !IS_DETACHED_WINDOW && (
@@ -13547,6 +13340,23 @@ function AppMain() {
             }}
           />
         </Suspense>
+      )}
+      {exitPrompt && (
+        <ConfirmDialog
+          key={exitPrompt.revision}
+          title={t("delivery.exitTitle", { count: exitPrompt.sessions.length })}
+          itemName={exitPrompt.sessions
+            .map(id => sessionsRef.current.find(row => row.id === id)?.label)
+            .filter(Boolean).slice(0, 2).join(" · ")}
+          description={t("delivery.exitHint")}
+          cancelLabel={t("delivery.stay")}
+          confirmLabel={t("delivery.exitAnyway")}
+          onCancel={() => setExitPrompt(null)}
+          onConfirm={() => {
+            setExitPrompt(null);
+            void quitApp(exitPrompt.revision);
+          }}
+        />
       )}
       {docCloseConfirmPath && (
         <ConfirmDialog
@@ -13658,47 +13468,13 @@ function AppMain() {
         </div>
       )}
       {pathGrantPrompt && (
-        <div className="project-dialog-backdrop" role="presentation">
-          <div className="project-dialog" role="dialog" aria-modal="true" aria-labelledby="path-grant-title">
-            <div className="project-dialog__header">
-              <div>
-                <strong id="path-grant-title">{t("app.pathGrantTitle")}</strong>
-                <span>{t("app.pathGrantSubtitle")}</span>
-              </div>
-            </div>
-            <ul className="path-grant__list">
-              {pathGrantPrompt.paths.map((item) => (
-                <li key={item.dir} title={item.path}>
-                  <code>{item.dir}</code>
-                  {!item.isDirectory && <span className="path-grant__from">from {item.path.split(/[\\/]/).pop()}</span>}
-                </li>
-              ))}
-            </ul>
-            <p className="path-grant__hint">
-              {t("app.pathGrantHintA")}
-              <strong>{t("app.pathGrantNoRelay")}</strong>
-              {t("app.pathGrantHintB")}
-            </p>
-            <div className="project-dialog__actions">
-              <button
-                type="button"
-                className="project-dialog__cancel"
-                disabled={pathGrantBusy}
-                onClick={cancelPathGrant}
-              >
-                {t("app.cancelSend")}
-              </button>
-              <button
-                type="button"
-                className="project-dialog__submit"
-                disabled={pathGrantBusy}
-                onClick={() => void resolvePathGrant()}
-              >
-                {pathGrantBusy ? t("app.authorizing") : t("app.authorizeAndSend")}
-              </button>
-            </div>
-          </div>
-        </div>
+        <PathGrantDialog
+          paths={pathGrantPrompt.paths}
+          source={availableSessions.find(s => s.id === pathGrantPrompt.sessionId)?.label}
+          busy={pathGrantBusy}
+          onCancel={cancelPathGrant}
+          onConfirm={() => void resolvePathGrant()}
+        />
       )}
       {diffPreview && (
         <div
@@ -13714,7 +13490,7 @@ function AppMain() {
                 <strong id="diff-dialog-title">Diff</strong>
                 <span>{diffPreview.path}</span>
               </div>
-              <button className="project-dialog__close" type="button" title="Close" aria-label="Close" onClick={() => setDiffPreview(null)}>
+              <button className="project-dialog__close" type="button" title={t("common.close")} aria-label={t("common.close")} onClick={() => setDiffPreview(null)}>
                 <X size={14} />
               </button>
             </div>
@@ -13723,11 +13499,16 @@ function AppMain() {
         </div>
       )}
       {settingsSection && !IS_DETACHED_WINDOW && (
-        <Suspense fallback={null}>
-          <SettingsDialog
+        <SettingsWorkspace onClose={settingsNav.close} sidebarWidth={leftRail.width}
+          previous={usageActive ? t("usageLedger.analysisTitle") : councilActive ? t("council.shelfEntry")
+            : diffTabActive ? t("v2pages.diffTab") : memoActive ? t("session.memoBox")
+            : activeDocPath?.split(/[\\/]/).pop() || displaySession.label}>
+          <SettingsContent
+          maintenance={agentMaintenance}
           section={settingsSection}
-          onSectionChange={setSettingsSection}
-          onClose={() => setSettingsSection(null)}
+          onSectionChange={navigateSettings}
+          onUnsavedChange={settingsNav.onUnsavedChange}
+          onClose={settingsNav.close}
           agents={availableAgents}
           proxyConfig={proxyConfig}
           onSaveProxy={handleSaveProxy}
@@ -13770,7 +13551,17 @@ function AppMain() {
             onEdit: staffController.openEdit,
           }}
         />
-        </Suspense>
+        </SettingsWorkspace>
+      )}
+      {settingsNav.pending && (
+        <ConfirmDialog
+          title={t("workbench.discardSelection")}
+          description={t("workbench.discardSelectionHint")}
+          confirmLabel={t("workbench.discard")}
+          cancelLabel={t("workbench.keepEditing")}
+          onCancel={settingsNav.cancel}
+          onConfirm={settingsNav.pending}
+        />
       )}
       {delegationRoutingOpen && (
         <Suspense fallback={null}>
@@ -13780,6 +13571,11 @@ function AppMain() {
       {staffController.editor ? (
         <Suspense fallback={null}>
           <StaffHireDialog
+            key={staffController.editor.profile?.staffId ?? "new"}
+            settingsOpen={!!settingsSection}
+            onManage={() => navigateSettings("agent-management")}
+            bindingBusy={!!staffController.editor.profile && availableSessions.some(s =>
+              s.id === staffController.editor?.profile?.sessionId && !!maintenanceBlock(s))}
             agents={availableAgents}
             projects={shelfProjects}
             defaultProjectId={
@@ -13793,61 +13589,28 @@ function AppMain() {
                 : undefined
             }
             busy={staffController.saving}
-            error={staffController.error}
+            error={staffController.saveError}
             onClose={staffController.closeEditor}
-            onSave={staffController.save}
+            onSave={async draft => {
+              const existing = staffController.editor?.profile;
+              if (!existing?.sessionId || existing.agentId === draft.agentId) return staffController.save(draft);
+              const session = sessionsRef.current.find(s => s.id === existing.sessionId);
+              if (session && maintenanceBlock(session)) throw new Error(t("hire.running"));
+              const label = availableAgents.find(a => a.id === draft.agentId)?.label ?? draft.agentId;
+              const finish = beginSessionTransition(existing.sessionId, { kind: "agent", label });
+              if (!finish) throw new Error(t("hire.running"));
+              try {
+                if (session) await persistRailsNow(session.id);
+                await staffController.save(draft);
+              } finally {
+                finish();
+              }
+            }}
           />
         </Suspense>
       ) : null}
-      {projectDialogOpen && (
-        <div className="project-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !projectAdding) setProjectDialogOpen(false); }}>
-          <form className="project-dialog" role="dialog" aria-modal="true" aria-labelledby="project-dialog-title" onSubmit={(event) => { event.preventDefault(); void handleAddProject(); }}>
-            <div className="project-dialog__header">
-              <div>
-                <strong id="project-dialog-title">{t("v2dialogs.addProject")}</strong>
-              </div>
-              <button className="project-dialog__close" type="button" title="Close" aria-label="Close" onClick={() => setProjectDialogOpen(false)} disabled={projectAdding}><X size={14} /></button>
-            </div>
-            <label className="project-dialog__field">
-              <span>{t("v2dialogs.folder")}</span>
-              <div className="project-dialog__path-row">
-                <input
-                  autoFocus
-                  value={projectPath}
-                  onChange={(event) => setProjectPath(event.target.value)}
-                  placeholder="D:\\Projects\\MyProject"
-                  spellCheck={false}
-                />
-                <button
-                  type="button"
-                  className="project-dialog__browse"
-                  title="Browse…"
-                  aria-label="Browse for folder"
-                  disabled={projectAdding}
-                  onClick={() => {
-                    void (async () => {
-                      const picked = await pickFolder();
-                      if (picked) {
-                        setProjectPath(picked);
-                        setProjectError("");
-                      }
-                    })();
-                  }}
-                >
-                  <FolderOpen size={13} strokeWidth={1.5} />
-                  <span>{t("v2dialogs.browse")}</span>
-                </button>
-              </div>
-            </label>
-            <p className="project-dialog__helper">{t("v2dialogs.folderHelper")}</p>
-            {projectError && <p className="project-dialog__error">{projectError}</p>}
-            <div className="project-dialog__actions">
-              <button type="button" className="project-dialog__cancel" onClick={() => setProjectDialogOpen(false)} disabled={projectAdding}>{t("common.cancel")}</button>
-              <button type="submit" className="project-dialog__submit" disabled={projectAdding}>{projectAdding ? t("v2dialogs.adding") : t("v2dialogs.add")}</button>
-            </div>
-          </form>
-        </div>
-      )}
+      {projectDialogOpen && <AddProjectDialog onAdd={handleAddProject}
+        onClose={() => setProjectDialogOpen(false)} onBusy={setProjectAdding} />}
     </main>
   );
 }
@@ -13941,4 +13704,12 @@ export function App() {
   // no ACP wiring, no transcript restore.
   if (DETACHED_SURFACE) return <DetachedSurfaceShell surface={DETACHED_SURFACE} />;
   return <AppMain />;
+}
+
+/** Keep a removed custom agent's identity visible. It can be replaced manually,
+ * but neither the composer nor a queued send may impersonate the first agent. */
+function agentForView(list: typeof agents, id: string) {
+  return list.find(a => a.id === id) ?? {
+    ...agents[0]!, id, label: id, command: "", args: [], enabled: false,
+  };
 }

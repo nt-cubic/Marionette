@@ -5,6 +5,7 @@
  * across surfaces belong in parts/common.* (kept deliberately small).
  */
 import { zh as zhCommon } from "./parts/common.zh";
+import { zh as zhWorkbench } from "./parts/workbench.zh";
 import { zh as zhTheme } from "./parts/theme.zh";
 import { zh as zhPalette } from "./parts/palette.zh";
 import { zh as zhFeApp } from "./parts/fe-app.zh";
@@ -55,6 +56,7 @@ import { zh as zhFeCheapText } from "./parts/fe-cheaptext.zh";
 import { zh as zhFeAppearance } from "./parts/fe-appearance.zh";
 import { zh as zhFeProjlib } from "./parts/fe-projlib.zh";
 import { zh as zhFeSessionnav } from "./parts/fe-sessionnav.zh";
+import { zh as zhFeCanvas } from "./parts/fe-canvas.zh";
 
 export const zh = {
   ...zhCommon,
@@ -108,4 +110,6 @@ export const zh = {
   ...zhFeAppearance,
   ...zhFeProjlib,
   ...zhFeSessionnav,
+  ...zhFeCanvas,
+  ...zhWorkbench,
 } as const;

@@ -6,8 +6,8 @@ import type { CapabilitySnapshot, SessionComposerPrefs } from "./types";
  *
  * Composer controls are a product surface: they must be on screen the moment a
  * dialog opens, not only after a handshake that can take ~10s. What an agent
- * advertises is agent-scoped and stable between runs, so the last negotiated
- * snapshot is kept per agent id and every ACP connect is treated as a refresh
+ * lists is agent-scoped, while effort levels and speed tiers can differ on
+ * every model. Keep both identities and treat each connection as a refresh
  * of that cache — never as the thing that creates the controls.
  *
  * HARD RULE stays intact: the cache key is the agent id, so a dialog can never
@@ -21,10 +21,18 @@ const VERSION = 2;
 /** Forget catalogs nobody has refreshed in a month (agent uninstalled / renamed). */
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
+// The last model configured is often different from the handshake default.
+// Keep small menus for recently visited models, never per-conversation
+// choices, credentials, permissions or the live rejected-write latch.
+const MAX_CONTROL_MENUS = 12;
+type ModelControls = Pick<CapabilitySnapshot, "currentModel" | "effortOptions" |
+  "effortConfigId" | "thinkingEffort" | "speedOptions"> & { savedAt: number };
+
 type CacheEntry = {
   version: number;
   savedAt: number;
   snapshot: CapabilitySnapshot;
+  controls?: ModelControls[];
   /** CLI `--version` when this catalog was written — used to detect agent updates. */
   agentVersion?: string | null;
 };
@@ -40,6 +48,9 @@ function readEntry(agentId: string): CacheEntry | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CacheEntry;
     if (!parsed || parsed.version !== VERSION || !parsed.snapshot) return null;
+    const { models, modes } = parsed.snapshot;
+    if (![models, modes].every(options => options == null || (Array.isArray(options) &&
+      options.every(m => m && typeof m.id === "string")))) return null;
     if (!Number.isFinite(parsed.savedAt) || Date.now() - parsed.savedAt > MAX_AGE_MS) {
       window.localStorage.removeItem(keyFor(agentId));
       return null;
@@ -54,6 +65,8 @@ function readEntry(agentId: string): CacheEntry | null {
 function normalize(snapshot: CapabilitySnapshot): CapabilitySnapshot {
   return {
     ...snapshot,
+    // Connection outcomes can contain project-local names. Never cache across dialogs.
+    omittedMcpServers: undefined,
     modes: snapshot.modes ?? [],
     models: snapshot.models ?? [],
     effortOptions: snapshot.effortOptions ?? [],
@@ -87,6 +100,38 @@ function normalize(snapshot: CapabilitySnapshot): CapabilitySnapshot {
   };
 }
 
+function recentControls(entry: CacheEntry | null): ModelControls[] {
+  if (!entry || !Array.isArray(entry.controls)) return [];
+  const cutoff = Date.now() - MAX_AGE_MS;
+  return entry.controls.filter(row => row && Number.isFinite(row.savedAt) && row.savedAt >= cutoff &&
+    (typeof row.currentModel === "string" || row.currentModel === null) &&
+    [row.effortOptions, row.speedOptions ?? []].every(menu => Array.isArray(menu) &&
+      menu.every(item => item && typeof item.id === "string" &&
+        (item.label == null || typeof item.label === "string"))));
+}
+
+function effectiveControls(snapshot: CapabilitySnapshot, entry: CacheEntry, model: string | null): CapabilitySnapshot {
+  // Older caches did not track ownership. They can still supply model names,
+  // but a stale menu under another model's name is worse than waiting for ACP.
+  const controls = recentControls(entry).find(item => item.currentModel === model);
+  const options = controls?.effortOptions ?? [];
+  const range = controls?.thinkingEffort;
+  const numeric = range && [range.min, range.max, range.default].every(Number.isFinite) &&
+    range.min <= range.default && range.default <= range.max ? range : null;
+  const same = model === snapshot.currentModel;
+  const level = same ? snapshot.currentEffort : null;
+  return {
+    ...snapshot,
+    currentModel: model,
+    effortConfigId: controls?.effortConfigId ?? null,
+    effortOptions: options,
+    thinkingEffort: numeric,
+    speedOptions: controls?.speedOptions ?? [],
+    currentEffortId: same && options.some(o => o.id === snapshot.currentEffortId) ? snapshot.currentEffortId : null,
+    currentEffort: numeric && level != null && level >= numeric.min && level <= numeric.max ? level : null,
+  };
+}
+
 /**
  * Store the catalog for this agent.
  *
@@ -105,7 +150,9 @@ export function cacheAgentCapabilities(
   if (next.models.length === 0 && next.modes.length === 0) return;
 
   const previousEntry = readEntry(agentId);
-  const previous = previousEntry?.snapshot;
+  const updated = !!opts.agentVersion && !!previousEntry?.agentVersion &&
+    opts.agentVersion.trim() !== previousEntry.agentVersion.trim();
+  const previous = !updated ? previousEntry?.snapshot : null;
   const keepDefaults = !opts.handshake && previous != null;
   const snapshot: CapabilitySnapshot = keepDefaults
     ? {
@@ -122,9 +169,15 @@ export function cacheAgentCapabilities(
       ? opts.agentVersion
       : previousEntry?.agentVersion ?? null;
 
+  const savedAt = Date.now();
+  const { currentModel, effortOptions, thinkingEffort, effortConfigId, speedOptions } = next;
+  const recent = updated ? [] : recentControls(previousEntry).filter(m => m.currentModel !== currentModel);
+  const controls = [{ currentModel, effortOptions, thinkingEffort, effortConfigId, speedOptions, savedAt },
+    ...recent].slice(0, MAX_CONTROL_MENUS);
   const entry: CacheEntry = {
     version: VERSION,
-    savedAt: Date.now(),
+    controls,
+    savedAt,
     snapshot,
     agentVersion,
   };
@@ -173,7 +226,6 @@ function overlayPrefs(
   agentId?: string | null,
 ): CapabilitySnapshot {
   if (!prefs) return snapshot;
-  const model = prefs.preferredModel?.trim() || null;
   const modeRaw = prefs.preferredMode?.trim() || null;
   const mode = modeRaw
     ? agentId
@@ -190,10 +242,6 @@ function overlayPrefs(
   return {
     ...snapshot,
     // Only restore a saved choice the agent still advertises.
-    currentModel:
-      model && (snapshot.models.length === 0 || snapshot.models.some((m) => m.id === model))
-        ? model
-        : snapshot.currentModel,
     currentMode:
       mode && (snapshot.modes.length === 0 || snapshot.modes.some((m) => m.id === mode))
         ? mode
@@ -202,7 +250,9 @@ function overlayPrefs(
       effortId && snapshot.effortOptions.some((o) => o.id === effortId)
         ? effortId
         : snapshot.currentEffortId,
-    currentEffort: effort ?? snapshot.currentEffort,
+    currentEffort: effort != null && snapshot.thinkingEffort &&
+      effort >= snapshot.thinkingEffort.min && effort <= snapshot.thinkingEffort.max
+      ? effort : snapshot.currentEffort,
     currentSpeed:
       speed && speedOptions.some((o) => o.id === speed) ? speed : snapshot.currentSpeed ?? null,
   };
@@ -218,5 +268,9 @@ export function cachedCapabilitiesFor(
 ): CapabilitySnapshot | null {
   const entry = readEntry(agentId);
   if (!entry) return null;
-  return overlayPrefs(normalize(entry.snapshot), prefs, agentId);
+  const base = normalize(entry.snapshot);
+  const model = prefs?.preferredModel?.trim();
+  const target = model && (!base.models.length || base.models.some(m => m.id === model)) ? model : base.currentModel;
+  const selected = effectiveControls(base, entry, target);
+  return overlayPrefs(selected, prefs, agentId);
 }

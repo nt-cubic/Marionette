@@ -34,6 +34,8 @@ export const en = {
   "md.mermaidRenderFailed": "mermaid failed to render: {error}",
   "md.mermaidWaiting": "mermaid diagram · waiting for complete syntax",
   "md.specRenderFailed": "Card failed to render: {error}",
+  "md.specReceiving": "Receiving card content…",
+  "md.specUnfinished": "This card ended early. Showing the original text.",
   "md.specIncomplete": "Spec card · data incomplete or malformed",
   "md.enlargeImageAria": "Open image viewer: {caption}",
   "md.openOriginalLink": "Open original link",

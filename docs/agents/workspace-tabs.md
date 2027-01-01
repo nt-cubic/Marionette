@@ -11,6 +11,12 @@
 - 标签分组的折叠不变量（2026-12-14）
 - 浏览器窗格标签（2026-11-17 P1–P4；2026-11-18 起为分屏树窗格标签；2026-12-08 起浏览器是标签组）
 
+## 项目切换与标签激活
+
+- `SessionTabs` 按当前项目筛选。活动的项目外文档临时保留，切回项目内对话后收起。项目内文档仍可切回。同名项目按 ID 区分，选择器可查路径。
+- 有拖拽的标签在指针松开时决定是否选中。键盘和辅助技术发出的 `click` 可没有指针事件，使用 `detail === 0` 补足这条路径。鼠标点击只处理一次，拖回原栏取消时保留当前文档。
+- 对话的 `aria-selected` 以当前显示的标签为准。在文档页中，后台对话仍然存在，但不能同时标为选中。回归入口为工作台 `navigation-narrow` 和 `project-menu`。
+
 ## Memo Box and detached surfaces (edge docking removed, 2026-12-03)
 
 Edge docking is removed. The title bar no longer has a dock button; the app does not snap to

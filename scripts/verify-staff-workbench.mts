@@ -220,6 +220,11 @@ run("another employee's tasks never leak in", () => {
   );
   assert.equal(selectStaffWorkbench([mine, theirs], options).running.length, 1);
 });
+run("explicit staff identity takes precedence over a stale session link", () => {
+  const conflict = task("conflict", "waiting_user", { staffId: "staff_b", chiefSessionId: SESSION });
+  assert.equal(selectStaffWorkbench([conflict], options).needsYou.length, 0);
+  assert.deepEqual(tasksForStaff([conflict], "staff_b", "session_b"), [conflict]);
+});
 run("a legacy row without staffId is claimed through the chat session", () => {
   const legacy = task("legacy", "running", { staffId: null });
   assert.equal(tasksForStaff([legacy], "staff_a", SESSION).length, 1);

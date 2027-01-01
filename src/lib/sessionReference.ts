@@ -175,6 +175,15 @@ export type SessionReferenceTruncation = {
   scanCutOffEvents: boolean;
 };
 
+/** Offsets into the redacted excerpt (UTF-16, for String.slice). They come
+ * from the writer, never from parsing role markers in user-supplied text. */
+export type ReferencePart = {
+  kind: "initial" | "earliest" | "question" | "answer" | "tool" | "outside";
+  from: number;
+  to: number;
+  time?: string;
+};
+
 export type SessionReferenceSnapshot = {
   kind: "marionette.session-reference";
   version: typeof SESSION_REFERENCE_VERSION;
@@ -185,6 +194,7 @@ export type SessionReferenceSnapshot = {
   firstUserRequestExact: boolean;
   /** 最初请求已经在 `turns` 里（渲染时不再重复一段）。 */
   firstUserRequestInTurns: boolean;
+  preview?: ReferencePart[];
   turns: SessionReferenceTurn[];
   toolOutcomes: SessionReferenceToolOutcome[];
   truncation: SessionReferenceTruncation;
@@ -704,10 +714,21 @@ export function buildSessionReference(
   const droppedToolsByLimit = toolOutcomesInWindow - newestOutcomes.length;
 
   // ── 渲染 ─────────────────────────────────────────────────────────────────
+  let preview: ReferencePart[] = [];
   const render = (state: RenderState): string => {
+    // The size budget can trigger several passes. Only ranges from the
+    // final excerpt may be displayed or stored in a draft.
+    preview = [];
+    let offset = 0;
     const lines: string[] = [];
     const push = (line = "") => {
       lines.push(line);
+      offset += line.length + 1;
+    };
+    const part = (kind: ReferencePart["kind"], text: string, time?: string) => {
+      preview.push({ kind, from: offset, to: offset + text.length,
+        ...(time ? { time: clipToBytes(time, 40).text } : {}) });
+      push(text);
     };
     const first = state.first;
     const firstInTurns =
@@ -736,7 +757,7 @@ export function buildSessionReference(
       push();
       push(`### ${state.firstExact ? "Initial request" : "Earliest visible user request"}`);
       push();
-      push(first.text);
+      part(state.firstExact ? "initial" : "earliest", first.text);
     }
 
     if (state.turns.length > 0) {
@@ -747,16 +768,16 @@ export function buildSessionReference(
         if (turn.user && turn.user.text) {
           push(`**You** - ${clipToBytes(turn.user.createdAt, 40).text}`);
           push();
-          push(turn.user.text);
+          part("question", turn.user.text, turn.user.createdAt);
         } else {
-          push("**(The prompt for this turn is outside the reference window.)**");
+          part("outside", "**(The prompt for this turn is outside the reference window.)**");
         }
         for (const reply of turn.replies) {
           if (!reply.text) continue;
           push();
           push(`**Assistant** - ${clipToBytes(reply.createdAt, 40).text}`);
           push();
-          push(reply.text);
+          part("answer", reply.text, reply.createdAt);
         }
       }
     }
@@ -768,8 +789,10 @@ export function buildSessionReference(
         push();
         const path = outcome.path ? ` - ${outcome.path}` : "";
         const done = outcome.completedAt ? ` - ${clipToBytes(outcome.completedAt, 40).text}` : "";
+        const from = offset + 2;
         push(`- ${outcome.toolName}${path} - ${outcome.status}${done}`);
         if (outcome.summary) push(`  ${outcome.summary}`);
+        preview.push({ kind: "tool", from, to: offset - 1 });
       }
     }
 
@@ -878,6 +901,7 @@ export function buildSessionReference(
     firstUserRequest: firstDraft ? toMessage(firstDraft) : null,
     firstUserRequestExact: firstDraft !== null && !headTruncated,
     firstUserRequestInTurns,
+    preview: hardClipped ? [] : preview,
     turns: includedTurns.map((turn) => ({
       user: turn.user ? toMessage(turn.user) : null,
       replies: turn.replies.map(toMessage),

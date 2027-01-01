@@ -32,5 +32,10 @@
 @import "./soft/session-info.css";
 @import "./soft/annotator.css";
 @import "./soft/image-viewer.css";
+@import "./workbench.css";
+@import "./spaces.css";
+@import "../components/WorkerBudget.css";
+@import "./model-picker.css";
+@import "./shared-rail.css";
 @import "./prefs-dialog.css";
 @import "./project-library.css";

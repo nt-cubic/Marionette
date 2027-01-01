@@ -34,6 +34,8 @@ export const zh = {
   "md.mermaidRenderFailed": "mermaid 渲染失败：{error}",
   "md.mermaidWaiting": "mermaid 图表 · 等待语法完整",
   "md.specRenderFailed": "卡片渲染失败：{error}",
+  "md.specReceiving": "正在接收卡片内容…",
+  "md.specUnfinished": "卡片内容未收完，已显示原文。",
   "md.specIncomplete": "spec 卡片 · 数据未完整或格式错误",
   "md.enlargeImageAria": "打开图片查看器：{caption}",
   "md.openOriginalLink": "打开原始链接",

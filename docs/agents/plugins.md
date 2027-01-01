@@ -72,3 +72,10 @@ agent 的 HTTP/SSE 仍照旧借出，Grok 的原生配置不等于 ACP 已挂载
 「插件」派发 `marionette:reveal-plugins`（ContextPanel 切共享标签再滚到插件卡；
 卡片在折叠区，直接 scrollTo 会落空）。dsh 跨用桥与 spawn 链不动。
 
+
+## 项目额外目录的本机授权
+
+- `workspace_access::Scope` 用本机的项目 ID 与实际根路径核对授权。记录在用户数据目录的 `folder-grants` 下。项目内 `.marionette/context.json` 中的旧 `workspaceRoots` 只保留原文，重新引用时请用户确认。不要从项目复制件、同名目录或相同 cwd 的普通聊天推断授权。
+- 发送前核对外部路径。找不到的新文件不申请权限，核对失败时停止本次发送。OpenCode 的权限环境和 ACP 的额外目录使用同一份启动快照，保留用户已有的拒绝与询问规则。模型提供商、CLI 自身的信任和员工的项目授权另行管理。
+- 详情 → 共享 → 已授权文件夹可在项目离线时撤回。先更新本机记录，再通知窗口并断开受影响的空闲连接。当前轮可能继续访问目录，结束后旧进程不能接下一条消息。应用不能撤销已交付给第三方的数据或独立进程的权限。
+- `node scripts/verify-durability-e2e.mjs --only S57` 使用两个同名项目、一条同目录普通聊天和多个模拟进程，核对发送、取消、撤回、在途回复和重启。

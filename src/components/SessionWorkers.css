@@ -1,0 +1,108 @@
+/* The tab takes one line. Opening the list never moves the reading position. */
+.crew {
+  --crew-bg: var(--composer-bg);
+  --crew-stroke: var(--border);
+  position: relative;
+  width: auto;
+  margin: 3px 0 -1px;
+  padding: 0;
+  color: var(--text);
+  font: var(--type-ui)/var(--leading-ui) var(--font-ui);
+}
+:root[data-style="soft"] .crew {
+  --crew-bg: var(--raised);
+  --crew-stroke: var(--line);
+  margin-inline: 12px;
+}
+.crew button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius);
+  margin: 0;
+  padding: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.crew button:hover:enabled { background-color: var(--panel-soft); }
+.crew button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.crew button:disabled, .crew button[aria-disabled="true"] { opacity: .6; cursor: progress; }
+.crew .crew__trigger {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  gap: 7px;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 10px;
+  font-size: var(--type-secondary);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  background: var(--crew-bg);
+  color: var(--text-strong);
+  border: 1px solid var(--crew-stroke);
+  border-bottom: 0;
+  border-radius: var(--radius-card, var(--radius)) var(--radius-card, var(--radius)) 0 0;
+}
+.crew .crew__trigger:hover:enabled { background: var(--crew-bg); color: var(--accent); }
+:root[data-style="soft"] .crew .crew__trigger { box-shadow: 0 -3px 10px var(--shadow); }
+.crew__trigger > svg:last-child { color: var(--text-muted); transition: transform var(--dur-fast); }
+.crew__trigger[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.crew .crew__panel {
+  position: absolute;
+  z-index: 30;
+  bottom: calc(100% + 5px);
+  left: 0;
+  width: min(436px, 100%);
+  max-height: 340px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--crew-stroke);
+  background: var(--panel-raised);
+  border-radius: var(--radius-card, var(--radius));
+  box-shadow: var(--sh-float, 0 9px 25px var(--shadow));
+  transform-origin: bottom left;
+  animation: crew-reveal var(--dur-base, 180ms) var(--ease-out, ease-out);
+}
+.crew__panel header, .crew__row, .crew__detail footer { display: flex; align-items: center; gap: 4px; }
+.crew__panel header { padding: 1px 3px 5px 7px; }
+.crew__panel header strong, .crew__name { flex: 1; min-width: 0; }
+.crew__name strong, .crew__name small, .crew__panel header strong {
+  display: block;
+  line-height: 19px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.crew__name strong, .crew__panel header strong { font-weight: 580; color: var(--text-strong); }
+.crew__name small, .crew__label { color: var(--text-muted); font-size: var(--type-secondary); }
+.crew__row .crew__item { flex: 1; min-width: 0; min-height: 43px; gap: 9px; padding: 6px 7px; text-align: left; }
+.crew__item > svg, .crew__label { flex: none; }
+.crew .crew__stop { width: 30px; height: 30px; color: var(--text-muted); }
+.crew .crew__stop:hover:enabled, .crew .crew__danger, .crew [role="alert"],
+.crew [data-state="failed"] :is(.crew__label, svg:first-child), .crew strong[data-state="failed"] { color: var(--red); }
+.crew [data-state="attention"] :is(.crew__label, svg:first-child), .crew strong[data-state="attention"] { color: var(--yellow); }
+.crew [data-state="done"] svg:first-child { color: var(--accent); }
+.crew__detail { padding: 3px 8px 8px; }
+.crew__panel p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 11px; }
+.crew__detail footer { justify-content: flex-end; flex-wrap: wrap; }
+.crew__detail footer button { border: 1px solid var(--border); padding: 4px 10px; }
+.crew .crew__dismiss { color: var(--text-muted); font-size: var(--type-secondary); }
+.crew .nine-dot-spinner.is-orbit { margin: 0; flex: none; }
+.crew .is-orbit .nine-dot-spinner__grid { width: 12px; height: 12px; gap: 1.5px; }
+.crew .is-orbit .nine-dot-spinner__dot { background: var(--accent); animation: crew-orbit 1.2s linear infinite; }
+.crew .is-orbit .nine-dot-spinner__dot:nth-child(5),
+.crew .crew__trigger[aria-expanded="true"] .nine-dot-spinner__dot { animation: none; opacity: .46; }
+.crew[data-page-hidden="true"] .is-orbit .nine-dot-spinner__dot,
+.crew[data-page-hidden="true"] .crew__panel { animation-play-state: paused; }
+@keyframes crew-orbit { 0%, 12%, 100% { opacity: 1; } 48%, 86% { opacity: .2; } }
+@keyframes crew-reveal { from { opacity: 0; transform: translateY(3px) scale(.99); } }
+@media (prefers-reduced-motion: reduce) {
+  .crew .is-orbit .nine-dot-spinner__dot, .crew .crew__panel { animation: none; opacity: 1; }
+  .crew .is-orbit .nine-dot-spinner__dot:nth-child(even) { opacity: .42; }
+  .crew__trigger > svg:last-child { transition: none; }
+}

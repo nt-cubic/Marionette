@@ -10,6 +10,7 @@
  * dialogs became "[Marionette — …" and then "<marionette-memory> 以下是用户…
  */
 import assert from "node:assert/strict";
+import { t } from "../src/lib/i18n.ts";
 import {
   isInjectedPromptText,
   parseTranscriptEvents,
@@ -99,6 +100,13 @@ check("a long message is cut to 46 characters plus an ellipsis", () => {
   assert.equal([...title].length, 47);
   assert.equal(title.endsWith("…"), true);
 });
+check("automatic titles never split a surrogate or a joined emoji", () => {
+  const prefix = "中".repeat(45);
+  for (const glyph of ["🌙", "👩‍💻", "a\u0301"]) {
+    assert.equal(titleFromUserText(prefix + glyph + "更多内容"), prefix + glyph + "…");
+    assert.equal(titleFromUserText(prefix + glyph), prefix + glyph);
+  }
+});
 check("whitespace collapses onto one line", () => {
   assert.equal(titleFromUserText("第一行\n\n第二行"), "第一行 第二行");
 });
@@ -117,7 +125,7 @@ check("the real prompt after an injected block is kept", () => {
   );
 });
 check("empty text still falls back to the placeholder", () => {
-  assert.equal(titleFromUserText("   \n  "), "New session");
+  assert.equal(titleFromUserText("   \n  "), t("app.newConversation"));
 });
 
 console.log("\nrepair reads the first typed message out of the transcript");

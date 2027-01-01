@@ -35,7 +35,7 @@ import {
   findLastIndexForSession,
   type AcpTextPart,
 } from "../lib/acpTranscript";
-import { isTauriRuntime, appendTranscriptEvents, writeTranscript } from "../lib/api";
+import { isTauriRuntime, appendTranscriptEvents, markTranscriptUnsaved, writeTranscript } from "../lib/api";
 import { persistableEventsForSession } from "../lib/transcript";
 import type { SessionEvent } from "../lib/types";
 
@@ -56,6 +56,8 @@ type SendMeta = {
 } | null;
 
 export interface SessionRailsEnv {
+  /** Report actual local save attempts, never skipped work in another window. */
+  onSaveResult: (sessionId: string, saved: boolean) => void;
   transcriptSaveTimers: MutableRefObject<Map<string, ReturnType<typeof setTimeout>>>;
   ownsAcpSession: (sessionId: string) => boolean;
   reloadingSessionsRef: MutableRefObject<Set<string>>;
@@ -160,6 +162,7 @@ export function useSessionRails(env: SessionRailsEnv) {
    * - 从未落过盘（或上次写失败回滚了账本）→ 不干净，保守走全量。
    */
   const isPersistClean = (sessionId: string): boolean => {
+    if (persistChainsRef.current.has(sessionId)) return false;
     const events = persistableEventsForSession(
       shadowBySessionRef.current.get(sessionId) ?? EMPTY_EVENTS,
       sessionId,
@@ -198,10 +201,24 @@ export function useSessionRails(env: SessionRailsEnv) {
       headTruncated: env.isHeadTruncated(sessionId),
     });
     if (plan.kind === "none") return true;
+    const report = async (saved: boolean) => {
+      if (shadowBySessionRef.current.has(sessionId) && env.ownsAcpSession(sessionId)) {
+        env.onSaveResult(sessionId, saved);
+        // A failed read of the earlier pages or a failed IPC can leave the
+        // native writer unaware. Keep this inside the per-session queue so
+        // a later successful write always wins. No extra IPC on success.
+        if (!saved) await markTranscriptUnsaved(sessionId).catch(() => undefined);
+      }
+      return saved;
+    };
     if (plan.kind === "ensure-head") {
-      if (headRetry) return false;
-      await env.ensureHeadForPersist(sessionId);
-      if (env.isHeadTruncated(sessionId)) return false;
+      if (headRetry) return report(false);
+      try {
+        await env.ensureHeadForPersist(sessionId);
+      } catch {
+        return report(false);
+      }
+      if (env.isHeadTruncated(sessionId)) return report(false);
       return persistSessionNow(sessionId, true);
     }
     // Taken in the same synchronous step as the snapshot above: every event
@@ -214,7 +231,6 @@ export function useSessionRails(env: SessionRailsEnv) {
       } else {
         await writeTranscript(sessionId, plan.events, appliedSeq);
       }
-      return true;
     } catch (error) {
       // Drop the accounting mark so the next flush conservatively falls back
       // to a full rewrite instead of appending a suffix that never landed.
@@ -229,8 +245,9 @@ export function useSessionRails(env: SessionRailsEnv) {
             : "write transcript failed",
         detail: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return report(false);
     }
+    return report(true);
   };
 
   /** Serialize writes per session so the debounce and replay cannot double-write. */
@@ -286,6 +303,22 @@ export function useSessionRails(env: SessionRailsEnv) {
       env.bumpEventsTick([sessionId]);
     }
     return next;
+  };
+
+  /** Reading older rows is not an edit. Extend both the published rail and
+   * the known on-disk prefix by exactly those same objects. Never count a
+   * concurrently typed or streamed suffix as saved. */
+  const prependFromDisk = (id: string, prefix: SessionEvent[]) => {
+    const current = shadowBySessionRef.current.get(id) ?? EMPTY_EVENTS;
+    const last = lastPersistedRef.current.get(id);
+    if (last) {
+      const persisted = persistableEventsForSession(prefix, id);
+      lastPersistedRef.current.set(id, [...persisted, ...last]);
+    }
+    const events = [...prefix, ...current];
+    shadowBySessionRef.current.set(id, events);
+    eventsBySessionRef.current.set(id, events);
+    env.bumpEventsTick([id]);
   };
 
   const dropSessionRails = (ids: Iterable<string>) => {
@@ -363,6 +396,7 @@ export function useSessionRails(env: SessionRailsEnv) {
     dropSessionRails,
     applyStreamPart,
     publishedEventsForView,
+    prependFromDisk,
     notePersisted,
     isPersistClean,
     flushSessionTranscript,

@@ -5,6 +5,7 @@
  */
 import type { zh } from "./zh-CN";
 import { en as enCommon } from "./parts/common.en";
+import { en as enWorkbench } from "./parts/workbench.en";
 import { en as enTheme } from "./parts/theme.en";
 import { en as enPalette } from "./parts/palette.en";
 import { en as enFeApp } from "./parts/fe-app.en";
@@ -55,6 +56,7 @@ import { en as enFeCheapText } from "./parts/fe-cheaptext.en";
 import { en as enFeAppearance } from "./parts/fe-appearance.en";
 import { en as enFeProjlib } from "./parts/fe-projlib.en";
 import { en as enFeSessionnav } from "./parts/fe-sessionnav.en";
+import { en as enFeCanvas } from "./parts/fe-canvas.en";
 
 export const en = {
   ...enCommon,
@@ -108,4 +110,6 @@ export const en = {
   ...enFeAppearance,
   ...enFeProjlib,
   ...enFeSessionnav,
+  ...enFeCanvas,
+  ...enWorkbench,
 } satisfies Record<keyof typeof zh, string>;

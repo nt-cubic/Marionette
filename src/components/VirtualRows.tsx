@@ -1,4 +1,4 @@
-import { memo, useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref, type RefObject } from "react";
+import { Component, memo, useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref, type RefObject } from "react";
 import { useVirtualWindow } from "../lib/useVirtualWindow";
 
 /** What the transcript view needs from its mounted rows. Stable while they live. */
@@ -6,10 +6,51 @@ export type VirtualRowsHandle = {
   offsetOf: (index: number) => number;
   syncFromDom: () => void;
   forceRemeasure: () => void;
-  shiftSizes: (added: number) => void;
 };
 
 export type VirtualRow = { key: string; className?: string; node: ReactNode };
+
+type AnchorProps = {
+  children: ReactNode;
+  listRef: RefObject<HTMLElement | null>;
+  resetKey: string;
+  origin: number;
+  onAdjusted: () => void;
+};
+
+type Anchor = { row: HTMLElement; y: number; index: number };
+
+/** React's pre-mutation snapshot sees the reader's position when the page
+ * arrives, even if they scrolled after requesting it. Only read geometry
+ * when the head changes. Ordinary scrolling stays on native anchoring. */
+class PreserveHistoryPosition extends Component<AnchorProps, {}, Anchor | null> {
+  getSnapshotBeforeUpdate(prev: AnchorProps): Anchor | null {
+    if (this.props.resetKey !== prev.resetKey || this.props.origin >= prev.origin) return null;
+    const list = this.props.listRef.current;
+    if (!list) return null;
+    const top = list.getBoundingClientRect().top;
+    for (const row of list.querySelectorAll<HTMLElement>("[data-unit-index]")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > top) {
+        return { row, y: rect.top - top, index: Number(row.dataset.unitIndex) + prev.origin - this.props.origin };
+      }
+    }
+    return null;
+  }
+
+  componentDidUpdate(_prev: AnchorProps, _state: {}, anchor: Anchor | null) {
+    const list = this.props.listRef.current;
+    if (!anchor || !list) return;
+    const row = anchor.row.isConnected ? anchor.row :
+      list.querySelector<HTMLElement>(`[data-unit-index="${anchor.index}"]`);
+    if (!row) return;
+    const drift = row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.y;
+    if (Math.abs(drift) > 0.5) list.scrollTop += drift;
+    this.props.onAdjusted();
+  }
+
+  render() { return this.props.children; }
+}
 
 const measureCallbacks = new WeakMap<Element, () => void>();
 let sharedObserver: ResizeObserver | null = null;
@@ -79,6 +120,7 @@ export function VirtualRows({
   handleRef,
   listRef,
   count,
+  origin,
   resetKey,
   estimate,
   overscan,
@@ -92,6 +134,7 @@ export function VirtualRows({
   handleRef?: Ref<VirtualRowsHandle>;
   listRef: RefObject<HTMLElement | null>;
   count: number;
+  origin: number;
   resetKey: string;
   estimate: number;
   overscan: number;
@@ -104,12 +147,12 @@ export function VirtualRows({
   /** After a commit that changed the list's total height. */
   onTotalSize?: () => void;
 }) {
-  const view = useVirtualWindow(listRef, count, { estimate, overscan, gap, windowed, resetKey, initialTop, onCompensate });
-  const { offsetOf, syncFromDom, forceRemeasure, shiftSizes, totalSize } = view;
+  const view = useVirtualWindow(listRef, count, { estimate, overscan, gap, windowed, resetKey, origin, initialTop, onCompensate });
+  const { offsetOf, syncFromDom, forceRemeasure, totalSize } = view;
   useImperativeHandle(
     handleRef,
-    () => ({ offsetOf, syncFromDom, forceRemeasure, shiftSizes }),
-    [forceRemeasure, offsetOf, shiftSizes, syncFromDom],
+    () => ({ offsetOf, syncFromDom, forceRemeasure }),
+    [forceRemeasure, offsetOf, syncFromDom],
   );
   const reportedSize = useRef(totalSize);
   useLayoutEffect(() => {
@@ -142,10 +185,15 @@ export function VirtualRows({
     );
   }
   return (
-    <>
+    <PreserveHistoryPosition listRef={listRef} origin={origin} resetKey={resetKey}
+      onAdjusted={() => {
+        onCompensate?.();
+        forceRemeasure();
+        syncFromDom();
+      }}>
       {windowed ? <div className="event-list__virt-spacer" style={{ height: view.paddingTop }} aria-hidden /> : null}
       {nodes}
       {windowed ? <div className="event-list__virt-spacer" style={{ height: view.paddingBottom }} aria-hidden /> : null}
-    </>
+    </PreserveHistoryPosition>
   );
 }

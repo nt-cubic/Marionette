@@ -1,0 +1,33 @@
+import type { zh } from "./fe-canvas.zh";
+
+/** English mirror of the conversation canvas strings. */
+export const en = {
+  "canvas.region": "Conversation canvas",
+  "canvas.label": "CANVAS",
+  "canvas.filterTag": "Filter by {tag}",
+  "canvas.version": "Canvas version must be 1",
+  "canvas.unsupportedField": "Canvas accepts only a title, groups, and item text",
+  "canvas.groupsRequired": "Canvas needs at least one group",
+  "canvas.groupsTooMany": "Canvas supports at most {n} groups",
+  "canvas.groupShape": "A group may contain only id, title, and items",
+  "canvas.idShape": "Item IDs must be unique and use lowercase letters, digits, and dashes only",
+  "canvas.itemsRequired": "Each group needs at least one item",
+  "canvas.itemsTooMany": "Canvas supports at most {n} items total",
+  "canvas.itemShape": "An item may contain only id, title, text, and tags",
+  "canvas.tagsShape": "tags must be an array of up to 12 strings, each at most 40 characters",
+  "canvas.open": "Open canvas",
+  "canvas.collapse": "Collapse canvas",
+  "canvas.search": "Filter items",
+  "canvas.searchHint": "Filter this canvas by title, text, or tag",
+  "canvas.clearFilter": "Clear filter",
+  "canvas.noMatches": "No matching items",
+  "canvas.select": "Select item",
+  "canvas.selected": "{count} selected",
+  "canvas.clearSelection": "Clear selection",
+  "canvas.quoteSelection": "Quote into composer",
+  "canvas.emptySelection": "Select items to quote first",
+  "canvas.showHidden": "Show {count} hidden",
+  "canvas.destination": "Quote canvas into “{name}”",
+  "canvas.quoteFrom": "Continue with these selections from “{title}”:",
+  "canvas.quoteText": "Continue using the selected items below:",
+} satisfies Record<keyof typeof zh, string>;

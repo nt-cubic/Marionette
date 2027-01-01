@@ -1,3 +1,4 @@
+import { serviceKey, type LocalService } from "./localServices";
 import type { SessionInfoEnvironment } from "./scene/sessionInfoScene";
 
 /**
@@ -12,6 +13,7 @@ export function railEnvironment(input: {
   isChat: boolean;
   branch: string | null;
   changeCount: number;
+  devServers?: LocalService[];
 }): SessionInfoEnvironment | null {
   if (input.isChat || !input.rootPath) return null;
   return {
@@ -20,6 +22,13 @@ export function railEnvironment(input: {
     branch: input.branch,
     changeCount: input.branch ? input.changeCount : null,
     worktree: null,
-    devServers: [],
+    devServers: (input.devServers ?? []).map(server => ({
+      label: server.origin,
+      port: Number(new URL(server.origin).port || (server.origin.startsWith("https:") ? 443 : 80)),
+      origin: server.origin,
+      terminalId: server.terminalId,
+      serviceKey: serviceKey(server),
+      unavailable: server.inactive?.state,
+    })),
   };
 }

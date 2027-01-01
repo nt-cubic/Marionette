@@ -15,8 +15,9 @@ import {
   type StaffProfile,
   type StaffTaskEventPayload,
 } from "../lib/api";
-import type { StaffHireDraft } from "../components/StaffHireDialog";
+import type { StaffHireDraft } from "../lib/staffEditor";
 import type { StaffRosterItem } from "../components/StaffRoster";
+import { showToast } from "../lib/toast";
 import { t as tr } from "../lib/i18n";
 import { markStaffRead, staffReadAt } from "../lib/staffReadState";
 import {
@@ -24,13 +25,15 @@ import {
   staffProfileFromDraft,
 } from "../lib/staffUi";
 
+export type StaffSessionReady = (sessionId: string, open: boolean, current: () => boolean, agentId?: string) => Promise<void>;
+
 type StaffEditorState = { profile: StaffProfile | null } | null;
 
 export function useStaffController({
   onSessionReady,
   activeSessionId = null,
 }: {
-  onSessionReady?: (sessionId: string) => void;
+  onSessionReady?: StaffSessionReady;
   /** 当前打开的会话；它是某位员工的聊天且窗口可见时，这位员工的交付算已读。 */
   activeSessionId?: string | null;
 }) {
@@ -42,6 +45,11 @@ export function useStaffController({
   const [paused, setPaused] = useState(false);
   const [editor, setEditor] = useState<StaffEditorState>(null);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const navigation = useRef(0);
+  const activeRef = useRef(activeSessionId);
+  activeRef.current = activeSessionId;
   const [error, setError] = useState<string | null>(null);
   /** 已读时刻的版本号：标已读后 +1，让下面的 memo 重读 localStorage。 */
   const [readTick, setReadTick] = useState(0);
@@ -155,79 +163,102 @@ export function useStaffController({
   );
 
   const openHire = useCallback(() => {
-    setError(null);
+    navigation.current++;
+    setSaveError(null);
     setEditor({ profile: null });
   }, []);
 
   const openEdit = useCallback((profile: StaffProfile | null) => {
     if (!profile) return;
-    setError(null);
+    navigation.current++;
+    setSaveError(null);
     setEditor({ profile });
   }, []);
 
   const closeEditor = useCallback(() => {
-    if (!saving) setEditor(null);
-  }, [saving]);
+    if (!savingRef.current) setEditor(null);
+  }, []);
 
   const save = useCallback(
     async (draft: StaffHireDraft) => {
-      refreshSeq.current += 1;
-      const existing = editor?.profile ?? null;
+      if (savingRef.current || !editor) return;
+      const existing = editor.profile;
       const profile = staffProfileFromDraft(draft, existing);
+      const seq = ++navigation.current;
+      const source = activeRef.current;
+      const current = () => seq === navigation.current && source === activeRef.current;
+      savingRef.current = true;
       setSaving(true);
-      setError(null);
+      setSaveError(null);
+      let saved: StaffProfile | null;
       try {
-        const saved = await chiefStaffSave(profile);
-        if (!saved) throw new Error(tr("staff.saveFailed"));
-        await refresh();
-        if (!existing) {
-          const sessionId = await chiefStaffEnsureSession(saved.staffId);
-          if (sessionId) onSessionReadyRef.current?.(sessionId);
-        }
-        setEditor(null);
+        saved = await chiefStaffSave(profile);
+        if (!saved?.staffId) throw new Error(tr("staff.saveFailed"));
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setSaveError(cause instanceof Error ? cause.message : String(cause));
+        return;
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
+
+      // A successful write is final. A slow refresh or a failed navigation
+      // must not leave a second create button pointing at a fresh profile.
+      const member = saved;
+      refreshSeq.current++;
+      lastSnapshotRef.current = "";
+      setProfiles(prev => prev.some(p => p.staffId === member.staffId)
+        ? prev.map(p => p.staffId === member.staffId ? member : p)
+        : [...prev, member]);
+      setEditor(null);
+      void refresh();
+      if (existing && existing.agentId === member.agentId && existing.sessionId === member.sessionId) return;
+      try {
+        const id = member.sessionId || await chiefStaffEnsureSession(member.staffId);
+        if (!id) throw new Error(tr("hire.missing"));
+        await onSessionReadyRef.current?.(id, !existing, current, member.agentId);
+      } catch {
+        if (current()) showToast({ text: tr("hire.openFailed"), tone: "error", duration: 8000 });
+      }
     },
-    [editor?.profile, refresh],
+    [editor, refresh],
   );
 
   const select = useCallback(async (member: StaffRosterItem) => {
-    refreshSeq.current += 1;
-    setError(null);
+    const seq = ++navigation.current;
+    const source = activeRef.current;
+    const current = () => seq === navigation.current && source === activeRef.current;
     try {
-      const sessionId = await chiefStaffEnsureSession(member.staffId);
-      if (sessionId) onSessionReadyRef.current?.(sessionId);
-      await refresh();
+      const id = await chiefStaffEnsureSession(member.staffId);
+      if (!current()) return;
+      if (!id) throw new Error(tr("hire.missing"));
+      await onSessionReadyRef.current?.(id, true, current, member.agentId);
+      void refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (current()) showToast({ text: cause instanceof Error ? cause.message : String(cause), tone: "error" });
     }
   }, [refresh]);
 
   const togglePause = useCallback(async () => {
     refreshSeq.current += 1;
-    setError(null);
     try {
       await chiefStaffSetPaused(!paused);
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      showToast({ text: cause instanceof Error ? cause.message : String(cause), tone: "error" });
     }
   }, [paused, refresh]);
 
   const remove = useCallback(
     async (staffId: string, opts: { deleteSession?: boolean; clearMemory?: boolean } = {}) => {
       refreshSeq.current += 1;
-      setError(null);
       try {
         await chiefStaffDelete(staffId, opts);
         setEditor(null);
         await refresh();
         return true;
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        showToast({ text: cause instanceof Error ? cause.message : String(cause), tone: "error" });
         return false;
       }
     },
@@ -241,6 +272,7 @@ export function useStaffController({
     roster,
     editor,
     saving,
+    saveError,
     error,
     refresh,
     openHire,

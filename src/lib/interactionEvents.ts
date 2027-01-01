@@ -135,20 +135,23 @@ export function patchPromptEvent(
     if (idx < 0) idx = i;
   }
   if (idx < 0) return events;
+  const previous = events[idx]!;
+  if (isPromptEvent(previous) && previous.endReason === "process_exit") return events;
   const next = events.slice();
   next[idx] = {
-    ...events[idx],
+    ...previous,
     ...patch,
     answeredAt: patch.answeredAt ?? new Date().toISOString(),
   } as SessionEvent;
   return next;
 }
 
-/** Mark every still-open Plan/Ask on this session as timed out (process died / remote). */
+/** Retain the terminal "timeout" wire status for older versions. The optional
+ * reason distinguishes closed connections from real response deadlines. */
 export function expirePendingPrompts(
   events: SessionEvent[],
   sessionId: string,
-  status: Exclude<PromptStatus, "pending"> = "timeout",
+  status: Exclude<PromptStatus, "pending"> | "interrupted" = "timeout",
 ): SessionEvent[] {
   let changed = false;
   const answeredAt = new Date().toISOString();
@@ -157,6 +160,9 @@ export function expirePendingPrompts(
       return row;
     }
     changed = true;
+    if (status === "interrupted") {
+      return { ...row, status: "timeout" as const, endReason: "process_exit" as const, answeredAt };
+    }
     const label = status === "timeout" ? t("asks.timedOut") : t("asks.answeredElsewhere");
     if (row.type === "plan_prompt") {
       return {

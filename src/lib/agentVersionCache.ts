@@ -1,10 +1,8 @@
 /**
  * Module-level cache for agent CLI versions / update flags.
  *
- * Composer remounts on every dialog/agent switch, so keeping this state only in
- * React meant reopening the agent menu re-probed every time. A small process
- * cache makes installed versions and "update available" stick for the life of
- * the app, with a quiet background refresh.
+ * The settings page owns version probes. Local checks and actions can complete
+ * while a slow registry request is outstanding, including after a navigation.
  */
 
 import { agentVersions, isTauriRuntime } from "./api";
@@ -48,11 +46,13 @@ function publish() {
   }
 }
 
-function mergeList(list: AgentVersionInfo[]) {
+const edits = new Map<string, number>();
+function mergeList(list: AgentVersionInfo[], baseline = edits) {
   if (list.length === 0) return;
   const next = { ...state.byId };
   for (const info of list) {
     const prev = next[info.id];
+    if (edits.get(info.id) !== baseline.get(info.id)) continue;
     // A local-only pass leaves `latest` empty — keep any earlier registry answer
     // so the update badge does not flicker off while we re-probe.
     if (prev && !info.latest && prev.latest) {
@@ -94,6 +94,32 @@ function isNewerCached(candidate: string, current: string): boolean {
   return !candidate.includes("-") && current.includes("-");
 }
 
+/** Registry data is helpful even when its copy of the installed CLI has
+ * already been superseded. Preserve newer local answers per agent. */
+export function mergeRegistryVersions(
+  initial: Record<string, AgentVersionInfo>,
+  current: Record<string, AgentVersionInfo>,
+  registry: AgentVersionInfo[],
+) {
+  const next: Record<string, AgentVersionInfo> = {};
+  for (const remote of registry) {
+    const { id, latest } = remote;
+    const local = current[id];
+    if (local && initial[id] !== local) {
+      next[id] = {
+        ...local, latest,
+        updateAvailable: !!latest && !!local.installed && isNewerCached(latest, local.installed),
+      };
+    } else if (!initial[id] || local) {
+      next[id] = remote;
+    }
+  }
+  for (const [id, local] of Object.entries(current)) {
+    if (!next[id] && initial[id] !== local) next[id] = local;
+  }
+  return next;
+}
+
 /** Immediate snapshot for first paint (may be empty until the first refresh). */
 export function getCachedAgentVersions(): Record<string, AgentVersionInfo> {
   return snapshot();
@@ -113,6 +139,8 @@ export function subscribeAgentVersions(listener: Listener): () => void {
 export async function refreshAgentVersions(options?: {
   /** Skip the TTL and re-query npm. */
   forceRegistry?: boolean;
+  /** A probe started before a local install cannot verify the new version. */
+  afterChange?: boolean;
   /** Skip network entirely — local `--version` only. */
   localOnly?: boolean;
 }): Promise<Record<string, AgentVersionInfo>> {
@@ -128,11 +156,13 @@ export async function refreshAgentVersions(options?: {
   const forceRegistry = options?.forceRegistry === true;
   const localOnly = options?.localOnly === true;
 
+  if (options?.afterChange && inflightLocal) await inflightLocal.catch(() => undefined);
   if (!inflightLocal) {
     inflightLocal = (async () => {
+      const baseline = new Map(edits);
       const list = await agentVersions(false);
       state.localAt = Date.now();
-      mergeList(list);
+      mergeList(list, baseline);
       return snapshot();
     })().finally(() => {
       inflightLocal = null;
@@ -148,11 +178,12 @@ export async function refreshAgentVersions(options?: {
 
   if (!inflightRegistry) {
     inflightRegistry = (async () => {
+      const localAtStart = state.byId;
       const list = await agentVersions(true);
-      state.registryAt = Date.now();
-      // Full registry answers replace the merge (they already include installed).
       if (list.length > 0) {
-        state.byId = Object.fromEntries(list.map((v) => [v.id, v]));
+        // An offline registry has no successful update check to cache.
+        if (list.some(info => info.latest)) state.registryAt = Date.now();
+        state.byId = mergeRegistryVersions(localAtStart, state.byId, list);
         publish();
       }
       return snapshot();
@@ -168,6 +199,7 @@ export function patchAgentVersion(
   agentId: string,
   patch: Partial<Omit<AgentVersionInfo, "id">>
 ): void {
+  edits.set(agentId, (edits.get(agentId) ?? 0) + 1);
   const prev = state.byId[agentId];
   state.byId = {
     ...state.byId,

@@ -2429,13 +2429,14 @@ fn json_f64(value: &serde_json::Value, key: &str) -> Option<f64> {
 
 /// 解析 `magpie quota --json` 或 `GET /v1/magpie/quotas` 的输出
 /// （CLI 是裸数组，网关是 `{object:"list",data:[…]}`；坏形状 → 空表，绝不 panic）。
+#[cfg(test)]
 fn parse_quota_json(text: &str) -> Vec<EngineQuotaEntry> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
-    };
-    let Some(items) = quota_items(&value) else {
-        return Vec::new();
-    };
+    decode_quota_json(text).unwrap_or_default()
+}
+
+fn decode_quota_json(text: &str) -> Option<Vec<EngineQuotaEntry>> {
+    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    let items = quota_items(&value)?;
     let string = |v: &serde_json::Value, key: &str| {
         v.get(key)
             .and_then(serde_json::Value::as_str)
@@ -2479,27 +2480,30 @@ fn parse_quota_json(text: &str) -> Vec<EngineQuotaEntry> {
                 .collect(),
         });
     }
-    out
+    // A valid empty list clears removed accounts. A malformed reply must not.
+    (items.is_empty() || !out.is_empty()).then_some(out)
 }
 
-static QUOTA_CACHE: OnceLock<Mutex<Option<(Instant, Vec<EngineQuotaEntry>)>>> = OnceLock::new();
+mod quota_snapshot;
+pub use quota_snapshot::EngineQuotaResponse;
+use quota_snapshot::{QuotaHistory, QuotaIssue};
 
-fn quota_cache() -> &'static Mutex<Option<(Instant, Vec<EngineQuotaEntry>)>> {
-    QUOTA_CACHE.get_or_init(|| Mutex::new(None))
+static QUOTA_CACHE: OnceLock<Mutex<QuotaHistory>> = OnceLock::new();
+
+fn quota_cache() -> &'static Mutex<QuotaHistory> {
+    QUOTA_CACHE.get_or_init(|| Mutex::new(QuotaHistory::default()))
 }
 
 pub(crate) fn cached_delegation_quota() -> Option<(u64, Vec<EngineQuotaEntry>)> {
-    let guard = quota_cache().lock().ok()?;
-    let (sampled, rows) = guard.as_ref()?;
-    Some((sampled.elapsed().as_secs(), rows.clone()))
+    quota_cache().lock().ok()?.for_delegation()
 }
 
-fn fetch_quota_http(port: u16, force: bool) -> Result<String, String> {
+fn fetch_quota_http(port: u16, force: bool) -> Result<String, (QuotaIssue, String)> {
     #[cfg(test)]
     if test_cli_capture_hook().is_some() {
-        return Err("test seam uses CLI".into());
+        return Err((QuotaIssue::Failed, "test seam uses CLI".into()));
     }
-    let agent = loopback_agent()?;
+    let agent = loopback_agent().map_err(|error| (QuotaIssue::Failed, error))?;
     let url = if force {
         format!("http://127.0.0.1:{port}/v1/magpie/quotas")
     } else {
@@ -2516,13 +2520,21 @@ fn fetch_quota_http(port: u16, force: bool) -> Result<String, String> {
         .set("Authorization", &format!("Bearer {}", gateway_token()))
         .timeout(timeout)
         .call()
-        .map_err(|e| format!("GET quotas: {e}"))?;
+        .map_err(|e| {
+            let issue = if matches!(e, ureq::Error::Status(429, _)) {
+                QuotaIssue::RateLimited
+            } else {
+                QuotaIssue::Failed
+            };
+            (issue, format!("GET quotas: {e}"))
+        })?;
     if response.status() != 200 {
-        return Err(format!("GET quotas HTTP {}", response.status()));
+        let issue = if response.status() == 429 { QuotaIssue::RateLimited } else { QuotaIssue::Failed };
+        return Err((issue, format!("GET quotas HTTP {}", response.status())));
     }
     response
         .into_string()
-        .map_err(|e| format!("read quotas: {e}"))
+        .map_err(|e| (QuotaIssue::Failed, format!("read quotas: {e}")))
 }
 
 fn fetch_quota_cli() -> Result<String, String> {
@@ -2540,42 +2552,38 @@ fn fetch_quota_cli() -> Result<String, String> {
 /// 拉订阅配额。自拉 / 复用实例都走正在跑的网关
 /// `GET /v1/magpie/quotas`（`force` 时现场问供应商，否则 `?kept=1` 读缓存）。
 /// HTTP 失败才退回 `magpie quota --json`。点刷新传 `force=true` 跳过 30s 缓存。
-/// 返回 `(行, stale)`：stale=true = 两侧都失败、返回的是上一次成功快照
-/// （2026-11-13 全量审计批——此前旧缓存原样冒充实时值，前端还把
-/// fetchedAt 刷成 now）。
-pub fn quota(force: bool) -> (Vec<EngineQuotaEntry>, bool) {
+/// 只有可解析的成功响应才更新时间。取数期间不占缓存锁。
+pub fn quota(force: bool) -> EngineQuotaResponse {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     if !force {
-        if let Ok(guard) = quota_cache().lock() {
-            if let Some((at, cached)) = guard.as_ref() {
-                if at.elapsed() < QUOTA_CACHE_TTL {
-                    return (cached.clone(), false);
-                }
-            }
+        if let Some(cached) = quota_cache().lock().ok().and_then(|cache| cache.recent()) {
+            return cached;
         }
     }
+    let order = NEXT.fetch_add(1, Ordering::Relaxed);
+    let result = load_quota(force);
+    let mut cache = quota_cache().lock().unwrap_or_else(|err| err.into_inner());
+    cache.finish(order, result, chrono::Utc::now().timestamp_millis())
+}
+
+fn load_quota(force: bool) -> Result<Vec<EngineQuotaEntry>, QuotaIssue> {
     let EngineStatus::Running { port, .. } = status() else {
         // 懒启动休眠中（网关没跑）：Rust 内置引擎直接进程内拉取所有已登录
         // 订阅与供应商额度，无需唤醒 HTTP 网关（2026-12-15）。magpie 回退
         // SKU 没有 engine_gateway（quota_entries_direct）→ 旧行为空表。
         #[cfg(not(engine_rust_active))]
-        return (Vec::new(), false);
+        return Err(QuotaIssue::Offline);
         #[cfg(engine_rust_active)]
         {
             if preferred_engine() != EngineChoice::Rust {
-                return (Vec::new(), false);
+                return Err(QuotaIssue::Offline);
             }
             let rows = crate::engine_gateway::quotas::quota_entries_direct(force);
             let text = serde_json::json!({ "object": "list", "data": rows }).to_string();
-            let entries = parse_quota_json(&text);
+            let entries = decode_quota_json(&text).ok_or(QuotaIssue::Failed)?;
             if entries.is_empty() {
-                if let Ok(guard) = quota_cache().lock() {
-                    if let Some((_, cached)) = guard.as_ref() {
-                        if !cached.is_empty() {
-                            return (cached.clone(), true);
-                        }
-                    }
-                }
-                return (Vec::new(), false);
+                return Err(QuotaIssue::Offline);
             }
             crate::debug_log::append(
                 "engine",
@@ -2590,15 +2598,12 @@ pub fn quota(force: bool) -> (Vec<EngineQuotaEntry>, bool) {
                         .join(","),
                 ),
             );
-            if let Ok(mut guard) = quota_cache().lock() {
-                *guard = Some((Instant::now(), entries.clone()));
-            }
-            return (entries, false);
+            return Ok(entries);
         }
     };
     let (source, text) = match fetch_quota_http(port, force) {
         Ok(text) => ("http", text),
-        Err(http_err) => match fetch_quota_cli() {
+        Err((issue, http_err)) => match fetch_quota_cli() {
             Ok(text) => ("cli", text),
             Err(cli_err) => {
                 crate::debug_log::append(
@@ -2608,16 +2613,11 @@ pub fn quota(force: bool) -> (Vec<EngineQuotaEntry>, bool) {
                     "engine quota fetch failed",
                     Some(&format!("http={http_err}; cli={cli_err}")),
                 );
-                if let Ok(guard) = quota_cache().lock() {
-                    if let Some((_, cached)) = guard.as_ref() {
-                        return (cached.clone(), true);
-                    }
-                }
-                return (Vec::new(), false);
+                return Err(issue);
             }
         },
     };
-    let entries = parse_quota_json(&text);
+    let entries = decode_quota_json(&text).ok_or(QuotaIssue::Failed)?;
     crate::debug_log::append(
         "engine",
         "info",
@@ -2631,10 +2631,7 @@ pub fn quota(force: bool) -> (Vec<EngineQuotaEntry>, bool) {
                 .join(","),
         ),
     );
-    if let Ok(mut guard) = quota_cache().lock() {
-        *guard = Some((Instant::now(), entries.clone()));
-    }
-    (entries, false)
+    Ok(entries)
 }
 
 // ─── 空闲回收（长时间无需求且无引擎绑定 → 停 serve；任何跨用入口自动唤醒）──
@@ -2777,9 +2774,9 @@ fn engine_binding_count_at(path: &Path) -> usize {
         .and_then(serde_json::Value::as_object)
         .map(|bindings| {
             bindings
-                .values()
-                .filter(|selection| {
-                    selection.get("entryId").and_then(serde_json::Value::as_str)
+                .iter()
+                .filter(|(id, selection)| {
+                    crate::model_bridge::is_listed(id) && selection.get("entryId").and_then(serde_json::Value::as_str)
                         == Some(crate::engine::ENGINE_ENTRY_ID)
                 })
                 .count()
@@ -4830,7 +4827,7 @@ impl Drop for TestHandle {
         }
         if let Some(cache) = QUOTA_CACHE.get() {
             if let Ok(mut guard) = cache.lock() {
-                *guard = None;
+                *guard = QuotaHistory::default();
             }
         }
         if let Some(map) = CODEX_ALIASES.get() {

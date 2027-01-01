@@ -1,10 +1,14 @@
 import { ArrowUpCircle, RefreshCw } from "lucide-react";
 import { memo, useCallback, useEffect, useState } from "react";
 import { t, useT } from "../lib/i18n";
+import { prefersReducedMotion } from "../lib/reducedMotion";
+import { RailResizer, type RailSize } from "./RailResizer";
 import { ChangesSection } from "./ChangesSection";
 import { SeenImagesSection } from "./seen/SeenImagesSection";
 import type { SeenImage } from "../lib/seenImages";
 import type { ImageSupport } from "../lib/imageSupport";
+import { SharedFolders } from "./SharedFolders";
+import { ShareFilter, ShareHeading, useShareGroup } from "./ShareHeading";
 import { MemorySection } from "./MemorySection";
 import { QuotaSection } from "./QuotaSection";
 import { TasksSection } from "./TasksSection";
@@ -82,6 +86,10 @@ type ContextPanelProps = {
   /** MCP servers + skills found on this machine / in this project. */
   projectContext?: ProjectContext | null;
   projectContextScanning?: boolean;
+  contextProjectId?: string;
+  contextProjectName?: string;
+  onSharingVisible?: (visible: boolean) => void;
+  projectContextError?: boolean;
   onRescanProjectContext?: () => void;
   /** Re-run `session/new` so MCP servers that came up late can attach. */
   onReconnectAgent?: () => void;
@@ -105,9 +113,7 @@ type ContextPanelProps = {
   onRequestAiTodoUpdate?: () => void;
   /** Build a merge preview from latest plan / fenced reply; null if nothing to apply. */
   onPrepareAiTodoMerge?: () => TodoMergePreview | { error: string } | null;
-  /** Parent-driven panel width drag. */
-  resizeDragging?: boolean;
-  onResizeStart?: () => void;
+  rightRail?: RailSize;
   /** Check GitHub Releases for a newer portable build. */
   onCheckAppUpdate?: () => void;
   checkAppUpdateBusy?: boolean;
@@ -115,6 +121,8 @@ type ContextPanelProps = {
   appUpdateAvailable?: boolean;
   /** Active session id — 会话蒸馏（memory_distill）用。 */
   activeSessionId?: string | null;
+  spaceRevision?: number;
+  ownerLabel?: string;
   /** 后台任务面板：聚合好的行（子代理/后台命令/排队发送/需要你），空数组 = 不渲染。 */
   backgroundTasks?: BackgroundTaskRow[];
   /** Subagents delegated by the active parent conversation. */
@@ -124,7 +132,8 @@ type ContextPanelProps = {
   /** 点击行：打开发起会话。 */
   onOpenBackgroundTask?: (row: BackgroundTaskRow) => void;
   /** 终止一个 ACP terminal/* 后台命令。 */
-  onKillBackgroundTerminal?: (terminalId: string) => void;
+  onKillBackgroundTerminal?: (terminalId: string, sessionId: string) => void;
+  terminalStatus?: { stale: boolean; stopping: ReadonlySet<string> };
   /** 停止一个 AI 派活任务（右栏后台任务面板的 ×）。 */
   onStopAgentDelegate?: (taskId: string) => void;
   /** Stop an @ subagent (its own dialog). */
@@ -146,6 +155,7 @@ type ContextPanelProps = {
   sessionInfoEnvironment?: SessionInfoEnvironment | null;
   onOpenSessionProject?: () => void;
   onOpenSessionChanges?: () => void;
+  onOpenSessionDevServer?: (server: SessionInfoDevServer) => void;
   onStopSessionDevServer?: (server: SessionInfoDevServer) => void;
 };
 
@@ -253,6 +263,10 @@ export const ContextPanel = memo(function ContextPanel({
   handoff = null,
   projectContext = null,
   projectContextScanning = false,
+  contextProjectId,
+  contextProjectName,
+  onSharingVisible,
+  projectContextError = false,
   onRescanProjectContext,
   onReconnectAgent,
   reconnecting = false,
@@ -268,17 +282,19 @@ export const ContextPanel = memo(function ContextPanel({
   onSendTodosToAi,
   onRequestAiTodoUpdate,
   onPrepareAiTodoMerge,
-  resizeDragging = false,
-  onResizeStart,
+  rightRail,
   onCheckAppUpdate,
   checkAppUpdateBusy = false,
   appUpdateAvailable = false,
   activeSessionId = null,
+  spaceRevision,
+  ownerLabel,
   backgroundTasks = EMPTY_BG_TASKS,
   agentTasks = EMPTY_BG_TASKS,
   sessionLabels,
   onOpenBackgroundTask,
   onKillBackgroundTerminal,
+  terminalStatus,
   onStopAgentDelegate,
   onStopDelegate,
   activeStaff = null,
@@ -296,12 +312,25 @@ export const ContextPanel = memo(function ContextPanel({
   onOpenSessionProject,
   onOpenSessionChanges,
   onStopSessionDevServer,
+  onOpenSessionDevServer,
 }: ContextPanelProps) {
   const t = useT();
   const soft = useSoftStyle();
   const [activeTab, setActiveTab] = useState<ContextTab>(readStoredContextTab);
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
+  const mcpGroup = useShareGroup("mcp");
+  const skillsGroup = useShareGroup("skills");
+  const pluginsGroup = useShareGroup("plugins");
+  const handoffGroup = useShareGroup("handoff", handoff?.createdAt);
+  const [filter, setFilter] = useState("");
+  useEffect(() => { onSharingVisible?.(activeTab === "shared"); }, [activeTab, onSharingVisible]);
+  const [visitedShare, setVisitedShare] = useState(activeTab === "shared");
+  useEffect(() => {
+    setFilter("");
+    setMcpExpanded(false);
+    setSkillsExpanded(false);
+  }, [projectContext?.projectId]);
   // Counts are only known once their sections mounted; null = not loaded yet,
   // so the summary leaves them out instead of showing 0.
   const [memoryCount, setMemoryCount] = useState<number | null>(null);
@@ -309,6 +338,7 @@ export const ContextPanel = memo(function ContextPanel({
 
   const selectTab = useCallback((tab: ContextTab) => {
     setActiveTab(tab);
+    if (tab === "shared") setVisitedShare(true);
     try {
       window.localStorage.setItem(CONTEXT_TAB_STORAGE_KEY, tab);
     } catch {
@@ -320,11 +350,12 @@ export const ContextPanel = memo(function ContextPanel({
   useEffect(() => {
     const reveal = () => {
       selectTab("shared");
+      pluginsGroup.reveal();
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           document
             .getElementById("context-plugins")
-            ?.scrollIntoView({ block: "start", behavior: "smooth" });
+            ?.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "instant" : "smooth" });
         });
       });
     };
@@ -332,10 +363,16 @@ export const ContextPanel = memo(function ContextPanel({
     return () => window.removeEventListener("marionette:reveal-plugins", reveal);
   }, [selectTab]);
 
-  const mcpServers = projectContext?.inventory.mcpServers ?? [];
-  const mcpSlice = previewSlice(mcpServers, mcpExpanded);
-  const skillItems = projectContext?.inventory.skills ?? [];
-  const skillsSlice = previewSlice(skillItems, skillsExpanded);
+  const allServers = projectContext?.inventory.mcpServers ?? [];
+  const allSkills = projectContext?.inventory.skills ?? [];
+  const query = filter.trim().toLowerCase();
+  const match = (row: (typeof allServers)[number] | (typeof allSkills)[number]) =>
+    [row.name, ...row.sources, ...row.agents].some(value => value.toLowerCase().includes(query));
+  const mcpServers = query ? allServers.filter(match) : allServers;
+  const skillItems = query ? allSkills.filter(match) : allSkills;
+  const mcpSlice = previewSlice(mcpServers, mcpExpanded || !!query);
+  const skillsSlice = previewSlice(skillItems, skillsExpanded || !!query);
+  const counts = (enabled: number, total: number) => total ? t("share.on", { count: enabled, total }) : t("share.empty");
   // Same "enabled" logic as the MCP / skills list: mcp defaults off, skills default on.
   const sharedMcpCount = projectContext
     ? projectContext.inventory.mcpServers.filter((server) => projectContext.selection.mcpServers[server.id] ?? false)
@@ -383,20 +420,10 @@ export const ContextPanel = memo(function ContextPanel({
   return (
     <aside
       className={`context-panel context-panel--tabbed custom-scrollbar scrollbar-autohide${collapsed ? " is-collapsed" : ""}`}
-      aria-label="Context panel"
+      {...(collapsed ? { inert: "" } : {})}
+      aria-label={t("workspace.panel")}
     >
-      {onResizeStart && (
-        <button
-          type="button"
-          className={resizeDragging ? "panel-resizer panel-resizer--right is-dragging" : "panel-resizer panel-resizer--right"}
-          aria-label="Resize information panel"
-          title="Drag to resize"
-          onMouseDown={(event) => {
-            event.preventDefault();
-            onResizeStart();
-          }}
-        />
-      )}
+      {rightRail && !collapsed && <RailResizer rail={rightRail} />}
       <div className="context-panel__tabs" role="tablist" aria-label={t("rail.tabsAria")}>
         {contextTabs.map((tab) => (
           <button
@@ -432,11 +459,15 @@ export const ContextPanel = memo(function ContextPanel({
         aria-labelledby="context-tab-current"
         hidden={activeTab !== "current"}
       >
+        {ownerLabel && <div className="rail-owner" title={ownerLabel}>
+          <span>{t("workspace.railOwner", { name: ownerLabel })}</span>
+        </div>}
         {soft ? (
           <SessionInfoRail
             environment={sessionInfoEnvironment}
             onOpenProject={onOpenSessionProject}
             onOpenChanges={onOpenSessionChanges}
+            onOpenDevServer={onOpenSessionDevServer}
             onStopDevServer={onStopSessionDevServer}
           />
         ) : null}
@@ -480,6 +511,7 @@ export const ContextPanel = memo(function ContextPanel({
           sessionLabels={sessionLabels}
           onOpenBackgroundTask={onOpenBackgroundTask}
           onKillBackgroundTerminal={onKillBackgroundTerminal}
+          terminalStatus={terminalStatus}
           onStopAgentDelegate={onStopAgentDelegate}
           onStopDelegate={onStopDelegate}
         />
@@ -510,34 +542,85 @@ export const ContextPanel = memo(function ContextPanel({
         aria-labelledby="context-tab-shared"
         hidden={activeTab !== "shared"}
       >
-        <section className="rail-sec rail-shared">
+        {visitedShare && <section className="rail-sec rail-shared">
       <section className="context-card" id="context-project">
         <div className="context-card__heading">
           <span>{t("context.projectContext")}</span>
-          {onRescanProjectContext && (
+          {contextProjectName && <span className="share-project-name" title={contextProjectName}>{contextProjectName}</span>}
+          {onRescanProjectContext && (contextProjectName || projectContext || projectContextError) && (
             <button
               className="pill-action pill-action--icon pill-action--sm"
               type="button"
               title={t("rail.shareRescanTitle")}
               aria-label={t("rail.shareRescanAria")}
+              disabled={projectContextScanning}
               onClick={onRescanProjectContext}
             >
-              <RefreshCw size={11} />
+              <RefreshCw size={12} className={projectContextScanning ? "is-spinning" : undefined} />
             </button>
           )}
         </div>
+        {activeTab === "shared" && contextProjectId && <SharedFolders key={contextProjectId}
+          projectId={contextProjectId} revision={projectContext?.inventory.scannedAt} />}
+        {projectContextError && <p className="share-message share-error" role="alert">{t("share.scanFailed")}</p>}
         {projectContext == null ? (
-          <p className="context-card__empty">
+          !projectContextError && <p className="context-card__empty">
             {projectContextScanning ? t("rail.shareScanning") : t("rail.shareOpenProject")}
           </p>
         ) : (
           <div className="context-lend">
-            <div className="context-lend__labelrow">
-              <span className="context-lend__label">{t("rail.shareMcp")}</span>
-              <span className="context-lend__count">
-                {mcpServers.length}
-              </span>
-              {onReconnectAgent && (
+            {(filter || allServers.length + allSkills.length > LEND_LIST_PREVIEW) &&
+              <ShareFilter value={filter} onChange={setFilter} />}
+            {query && !mcpServers.length && !skillItems.length &&
+              <p className="share-message" role="status">{t("share.noneFound")}</p>}
+            {(!query || !!mcpServers.length) && <>
+              {!query && <ShareHeading group={mcpGroup} label={t("rail.shareMcp")}
+                summary={counts(sharedMcpCount, allServers.length)} />}
+              {query && <span className="context-lend__label">{t("rail.shareMcp")}</span>}
+              <div className="share-details" id={mcpGroup.bodyId} hidden={!mcpGroup.open && !query}>
+                {mcpServers.length === 0 ? (
+                  <p className="context-card__empty">{t("rail.shareNoMcp")}</p>
+                ) : (
+                  <>
+                    <ul className="context-lend__list custom-scrollbar scrollbar-autohide">
+                      {mcpSlice.visible.map((server) => {
+                        const enabled = projectContext.selection.mcpServers[server.id] ?? false;
+                        const native = activeAgentId ? server.agents.includes(activeAgentId) : false;
+                        return (
+                          <li key={server.id}>
+                            <label
+                              className="context-lend__row"
+                              title={[server.sourcePaths.join("\n"), mcpServerLine(server, native), enabled ? "" : t("allPlugins.disabledTag")]
+                                .filter(Boolean)
+                                .join("\n")}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={enabled}
+                                onChange={(event) =>
+                                  onToggleProjectContext?.("mcp", server.id, event.target.checked)
+                                }
+                              />
+                              <span className="context-lend__name">{server.name}</span>
+                              {!enabled && (
+                                <span className="context-lend__off">{t("allPlugins.disabledTag")}</span>
+                              )}
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <LendClip
+                      total={query ? 0 : mcpServers.length}
+                      hidden={mcpSlice.hidden}
+                      expanded={mcpExpanded}
+                      onExpand={() => setMcpExpanded(true)}
+                      onCollapse={() => setMcpExpanded(false)}
+                    />
+                  </>
+                )}
+
+              {onReconnectAgent && allServers.length > 0 && (
                 <button
                   type="button"
                   className="pill-action context-lend__reconnect"
@@ -549,102 +632,62 @@ export const ContextPanel = memo(function ContextPanel({
                   {reconnecting ? t("rail.shareReconnecting") : t("rail.shareReconnect")}
                 </button>
               )}
-            </div>
-            {mcpServers.length === 0 ? (
-              <p className="context-card__empty">{t("rail.shareNoMcp")}</p>
-            ) : (
-              <>
-                <ul className="context-lend__list custom-scrollbar scrollbar-autohide">
-                  {mcpSlice.visible.map((server) => {
-                    const enabled = projectContext.selection.mcpServers[server.id] ?? false;
-                    const native = activeAgentId ? server.agents.includes(activeAgentId) : false;
-                    return (
-                      <li key={server.id}>
-                        <label
-                          className="context-lend__row"
-                          title={[server.sourcePaths.join("\n"), mcpServerLine(server, native), enabled ? "" : t("allPlugins.disabledTag")]
-                            .filter(Boolean)
-                            .join("\n")}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={enabled}
-                            onChange={(event) =>
-                              onToggleProjectContext?.("mcp", server.id, event.target.checked)
-                            }
-                          />
-                          <span className="context-lend__name">{server.name}</span>
-                          {!enabled && (
-                            <span className="context-lend__off">{t("allPlugins.disabledTag")}</span>
-                          )}
-                        </label>
-                      </li>
-                    );
-                  })}
-                </ul>
-                <LendClip
-                  total={mcpServers.length}
-                  hidden={mcpSlice.hidden}
-                  expanded={mcpExpanded}
-                  onExpand={() => setMcpExpanded(true)}
-                  onCollapse={() => setMcpExpanded(false)}
-                />
-              </>
-            )}
-
-            <div className="context-lend__labelrow">
-              <span className="context-lend__label">{t("rail.shareSkills")}</span>
-              <span className="context-lend__count">
-                {skillItems.length}
-              </span>
-            </div>
-            {skillItems.length === 0 ? (
-              <p className="context-card__empty">{t("rail.shareNoSkills")}</p>
-            ) : (
-              <>
-                <ul className="context-lend__list custom-scrollbar scrollbar-autohide">
-                  {skillsSlice.visible.map((skill) => {
-                    const enabled = projectContext.selection.skills[skill.id] ?? true;
-                    const native = activeAgentId ? skill.agents.includes(activeAgentId) : false;
-                    return (
-                      <li key={skill.id}>
-                        <label
-                          className="context-lend__row"
-                          title={[
-                            skill.description || skill.name,
-                            skill.file,
-                            skill.sources.join(", "),
-                            native ? t("rail.shareNativeHere") : "",
-                            enabled ? "" : t("allPlugins.disabledTag"),
-                          ]
-                            .filter(Boolean)
-                            .join("\n")}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={enabled}
-                            onChange={(event) =>
-                              onToggleProjectContext?.("skill", skill.id, event.target.checked)
-                            }
-                          />
-                          <span className="context-lend__name">{skill.name}</span>
-                          {!enabled && (
-                            <span className="context-lend__off">{t("allPlugins.disabledTag")}</span>
-                          )}
-                        </label>
-                      </li>
-                    );
-                  })}
-                </ul>
-                <LendClip
-                  total={skillItems.length}
-                  hidden={skillsSlice.hidden}
-                  expanded={skillsExpanded}
-                  onExpand={() => setSkillsExpanded(true)}
-                  onCollapse={() => setSkillsExpanded(false)}
-                />
-              </>
-            )}
+              </div>
+            </>}
+            {(!query || !!skillItems.length) && <>
+              {!query && <ShareHeading group={skillsGroup} label={t("rail.shareSkills")}
+                summary={counts(sharedSkillCount, allSkills.length)} />}
+              {query && <span className="context-lend__label">{t("rail.shareSkills")}</span>}
+              <div className="share-details" id={skillsGroup.bodyId} hidden={!skillsGroup.open && !query}>
+                {skillItems.length === 0 ? (
+                  <p className="context-card__empty">{t("rail.shareNoSkills")}</p>
+                ) : (
+                  <>
+                    <ul className="context-lend__list custom-scrollbar scrollbar-autohide">
+                      {skillsSlice.visible.map((skill) => {
+                        const enabled = projectContext.selection.skills[skill.id] ?? true;
+                        const native = activeAgentId ? skill.agents.includes(activeAgentId) : false;
+                        return (
+                          <li key={skill.id}>
+                            <label
+                              className="context-lend__row"
+                              title={[
+                                skill.description || skill.name,
+                                skill.file,
+                                skill.sources.join(", "),
+                                native ? t("rail.shareNativeHere") : "",
+                                enabled ? "" : t("allPlugins.disabledTag"),
+                              ]
+                                .filter(Boolean)
+                                .join("\n")}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={enabled}
+                                onChange={(event) =>
+                                  onToggleProjectContext?.("skill", skill.id, event.target.checked)
+                                }
+                              />
+                              <span className="context-lend__name">{skill.name}</span>
+                              {!enabled && (
+                                <span className="context-lend__off">{t("allPlugins.disabledTag")}</span>
+                              )}
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <LendClip
+                      total={query ? 0 : skillItems.length}
+                      hidden={skillsSlice.hidden}
+                      expanded={skillsExpanded}
+                      onExpand={() => setSkillsExpanded(true)}
+                      onCollapse={() => setSkillsExpanded(false)}
+                    />
+                  </>
+                )}
+              </div>
+            </>}
             {projectContext.inventory.notes.map((note) => (
               <p className="context-card__empty" key={note}>
                 {note}
@@ -654,35 +697,28 @@ export const ContextPanel = memo(function ContextPanel({
         )}
       </section>
 
+      <MemorySection embedded activeSessionId={activeSessionId} spaceRevision={spaceRevision} onCount={setMemoryCount} />
+
       <section className="context-card" id="context-plugins">
-        <div className="context-card__heading">
-          <span>{t("plugins.title")}</span>
-          {pluginCount != null ? (
-            <span className="context-lend__count">{pluginCount}</span>
-          ) : null}
+        <ShareHeading group={pluginsGroup} label={t("plugins.title")}
+          summary={pluginCount == null ? undefined : pluginCount ? String(pluginCount) : t("share.empty")} />
+        <div className="share-details" hidden={!pluginsGroup.open} id={pluginsGroup.bodyId}>
+          <UniversalPluginsSection embedded onCount={setPluginCount} />
         </div>
-        <UniversalPluginsSection embedded onCount={setPluginCount} />
       </section>
 
-      <MemorySection activeSessionId={activeSessionId} onCount={setMemoryCount} />
-
-      <section className="context-card">
-        <div className="context-card__heading">
-          <span>{t("context.handoff")}</span>
+      <section className="context-card" id="context-handoff">
+        <ShareHeading group={handoffGroup} label={t("context.handoff")}
+          summary={handoff ? t("share.handoffTo", { agent: handoff.targetAgentId === activeAgentId
+            ? activeAgentLabel || activeAgentId : handoff.targetAgentId }) : t("share.empty")} />
+        <div className="share-details" hidden={!handoffGroup.open} id={handoffGroup.bodyId}>
+          {handoff && <div className="handoff-block" title={handoff.handoffPath}>
+            <strong>{handoff.summary || handoff.prompt.slice(0, 80)}</strong>
+          </div>}
+          <p className="share-message">{t("share.handoffInfo")}</p>
         </div>
-        {handoff ? (
-          <div className="handoff-block" title={handoff.handoffPath}>
-            <strong title={handoff.handoffPath}>{handoff.summary || handoff.prompt.slice(0, 80)}</strong>
-            <small>{t("rail.handoffTarget", { agent: handoff.targetAgentId })}</small>
-            <p className="handoff-block__hint" title={t("rail.handoffHint")}>
-              {t("rail.handoffHintShort")}
-            </p>
-          </div>
-        ) : (
-          <p className="context-card__empty">{t("rail.handoffEmpty")}</p>
-        )}
       </section>
-        </section>
+        </section>}
       </div>
       <div
         className="context-panel__view custom-scrollbar scrollbar-autohide"

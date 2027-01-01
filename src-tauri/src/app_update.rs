@@ -28,6 +28,8 @@ pub struct AppUpdateInfo {
     pub asset_url: Option<String>,
     pub notes: Option<String>,
     pub note: Option<String>,
+    /// Keep the previous install failure visible even when the new check is offline.
+    pub apply_failed: bool,
 }
 
 fn current_version() -> String {
@@ -120,26 +122,30 @@ fn read_apply_result(dir: &Path) -> Option<String> {
     ))
 }
 
+fn check_unavailable(current: String, failed_note: Option<String>, reason: String) -> AppUpdateInfo {
+    AppUpdateInfo {
+        current_version: current,
+        latest_version: None,
+        update_available: false,
+        release_url: None,
+        asset_name: None,
+        asset_url: None,
+        notes: None,
+        apply_failed: failed_note.is_some(),
+        note: failed_note.or(Some(reason)),
+    }
+}
+
 pub fn check_for_update() -> AppUpdateInfo {
     let current = current_version();
     let failed_note = updates_dir().ok().and_then(|d| read_apply_result(&d));
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
     let agent = match crate::http_client::agent_with_proxy() {
         Ok(a) => a,
-        Err(e) => {
-            return AppUpdateInfo {
-                current_version: current,
-                latest_version: None,
-                update_available: false,
-                release_url: None,
-                asset_name: None,
-                asset_url: None,
-                notes: None,
-                note: failed_note
-                    .clone()
-                    .or_else(|| Some(format!("TLS unavailable: {e}"))),
-            };
-        }
+        Err(_) => return check_unavailable(current, failed_note, crate::ts!(
+            "无法建立安全连接。请检查网络或代理设置后重试。",
+            "Could not establish a secure connection. Check your network or proxy settings and try again."
+        )),
     };
     let resp = match agent
         .get(&url)
@@ -149,46 +155,26 @@ pub fn check_for_update() -> AppUpdateInfo {
         .call()
     {
         Ok(r) => r,
-        Err(_) => {
-            return AppUpdateInfo {
-                current_version: current,
-                latest_version: None,
-                update_available: false,
-                release_url: None,
-                asset_name: None,
-                asset_url: None,
-                notes: None,
-                note: failed_note
-                    .clone()
-                    .or_else(|| Some("Could not reach GitHub Releases".into())),
-            };
-        }
+        Err(_) => return check_unavailable(current, failed_note, crate::ts!(
+            "暂时无法连接 GitHub 检查更新。请稍后重试。",
+            "Could not reach GitHub to check for updates. Try again later."
+        )),
     };
 
+    let invalid_release = || crate::ts!(
+        "无法读取发布信息。请稍后再检查更新。",
+        "Could not read the release information. Try checking again later."
+    );
     let value: Value = match resp.into_json() {
         Ok(v) => v,
-        Err(_) => {
-            return AppUpdateInfo {
-                current_version: current,
-                latest_version: None,
-                update_available: false,
-                release_url: None,
-                asset_name: None,
-                asset_url: None,
-                notes: None,
-                note: failed_note
-                    .clone()
-                    .or_else(|| Some("Invalid GitHub Releases response".into())),
-            };
-        }
+        Err(_) => return check_unavailable(current, failed_note, invalid_release()),
     };
 
-    let tag = value
-        .get("tag_name")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let latest = strip_v(&tag).to_string();
+    let latest = value.get("tag_name").and_then(Value::as_str)
+        .map(strip_v).unwrap_or_default().to_string();
+    if latest.is_empty() {
+        return check_unavailable(current, failed_note, invalid_release());
+    }
     let release_url = value
         .get("html_url")
         .and_then(Value::as_str)
@@ -222,22 +208,17 @@ pub fn check_for_update() -> AppUpdateInfo {
         .map(|(n, u)| (Some(n.to_string()), Some(u.to_string())))
         .unwrap_or((None, None));
 
-    let update_available = !latest.is_empty() && is_newer(&latest, &current) && asset_url.is_some();
-    let note = if failed_note.is_some() {
-        failed_note
-    } else if asset_url.is_none() && !latest.is_empty() {
-        Some("Release has no matching portable build".into())
-    } else {
-        None
-    };
+    let update_available = is_newer(&latest, &current) && asset_url.is_some();
+    let apply_failed = failed_note.is_some();
+    let note = failed_note.or_else(|| asset_url.is_none().then(|| crate::ts!(
+        "这个版本没有适用的便携包。",
+        "This release has no compatible portable build."
+    )));
 
     AppUpdateInfo {
         current_version: current,
-        latest_version: if latest.is_empty() {
-            None
-        } else {
-            Some(latest)
-        },
+        latest_version: Some(latest),
+        apply_failed,
         update_available,
         release_url,
         asset_name,
@@ -507,6 +488,17 @@ mod tests {
             "Marionette-uncompressed.exe",
         ];
         assert_eq!(picked(&names).as_deref(), Some("Marionette.exe"));
+    }
+
+    #[test]
+    fn offline_checks_do_not_mask_a_failed_install() {
+        let offline = check_unavailable("1.0".into(), None, "offline".into());
+        assert!(!offline.apply_failed && !offline.update_available);
+        assert_eq!(offline.note.as_deref(), Some("offline"));
+        let lost_copy = check_unavailable("1.0".into(), Some("copy failed".into()), "offline".into());
+        let wire = serde_json::to_value(lost_copy).unwrap();
+        assert_eq!(wire["applyFailed"], true);
+        assert_eq!(wire["note"], "copy failed");
     }
 
     #[test]

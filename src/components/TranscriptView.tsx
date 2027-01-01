@@ -7,13 +7,16 @@
  * 回归：verify-transcript-scroll.mts、verify-activity-cluster.mts、verify-subtask-cards.mts、
  * `node scripts/verify-durability-e2e.mjs --feel` / `--scroll`。
  */
-import { Check, ChevronDown, ChevronUp, Copy, Eye, FileText, Globe, MessageSquareQuote, Pencil, Search, Split, Square, X } from "lucide-react";
+import { eventTimeMs } from "../lib/sessionOrder";
+import { compactionTitle, type CompactionState } from "../lib/compaction";
+import { Check, ChevronDown, ChevronUp, Copy, Eye, FileText, Folder, Globe, MessageSquareQuote, Pencil, Search, Shrink, Split, Square, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type WheelEvent as ReactWheelEvent } from "react";
 import {
   compactGrokWaitDetail,
   isAssistantNotice,
   userMessageAnchorId,
 } from "../lib/acpTranscript";
+import { awaitingAgentCatalog, canSelectAgent, useAgentEnvironment } from "../lib/agentEnvironment";
 import { agentDisplayName, agentInkStyle } from "../lib/agentInk";
 import { formatTokenCount } from "../lib/sessionStats";
 import { findConversationMatches } from "../lib/conversationFind";
@@ -23,10 +26,9 @@ import {
   formatAgo,
   isSubagentTool,
   isSubagentWaitTool,
-  isToolInProgress,
   stallBannerCopy,
 } from "../lib/activityHealth";
-import { isLiveSubagentEvent, sessionProcessAlive } from "../lib/liveSubagents";
+import { isCurrentOpenTool, isLiveSubagentEvent, sessionProcessAlive } from "../lib/liveSubagents";
 import { getFileDiff, type ChiefTask } from "../lib/api";
 import { detectForceWebSearchInText, stripForceWebSearchPrefix } from "../lib/forceWebSearch";
 import { collectToolImageSrcs, fileNameFromPath } from "../lib/imageAttachments";
@@ -34,7 +36,8 @@ import { cleanAssistantText } from "../lib/markdownText";
 import { resolveToolCallBody } from "../lib/acpTranscript";
 import { type ForkAnchor } from "../lib/sessionFork";
 import { newQuotePinId, type QuotePin } from "../lib/quoteComment";
-import { buildMessagePresentation } from "../lib/messagePresentation";
+import { buildMessagePresentation, eventIdentity } from "../lib/messagePresentation";
+import { useHistoryOrigin, useHistoryRowOrigin } from "../lib/useHistoryOrigin";
 import { buildTurnDeliveries, type TurnDeliveryUnit } from "../lib/turnDelivery";
 import { modeTone } from "../lib/modeTone";
 import { modelRouteLabel } from "../lib/modelLabel";
@@ -61,13 +64,15 @@ import {
   classifyToolCall,
   clusterActivityRuns,
   extractDiffStats,
-  formatStepDuration,
+  formatReplyDuration,
+  replyTiming,
   groupConsecutiveByKind,
   summarizeActivity,
   tailActivityFoldKey,
   summarizeKindGroup,
   toolKindVerb,
   toolMainText,
+  activityAnchorIndex,
   type ActivityClusterUnit,
 } from "../lib/turnActivity";
 import {
@@ -88,6 +93,7 @@ import {
   resolveScrollAnchorTop,
   followAtRest,
   stepFollow,
+  stepBottomGlide,
   type FollowState,
   type TranscriptAnchorRect,
   type TranscriptScrollAnchor,
@@ -97,45 +103,41 @@ import { VirtualRows, type VirtualRow, type VirtualRowsHandle } from "./VirtualR
 import { useLatestCallback } from "../lib/useLatestCallback";
 import { isSelectionDrag } from "../lib/selectionGesture";
 import { useLocale, useT } from "../lib/i18n";
-import {
-  filterJumpItems,
-  nextListIndex,
-  promptJumpTarget,
-  promptSummary,
-  type JumpItem,
-} from "../lib/sessionNav";
+import { promptJumpTarget } from "../lib/sessionNav";
 import { useSoftStyle } from "./soft/softIcons";
 import type { AgentConfig, Session, SessionEvent, SessionStatus } from "../lib/types";
-import { linksUsedBefore } from "../lib/links";
 import { RelayCard } from "./links/RelayCard";
-import { ActivityKindGroup, ActivityPanel, ActivityTimeline, LiveActivityTimeline, LiveThoughtPreview, LiveTrace } from "./ActivityPanel";
+import { ActivityKindGroup, ActivityPanel, ActivityTimeline, LiveActivityTimeline, LiveTrace } from "./ActivityPanel";
 import { StreamPromptCard, type StreamPromptHandlers } from "./StreamPromptCard";
 import { ClippedBody } from "./ClippedBody";
-import { ExpandableBody } from "./ExpandableBody";
+import { SentPrompt } from "./SentPrompt";
+import { EditPrompt } from "./EditPrompt";
+import type { PromptEditor } from "../app/usePromptEditors";
+import type { UserMessageAnchor } from "../lib/messageEdit";
 import { JsonTree, splitJsonTail } from "./JsonTree";
 import { LinkCwdContext, LinkedText } from "./LinkedText";
 import { MarkdownBody, PreviewImage } from "./MarkdownBody";
 import { PacedMarkdown } from "./PacedMarkdown";
+import { CanvasOwner } from "./ConversationCanvas";
 import { WebReplyBody } from "./WebReplyBody";
-import { MessageOutline } from "./MessageOutline";
+import { MessageOutline, type PromptUnit } from "./MessageOutline";
 import { MessageTimestamp } from "./MessageTimestamp";
 import { ToolImageStrip } from "./ToolImageStrip";
 import { findSeenEventIndex, type SeenImageRef } from "../lib/seenImages";
+import type { SearchAnchor } from "../app/useSearchJump";
 import { prefersReducedMotion } from "../lib/reducedMotion";
 import { isRevealSettled } from "../lib/revealCatchUp";
 import { showToast } from "../lib/toast";
+import { BrandMark } from "./BrandMark";
+import { EntryTarget, compactParent } from "./ConversationEntry";
 import { ToolImageThumbs } from "./ToolImageThumbs";
 import { TurnDeliveryCard } from "./TurnDeliveryCard";
 import { UnifiedDiffView } from "./UnifiedDiffView";
-import { UserImageCard } from "./UserImageCard";
 import { NineDotSpinner } from "./NineDotSpinner";
+import { indexSubtasks } from "../lib/subtaskProgress";
 import { SubtaskCard } from "./SubtaskCard";
 
-export type UserMessageAnchor = {
-  messageId?: string;
-  createdAt: string;
-  text: string;
-};
+export type { UserMessageAnchor };
 
 function FileChangeCard({
   path,
@@ -317,7 +319,7 @@ function FileChangeCard({
 }
 
 /** One-click copy of a Reply's full source text (markdown, not rendered HTML). */
-function CopyReplyButton({ text }: { text: string }) {
+function CopyReplyButton({ text, label }: { text: string; label?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -373,8 +375,8 @@ function CopyReplyButton({ text }: { text: string }) {
     <button
       type="button"
       className={`pill-action pill-action--icon event-card__copy${copied ? " is-copied" : ""}`}
-      title={copied ? t("v2transcript.copied") : t("v2transcript.copyReply")}
-      aria-label={copied ? t("v2transcript.copied") : t("v2transcript.copyReply")}
+      title={copied ? t("v2transcript.copied") : label ?? t("v2transcript.copyReply")}
+      aria-label={copied ? t("v2transcript.copied") : label ?? t("v2transcript.copyReply")}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onCopy}
     >
@@ -386,6 +388,28 @@ function CopyReplyButton({ text }: { text: string }) {
         <Copy size={13} aria-hidden />
       )}
     </button>
+  );
+}
+
+function CompactionRow({ state, summary, live }: { state: CompactionState; summary: string; live: boolean }) {
+  const t = useT();
+  const title = compactionTitle(state, live);
+  const heading = <><Shrink size={14} aria-hidden /><span>{title}</span></>;
+  const className = "turn-compaction" + (state.status === "failed" ? " is-failed" : "");
+  if (!summary && !state.error) {
+    return <div className={className}><div className="turn-compaction__line">{heading}</div></div>;
+  }
+  return (
+    <details className={className}>
+      <summary className="turn-compaction__line">{heading}<ChevronDown size={13} aria-hidden /></summary>
+      <div className="turn-compaction__body">
+        <div>
+          {state.error && <div className="turn-compaction__error">{state.error}</div>}
+          {summary && <div className="turn-compaction__summary">{summary}</div>}
+        </div>
+        {summary && <CopyReplyButton text={summary} label={t("transcript.copySummary")} />}
+      </div>
+    </details>
   );
 }
 
@@ -429,11 +453,6 @@ function toolExpandKey(event: ToolCallEvent, index: number): string {
 
 type TranscriptUnit = ActivityClusterUnit;
 
-/** The event a unit opens with: it keeps its identity when history is put in front. */
-function unitFirstEvent(unit: TranscriptUnit | TurnDeliveryUnit | StaffTaskUnit | undefined): SessionEvent | null {
-  if (unit?.kind === "activity") return unit.items[0]?.event ?? null;
-  return unit?.kind === "row" ? unit.event : null;
-}
 /** 员工聊天的平铺行（未聚类的 row 单元）：工作卡按事件下标并进这一列。 */
 type StaffChatRowUnit = Extract<TranscriptUnit, { kind: "row" }>;
 type TranscriptActivity = Extract<ActivityClusterUnit, { kind: "activity" }>;
@@ -449,7 +468,7 @@ function findLiveDetail(
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i]!;
     const { event, index } = item;
-    if (event.type === "tool_call" && isToolInProgress(event.status)) return item;
+    if (event.type === "tool_call" && isCurrentOpenTool(event)) return item;
     if (event.type !== "thought") continue;
     let followed = false;
     for (let j = index + 1; j < visibleEvents.length; j += 1) {
@@ -513,7 +532,6 @@ const OPEN_REVEAL_MS = 420;
  * during the trip extend it. A longer trip cuts first, then glides the last
  * `GLIDE_REACH` viewports (Rune's `GLIDE_REACH`).
  */
-const GLIDE_SECONDS = 0.32;
 const GLIDE_REACH = 2;
 /** Whether the reply at `index` is the last one before the reader's next message. */
 function closesTurn(events: readonly SessionEvent[], index: number): boolean {
@@ -524,9 +542,6 @@ function closesTurn(events: readonly SessionEvent[], index: number): boolean {
   }
   return true;
 }
-
-/** Landing tolerance in points (and 40× of it in points a second), as in Rune. */
-const GLIDE_LAND = 0.1;
 
 
 /**
@@ -687,7 +702,7 @@ function ToolCallBody({
           maxHeight={maxHeight}
         >
           {isSubagent ? (
-            <MarkdownBody text={textBody} className="event-card__body" />
+            <MarkdownBody text={textBody} className="event-card__body" literalSpecs />
           ) : jsonTail ? (
             <div className="event-card__body event-card__body--tool">
               {jsonTail.lead && (
@@ -753,8 +768,8 @@ function StaffChatTaskRow({
 function sameStaffChatRun(left: StaffChatEvent, right: StaffChatEvent): boolean {
   if (!isStaffDialogueEvent(left) || !isStaffDialogueEvent(right)) return false;
   if (left.type !== right.type) return false;
-  const leftAt = Date.parse(left.createdAt);
-  const rightAt = Date.parse(right.createdAt);
+  const leftAt = eventTimeMs(left.createdAt);
+  const rightAt = eventTimeMs(right.createdAt);
   return !Number.isFinite(leftAt) || !Number.isFinite(rightAt) || Math.abs(rightAt - leftAt) <= 120_000;
 }
 
@@ -817,16 +832,18 @@ function StaffChatMessage({
   let content: ReactNode = null;
   if (!isUser && event.webReply) {
     content = <WebReplyBody reply={event.webReply} text={event.text} />;
+  } else if (isUser) {
+    content = <SentPrompt event={event} />;
   } else if (rawBody.trim()) {
     // A staff reply streams at the display's pace like any other (PacedMarkdown).
-    content = !isUser ? (
-      <PacedMarkdown
-        text={rawBody}
-        live={event.durationMs == null && live}
-        messageKey={`${event.type}-${event.createdAt}-${index}`}
-      />
-    ) : (
-      <MarkdownBody text={rawBody} />
+    content = (
+      <CanvasOwner.Provider value={event}>
+        <PacedMarkdown
+          text={rawBody}
+          live={event.durationMs == null && live}
+          messageKey={`${event.type}-${event.createdAt}-${index}`}
+        />
+      </CanvasOwner.Provider>
     );
   }
 
@@ -855,10 +872,7 @@ function StaffChatMessage({
           </header>
         )}
         <div className="staff-chat__bubble" {...(!isUser ? { "data-message-id": event.messageId } : {})}>
-          {isUser && event.attachments && event.attachments.length > 0 && (
-            <UserImageCard attachments={event.attachments} />
-          )}
-          {content && (isUser ? <ExpandableBody>{content}</ExpandableBody> : content)}
+          {content}
         </div>
         {groupEndsHere && (
           <footer className="staff-chat__meta">
@@ -892,6 +906,39 @@ function StaffTypingIndicator({
   );
 }
 
+function ConversationStart({ agent, session }: { agent: AgentConfig; session: Session }) {
+  const t = useT();
+  const env = useAgentEnvironment();
+  const ready = agent.enabled && canSelectAgent(agent.id, env);
+  const bound = !session.id.startsWith("session-empty-");
+  const cwd = session.cwd ?? "";
+  const leaf = cwd.match(/[^\\/]+[\\/]*$/)?.[0] ?? "";
+  const parent = cwd.slice(0, cwd.length - leaf.length);
+  return (
+    <div className="clean-empty conversation-start">
+      {(ready || bound) && (
+        <span className="conversation-start__mark" style={agentInkStyle(agent.id)}>
+          <BrandMark id={agent.id} label={agent.label} size={24} />
+        </span>
+      )}
+      <p className="clean-empty__title" role="status">
+        {bound ? t("workspace.boundAgent", { agent: agent.label })
+          : ready ? t("workspace.emptyTitle", { agent: agent.label }) : t("workspace.newChat")}
+      </p>
+      {session.cwd && <p className="conversation-start__cwd" title={session.cwd}>
+        <Folder size={13} aria-hidden />
+        <span>{t("workspace.emptyCwd")}</span>
+        <bdi dir="ltr" aria-label={cwd}>
+          {parent && leaf && <span>{compactParent(parent, leaf)}</span>}
+          <span>{leaf || cwd}</span>
+        </bdi>
+      </p>}
+      {ready && bound && <EntryTarget />}
+      <p className="clean-empty__hint">{t(ready ? "workspace.emptyHint" : awaitingAgentCatalog(env) ? "composer.preparing" : "workspace.unboundHint")}</p>
+    </div>
+  );
+}
+
 export function TranscriptView({
   agent,
   session,
@@ -899,14 +946,11 @@ export function TranscriptView({
   staffIdentity = null,
   staffWork = null,
   authBanner = null,
-  bannerKind = "auth",
-  onSignIn,
-  signInBusy = false,
-  onUpdate,
-  updateBusy = false,
+  promptEditor,
   onEditResend,
   onForkReply,
   onShareReply,
+  receiptFor,
   sendBack = null,
   onOpenRelaySource,
   lastActivityAt = null,
@@ -933,6 +977,7 @@ export function TranscriptView({
   olderCount = 0,
   olderLoading = false,
   onLoadOlder,
+  searchAnchor,
 }: {
   agent: AgentConfig;
   session: Session;
@@ -940,15 +985,12 @@ export function TranscriptView({
   staffIdentity?: StaffChatIdentity | null;
   staffWork?: StaffChatWork | null;
   authBanner?: string | null;
-  bannerKind?: "auth" | "upgrade";
-  onSignIn?: () => void | Promise<void>;
-  signInBusy?: boolean;
-  onUpdate?: () => void | Promise<void>;
-  updateBusy?: boolean;
-  onEditResend?: (anchor: UserMessageAnchor, newText: string) => void | Promise<void>;
+  promptEditor: PromptEditor;
+  onEditResend?: (anchor: UserMessageAnchor, newText: string, keepLegacyHint: boolean) => Promise<boolean>;
   onForkReply?: (anchor: ForkAnchor) => void;
-  onShareReply?: (text: string, at: { x: number; y: number }) => void;
-  sendBack?: { label: string; run: (text: string) => void } | null;
+  onShareReply?: (text: string, at: { x: number; y: number; replyId: string }) => void;
+  receiptFor?: (sessionId: string, replyId: string, text: string) => React.ReactNode;
+  sendBack?: { label: string; run: (text: string, replyId: string) => void } | null;
   onOpenRelaySource?: (sessionId: string) => void;
   lastActivityAt?: number | null;
   /** Long-running work (persistent goal): quiet is expected, do not cry stuck early. */
@@ -974,7 +1016,8 @@ export function TranscriptView({
   onWebReplyWidthChange?: (width: number) => void;
   olderCount?: number;
   olderLoading?: boolean;
-  onLoadOlder?: () => void;
+  onLoadOlder?: () => Promise<boolean>;
+  searchAnchor?: SearchAnchor | null;
 }) {
   /** Always clustered. The global eye toggle is gone — per-card expand remains. */
   const listRef = useRef<HTMLDivElement>(null);
@@ -991,13 +1034,14 @@ export function TranscriptView({
     followRef.current = null;
   }, []);
   /** The activity tally a user just opened/closed; kept fixed while its body folds. */
-  const foldAnchorRef = useRef<{ element: HTMLElement; top: number } | null>(null);
+  const foldAnchorRef = useRef<{ element: HTMLElement; top: number; observer?: ResizeObserver } | null>(null);
   const foldAnchorTimerRef = useRef<number | null>(null);
   const clearFoldAnchor = useCallback(() => {
     if (foldAnchorTimerRef.current != null) {
       window.clearTimeout(foldAnchorTimerRef.current);
       foldAnchorTimerRef.current = null;
     }
+    foldAnchorRef.current?.observer?.disconnect();
     foldAnchorRef.current = null;
   }, []);
   useEffect(() => clearFoldAnchor, [clearFoldAnchor]);
@@ -1011,19 +1055,10 @@ export function TranscriptView({
     }
   }, [stopFollow]);
   useEffect(() => () => cancelBottomJump(), [cancelBottomJump]);
-  /**
-   * 「加载更早」的滚动锚定：记下视口顶部那张卡（按事件对象认，单元的 key 带
-   * 下标、前插后会变）和它在屏幕上的位置；历史前插进来之后把同一张卡放回原处。
-   */
-  const pendingPrependScrollRef = useRef<{ event: SessionEvent; index: number; offset: number } | null>(null);
-  const handleLoadOlder = useCallback(() => {
+  const handleLoadOlder = useCallback(async () => {
     cancelBottomJump();
     pendingScrollRestoreRef.current = null;
-    const el = listRef.current;
-    const anchor = el ? captureScrollAnchor(mountedTranscriptUnitRects(el), el.scrollTop) : undefined;
-    const event = anchor ? unitFirstEvent(renderUnitsRef.current[anchor.index]) : null;
-    pendingPrependScrollRef.current = anchor && event ? { event, index: anchor.index, offset: anchor.offset } : null;
-    onLoadOlder?.();
+    return onLoadOlder ? onLoadOlder().catch(() => false) : false;
   }, [cancelBottomJump, onLoadOlder]);
   /** When true, new content may stick the viewport to the bottom. */
   const stickToBottomRef = useRef(true);
@@ -1067,11 +1102,14 @@ export function TranscriptView({
       if (rect.bottom <= box.top || rect.top >= box.bottom) return;
     }
     clearFoldAnchor();
-    foldAnchorRef.current = { element: summary, top: summary.getBoundingClientRect().top };
-    foldAnchorTimerRef.current = window.setTimeout(() => {
-      foldAnchorRef.current = null;
-      foldAnchorTimerRef.current = null;
-    }, ACTIVITY_FOLD_MS + 140);
+    // A virtual row scrolled into view since the last transcript commit
+    // isn't necessarily part of the list observer's original children.
+    const group = summary.closest(".activity-group");
+    const observer = group && !stickToBottomRef.current && typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => alignFoldAnchor()) : undefined;
+    foldAnchorRef.current = { element: summary, top: summary.getBoundingClientRect().top, observer };
+    if (group) observer?.observe(group);
+    foldAnchorTimerRef.current = window.setTimeout(clearFoldAnchor, ACTIVITY_FOLD_MS + 140);
   }, [clearFoldAnchor]);
   /** Tracks the active anchor restore; the snapshot map itself is module-level. */
   const pendingScrollRestoreRef = useRef<{
@@ -1135,6 +1173,7 @@ export function TranscriptView({
     [session.id, visibleEvents],
   );
   const staffConversationEvents = staffChat ? staffChatEvents : visibleEvents;
+  const history = useHistoryOrigin(session.id, staffConversationEvents);
   const presentationItems = useMemo(
     () => buildMessagePresentation(staffConversationEvents, session.id),
     [session.id, staffConversationEvents],
@@ -1153,14 +1192,14 @@ export function TranscriptView({
           const ev = part.event.event;
           const idx = part.event.index;
           flat.push({
-            key: `u-${item.key}-${part.type}-${idx}`,
+            key: `u-${eventIdentity(ev, idx + history.origin)}-${part.type}-${idx + history.origin}`,
             event: ev,
             index: idx,
           });
         }
       } else {
         flat.push({
-          key: item.key,
+          key: `event-${eventIdentity(item.event, item.index + history.origin)}-${item.index + history.origin}`,
           event: item.event,
           index: item.index,
         });
@@ -1177,8 +1216,8 @@ export function TranscriptView({
         staffWork?.tasks ?? EMPTY_STAFF_TASKS,
       );
     }
-    const clustered: TranscriptUnit[] = clusterActivityRuns(flat);
-    const deliveries = buildTurnDeliveries(displayEvents, session.id, session.cwd, viewRunning);
+    const clustered: TranscriptUnit[] = clusterActivityRuns(flat, history.origin);
+    const deliveries = buildTurnDeliveries(displayEvents, session.id, session.cwd, viewRunning, history.origin);
     if (deliveries.length === 0) return clustered;
     const merged: (TranscriptUnit | TurnDeliveryUnit)[] = [];
     let di = 0;
@@ -1196,6 +1235,7 @@ export function TranscriptView({
     return merged;
   }, [
     presentationItems,
+    history.origin,
     displayEvents,
     session.id,
     session.cwd,
@@ -1232,39 +1272,15 @@ export function TranscriptView({
       offsetOf: (index) => rowsRef.current?.offsetOf(index) ?? 0,
       syncFromDom: () => rowsRef.current?.syncFromDom(),
       forceRemeasure: () => rowsRef.current?.forceRemeasure(),
-      shiftSizes: (added) => rowsRef.current?.shiftSizes(added),
     }),
     [],
   );
-  const renderUnitsRef = useRef(renderUnits);
-  renderUnitsRef.current = renderUnits;
+  const rowOrigin = useHistoryRowOrigin(session.id, renderUnits, history.added);
   /** Where this dialog is about to be scrolled: its first render mounts those rows, not the top ones. */
   const initialListTop = useLatestCallback(() => {
     const snap = readTranscriptScrollSnap(session.id);
     return !snap || snap.stickToBottom ? Number.MAX_SAFE_INTEGER : snap.scrollTop;
   });
-  // 「加载更早」前插后的滚动复位（见 handleLoadOlder 的注释）。
-  useLayoutEffect(() => {
-    const pending = pendingPrependScrollRef.current;
-    const el = listRef.current;
-    if (!pending || !el) return;
-    const index = renderUnits.findIndex((unit) => unitFirstEvent(unit) === pending.event);
-    if (index === pending.index) return;
-    pendingPrependScrollRef.current = null;
-    if (index < 0) return;
-    virtual.shiftSizes(index - pending.index);
-    const settle = () => {
-      const top = resolveVirtualUnitTop(index);
-      if (top == null) return;
-      el.scrollTop = top + pending.offset;
-      markOwnScroll();
-      virtual.syncFromDom();
-    };
-    settle();
-    const frame = window.requestAnimationFrame(settle);
-    return () => window.cancelAnimationFrame(frame);
-  }, [markOwnScroll, renderUnits, virtual]);
-
   // ── 对话内查找(Ctrl F / 命令面板 marionette:open-find) ───────────────
   // v1 只搜主干卡(你/回复/计划/提问/交接/子代理/改动,见 conversationFind.ts);
   // thought/tool 在折叠簇内,簇开合是卡片局部 state,自动展开留待后续。
@@ -1276,10 +1292,8 @@ export function TranscriptView({
   const [locateKey, setLocateKey] = useState<string | null>(null);
   // 会话导航：按提示词跳转 / 跳到某条消息的快速列表（见 sessionNav.ts）。
   const [jumpOpen, setJumpOpen] = useState(false);
-  const [jumpQuery, setJumpQuery] = useState("");
-  const [jumpIndex, setJumpIndex] = useState(0);
-  const promptUnits = useMemo<JumpItem[]>(() => {
-    const out: JumpItem[] = [];
+  const promptUnits = useMemo<PromptUnit[]>(() => {
+    const out: PromptUnit[] = [];
     for (let i = 0; i < renderUnits.length; i += 1) {
       const unit = renderUnits[i]!;
       if (unit.kind !== "row" || unit.event.type !== "user_message") continue;
@@ -1287,14 +1301,12 @@ export function TranscriptView({
       out.push({
         key: unit.key,
         index: i,
-        text: unit.event.text,
-        createdAt: unit.event.createdAt,
+        event: unit.event,
       });
     }
     return out;
   }, [renderUnits]);
   const promptUnitIndices = useMemo(() => promptUnits.map((item) => item.index), [promptUnits]);
-  const jumpItems = useMemo(() => filterJumpItems(promptUnits, jumpQuery), [promptUnits, jumpQuery]);
   const findInputRef = useRef<HTMLInputElement>(null);
   const findMatches = useMemo(
     () => findConversationMatches(staffConversationEvents, findQuery),
@@ -1387,21 +1399,31 @@ export function TranscriptView({
       const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
       // 主窗/撕窗/分屏各挂一份监听:只响应召唤自己这个会话的事件。
       if (detail?.sessionId && detail.sessionId !== session.id) return;
+      setJumpOpen(false);
       setFindOpen(true);
+      findInputRef.current?.focus({ preventScroll: true });
+      findInputRef.current?.select();
       setFindHitPos(0);
     };
     window.addEventListener("marionette:open-find", onOpenFind as EventListener);
     return () => window.removeEventListener("marionette:open-find", onOpenFind as EventListener);
   }, [session.id]);
 
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState("");
-  const [editBusy, setEditBusy] = useState(false);
+  const activeEdit = promptEditor.current;
+  // A refreshed transcript can replace the edited message. Never attach an
+  // earlier draft to an unrelated row or leave the other pencils disabled.
+  const editing = useMemo(() => activeEdit && visibleEvents.some(event =>
+    event.type === "user_message" && activeEdit.matches(event)) ? activeEdit : undefined,
+  [activeEdit, visibleEvents]);
   const t = useT();
   // Soft names the user's card in the UI language (canvas "你"); Classic keeps "You".
   const softStyle = useSoftStyle();
   const uiLocale = useLocale();
-  const youLabel = softStyle && uiLocale.startsWith("zh") ? "你" : "You";
+  const workerIndex = useMemo(
+    () => indexSubtasks(events, delegateTasks, t),
+    [events, delegateTasks, t, uiLocale],
+  );
+  const youLabel = softStyle ? t("reference.question") : "You";
   /** User-toggled tool cards only — never store force-open (running) keys here. */
   const [expandedToolKeys, setExpandedToolKeys] = useState<Set<string>>(() => new Set());
   /** Delivery cards the user undid this session — survives virtual remounts. */
@@ -1465,7 +1487,7 @@ export function TranscriptView({
       const e = visibleEvents[i]!;
       if (e.type !== "tool_call") continue;
       if (isLiveSubagentEvent(e, { processAlive })) return e;
-      if (isRunning && isToolInProgress(e.status)) return e;
+      if (isRunning && isCurrentOpenTool(e)) return e;
     }
     return null;
   }, [isRunning, processAlive, visibleEvents]);
@@ -1749,6 +1771,9 @@ export function TranscriptView({
     }
     lastScrollTopRef.current = el.scrollTop;
     if (ownPin) return;
+    // Replacing estimate heights with mounted rows can clamp a jump to
+    // a shorter list. It is still at the end, with no user scroll to cancel.
+    if (bottomJumpFrameRef.current != null && distanceFromTranscriptBottom(el) <= 1) return;
     // A scroll that is not the app's own while a jump glides: the reader took
     // the camera, so the glide lets go (Rune: a hand leaves Glide at once).
     if (bottomJumpFrameRef.current != null || followRef.current) cancelBottomJump();
@@ -1843,14 +1868,23 @@ export function TranscriptView({
     // than two viewports cuts first (`GLIDE_REACH`) and glides the rest.
     const viewport = el.clientHeight || 1;
     const bottomOf = (list: HTMLElement) => Math.max(0, list.scrollHeight - list.clientHeight);
-    if (bottomOf(el) - el.scrollTop > GLIDE_REACH * viewport) {
+    const instant = prefersReducedMotion();
+    if (instant) {
+      // Drop the browser's reading anchor before the virtual tail replaces
+      // the first page. There is no glide during which to keep the button.
+      writeStick(true);
+      el.scrollTop = el.scrollHeight;
+      pinnedScrollTopRef.current = lastScrollTopRef.current = el.scrollTop;
+      virtual.syncFromDom();
+    } else if (bottomOf(el) - el.scrollTop > GLIDE_REACH * viewport) {
       el.scrollTop = bottomOf(el) - GLIDE_REACH * viewport;
       pinnedScrollTopRef.current = el.scrollTop;
       lastScrollTopRef.current = el.scrollTop;
       virtual.syncFromDom();
     }
 
-    const omega = (2 * Math.PI) / GLIDE_SECONDS;
+    let position = el.scrollTop;
+    let lastWrite = position;
     let velocity = 0;
     let last = performance.now();
     let landedFrames = 0;
@@ -1865,14 +1899,22 @@ export function TranscriptView({
       const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
       last = now;
       const target = bottomOf(list);
-      // Critically damped spring sampled on the displacement (offset − target).
-      const x = list.scrollTop - target;
-      const decay = Math.exp(-omega * dt);
-      const glideV = velocity;
-      velocity = (glideV - omega * (glideV + omega * x) * dt) * decay;
-      const displacement = (x + (glideV + omega * x) * dt) * decay;
-
-      if (Math.abs(displacement) < GLIDE_LAND && Math.abs(velocity) < 40 * GLIDE_LAND) {
+      const glide = stepBottomGlide(position, velocity, lastWrite, list.scrollTop, target, dt);
+      position = glide.at;
+      velocity = glide.velocity;
+      // A moving end may never sit still for the three landing frames.
+      // Once close enough, hand this exact position and speed to live follow.
+      if (!instant && viewRunningRef.current && target - position <= 40) {
+        bottomJumpFrameRef.current = null;
+        bottomJumpUntilRef.current = 0;
+        writeOwnScroll(list, position);
+        followRef.current = { at: position, velocity, emptyFor: 0 };
+        writeStick(true);
+        pinToBottom();
+        rememberScrollSnap();
+        return;
+      }
+      if (instant || glide.landed) {
         // Landed: hand the camera back to the pin. A few frames of pinning
         // absorb rows measured while the glide was running.
         list.scrollTop = list.scrollHeight;
@@ -1890,11 +1932,13 @@ export function TranscriptView({
           return;
         }
       } else {
-        list.scrollTop = Math.max(0, Math.min(target, target + displacement));
+        landedFrames = 0;
+        list.scrollTop = position;
         pinnedScrollTopRef.current = list.scrollTop;
         lastScrollTopRef.current = list.scrollTop;
         bottomJumpUntilRef.current = Date.now() + 400;
       }
+      lastWrite = list.scrollTop;
       bottomJumpFrameRef.current = window.requestAnimationFrame(step);
     };
     bottomJumpFrameRef.current = window.requestAnimationFrame(step);
@@ -2058,8 +2102,8 @@ export function TranscriptView({
   });
   useLayoutEffect(followTail, [followTail, scrollKey, selectionLocked, session.id]);
 
-  // Non-virtual cards (markdown / images) grow after first layout. Observe
-  // children so a tail pin survives that growth the same way ClippedBody does.
+  // Cards (markdown / images) grow after first layout. Keep the tail pinned
+  // to the rows that are actually mounted, including after a virtual jump.
   const pinIfNeeded = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
@@ -2099,7 +2143,24 @@ export function TranscriptView({
     for (const child of el.children) {
       if (child !== spareRef.current) ro.observe(child);
     }
-    return () => ro.disconnect();
+    // A jump can replace every visible row without changing renderUnits.length.
+    // Release detached rows before resize delivery (their zero-size reports
+    // can otherwise trigger a ResizeObserver loop) and follow the new rows.
+    const rows = new MutationObserver((changes) => {
+      for (const change of changes) {
+        for (const node of change.removedNodes) {
+          if (node instanceof Element && node.parentElement !== el) ro.unobserve(node);
+        }
+        for (const node of change.addedNodes) {
+          if (node instanceof Element && node.parentElement === el && node !== spareRef.current) ro.observe(node);
+        }
+      }
+    });
+    rows.observe(el, { childList: true });
+    return () => {
+      rows.disconnect();
+      ro.disconnect();
+    };
   }, [session.id, renderUnits.length, pinIfNeeded]);
 
   /**
@@ -2131,13 +2192,13 @@ export function TranscriptView({
   const currentTurnStartedAt = useMemo(() => {
     for (let index = events.length - 1; index >= 0; index -= 1) {
       const event = events[index]!;
-      if (event.type === "user_message" && !event.synthetic) return Date.parse(event.createdAt) || 0;
+      if (event.type === "user_message" && !event.synthetic) return eventTimeMs(event.createdAt) || 0;
     }
     return 0;
   }, [events]);
   const footerSettleRef = useRef(new Map<string, number>());
   /** Until it has been used once, the newest reply spells the button out. */
-  const nameShareButton = Boolean(onShareReply) && !linksUsedBefore();
+  const nameShareButton = Boolean(onShareReply);
   const wantLastReply = nameShareButton || Boolean(sendBack);
   const lastReply = useMemo(
     () =>
@@ -2147,7 +2208,7 @@ export function TranscriptView({
     [events, wantLastReply],
   );
   const footerState = (key: string, createdAt: string, stamped: boolean): "hidden" | "arriving" | "shown" => {
-    const inRunningTurn = viewRunning && !stamped && (Date.parse(createdAt) || 0) >= currentTurnStartedAt;
+    const inRunningTurn = viewRunning && !stamped && (eventTimeMs(createdAt) || 0) >= currentTurnStartedAt;
     const settled = footerSettleRef.current;
     if (inRunningTurn) {
       settled.set(key, -1);
@@ -2222,12 +2283,11 @@ export function TranscriptView({
       const detail = (event as CustomEvent<{ sessionId?: string; action?: string }>).detail;
       if (!detail || detail.sessionId !== session.id) return;
       if (detail.action === "jump") {
-        if (promptUnits.length === 0) {
+        if (promptUnits.length === 0 && !olderCount) {
           showToast({ text: t("nav.jumpEmptyList"), tone: "info" });
           return;
         }
-        setJumpQuery("");
-        setJumpIndex(Math.max(0, promptUnits.length - 1));
+        closeFind();
         setJumpOpen(true);
         return;
       }
@@ -2255,6 +2315,8 @@ export function TranscriptView({
     window.addEventListener("marionette-transcript-nav", onNav);
     return () => window.removeEventListener("marionette-transcript-nav", onNav);
   }, [
+    closeFind,
+    olderCount,
     promptUnitIndices,
     promptUnits,
     renderUnits,
@@ -2263,96 +2325,41 @@ export function TranscriptView({
     t,
   ]);
 
-  // Outline jump when the target card is not mounted (virtual window).
-  useEffect(() => {
-    const onJump = (ev: Event) => {
-      const id = (ev as CustomEvent<{ id?: string }>).detail?.id;
-      if (!id || !listRef.current) return;
-      const idx = renderUnits.findIndex(
-        (u) =>
-          u.kind === "row" &&
-          u.event.type === "user_message" &&
-          userMessageAnchorId(u.event) === id
-      );
-      if (idx < 0) return;
-      cancelTranscriptNavigation();
-      writeStick(false);
-      const resolved = useVirtual ? resolveVirtualUnitTop(idx) : null;
-      const top = useVirtual ? (resolved ?? virtual.offsetOf(idx)) - 24 : 0;
-      if (useVirtual) {
-        listRef.current.scrollTop = Math.max(0, top);
-      }
-      // After the window mounts the card, flash it.
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          const el = document.getElementById(id);
-          if (!el) return;
-          el.scrollIntoView({ behavior: "smooth", block: "start" });
-          el.classList.add("is-outline-flash");
-          window.setTimeout(() => el.classList.remove("is-outline-flash"), 900);
-        });
-      });
-    };
-    window.addEventListener("marionette-outline-jump", onJump);
-    return () => window.removeEventListener("marionette-outline-jump", onJump);
-  }, [cancelTranscriptNavigation, renderUnits, resolveVirtualUnitTop, useVirtual, virtual.offsetOf, writeStick]);
-
-  // 图片查看器的「在对话中定位」：滚到该图最近一次出现的那张卡（或它所在的过程卡）并闪一下。
+  // Both the image viewer and Ctrl+K use the same stable event identity.
+  const locateMessage = useLatestCallback((ref: SeenImageRef) => {
+    const source = staffChat ? staffConversationEvents : visibleEvents;
+    const eventIndex = findSeenEventIndex(source, ref);
+    if (eventIndex < 0 || !listRef.current) return false;
+    let index = -1;
+    for (let i = 0; i < renderUnits.length; i++) {
+      const unit = renderUnits[i]!;
+      const first = unit.kind === "activity" ? unit.items[0]!.index :
+        unit.kind === "delivery" ? unit.anchorIndex : unit.index;
+      if (first > eventIndex) break;
+      index = i;
+    }
+    const unit = renderUnits[index];
+    if (!unit) return false;
+    scrollToUnitIndex(index, unit.key);
+    return true;
+  });
   useEffect(() => {
     const onLocate = (ev: Event) => {
       const detail = (ev as CustomEvent<{ sessionId?: string; ref?: SeenImageRef }>).detail;
       if (!detail?.ref || detail.sessionId !== session.id) return;
-      const locateEvents = staffChat ? staffConversationEvents : visibleEvents;
-      const eventIndex = findSeenEventIndex(locateEvents, detail.ref);
-      if (eventIndex < 0) {
-        showToast({ text: t("seenImages.locateMissing"), tone: "info" });
-        return;
-      }
-      // 与查找命中同一套：渲染单元按起始事件下标排序，取最后一个起点不超过目标的单元。
-      let unitIdx = -1;
-      let unitKey: string | null = null;
-      for (let i = 0; i < renderUnits.length; i += 1) {
-        const unit = renderUnits[i]!;
-        const start =
-          unit.kind === "activity"
-            ? unit.items[0]!.index
-            : unit.kind === "delivery"
-              ? unit.anchorIndex
-              : unit.index;
-        if (start <= eventIndex) {
-          unitIdx = i;
-          unitKey = unit.key;
-        } else break;
-      }
-      const el = listRef.current;
-      if (unitIdx < 0 || !unitKey || !el) return;
-      cancelTranscriptNavigation();
-      writeStick(false);
-      setLocateKey(unitKey);
-      if (useVirtual) {
-        const top = resolveVirtualUnitTop(unitIdx, unitKey);
-        el.scrollTop = Math.max(0, (top ?? virtual.offsetOf(unitIdx)) - el.clientHeight / 4);
-      } else {
-        el.querySelector(`[data-unit-key="${CSS.escape(unitKey)}"]`)?.scrollIntoView({ block: "center" });
-      }
-      const key = unitKey;
-      window.setTimeout(() => setLocateKey((cur) => (cur === key ? null : cur)), 1400);
+      if (!locateMessage(detail.ref)) showToast({ text: t("seenImages.locateMissing"), tone: "info" });
     };
     window.addEventListener("marionette-locate-seen", onLocate);
     return () => window.removeEventListener("marionette-locate-seen", onLocate);
-  }, [
-    renderUnits,
-    session.id,
-    staffChat,
-    staffConversationEvents,
-    t,
-    useVirtual,
-    cancelTranscriptNavigation,
-    resolveVirtualUnitTop,
-    virtual.offsetOf,
-    visibleEvents,
-    writeStick,
-  ]);
+  }, [session.id, locateMessage, t]);
+
+  useEffect(() => {
+    if (!searchAnchor) return;
+    const frame = requestAnimationFrame(() => {
+      searchAnchor.finish(locateMessage(searchAnchor.ref));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [searchAnchor, locateMessage]);
 
   return (
     // Relative paths in agent text resolve against this dialog's project root.
@@ -2391,6 +2398,7 @@ export function TranscriptView({
             autoFocus
             onChange={(event) => setFindQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape") {
                 event.stopPropagation();
                 closeFind();
@@ -2441,107 +2449,16 @@ export function TranscriptView({
           </button>
         </div>
       )}
-      {jumpOpen && (
-        <>
-          <div className="find-bar jump-bar" role="dialog" aria-label={t("nav.jumpTitle")}>
-            <Search size={12} aria-hidden />
-            <input
-              className="find-bar__input"
-              type="text"
-              value={jumpQuery}
-              placeholder={t("nav.jumpPlaceholder")}
-              aria-label={t("nav.jumpPlaceholder")}
-              autoFocus
-              onChange={(event) => {
-                setJumpQuery(event.target.value);
-                setJumpIndex(0);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  setJumpOpen(false);
-                  return;
-                }
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  const item = jumpItems[jumpIndex];
-                  if (item) {
-                    scrollToUnitIndex(item.index, item.key);
-                    setJumpOpen(false);
-                  }
-                  return;
-                }
-                if (
-                  event.key === "ArrowDown" ||
-                  event.key === "ArrowUp" ||
-                  event.key === "Home" ||
-                  event.key === "End"
-                ) {
-                  event.preventDefault();
-                  setJumpIndex((i) => nextListIndex(jumpItems.length, i, event.key));
-                }
-              }}
-            />
-            <span
-              className={`find-bar__count${jumpItems.length === 0 ? " is-empty" : ""}`}
-              title={t("nav.jumpHint")}
-            >
-              {jumpItems.length === 0
-                ? promptUnits.length === 0
-                  ? t("nav.jumpEmptyList")
-                  : t("nav.jumpEmpty")
-                : t("find.counter", { i: Math.min(jumpIndex + 1, jumpItems.length), n: jumpItems.length })}
-            </span>
-            <button
-              type="button"
-              className="find-bar__btn"
-              title={t("common.close")}
-              aria-label={t("common.close")}
-              onClick={() => setJumpOpen(false)}
-            >
-              <X size={12} aria-hidden />
-            </button>
-          </div>
-          {jumpItems.length > 0 && (
-            <div className="jump-list" role="listbox" aria-label={t("nav.jumpAria")}>
-              {jumpItems.map((item, i) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  role="option"
-                  aria-selected={i === jumpIndex}
-                  className={i === jumpIndex ? "jump-list__row is-active" : "jump-list__row"}
-                  onMouseEnter={() => setJumpIndex(i)}
-                  onClick={() => {
-                    scrollToUnitIndex(item.index, item.key);
-                    setJumpOpen(false);
-                  }}
-                >
-                  <span className="jump-list__text">{promptSummary(item.text, 96)}</span>
-                  <span className="jump-list__time">
-                    {new Date(item.createdAt).toLocaleString(undefined, {
-                      month: "numeric",
-                      day: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </>
-      )}
       {!atBottom && staffConversationEvents.length > 0 && (
         <button
           type="button"
           className="scroll-to-bottom"
-          title="Jump to latest message"
-          aria-label="Jump to latest message"
+          title={t("workbench.toLatest")}
+          aria-label={t("workbench.toLatest")}
           onClick={jumpToBottom}
         >
           <ChevronDown size={16} />
-          <span>Latest</span>
+          <span>{t("workbench.latest")}</span>
         </button>
       )}
       <div
@@ -2569,47 +2486,15 @@ export function TranscriptView({
         )}
         {/* No connect card here on purpose: warming shows as a floating pill on
             the composer, so the transcript never reflows while reconnecting. */}
-        {(staffChat ? staffConversationEvents.length === 0 : visibleEvents.length === 0) && (
+        {staffChat && !staffConversationEvents.length && (
           <div className="clean-empty" role="status">
-            <p className="clean-empty__title">
-              {authBanner
-                ? bannerKind === "upgrade"
-                  ? t("v2transcript.emptyUpdate")
-                  : t("v2transcript.emptySignIn")
-                : staffChat
-                  ? t("staff.chatEmptyTitle", { name: staffName })
-                  : t("v2transcript.emptyTitle", { agent: agent.label })}
-            </p>
-            <p className="clean-empty__hint">
-              {authBanner
-                ? bannerKind === "upgrade"
-                  ? t("v2transcript.emptyUpdateHint")
-                  : t("v2transcript.emptySignInHint", { agent: agent.label })
-                : staffChat
-                  ? t("staff.chatEmptyHint", { name: staffName })
-                  : t("v2transcript.emptyHint")}
-            </p>
-            {staffChat && staffWork && <StaffChatStarter work={staffWork} />}
-            {authBanner && bannerKind === "upgrade" && onUpdate ? (
-              <button
-                className="session-auth-banner__button"
-                type="button"
-                disabled={updateBusy}
-                onClick={() => void onUpdate()}
-              >
-                {updateBusy ? "Opening update…" : `Update ${agent.label}`}
-              </button>
-            ) : authBanner && onSignIn ? (
-              <button
-                className="session-auth-banner__button"
-                type="button"
-                disabled={signInBusy}
-                onClick={() => void onSignIn()}
-              >
-                {signInBusy ? "Opening login…" : `Sign in with ${agent.label}`}
-              </button>
-            ) : null}
+            <p className="clean-empty__title">{t("staff.chatEmptyTitle", { name: staffName })}</p>
+            <p className="clean-empty__hint">{t("staff.chatEmptyHint", { name: staffName })}</p>
+            {staffWork && <StaffChatStarter work={staffWork} />}
           </div>
+        )}
+        {!authBanner && !staffChat && !visibleEvents.length && (
+          <ConversationStart agent={agent} session={session} />
         )}
         {staffNeedsStarter && staffWork && (
           <div className="event-list__virt-item">
@@ -2624,6 +2509,14 @@ export function TranscriptView({
              *  trace stays one line per step. */
             compact = false,
           ) => {
+          const identityIndex = index + history.origin;
+          if (event.type === "notice" && event.compaction) {
+            let live = viewRunning && event.compaction.status === "in_progress";
+            for (let i = index + 1; live && i < staffConversationEvents.length; i++) {
+              if (staffConversationEvents[i]?.type === "user_message") live = false;
+            }
+            return <CompactionRow state={event.compaction} summary={event.description} live={live} />;
+          }
           if (
             staffChat &&
             (event.type === "user_message" ||
@@ -2641,6 +2534,15 @@ export function TranscriptView({
               />
             );
           }
+          if (event.type === "notice" && event.localAction === "stop" && event.severity === "info") {
+            return (
+              <div className="turn-stop" role="status">
+                <Square size={11} aria-hidden />
+                <span><strong>{event.title}</strong> {event.description}</span>
+                <MessageTimestamp createdAt={event.createdAt} />
+              </div>
+            );
+          }
           // A worker's card: one while it runs, replaced by its result in place
           // of the moment it came back.
           if (event.type === "subtask_started") {
@@ -2652,6 +2554,7 @@ export function TranscriptView({
                 key={`subtask-${childId}-run`}
                 childSessionId={childId}
                 started={event}
+                progress={workerIndex.summaries.get(event)}
                 task={event.taskId ? delegateTasks?.get(event.taskId) : undefined}
                 allEvents={allEvents}
                 onOpen={onAgentSubtaskOpen}
@@ -2670,21 +2573,19 @@ export function TranscriptView({
 
           if (event.type === "subtask_result") {
             const childId = event.childSessionId;
-            const started = events.find(
-              (e): e is Extract<SessionEvent, { type: "subtask_started" }> =>
-                e.type === "subtask_started" && e.childSessionId === childId,
-            );
+            const started = workerIndex.starts.get(childId);
             return (
               <SubtaskCard
                 key={`subtask-${childId}-done`}
                 childSessionId={childId}
                 started={started}
+                progress={workerIndex.summaries.get(event)}
                 result={event}
                 task={event.taskId ? delegateTasks?.get(event.taskId) : undefined}
                 allEvents={allEvents}
                 onOpen={onAgentSubtaskOpen}
                 onQuote={onSubtaskQuote}
-                onRetry={event.initiatedBy !== "agent" && onSubtaskRetry ? () => onSubtaskRetry(childId) : undefined}
+                onRetry={started && event.initiatedBy !== "agent" && onSubtaskRetry ? () => onSubtaskRetry(childId) : undefined}
               />
             );
           }
@@ -2692,7 +2593,7 @@ export function TranscriptView({
           if (event.type === "plan_prompt" || event.type === "ask_prompt") {
             return (
               <StreamPromptCard
-                key={`${event.type}-${event.requestId}-${index}`}
+                key={`${event.type}-${event.requestId}-${identityIndex}`}
                 event={event}
                 handlers={streamPrompt}
               />
@@ -2705,7 +2606,7 @@ export function TranscriptView({
           const toolRunning =
             event.type === "tool_call" &&
             (isLiveSubagentEvent(event, { processAlive }) ||
-              (isToolInProgress(event.status) && viewRunning));
+              (isCurrentOpenTool(event) && viewRunning));
 
           // Thought is "live" only while the session is running and nothing
           // (tool / reply / newer thought) has followed it in this turn.
@@ -2715,7 +2616,7 @@ export function TranscriptView({
           let thoughtDurationSec: number | undefined;
           let thoughtStartMs: number | undefined;
           if (event.type === "thought") {
-            const startMs = Date.parse(event.createdAt);
+            const startMs = eventTimeMs(event.createdAt);
             let endMs: number | null = null;
             let followed = false;
             for (let j = index + 1; j < visibleEvents.length; j++) {
@@ -2728,7 +2629,7 @@ export function TranscriptView({
                 n.type === "user_message"
               ) {
                 followed = true;
-                const t = Date.parse(n.createdAt);
+                const t = eventTimeMs(n.createdAt);
                 if (Number.isFinite(t)) endMs = t;
                 break;
               }
@@ -2794,7 +2695,7 @@ export function TranscriptView({
           if (event.type === "file_change") {
             return (
               <FileChangeCard
-                key={`file_change-${event.createdAt}-${index}`}
+                key={`file_change-${event.createdAt}-${identityIndex}`}
                 path={event.path}
                 changeType={event.changeType}
                 projectId={projectId}
@@ -2825,17 +2726,21 @@ export function TranscriptView({
           if (event.type === "handoff_prepared" && softStyle) {
             // Soft (canvas): ● From → ● 交接给 To · 带上摘要和 N 处改动.
             const at = displayEvents.indexOf(event);
-            let fromAgent: string | undefined;
+            let fromAgent = event.sourceAgentId;
             const changed = new Set<string>();
             for (let j = at - 1; j >= 0; j -= 1) {
               const prev = displayEvents[j]!;
+              if (prev.type === "handoff_prepared") {
+                fromAgent ||= prev.targetAgentId;
+                break;
+              }
               if (!fromAgent && prev.type === "assistant_message" && prev.agentId) fromAgent = prev.agentId;
               if (prev.type === "file_change") changed.add(prev.path);
             }
             return (
               <div
                 className="handoff-rule handoff-rule--soft"
-                key={`handoff-${event.createdAt}-${index}`}
+                key={`handoff-${event.createdAt}-${identityIndex}`}
                 role="separator"
                 title={event.handoffPath}
               >
@@ -2843,7 +2748,7 @@ export function TranscriptView({
                 {fromAgent && fromAgent !== event.targetAgentId && (
                   <>
                     <i className="handoff-rule__dot" style={agentInkStyle(fromAgent)} aria-hidden />
-                    <span>{agentDisplayName(fromAgent)}</span>
+                    <span>{event.sourceAgentLabel || agentDisplayName(fromAgent)}</span>
                     <svg className="handoff-rule__arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
                       <path d="M3 8h10M9 4l4 4-4 4" />
                     </svg>
@@ -2851,11 +2756,11 @@ export function TranscriptView({
                 )}
                 <i className="handoff-rule__dot" style={agentInkStyle(event.targetAgentId)} aria-hidden />
                 <b className="handoff-rule__target">
-                  {t("session.handoffSoftTarget", { agent: agentDisplayName(event.targetAgentId) })}
+                  {t("session.handoffSoftTarget", { agent: event.targetAgentLabel || agentDisplayName(event.targetAgentId) })}
                 </b>
                 <span>
                   {changed.size > 0
-                    ? t("session.handoffSoftCarry", { count: changed.size })
+                    ? t(changed.size === 1 ? "session.handoffSoftCarryOne" : "session.handoffSoftCarry", { count: changed.size })
                     : t("session.handoffSoftCarryNone")}
                 </span>
                 <span className="handoff-rule__line" aria-hidden />
@@ -2866,7 +2771,7 @@ export function TranscriptView({
             return (
               <div
                 className="handoff-rule"
-                key={`handoff-${event.createdAt}-${index}`}
+                key={`handoff-${event.createdAt}-${identityIndex}`}
                 role="separator"
                 title={event.handoffPath}
                 style={agentInkStyle(event.targetAgentId)}
@@ -2874,7 +2779,8 @@ export function TranscriptView({
                 <span className="handoff-rule__line" aria-hidden />
                 <span className="handoff-rule__text">
                   <i className="handoff-rule__dot" aria-hidden />
-                  {t("session.handoffRule", { agent: agentDisplayName(event.targetAgentId) })}
+                  {event.sourceAgentLabel && <span>{event.sourceAgentLabel} →</span>}
+                  <span>{t("session.handoffRule", { agent: event.targetAgentLabel || agentDisplayName(event.targetAgentId) })}</span>
                 </span>
                 <span className="handoff-rule__line" aria-hidden />
               </div>
@@ -2972,10 +2878,10 @@ export function TranscriptView({
               isLiveSubagentEvent(isToolEvent, { processAlive });
             const forceOpen = !compact && thoughtLive;
             const toolKey =
-              event.type === "tool_call" ? toolExpandKey(event, index) : null;
+              event.type === "tool_call" ? toolExpandKey(event, identityIndex) : null;
             const thoughtKey =
               event.type === "thought"
-                ? `thought-${event.createdAt}-${index}`
+                ? `thought-${event.createdAt}-${identityIndex}`
                 : null;
             const toolOpen =
               event.type === "tool_call" &&
@@ -3000,7 +2906,7 @@ export function TranscriptView({
                 style={agentInkStyle(session.agentId)}
                 // Remount when a thought leaves "live force-open" so the
                 // browser details widget cannot keep a stale open=true.
-                key={`${event.type}-${event.createdAt}-${index}${
+                key={`${event.type}-${event.createdAt}-${identityIndex}${
                   event.type === "thought"
                     ? thoughtLive
                       ? "-live"
@@ -3119,7 +3025,8 @@ export function TranscriptView({
                           <PacedMarkdown
                             text={body}
                             live={thoughtLive}
-                            messageKey={thoughtKey ?? `thought-${event.createdAt}-${index}`}
+                            literalSpecs
+                            messageKey={thoughtKey ?? `thought-${event.createdAt}-${identityIndex}`}
                             className="event-card__body event-card__body--clipped-md"
                           />
                         ) : (
@@ -3137,12 +3044,11 @@ export function TranscriptView({
 
           const isUser = event.type === "user_message";
           const editableUser = isUser && event.synthetic !== "delegate_goal" && !event.relay;
-          // Reply footer numbers: this turn's generation time and output tokens
-          // (only when the agent reported them; never invented).
-          const replyDurationMs =
-            event.type === "assistant_message"
-              ? (event.durationMs ?? event.turnStats?.durationMs ?? null)
-              : null;
+          const timing = replyTiming(visibleEvents, index);
+          const replyDurationMs = timing?.elapsed ?? timing?.generated ?? null;
+          const timingHint = timing && timing.elapsed != null
+            ? t("prompt.totalDuration", { time: formatReplyDuration(timing.generated) })
+            : timing ? t("prompt.duration") : undefined;
           const replyTokensRaw =
             event.type === "assistant_message" ? event.turnStats?.output : null;
           const replyTokens =
@@ -3158,8 +3064,8 @@ export function TranscriptView({
               : "";
           const userKey = isUser
             ? userMessageAnchorId(event)
-            : `${event.type}-${event.createdAt}-${index}`;
-          const isEditing = isUser && editingKey === userKey;
+            : `${event.type}-${event.createdAt}-${identityIndex}`;
+          const isEditing = isUser && editing?.key === userKey && editing.matches(event);
 
           // Mode tone for color accent (You card bar + Reply mode tag)
           const tone =
@@ -3180,12 +3086,12 @@ export function TranscriptView({
               style={
                 event.type === "assistant_message"
                   ? {
-                      ...agentInkStyle(event.agentId ?? session.agentId),
+                      ...agentInkStyle(event.agentId),
                       ...(event.webReply ? { "--web-reply-width": `${webReplyWidthPercent}%` } : null),
                     } as CSSProperties
                   : undefined
               }
-              key={`${event.type}-${event.createdAt}-${index}`}
+              key={`${event.type}-${event.createdAt}-${identityIndex}`}
               id={isUser ? userKey : undefined}
               {...(tone ? { "data-mode-tone": tone } : {})}
             >
@@ -3200,7 +3106,8 @@ export function TranscriptView({
                     {event.type === "assistant_message" && !isAssistantNotice(event.text) ? (
                       <>
                         <span className="event-card__who">
-                          {event.agentLabel || event.agentId || session.agentId}
+                          {event.agentLabel || (event.agentId === agent.id && agent.label) ||
+                            agentDisplayName(event.agentId) || t("session.unknownAuthor")}
                         </span>
                       </>
                     ) : (
@@ -3230,16 +3137,14 @@ export function TranscriptView({
                   <span className="event-card__type-row__right">
                     <span className="event-card__time-edit">
                       <MessageTimestamp createdAt={event.createdAt} />
-                      {editableUser && onEditResend && !isEditing && (
+                      {editableUser && onEditResend && !editing && (
                         <button
                           type="button"
                           className="pill-action pill-action--icon event-card__edit"
-                          title="Edit & resend (drops later messages)"
-                          aria-label="Edit and resend this message"
-                          onClick={() => {
-                            setEditingKey(userKey);
-                            setEditDraft(stripForceWebSearchPrefix(event.text));
-                          }}
+                          title={t(viewRunning ? "edit.busy" : "workbench.editResend")}
+                          aria-label={t("workbench.editResend")}
+                          disabled={viewRunning}
+                          onClick={() => promptEditor.begin(userKey, event)}
                         >
                           <Pencil size={13} aria-hidden />
                         </button>
@@ -3247,90 +3152,12 @@ export function TranscriptView({
                     </span>
                   </span>
                 </div>
-                {isEditing ? (
-                  <div className="event-card__edit-form">
-                    <textarea
-                      className="event-card__edit-input"
-                      value={editDraft}
-                      rows={Math.min(12, Math.max(3, editDraft.split("\n").length + 1))}
-                      disabled={editBusy}
-                      autoFocus
-                      onChange={(e) => setEditDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") {
-                          e.preventDefault();
-                          setEditingKey(null);
-                        }
-                        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                          e.preventDefault();
-                          const next = editDraft.trim();
-                          if (!next || editBusy) return;
-                          setEditBusy(true);
-                          void Promise.resolve(
-                            onEditResend?.(
-                              {
-                                messageId: event.messageId,
-                                createdAt: event.createdAt,
-                                text: event.text,
-                              },
-                              next
-                            )
-                          ).finally(() => {
-                            setEditBusy(false);
-                            setEditingKey(null);
-                          });
-                        }
-                      }}
-                    />
-                    <p className="event-card__edit-hint">
-                      Resend truncates everything after this message. Ctrl+Enter to confirm.
-                    </p>
-                    <div className="event-card__edit-actions">
-                      <button
-                        type="button"
-                        className="pill-action event-card__edit-cancel"
-                        disabled={editBusy}
-                        onClick={() => setEditingKey(null)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        className="pill-action event-card__edit-confirm"
-                        disabled={editBusy || !editDraft.trim()}
-                        onClick={() => {
-                          const next = editDraft.trim();
-                          if (!next) return;
-                          setEditBusy(true);
-                          void Promise.resolve(
-                            onEditResend?.(
-                              {
-                                messageId: event.messageId,
-                                createdAt: event.createdAt,
-                                text: event.text,
-                              },
-                              next
-                            )
-                          ).finally(() => {
-                            setEditBusy(false);
-                            setEditingKey(null);
-                          });
-                        }}
-                      >
-                        {editBusy ? "Resending…" : "Resend from here"}
-                      </button>
-                    </div>
-                  </div>
+                {isEditing && editing && onEditResend && event.type === "user_message" ? (
+                  <EditPrompt key={userKey} event={event} edit={editing} running={viewRunning}
+                    onClose={() => promptEditor.close(editing)}
+                    onResend={onEditResend} />
                 ) : (
                   <>
-                    {isUser &&
-                      "attachments" in event &&
-                      Array.isArray(event.attachments) &&
-                      event.attachments.length > 0 && (
-                        <UserImageCard
-                          attachments={event.attachments}
-                        />
-                      )}
                     {(() => {
                       if (event.type === "user_message" && event.relay) {
                         const from = event.relay.fromSessionId;
@@ -3342,26 +3169,24 @@ export function TranscriptView({
                           />
                         );
                       }
-                      const displayBody =
-                        isUser && typeof body === "string"
-                          ? stripForceWebSearchPrefix(body)
-                          : body;
+                      if (event.type === "user_message") return <SentPrompt event={event} />;
+                      const displayBody = body;
                       let content: ReactNode = null;
                       if (event.type === "assistant_message" && event.webReply) {
                         content = <WebReplyBody reply={event.webReply} text={event.text} />;
                       } else if (useMarkdown && typeof displayBody === "string" && displayBody.trim()) {
                         content =
                           event.type === "assistant_message" ? (
-                            <PacedMarkdown
-                              text={displayBody}
-                              // Still streaming: no duration stamped yet, and
-                              // the dialog is running (a reply restored without
-                              // one must not be typed out again).
-                              live={event.durationMs == null && viewRunning}
-                              messageKey={`${event.type}-${event.createdAt}-${index}`}
-                            />
+                            <CanvasOwner.Provider value={event}>
+                              <PacedMarkdown
+                                text={displayBody}
+                                // Restored replies without a duration should not replay.
+                                live={event.durationMs == null && viewRunning}
+                                messageKey={`${event.type}-${event.createdAt}-${identityIndex}`}
+                              />
+                            </CanvasOwner.Provider>
                           ) : (
-                            <MarkdownBody text={displayBody} />
+                            <MarkdownBody text={displayBody} literalSpecs />
                           );
                       } else if (typeof displayBody === "string" && displayBody.trim()) {
                         content = (
@@ -3370,8 +3195,7 @@ export function TranscriptView({
                           </pre>
                         );
                       }
-                      // A long paste folds; replies stay whole (they are what you came to read).
-                      return isUser && content ? <ExpandableBody>{content}</ExpandableBody> : content;
+                      return content;
                     })()}
                   </>
                 )}
@@ -3412,14 +3236,10 @@ export function TranscriptView({
                                 )}
                                 {(replyDurationMs != null || replyTokens != null) && (
                                   <>
-                                    <span className="meta-soft__sep" aria-hidden />
-                                    <span className="meta-soft__stats">
+                                    {[event.modeLabel, replyModel, event.effortLabel].some(Boolean) && <span className="meta-soft__sep" aria-hidden />}
+                                    <span className="meta-soft__stats" title={timingHint ?? undefined}>
                                       {[
-                                        replyDurationMs != null
-                                          ? replyDurationMs < 60_000
-                                            ? `${(replyDurationMs / 1000).toFixed(1)}s`
-                                            : formatStepDuration(replyDurationMs)
-                                          : null,
+                                        replyDurationMs != null ? formatReplyDuration(replyDurationMs) : null,
                                         replyTokens != null
                                           ? t("session.replyTokens", { tokens: formatTokenCount(replyTokens) })
                                           : null,
@@ -3455,8 +3275,8 @@ export function TranscriptView({
                                   <span className="meta-tag meta-tag--effort">{event.effortLabel}</span>
                                 )}
                                 {replyDurationMs != null && (
-                                  <span className="meta-tag meta-tag--stat">
-                                    {formatStepDuration(replyDurationMs)}
+                                  <span className="meta-tag meta-tag--stat" title={timingHint}>
+                                    {formatReplyDuration(replyDurationMs)}
                                   </span>
                                 )}
                                 {replyTokens != null && (
@@ -3474,7 +3294,7 @@ export function TranscriptView({
                                 className="pill-action event-card__send-back"
                                 title={t("links.sendBack", { label: sendBack.label })}
                                 onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => sendBack.run(event.text)}
+                                onClick={() => sendBack.run(event.text, event.messageId || event.createdAt)}
                               >
                                 <span>{t("links.sendBack", { label: sendBack.label })}</span>
                               </button>
@@ -3489,10 +3309,10 @@ export function TranscriptView({
                                 }
                                 title={t("links.footerSendTitle")}
                                 aria-label={t("links.footerSendTitle")}
-                                onMouseDown={(e) => e.preventDefault()}
                                 onClick={(e) => {
+                                  e.currentTarget.focus({ preventScroll: true });
                                   const box = e.currentTarget.getBoundingClientRect();
-                                  onShareReply(event.text, { x: box.left, y: box.bottom + 4 });
+                                  onShareReply(event.text, { x: box.left, y: box.bottom + 4, replyId: event.messageId || event.createdAt });
                                 }}
                               >
                                 <Eye size={13} aria-hidden />
@@ -3506,11 +3326,9 @@ export function TranscriptView({
                                 type="button"
                                 className="pill-action pill-action--icon event-card__fork"
                                 title={t("session.forkHereTitle")}
-                                aria-label="Fork from this reply"
+                                aria-label={t("session.forkHereTitle")}
                                 onMouseDown={(e) => e.preventDefault()}
-                                onClick={() =>
-                                  onForkReply({ text: event.text, messageId: event.messageId })
-                                }
+                                onClick={() => onForkReply(event)}
                               >
                                 <Split size={13} aria-hidden />
                               </button>
@@ -3519,6 +3337,7 @@ export function TranscriptView({
                               <CopyReplyButton text={body} />
                             )}
                           </div>
+                          {closing && receiptFor?.(session.id, event.messageId || event.createdAt, event.text)}
                         </div>
                       </div>
                     );
@@ -3542,7 +3361,7 @@ export function TranscriptView({
             // the same occupancy freeze-frame, not a short-axis tick chart.
             const live = liveItem != null || (unit.key === tailFoldKey && viewRunning);
             const open = activityFoldOpen(activityFoldPins.get(unit.key));
-            const firstStepMs = Date.parse(unit.items[0]?.event.createdAt ?? "");
+            const firstStepMs = eventTimeMs(unit.items[0]?.event.createdAt ?? "");
             const groups = groupConsecutiveByKind(unit.items);
             const startedAtMs = activityRunStartedMs(unit.items, visibleEvents, session.id);
             const untilMs = activityRunUntilMs(unit.items, visibleEvents, session.id);
@@ -3572,14 +3391,15 @@ export function TranscriptView({
                 agentId={runAgentId}
                 cwd={session.cwd}
                 trace={live ? (
-                  <LiveTrace firstStepMs={Number.isFinite(firstStepMs) ? firstStepMs : undefined}>
+                  <LiveTrace firstStepMs={Number.isFinite(firstStepMs) ? firstStepMs : undefined}
+                    items={unit.items} thinking={liveEvent?.type === "thought"}
+                    onResize={() => beginFoldAnchor(unit.key)}>
                     <LiveActivityTimeline
                       items={unit.items}
                       live
                       untilMs={untilMs}
                       startedAtMs={startedAtMs}
                     />
-                    <LiveThoughtPreview items={unit.items} thinking={liveEvent?.type === "thought"} />
                   </LiveTrace>
                 ) : null}
                 onTraceExitStart={() => beginFoldAnchor(unit.key)}
@@ -3595,12 +3415,12 @@ export function TranscriptView({
                 {timeline ? <ActivityTimeline data={timeline} /> : null}
                 {unit.items.length === 1
                   ? unit.items.map((item) => (
-                      <div key={`${unit.key}-step-${item.index}`} className="activity-panel__items">
+                      <div key={`${unit.key}-step-${item.index + history.origin}`} className="activity-panel__items">
                         {renderEvent(item.event, item.index, true)}
                       </div>
                     ))
                   : groups.map((group) => {
-                      const groupKey = `${unit.key}-${group.bucket}-${group.items[0]!.index}`;
+                      const groupKey = `${unit.key}-${group.bucket}-${activityAnchorIndex(group.items, history.origin)}`;
                       const groupOpen = expandedKindKeys.has(groupKey);
                       const cards = group.items.map((it) =>
                         renderEvent(it.event, it.index, true),
@@ -3677,7 +3497,9 @@ export function TranscriptView({
                   <button
                     type="button"
                     className="event-list__older-btn"
-                    onClick={handleLoadOlder}
+                    onClick={async () => {
+                      if (!await handleLoadOlder()) showToast({ text: t("history.pageFailed"), tone: "error" });
+                    }}
                     disabled={olderLoading}
                   >
                     {olderLoading
@@ -3690,6 +3512,7 @@ export function TranscriptView({
                 handleRef={rowsRef}
                 listRef={listRef}
                 count={renderUnits.length}
+                origin={rowOrigin}
                 estimate={48}
                 overscan={12}
                 // The list is a flex column with a 6px gap: offsets include it.
@@ -3722,7 +3545,10 @@ export function TranscriptView({
         )}
         <div ref={spareRef} className="event-list__spare" aria-hidden />
       </div>
-      {!staffChat && <MessageOutline events={visibleEvents} sessionId={session.id} />}
+      {!findOpen && (!staffChat || jumpOpen) && <MessageOutline key={session.id} units={promptUnits}
+        pinned={jumpOpen} onPin={setJumpOpen} onJump={scrollToUnitIndex}
+        onLoadOlder={olderCount > 0 && onLoadOlder ? handleLoadOlder : undefined}
+        olderLoading={olderLoading} />}
       </div>
     </div>
     </LinkCwdContext.Provider>

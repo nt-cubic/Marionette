@@ -1,8 +1,7 @@
 /** UI v2 · composer 文案。 */
 export const zh = {
   "v2composer.placeholder": "给 {agent} 发消息 · / 命令 · Tab 切换模式",
-  "v2composer.warming": "Agent 正在后台连接… 可继续输入",
-  "v2composer.warmingToast": "Agent 正在后台连接…",
+  "v2composer.warming": "正在连接 Agent，可继续输入",
   "v2composer.expand": "放大输入框",
   "v2composer.collapse": "还原输入框",
   "v2composer.resize": "拖动调整高度",

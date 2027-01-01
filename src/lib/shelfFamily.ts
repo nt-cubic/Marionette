@@ -90,6 +90,9 @@ export function shelfRows(input: ShelfRowsInput): {
   }
 
   const keep = new Set(unread);
+  // A restored tab or search result can be older than every recent row.
+  // Keep its position in the existing order without changing the saved pin.
+  if (currentId && topIds.has(currentId)) keep.add(currentId);
   for (const [parentId, list] of families) {
     if (list.some((s) => live(s) || s.id === currentId)) keep.add(parentId);
   }

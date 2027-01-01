@@ -14,7 +14,7 @@ pub fn acp_replay_events(
     since_seq: u64,
     target: Option<String>,
     limit: Option<usize>,
-) -> Vec<crate::acp::AcpEvent> {
+) -> Result<Vec<crate::acp::AcpEvent>, &'static str> {
     crate::acp::replay_events(
         &session_id,
         since_seq,
@@ -49,7 +49,7 @@ pub async fn start_acp_session(
             .storage
             .lock()
             .map_err(|_| "Storage lock poisoned".to_string())?;
-        let found = storage.find_session(&session_id).ok().flatten();
+        let found = storage.find_session(&session_id)?;
         if let Some(ref session) = found {
             if let Some(parent) = session
                 .parent_session_id
@@ -63,7 +63,6 @@ pub async fn start_acp_session(
     };
 
     let acp = state.acp.clone();
-    let staff_session = crate::chief::staff_commands::profile_for_session(&session_id).is_some();
     let app_for_start = app.clone();
     let sid = session_id.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -74,14 +73,6 @@ pub async fn start_acp_session(
 
     match result {
         Ok(caps) => {
-            if staff_session {
-                if let Err(error) = crate::chief::runner::enforce_read_only(&app, &session_id) {
-                    let _ = state.acp.stop(&session_id);
-                    return Err(format!(
-                        "员工会话必须使用 Agent 的只读/plan 权限；当前 Agent 无法强制只读：{error}"
-                    ));
-                }
-            }
             {
                 let storage = state
                     .storage
@@ -134,7 +125,7 @@ pub fn send_acp_prompt(
     probe: Option<bool>,
     silent: Option<bool>,
     state: State<'_, AppState>,
-) -> Result<Value, String> {
+) -> Result<Value, Value> {
     let probe_turn = probe.unwrap_or(false);
     let silent_turn = silent.unwrap_or(false);
     // Mark before writing the prompt: a very fast adapter may answer before
@@ -162,7 +153,9 @@ pub fn send_acp_prompt(
     if result.is_ok() && probe_turn {
         crate::telegram_remote::mark_probe_turn(&session_id);
     }
-    result
+    // Err means the request was never enqueued. A lost IPC reply is a
+    // separate (unknown) outcome and must never be retried automatically.
+    result.map_err(|message| serde_json::json!({"code": "prompt_not_sent", "message": message}))
 }
 
 /// Read a local image as a `data:` URL for previews (annotator, You-card,
@@ -466,6 +459,28 @@ pub fn clipboard_files() -> Result<Vec<serde_json::Value>, String> {
     Ok(out)
 }
 
+// Time plus an image header is not unique. Identical-size screenshots can
+// share the same header, and concurrent windows can write in the same tick.
+fn write_paste_image(
+    dir: &std::path::Path,
+    ms: u128,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..64 {
+        let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let name = format!("paste-{ms}-{seq:04x}.{ext}");
+        match crate::storage::write_new(&dir.join(&name), bytes, false) {
+            Ok(()) => return Ok(name),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 /// Materialize a clipboard/paste image (base64) under `~/.marionette/clipboard/`.
 /// Returns an absolute path so the rest of the path-based image pipeline can reuse it.
 #[tauri::command(async)]
@@ -522,15 +537,9 @@ pub fn save_pasted_image(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    // Cheap unique suffix from first bytes + length (no extra deps).
-    let mut h: u32 = bytes.len() as u32;
-    for b in bytes.iter().take(32) {
-        h = h.wrapping_mul(31).wrapping_add(u32::from(*b));
-    }
-    let name = format!("paste-{ms}-{:04x}.{ext}", h & 0xffff);
+    let name = write_paste_image(&dir, ms, ext, &bytes)
+        .map_err(|e| format!("write pasted image failed: {e}"))?;
     let path = dir.join(&name);
-    fs::write(&path, &bytes).map_err(|e| format!("write pasted image failed: {e}"))?;
-
     let path_str = path.to_string_lossy().to_string();
     Ok(serde_json::json!({
         "path": path_str,
@@ -540,6 +549,57 @@ pub fn save_pasted_image(
     }))
 }
 
+// Staged files can be edited outside Marionette. An unchanged name is not
+// proof that we would attach the text the user actually pasted this time.
+fn matches_staged_text(path: &std::path::Path, bytes: &[u8]) -> bool {
+    use std::io::Read;
+    let Ok(meta) = path.symlink_metadata() else { return false };
+    if !meta.is_file() || meta.len() != bytes.len() as u64 {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut stored = Vec::with_capacity(bytes.len());
+    file.take(bytes.len() as u64 + 1).read_to_end(&mut stored).is_ok() && stored == bytes
+}
+
+#[cfg(test)]
+mod paste_storage_tests {
+    use super::{matches_staged_text, write_paste_image};
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
+    #[test]
+    fn same_tick_images_stay_distinct_and_changed_content_is_not_reused() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("marionette-paste-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let saved = std::thread::scope(|scope| {
+            let tasks: Vec<_> = (0..12u8).map(|id| {
+                let dir = &dir;
+                scope.spawn(move || {
+                    let mut content = [9u8; 40];
+                    content[39] = id;
+                    let name = write_paste_image(dir, 1000, "png", &content).unwrap();
+                    (dir.join(name), content)
+                })
+            }).collect();
+            tasks.into_iter().map(|task| task.join().unwrap()).collect::<Vec<_>>()
+        });
+        for (path, bytes) in saved {
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            fs::remove_file(path).unwrap();
+        }
+        let text = dir.join("paste.txt");
+        fs::write(&text, "first").unwrap();
+        assert!(matches_staged_text(&text, b"first"));
+        fs::write(&text, "later").unwrap();
+        assert!(!matches_staged_text(&text, b"first"));
+        assert!(!matches_staged_text(&text, b"late"));
+        assert!(matches_staged_text(&text, b"later"));
+        fs::remove_file(text).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}
+
 /// Materialize a folded large paste under `~/.marionette/attachments/pasted-text/`.
 /// Content-addressed (SHA-256), so repeated paste events reuse one owned file
 /// instead of accumulating copies or duplicate attachment chips.
@@ -547,8 +607,7 @@ pub fn save_pasted_image(
 pub fn save_pasted_text(text: String) -> Result<serde_json::Value, String> {
     use sha2::{Digest, Sha256};
     use std::fs;
-    use std::io::Write;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     if text.is_empty() {
         return Err("empty pasted text".into());
@@ -575,28 +634,23 @@ pub fn save_pasted_text(text: String) -> Result<serde_json::Value, String> {
     fs::create_dir_all(&dir).map_err(|e| format!("create pasted-text dir failed: {e}"))?;
 
     let path = dir.join(&name);
-    if !path.is_file() {
-        // Unique temp name: two windows staging identical bytes must not share
-        // one rename target.
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp = dir.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
-        let mut file =
-            fs::File::create(&tmp).map_err(|e| format!("create pasted text failed: {e}"))?;
-        file.write_all(bytes)
+    if !path.try_exists().map_err(|e| format!("inspect pasted text failed: {e}"))? {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+        crate::storage::write_new(&tmp, bytes, false)
             .map_err(|e| format!("write pasted text failed: {e}"))?;
-        file.flush()
-            .map_err(|e| format!("flush pasted text failed: {e}"))?;
-        drop(file);
         if let Err(err) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
-            // Another window may have won the content-addressed rename.
-            if !path.is_file() {
+            if !matches_staged_text(&path, bytes) {
                 return Err(format!("write pasted text failed: {err}"));
             }
         }
+    } else if !matches_staged_text(&path, bytes) {
+        return Err(crate::ts!(
+            "暂存的文本已被更改或无法读取",
+            "The saved text has changed or cannot be read"
+        ));
     }
 
     Ok(serde_json::json!({
@@ -608,30 +662,34 @@ pub fn save_pasted_text(text: String) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command(async)]
-pub fn cancel_acp_session(session_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.acp.cancel(&session_id)
+pub fn cancel_acp_session(session_id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    state.acp.cancel_with_status(&session_id)
 }
 
 /// 后台任务面板：ACP `terminal/*` 宿主里所有活的/已结束未清理的命令。
 #[tauri::command(async)]
 pub fn list_acp_terminals(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
-    Ok(state.acp.list_terminals())
+    state.acp.list_terminals()
 }
 
 #[tauri::command(async)]
 pub fn list_acp_terminal_outputs(
     state: State<'_, AppState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    Ok(state.acp.terminal_outputs())
+    state.acp.terminal_outputs()
 }
 
 /// 后台任务面板：终止一个 agent 起的后台命令（同 terminal/kill，不清理条目，
 /// 保留退出码供面板展示）。
 #[tauri::command(async)]
-pub fn kill_acp_terminal(terminal_id: String, state: State<'_, AppState>) -> Result<(), String> {
+pub fn kill_acp_terminal(
+    terminal_id: String,
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     state
         .acp
-        .kill_terminal(&terminal_id)
+        .kill_terminal(&terminal_id, &session_id)
         .map_err(|err| err.message().to_string())
 }
 
@@ -684,11 +742,20 @@ pub async fn update_acp_session(
 #[tauri::command]
 pub async fn stop_acp_session(
     session_id: String,
+    idle_only: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let acp = state.acp.clone();
     let sid = session_id.clone();
-    tauri::async_runtime::spawn_blocking(move || acp.stop(&sid))
+    // An idle UI snapshot can be stale by the time a maintenance request
+    // arrives. Retire the prompt slot under the same lock as session removal.
+    tauri::async_runtime::spawn_blocking(move || {
+        if idle_only == Some(true) {
+            acp.stop_if_idle(&sid)
+        } else {
+            acp.stop(&sid)
+        }
+    })
         .await
         .map_err(|error| format!("ACP stop task failed: {error}"))??;
     let storage = state

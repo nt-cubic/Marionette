@@ -58,6 +58,32 @@ check("a stale id does not fall back to text", () => {
   assert.equal(forkCutIndex(CONVERSATION, { text: "第一答", messageId: "gone" }), -1);
 });
 
+check("the clicked duplicate survives a prepend, even with equal timestamps", () => {
+  const earlier = reply("收到", undefined);
+  const later = reply("收到", undefined);
+  const rows = [user("第一问", "a"), earlier, user("未交接的内容", "b"), later];
+  assert.ok(earlier.type === "assistant_message" && later.type === "assistant_message");
+  assert.equal(forkCutIndex(rows, earlier), 1);
+  assert.equal(forkCutIndex(rows, later), 3);
+  assert.equal(forkCutIndex([...CONVERSATION, ...rows], earlier), 7);
+  assert.equal(forkCopyEvents(rows, earlier, "fork")?.length, 2);
+  assert.equal(forkCutIndex(rows, { ...earlier }), -1);
+});
+check("after reload a clicked anchor requires a unique unchanged match in that session", () => {
+  const a = reply("收到", "reused");
+  assert.ok(a.type === "assistant_message");
+  const b = { ...a, createdAt: "2026-10-08T10:00:10.000Z" };
+  for (const messageId of [undefined, "reused"]) {
+    const clicked = { ...a, messageId };
+    const later = { ...b, messageId };
+    const restored = [{ ...clicked }, later];
+    assert.equal(forkCutIndex(restored, clicked), 0);
+    assert.equal(forkCutIndex([later], clicked), -1);
+    assert.equal(forkCutIndex([{ ...clicked, sessionId: "other" }], clicked), -1);
+    assert.equal(forkCutIndex([{ ...clicked, text: "内容变了" }], clicked), -1);
+  }
+});
+
 console.log("\nwhat the copy keeps");
 check("everything up to the reply travels, re-keyed", () => {
   const copied = forkCopyEvents(CONVERSATION, { text: "第二答", messageId: "a2" }, "fork");

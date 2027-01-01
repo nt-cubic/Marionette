@@ -1,3 +1,10 @@
+mod atomic;
+pub(crate) mod removal;
+pub(crate) mod shelf;
+pub(crate) mod live_shelf;
+use atomic::{read_json_with_recovery, WRITE_ATOMIC_LOCK};
+pub(crate) use atomic::{read_private_record, write_atomic, write_new, write_private_atomic, write_private_record};
+
 use crate::models::{Project, Session, SessionLineage, SessionPresentation};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -60,9 +67,11 @@ pub fn applied_cursor_of(events: &[serde_json::Value]) -> Option<u64> {
     if last.get(APPLIED_RUN_KEY).and_then(serde_json::Value::as_str) != Some(crate::acp::run_id()) {
         return None;
     }
+    // A locally staged prompt can precede the first ACP event. Only a
+    // stamped prompt can start at zero. Never infer it for legacy rows.
     last.get(APPLIED_SEQ_KEY)
         .and_then(serde_json::Value::as_u64)
-        .filter(|seq| *seq > 0)
+        .filter(|seq| *seq > 0 || last.get("type").and_then(serde_json::Value::as_str) == Some("user_message"))
 }
 
 /// 把一批事件序列化成 JSONL；给了游标就把它盖在末行上。
@@ -114,6 +123,24 @@ pub fn settled_status(
     }
 }
 
+fn claims_live(row: &Session) -> bool {
+    matches!(row.status.as_str(), "starting" | "running" | "waiting")
+}
+
+fn recover_dead_session(row: &mut Session) {
+    row.recovered_running = (row.status == "running").then_some(true);
+    row.status = "exited".to_string();
+    row.process_id = None;
+    row.pty_id = None;
+    if row.exited_at.is_none() {
+        row.exited_at = Some(row.last_active_at.clone());
+    }
+}
+
+fn top_level(row: &Session) -> bool {
+    row.parent_session_id.as_deref().is_none_or(str::is_empty)
+}
+
 pub struct StorageService {
     global_dir: PathBuf,
     projects_file: PathBuf,
@@ -121,6 +148,7 @@ pub struct StorageService {
     /// scan) on every stream-tick write, and lets the command drop the storage
     /// lock before `fs::write`.
     transcript_paths: Mutex<HashMap<String, PathBuf>>,
+    shelf_reads: shelf::ShelfReads,
 }
 
 impl StorageService {
@@ -136,6 +164,7 @@ impl StorageService {
             global_dir,
             projects_file,
             transcript_paths: Mutex::new(HashMap::new()),
+            shelf_reads: shelf::ShelfReads::default(),
         };
         // Older builds incorrectly persisted Chat as a normal project. Move
         // those rows to the global chat store before the project index is read.
@@ -146,12 +175,10 @@ impl StorageService {
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, String> {
-        if !self.projects_file.exists() {
-            self.write_projects(&[])?;
-            return Ok(Vec::new());
-        }
-
         let projects: Vec<Project> = read_json_with_recovery(&self.projects_file, "projects")?;
+        if projects.is_empty() && !self.projects_file.try_exists().map_err(|e| e.to_string())? {
+            self.write_projects(&[])?;
+        }
         // `project-chat` was used by an interrupted implementation. Keep the
         // index clean even if it was written while the app was already running.
         Ok(projects
@@ -178,17 +205,19 @@ impl StorageService {
 
         let path_string = crate::app_paths::plain_path(&path.to_string_lossy());
         let mut projects = self.list_projects()?;
+        // Don't publish an unusable project when writing its local layout fails.
+        self.ensure_project_dirs(&path)?;
         if let Some(existing) = projects
             .iter_mut()
-            .find(|project| project.root_path == path_string)
+            .find(|project| {
+                project.root_path == path_string
+                    || (cfg!(windows) && project.root_path.to_lowercase() == path_string.to_lowercase())
+            })
         {
             existing.last_opened_at = now_string();
-            if existing.shelf.is_none() {
-                existing.shelf = Some(SHELF_LOADED.to_string());
-            }
+            existing.shelf = Some(SHELF_LOADED.to_string());
             let result = existing.clone();
             self.write_projects(&projects)?;
-            self.ensure_project_dirs(&path)?;
             return Ok(result);
         }
 
@@ -206,7 +235,6 @@ impl StorageService {
         };
         projects.push(project.clone());
         self.write_projects(&projects)?;
-        self.ensure_project_dirs(&path)?;
         Ok(project)
     }
 
@@ -240,9 +268,11 @@ impl StorageService {
         }
 
         self.ensure_chat_dirs()?;
-        let id = format!("session-{}", now_string());
+        let mut sessions = self.read_chat_sessions_all()?;
+        let id = next_session_id(&sessions);
         let now = now_string();
         let session = Session {
+            space_id: None,
             id: id.clone(),
             project_id: crate::app_paths::CHAT_PROJECT_ID.to_string(),
             agent_id,
@@ -290,9 +320,8 @@ impl StorageService {
             pinned_at: None,
             presentation: None,
             muted: None,
+            recovered_running: None,
         };
-        let mut sessions = self.read_chat_sessions_all()?;
-        sessions.retain(|current| current.id != session.id);
         sessions.insert(0, session.clone());
         self.write_chat_sessions(&sessions)?;
         self.remember_transcript_path(&session);
@@ -446,11 +475,7 @@ impl StorageService {
             return self.list_chat_sessions();
         }
         let project = self.project_by_id(project_id)?;
-        let file = sessions_file(Path::new(&project.root_path));
-        if !file.exists() {
-            return Ok(Vec::new());
-        }
-        let all: Vec<Session> = read_json_with_recovery(&file, "sessions")?;
+        let all = read_project_sessions(&project)?;
         // Top-level shelf: hide @-delegate children (they live under the parent card).
         Ok(all
             .into_iter()
@@ -469,34 +494,22 @@ impl StorageService {
             return self.read_chat_sessions_all();
         }
         let project = self.project_by_id(project_id)?;
-        let file = sessions_file(Path::new(&project.root_path));
-        if !file.exists() {
-            return Ok(Vec::new());
-        }
-        read_json_with_recovery(&file, "sessions")
+        read_project_sessions(&project)
     }
 
     /// 所有项目 + 聊天目录里**存在**的会话 id 集合（含 @-delegate 子会话）。
     /// 僵尸绑定清扫用（model_bridge）：绑定指向已删除的会话时该行作废，
     /// engine_binding_count 因此只被活会话推高——懒启动的门与 30 分钟空闲
     /// 回收的计数都随之变准（2026-11-06）。
-    pub fn known_session_ids(&self) -> std::collections::HashSet<String> {
+    pub fn known_session_ids(&self) -> Result<std::collections::HashSet<String>, String> {
+        let projects: Vec<Project> = read_json_with_recovery(&self.projects_file, "projects")?;
         let mut ids = std::collections::HashSet::new();
-        let projects: Vec<Project> =
-            read_json_with_recovery(&self.projects_file, "projects").unwrap_or_default();
         for project in &projects {
-            let file = sessions_file(Path::new(&project.root_path));
-            if !file.exists() {
-                continue;
-            }
-            if let Ok(all) = read_json_with_recovery::<Vec<Session>>(&file, "sessions") {
-                ids.extend(all.into_iter().map(|session| session.id));
-            }
+            let all = read_project_sessions(project)?;
+            ids.extend(all.into_iter().map(|session| session.id));
         }
-        if let Ok(chats) = self.read_chat_sessions_all() {
-            ids.extend(chats.into_iter().map(|session| session.id));
-        }
-        ids
+        ids.extend(self.read_chat_sessions_all()?.into_iter().map(|session| session.id));
+        Ok(ids)
     }
 
     /// Cold-load repair (2026-12-06): a dialog stored as `running` whose
@@ -565,17 +578,10 @@ impl StorageService {
             let mut sessions = self.read_chat_sessions_all()?;
             let mut healed = false;
             for session in sessions.iter_mut() {
-                let claims_live =
-                    matches!(session.status.as_str(), "starting" | "running" | "waiting");
-                if !claims_live || is_live(&session.id) {
+                if !claims_live(session) || is_live(&session.id) {
                     continue;
                 }
-                session.status = "exited".to_string();
-                session.process_id = None;
-                session.pty_id = None;
-                if session.exited_at.is_none() {
-                    session.exited_at = Some(session.last_active_at.clone());
-                }
+                recover_dead_session(session);
                 healed = true;
             }
             if healed {
@@ -596,31 +602,17 @@ impl StorageService {
         let mut sessions = self.list_sessions_all(project_id)?;
         let mut healed = false;
         for session in sessions.iter_mut() {
-            let claims_live = matches!(session.status.as_str(), "starting" | "running" | "waiting");
-            if !claims_live || is_live(&session.id) {
+            if !claims_live(session) || is_live(&session.id) {
                 continue;
             }
-            session.status = "exited".to_string();
-            session.process_id = None;
-            session.pty_id = None;
-            if session.exited_at.is_none() {
-                session.exited_at = Some(session.last_active_at.clone());
-            }
+            recover_dead_session(session);
             healed = true;
         }
         if healed {
             let project = self.project_by_id(project_id)?;
             self.write_sessions(Path::new(&project.root_path), &sessions)?;
         }
-        Ok(sessions
-            .into_iter()
-            .filter(|s| {
-                s.parent_session_id
-                    .as_ref()
-                    .map(|p| p.is_empty())
-                    .unwrap_or(true)
-            })
-            .collect())
+        Ok(sessions.into_iter().filter(top_level).collect())
     }
 
     pub fn create_session(
@@ -667,6 +659,21 @@ impl StorageService {
         lineage: Option<SessionLineage>,
         cwd_override: Option<&str>,
     ) -> Result<Session, String> {
+        self.create_prepared_session(project_id, agent_id, label, origin, lineage, cwd_override, |_| Ok(()))
+    }
+
+    /// Allocate an ID under the storage lock, apply local defaults before
+    /// publishing the row, and never publish a partially configured session.
+    pub(crate) fn create_prepared_session(
+        &self,
+        project_id: &str,
+        agent_id: String,
+        label: String,
+        origin: Option<&str>,
+        lineage: Option<SessionLineage>,
+        cwd_override: Option<&str>,
+        prepare: impl FnOnce(&mut Session) -> Result<(), String>,
+    ) -> Result<Session, String> {
         if project_id == crate::app_paths::CHAT_PROJECT_ID {
             let cwd = match cwd_override {
                 Some(cwd) => cwd.to_string(),
@@ -690,10 +697,12 @@ impl StorageService {
             }
             None => project.root_path.clone(),
         };
-        let id = format!("session-{}", now_string());
+        let mut sessions = self.list_sessions_all(project_id)?;
+        let id = next_session_id(&sessions);
         let now = now_string();
         let raw_log_path = session_log_path(project_path, &id);
-        let session = Session {
+        let mut session = Session {
+            space_id: None,
             id: id.clone(),
             project_id: project.id,
             agent_id,
@@ -737,10 +746,10 @@ impl StorageService {
             pinned_at: None,
             presentation: None,
             muted: None,
+            recovered_running: None,
         };
+        prepare(&mut session)?;
         // Prepend so newest dialogs appear at the top of the project shelf.
-        let mut sessions = self.list_sessions_all(project_id)?;
-        sessions.retain(|s| s.id != session.id);
         sessions.insert(0, session.clone());
         self.write_sessions(project_path, &sessions)?;
         self.remember_transcript_path(&session);
@@ -761,9 +770,10 @@ impl StorageService {
                 .iter()
                 .find(|session| session.id == parent_session_id)
                 .ok_or_else(|| format!("Unknown parent session: {parent_session_id}"))?;
-            let id = format!("session-{}", now_string());
+            let id = next_session_id(&sessions);
             let now = now_string();
             let session = Session {
+                space_id: None,
                 id: id.clone(),
                 project_id: crate::app_paths::CHAT_PROJECT_ID.to_string(),
                 agent_id,
@@ -811,8 +821,8 @@ impl StorageService {
                 pinned_at: None,
                 presentation: None,
                 muted: None,
+                recovered_running: None,
             };
-            sessions.retain(|current| current.id != session.id);
             sessions.insert(0, session.clone());
             self.write_chat_sessions(&sessions)?;
             self.remember_transcript_path(&session);
@@ -826,10 +836,11 @@ impl StorageService {
         if !all.iter().any(|s| s.id == parent_session_id) {
             return Err(format!("Unknown parent session: {parent_session_id}"));
         }
-        let id = format!("session-{}", now_string());
+        let id = next_session_id(&all);
         let now = now_string();
         let raw_log_path = session_log_path(project_path, &id);
         let session = Session {
+            space_id: None,
             id: id.clone(),
             project_id: project.id,
             agent_id,
@@ -872,9 +883,9 @@ impl StorageService {
             pinned_at: None,
             presentation: None,
             muted: None,
+            recovered_running: None,
         };
         let mut sessions = all;
-        sessions.retain(|s| s.id != session.id);
         sessions.insert(0, session.clone());
         self.write_sessions(project_path, &sessions)?;
         self.remember_transcript_path(&session);
@@ -890,7 +901,10 @@ impl StorageService {
             }
         }
         for project in self.list_projects()? {
-            for session in self.list_sessions_all(&project.id)? {
+            if !Path::new(&project.root_path).is_dir() {
+                continue;
+            }
+            for session in read_project_sessions(&project)? {
                 if session.parent_session_id.as_deref() == Some(parent_session_id) {
                     children.push(session);
                 }
@@ -900,50 +914,52 @@ impl StorageService {
     }
 
     pub fn delete_session(&self, project_id: &str, session_id: &str) -> Result<(), String> {
-        if project_id == crate::app_paths::CHAT_PROJECT_ID {
-            let mut sessions = self.read_chat_sessions_all()?;
-            let child_ids: Vec<String> = sessions
-                .iter()
-                .filter(|s| s.parent_session_id.as_deref() == Some(session_id))
-                .map(|s| s.id.clone())
-                .collect();
-            let drop_ids: std::collections::HashSet<String> = child_ids
-                .iter()
-                .cloned()
-                .chain(std::iter::once(session_id.to_string()))
-                .collect();
-            for session in sessions.iter().filter(|s| drop_ids.contains(&s.id)) {
-                let _ = fs::remove_file(&session.transcript_path);
-                let _ = fs::remove_file(&session.raw_log_path);
-                let _ = fs::remove_file(&session.handoff_path);
-            }
-            if let Ok(mut map) = self.transcript_paths.lock() {
-                map.retain(|id, _| !drop_ids.contains(id));
-            }
-            sessions.retain(|session| !drop_ids.contains(&session.id));
-            return self.write_chat_sessions(&sessions);
+        self.delete_session_rows(project_id, session_id).map(|_| ())
+    }
+
+    /// Commit the new index before dropping the transcript, cache or links.
+    /// Legacy delegates in this store belong to their parent. Independent
+    /// worker conversations retain their own lifecycle.
+    pub fn delete_session_rows(&self, project_id: &str, session_id: &str) -> Result<Vec<String>, String> {
+        let sessions = self.list_sessions_all(project_id)?;
+        if !sessions.iter().any(|row| row.id == session_id) {
+            return Ok(Vec::new());
         }
-        let project = self.project_by_id(project_id)?;
-        let mut sessions = self.list_sessions_all(project_id)?;
-        // Cascade: remove children of this session too (and their transcripts).
-        let child_ids: Vec<String> = sessions
-            .iter()
-            .filter(|s| s.parent_session_id.as_deref() == Some(session_id))
-            .map(|s| s.id.clone())
-            .collect();
-        let drop_ids: std::collections::HashSet<String> = child_ids
-            .iter()
-            .cloned()
-            .chain(std::iter::once(session_id.to_string()))
-            .collect();
-        for s in sessions.iter().filter(|s| drop_ids.contains(&s.id)) {
-            let _ = fs::remove_file(&s.transcript_path);
-        }
+        let (removed, kept): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|row| {
+            row.id == session_id || row.parent_session_id.as_deref() == Some(session_id)
+        });
+        let chat = project_id == crate::app_paths::CHAT_PROJECT_ID;
+        let root = if chat {
+            self.write_chat_sessions(&kept)?;
+            self.chat_dir()
+        } else {
+            let project = self.project_by_id(project_id)?;
+            let dir = Path::new(&project.root_path);
+            self.write_sessions(dir, &kept)?;
+            crate::app_paths::project_dir(dir)
+        };
         if let Ok(mut map) = self.transcript_paths.lock() {
-            map.retain(|id, _| !drop_ids.contains(id));
+            for row in &removed {
+                map.remove(&row.id);
+            }
         }
-        sessions.retain(|session| !drop_ids.contains(&session.id));
-        self.write_sessions(Path::new(&project.root_path), &sessions)
+        // Imported project metadata can contain absolute paths from a different
+        // machine. Only unlink files owned by this ID under the current store.
+        for row in &removed {
+            let id = safe_session_id(&row.id);
+            let unlink = |recorded: &str, sub: &str, suffix: &str| {
+                let expected = root.join(sub).join(format!("{id}{suffix}"));
+                if !id.is_empty() && expected == Path::new(recorded) {
+                    let _ = fs::remove_file(expected);
+                }
+            };
+            unlink(&row.transcript_path, "transcripts", ".jsonl");
+            if chat {
+                unlink(&row.raw_log_path, "sessions", ".raw.log");
+                unlink(&row.handoff_path, "handoff", ".md");
+            }
+        }
+        Ok(removed.into_iter().map(|row| row.id).collect())
     }
 
     /// Insert or refresh a conversation scanned from an agent CLI store.
@@ -964,6 +980,12 @@ impl StorageService {
         let project = self.project_by_id(project_id)?;
         let project_path = Path::new(&project.root_path);
         self.ensure_project_dirs(project_path)?;
+        if !session_id.starts_with("ext-") || safe_session_id(session_id) != session_id {
+            return Err("Invalid imported session id".to_string());
+        }
+        let transcript = crate::app_paths::project_dir(project_path)
+            .join("transcripts")
+            .join(format!("{session_id}.jsonl"));
         let cli_active = last_active_at
             .filter(|s| !s.trim().is_empty())
             .or(started_at.filter(|s| !s.trim().is_empty()))
@@ -974,16 +996,23 @@ impl StorageService {
             .find(|s| s.id == session_id);
 
         if let Some(mut session) = existing {
-            if let Some(native) = native_id {
-                self.merge_native_id(&mut session, native);
+            if session.agent_id != agent_id || session.origin.as_deref() != Some("import")
+                || Path::new(&crate::app_paths::plain_path(&session.transcript_path)) != transcript
+            {
+                return Ok(("preserved", session));
             }
             let live = matches!(session.status.as_str(), "starting" | "running" | "waiting");
             let ours_newer = crate::parsers::util::recency_ms(&session.last_active_at)
                 >= crate::parsers::util::recency_ms(cli_active)
                 && crate::parsers::util::recency_ms(&session.last_active_at) > 0;
-            if live || ours_newer {
-                self.save_session(&session)?;
+            if live || ours_newer || events.is_empty() {
                 return Ok(("skipped", session));
+            }
+            if !atomic::import_transcript(&transcript, &events)? {
+                return Ok(("preserved", session));
+            }
+            if let Some(native) = native_id {
+                self.merge_native_id(&mut session, native);
             }
             let keep_label = matches!(
                 session.label_source.as_deref(),
@@ -1002,16 +1031,19 @@ impl StorageService {
                 }
             }
             session.status = "exited".to_string();
+            // Only advance freshness after the transcript is safely on disk.
+            // A failed index save can be retried with the same history.
             self.save_session(&session)?;
-            if !events.is_empty() {
-                self.write_transcript(&session.id, &events)?;
-            }
             return Ok(("updated", session));
         }
 
+        if events.is_empty() || !atomic::import_transcript(&transcript, &events)? {
+            return Err("Cannot publish an empty or conflicting imported transcript".to_string());
+        }
         let id = session_id.to_string();
         let raw_log_path = session_log_path(project_path, &id);
         let session = Session {
+            space_id: None,
             id: id.clone(),
             project_id: project.id,
             agent_id: agent_id.to_string(),
@@ -1062,11 +1094,9 @@ impl StorageService {
             pinned_at: None,
             presentation: None,
             muted: None,
+            recovered_running: None,
         };
         self.save_session(&session)?;
-        if !events.is_empty() {
-            self.write_transcript(&session.id, &events)?;
-        }
         Ok(("added", session))
     }
 
@@ -1143,23 +1173,37 @@ impl StorageService {
     }
 
     pub fn find_session(&self, session_id: &str) -> Result<Option<Session>, String> {
-        if let Some(session) = self
-            .read_chat_sessions_all()?
-            .into_iter()
-            .find(|session| session.id == session_id)
-        {
+        // One inaccessible index must not take down unrelated conversations.
+        // Keep the first error for a miss, so callers cannot treat an
+        // incomplete search as proof that a session has been deleted.
+        let mut unreadable = None;
+        let mut find = |result: Result<Vec<Session>, String>| match result {
+            Ok(rows) => rows.into_iter().find(|session| session.id == session_id),
+            Err(error) => {
+                unreadable.get_or_insert(error);
+                None
+            }
+        };
+        if let Some(session) = find(self.read_chat_sessions_all()) {
             return Ok(Some(session));
         }
         for project in self.list_projects()? {
-            if let Some(session) = self
-                .list_sessions_all(&project.id)?
-                .into_iter()
-                .find(|session| session.id == session_id)
-            {
+            if let Some(session) = find(read_project_sessions(&project)) {
+                // The index is project content. It cannot nominate another
+                // project's private group, memory or worker settings.
+                if session.project_id != project.id {
+                    return Err(crate::ts!(
+                        "对话所属项目与索引不一致，已停止读取本地配置。",
+                        "The conversation belongs to a different project. Private settings were not loaded."
+                    ));
+                }
                 return Ok(Some(session));
             }
         }
-        Ok(None)
+        match unreadable {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
 
     pub fn update_session_status(&self, session_id: &str, status: &str) -> Result<(), String> {
@@ -1169,6 +1213,7 @@ impl StorageService {
         session.status = status.to_string();
         session.last_active_at = now_string();
         if status == "running" {
+            session.recovered_running = None;
             session.started_at = session.last_active_at.clone();
             session.exited_at = None;
         } else if status == "exited" || status == "error" {
@@ -1376,7 +1421,7 @@ impl StorageService {
     ) -> Result<(), String> {
         let body = serialize_transcript_rows(events, cursor)?;
         let result =
-            write_atomic(path, &body).map_err(|error| format!("Write transcript failed: {error}"));
+            atomic::write_in_place(path, &body).map_err(|error| format!("Write transcript failed: {error}"));
         if result.is_ok() {
             // P0-1 stage 4: transcript hop actually received a batch.
             crate::subagent_observe::log_transcript_write(path, "rewrite", events);
@@ -1438,7 +1483,7 @@ impl StorageService {
         path: &Path,
         session_id_for_logs: &str,
     ) -> Result<Vec<serde_json::Value>, String> {
-        if !path.exists() {
+        if !transcript_exists(path)? {
             return Ok(Vec::new());
         }
         // 逐行流式读：超长转录不再整文件 materialize 成 String 再拆行。
@@ -1493,8 +1538,11 @@ impl StorageService {
         first_line: Option<usize>,
         count: usize,
     ) -> Result<TranscriptPage, String> {
-        if !path.exists() || count == 0 {
-            let total = if !path.exists() {
+        // A denied or unavailable path is not a new, empty conversation.
+        // The caller uses this distinction to guard later full rewrites.
+        let exists = transcript_exists(path)?;
+        if !exists || count == 0 {
+            let total = if !exists {
                 0
             } else {
                 Self::count_transcript_lines_at(path)
@@ -1596,9 +1644,6 @@ impl StorageService {
 
     fn read_chat_sessions_all(&self) -> Result<Vec<Session>, String> {
         let file = self.chat_dir().join("sessions").join("index.json");
-        if !file.exists() {
-            return Ok(Vec::new());
-        }
         read_json_with_recovery(&file, "chat sessions")
     }
 
@@ -1610,7 +1655,9 @@ impl StorageService {
             &self.chat_dir().join("sessions").join("index.json"),
             &format!("{content}\n"),
         )
-        .map_err(|error| format!("Write chat sessions failed: {error}"))
+        .map_err(|error| format!("Write chat sessions failed: {error}"))?;
+        self.shelf_reads.invalidate(Path::new(""));
+        Ok(())
     }
 
     fn chat_session_log_path(&self, session_id: &str) -> PathBuf {
@@ -1624,16 +1671,15 @@ impl StorageService {
     /// transcripts and then remove only that generated marker when it contains
     /// Chat data exclusively.
     fn migrate_legacy_chat_project(&self) -> Result<(), String> {
-        if !self.projects_file.exists() {
-            return Ok(());
-        }
-        let content = fs::read_to_string(&self.projects_file)
-            .map_err(|error| format!("Read projects failed: {error}"))?;
-        if content.trim().is_empty() {
-            return Ok(());
-        }
-        let mut projects: Vec<Project> = serde_json::from_str(&content)
-            .map_err(|error| format!("Parse projects failed: {error}"))?;
+        let mut projects: Vec<Project> = match read_json_with_recovery(&self.projects_file, "projects") {
+            Ok(rows) => rows,
+            Err(error) => {
+                // Keep settings and diagnostics reachable. Normal shelf reads
+                // still report the error and reject edits to the broken index.
+                crate::debug_log::append("storage", "warn", "", "Skipping legacy chat migration", Some(&error));
+                return Ok(());
+            }
+        };
         let Some(legacy) = projects
             .iter()
             .find(|project| project.id == crate::app_paths::CHAT_PROJECT_ID)
@@ -1644,18 +1690,7 @@ impl StorageService {
 
         let legacy_root = PathBuf::from(&legacy.root_path);
         let legacy_index = sessions_file(&legacy_root);
-        let legacy_sessions = if legacy_index.exists() {
-            let raw = fs::read_to_string(&legacy_index)
-                .map_err(|error| format!("Read legacy chat sessions failed: {error}"))?;
-            if raw.trim().is_empty() {
-                Vec::new()
-            } else {
-                serde_json::from_str::<Vec<Session>>(&raw)
-                    .map_err(|error| format!("Parse legacy chat sessions failed: {error}"))?
-            }
-        } else {
-            Vec::new()
-        };
+        let legacy_sessions: Vec<Session> = read_json_with_recovery(&legacy_index, "legacy chat sessions")?;
 
         if !legacy_sessions.is_empty() {
             self.ensure_chat_dirs()?;
@@ -1725,15 +1760,19 @@ impl StorageService {
         let file = sessions_file(project_path);
         let content = serde_json::to_string_pretty(sessions)
             .map_err(|error| format!("Serialize sessions failed: {error}"))?;
-        write_atomic(&file, &format!("{content}\n"))
-            .map_err(|error| format!("Write sessions failed: {error}"))
+        atomic::write_in_place(&file, &format!("{content}\n"))
+            .map_err(|error| format!("Write sessions failed: {error}"))?;
+        self.shelf_reads.invalidate(project_path);
+        Ok(())
     }
 
     fn write_projects(&self, projects: &[Project]) -> Result<(), String> {
         let content = serde_json::to_string_pretty(projects)
             .map_err(|error| format!("Serialize projects failed: {error}"))?;
         write_atomic(&self.projects_file, &format!("{content}\n"))
-            .map_err(|error| format!("Write projects failed: {error}"))
+            .map_err(|error| format!("Write projects failed: {error}"))?;
+        self.shelf_reads.invalidate_all();
+        Ok(())
     }
 
     fn ensure_project_dirs(&self, project_path: &Path) -> Result<(), String> {
@@ -1745,94 +1784,26 @@ impl StorageService {
     }
 }
 
+fn read_project_sessions(project: &Project) -> Result<Vec<Session>, String> {
+    let root = Path::new(&project.root_path);
+    if !root.is_dir() {
+        return Err(format!("Unavailable project: {}", project.name));
+    }
+    read_json_with_recovery(&sessions_file(root), "sessions")
+}
+
+fn transcript_exists(path: &Path) -> Result<bool, String> {
+    let exists = path.try_exists().map_err(|error| format!("Check transcript failed: {error}"))?;
+    if !exists && path.parent().is_some_and(|dir| !dir.as_os_str().is_empty() && !dir.is_dir()) {
+        return Err("Transcript folder is not available".to_string());
+    }
+    Ok(exists)
+}
+
 fn sessions_file(project_path: &Path) -> PathBuf {
     crate::app_paths::project_dir(project_path)
         .join("sessions")
         .join("index.json")
-}
-
-/// Atomic replace via tmp + rename (same pattern as `memory.rs::save_at`).
-///
-/// A direct `fs::write` truncates the target first: power loss mid-write
-/// leaves a half file, and `from_global_dir` then fails outright — the whole
-/// storage layer bricks on one corrupted index. Rename keeps readers seeing
-/// either the old or the new file, never a partial one.
-///
-/// 2026-10-31 加固：同路径的并发调用共用同一个 `json.tmp` 名字会互相吞
-/// rename（流式 450ms flush 与加载期回写撞车实测 "Rename into place
-/// failed: os error 2"，且此时原文件已被挪去 .bak、主路径缺失）。全进程
-/// 一把串行锁（写入本就是 debounce 过的低频操作）+ 三轮重试（AV 短暂锁
-/// 文件 / 瞬态缺失）+ 最终兜底直写（放弃原子性换数据不丢，半文件只可能
-/// 出现在兜底途中断电，`read_json_with_recovery` 还有 .bak 复活链）。
-static WRITE_ATOMIC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
-    let _serial = WRITE_ATOMIC_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("Create dir failed: {error}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let bak = path.with_extension("json.bak");
-    let mut last_rename_error = String::new();
-    for _attempt in 0..3 {
-        fs::write(&tmp, body).map_err(|error| format!("Write tmp failed: {error}"))?;
-        // Windows rename refuses to overwrite, so move the old file aside first.
-        if path.exists() {
-            let _ = fs::remove_file(&bak);
-            let _ = fs::rename(path, &bak);
-        }
-        match fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(error) => last_rename_error = error.to_string(),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(40));
-    }
-    if let Err(error) = fs::write(path, body) {
-        // 兜底也失败：把 .bak 还原回主路径，至少保住旧内容再报错。
-        let _ = fs::rename(&bak, path);
-        return Err(format!(
-            "Write fallback failed: {error} (rename: {last_rename_error})"
-        ));
-    }
-    Ok(())
-}
-
-/// Read a JSON index that may have been truncated by a crash before atomic
-/// writes existed. `primary` unusable → fall back to the `.bak` left by
-/// `write_atomic`, and if even that is gone, keep a copy of the corpse for
-/// manual recovery instead of silently erasing it.
-fn read_json_with_recovery<T: serde::de::DeserializeOwned>(
-    primary: &Path,
-    what: &str,
-) -> Result<T, String> {
-    let read = |path: &Path| -> Result<T, String> {
-        let content =
-            fs::read_to_string(path).map_err(|error| format!("Read {what} failed: {error}"))?;
-        serde_json::from_str(&content).map_err(|error| format!("Parse {what} failed: {error}"))
-    };
-    match read(primary) {
-        Ok(value) => Ok(value),
-        Err(primary_error) => {
-            let bak = primary.with_extension("json.bak");
-            if bak.exists() {
-                if let Ok(value) = read(&bak) {
-                    let corpse = primary.with_extension("json.corrupt");
-                    let _ = fs::rename(primary, &corpse);
-                    crate::debug_log::append(
-                        "storage",
-                        "warn",
-                        "",
-                        &format!("{what} index was corrupt; restored from .bak"),
-                        Some(&primary_error),
-                    );
-                    return Ok(value);
-                }
-            }
-            Err(primary_error)
-        }
-    }
 }
 
 fn session_log_path(project_path: &Path, session_id: &str) -> PathBuf {
@@ -1875,9 +1846,6 @@ fn session_recency_key(session: &Session) -> u128 {
 /// Newest session activity for a project (0 when it has no readable sessions).
 fn project_last_activity(project: &Project) -> u128 {
     let file = sessions_file(Path::new(&project.root_path));
-    if !file.exists() {
-        return 0;
-    }
     match read_json_with_recovery::<Vec<Session>>(&file, "sessions") {
         Ok(sessions) => sessions
             .iter()
@@ -1965,6 +1933,25 @@ fn project_id(path: &str) -> String {
     format!("project-{:x}", hasher.finish())
 }
 
+/// A main chat and several workers can be created within one clock tick.
+/// Keep the existing numeric session-id format without ever replacing an
+/// earlier row, including when the clock moves back or a profile is restored.
+fn next_session_id(sessions: &[Session]) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    NEXT.fetch_max(millis, Ordering::Relaxed);
+    loop {
+        let id = format!("session-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        if !sessions.iter().any(|s| s.id == id) {
+            return id;
+        }
+    }
+}
+
 fn now_string() -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1982,7 +1969,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn test_root() -> std::path::PathBuf {
+    pub(super) fn test_root() -> std::path::PathBuf {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         std::env::temp_dir().join(format!(
             "marionette-storage-test-{}-{}-{}",
@@ -2030,6 +2017,133 @@ mod tests {
         fs::write(&lone, "{not json").unwrap();
         assert!(super::read_json_with_recovery::<Vec<Project>>(&lone, "projects").is_err());
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backup_recovery_survives_the_next_read_and_restart() {
+        let root = test_root();
+        let global = root.join("global");
+        let work = root.join("demo");
+        fs::create_dir_all(&work).unwrap();
+        let service = StorageService::from_global_dir(global.clone()).unwrap();
+        let project = service.add_project(work.to_string_lossy().to_string()).unwrap();
+        write_sessions_with_activity(&work, "a", "10");
+        let index = super::sessions_file(&work);
+        let backup = index.with_extension("json.bak");
+        let clean = fs::read(&index).unwrap();
+        fs::write(&backup, &clean).unwrap();
+        fs::write(&index, b"[{").unwrap();
+        for _ in 0..2 {
+            let sessions = service.list_sessions_all(&project.id).unwrap();
+            assert_eq!(sessions.len(), 1, "a second read lost the recovered conversation");
+            assert_eq!(sessions[0].id, "a");
+        }
+        assert_eq!(fs::read(&index).unwrap(), clean);
+        assert_eq!(fs::read(&backup).unwrap(), clean);
+        assert_eq!(fs::read(index.with_extension("json.corrupt")).unwrap(), b"[{");
+        let projects = global.join("projects.json");
+        fs::copy(&projects, projects.with_extension("json.bak")).unwrap();
+        fs::write(&projects, b"[{").unwrap();
+        let restarted = StorageService::from_global_dir(global.clone()).unwrap();
+        assert_eq!(restarted.list_projects().unwrap()[0].id, project.id);
+        fs::remove_file(&projects).unwrap();
+        let restarted = StorageService::from_global_dir(global).unwrap();
+        assert_eq!(restarted.list_projects().unwrap()[0].id, project.id);
+        let chats = restarted.chat_dir().join("sessions/index.json");
+        fs::create_dir_all(chats.parent().unwrap()).unwrap();
+        fs::write(chats.with_extension("json.bak"), &clean).unwrap();
+        assert_eq!(restarted.read_chat_sessions_all().unwrap()[0].id, "a");
+        assert_eq!(fs::read(&chats).unwrap(), clean);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_index_never_rolls_back_to_old_backup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = test_root();
+        fs::create_dir_all(&root).unwrap();
+        let index = root.join("index.json");
+        super::write_atomic(&index, "[1]").unwrap();
+        super::write_atomic(&index, "[1,2]").unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&index).unwrap();
+        assert!(super::read_json_with_recovery::<Vec<u64>>(&index,"test").is_err(),
+            "a sharing violation should surface, not load an older version");
+        drop(lock);
+        assert_eq!(fs::read_to_string(&index).unwrap(), "[1,2]");
+        assert_eq!(fs::read_to_string(index.with_extension("json.bak")).unwrap(), "[1]");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_index_replace_preserves_transcripts_and_previous_backup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = test_root();
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        let service = StorageService::from_global_dir(root.join("global")).unwrap();
+        let project = service.add_project(work.to_string_lossy().to_string()).unwrap();
+        let chat = service.create_chat_session(
+            "opencode".into(), "chat".into(), &work.to_string_lossy(), None
+        ).unwrap();
+        let session = service.create_session(&project.id, "opencode".into(), "task".into()).unwrap();
+        for (index, row) in [
+            (service.chat_dir().join("sessions/index.json"), chat),
+            (super::sessions_file(&work), session),
+        ] {
+            let previous = index.with_extension("json.bak");
+            fs::write(&previous, "[]").unwrap();
+            fs::write(&row.transcript_path, "keep this transcript").unwrap();
+            let lock = fs::OpenOptions::new().read(true).share_mode(1).open(&index).unwrap();
+            assert!(service.delete_session(&row.project_id, &row.id).is_err());
+            drop(lock);
+            assert_eq!(service.list_sessions_all(&row.project_id).unwrap().len(),1);
+            assert_eq!(fs::read_to_string(previous).unwrap(),"[]");
+            assert_eq!(fs::read_to_string(&row.transcript_path).unwrap(),"keep this transcript");
+            service.delete_session(&row.project_id, &row.id).unwrap();
+            assert!(!Path::new(&row.transcript_path).exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn offline_project_is_not_an_empty_folder_and_writes_never_recreate_it() {
+        let root = test_root();
+        let work = root.join("demo");
+        let moved = root.join("unplugged");
+        fs::create_dir_all(&work).unwrap();
+        let service = StorageService::from_global_dir(root.join("global")).unwrap();
+        let project = service.add_project(work.to_string_lossy().to_string()).unwrap();
+        let original = service.create_session(&project.id, "codex".into(), "Keep me".into()).unwrap();
+        let other = root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let second = service.add_project(other.to_string_lossy().to_string()).unwrap();
+        let other_session = service.create_session(&second.id, "codex".into(), "Other".into()).unwrap();
+        service.write_transcript(&original.id, &[serde_json::json!({"text":"original"})]).unwrap();
+        fs::rename(&work, &moved).unwrap();
+        assert!(service.known_session_ids().is_err());
+        assert!(service.find_session(&original.id).is_err());
+        assert_eq!(service.find_session(&other_session.id).unwrap().unwrap().id, other_session.id);
+        service.save_session(&other_session).unwrap();
+        assert!(service.load_transcript(&original.id).is_err());
+        assert!(service.write_transcript(&original.id, &[]).is_err());
+        assert!(StorageService::load_transcript_window_file(
+            Path::new(&original.transcript_path), &original.id, None, 40,
+        ).is_err());
+        let read = service.list_sessions_healed(&project.id, |_| false);
+        let create = service.create_session(&project.id, "codex".into(), "Should fail".into());
+        let save = service.save_session(&original);
+        assert!(read.is_err(), "an offline folder appeared as a new project");
+        assert!(create.is_err() && save.is_err(), "write accepted for a missing project");
+        assert!(!work.exists(), "created a replacement folder without permission");
+        assert_eq!(service.list_projects().unwrap().len(), 2);
+        fs::rename(moved, &work).unwrap();
+        assert_eq!(service.load_transcript(&original.id).unwrap()[0]["text"], "original");
+        let restored = service.list_sessions_healed(&project.id, |_| false).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, original.id);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2692,6 +2806,8 @@ mod tests {
             .list_sessions_healed(&project.id, |_| false)
             .unwrap();
         assert_eq!(healed[0].status, "exited");
+        assert_eq!(healed[0].recovered_running, Some(true));
+        assert_eq!(restarted.list_sessions(&project.id).unwrap()[0].recovered_running, Some(true));
         assert!(healed[0].exited_at.is_some());
         assert_eq!(
             restarted.list_sessions(&project.id).unwrap()[0].status,
@@ -2706,7 +2822,68 @@ mod tests {
             .list_sessions_healed(&project.id, |_| true)
             .unwrap();
         assert_eq!(live[0].status, "running");
+        assert_eq!(live[0].recovered_running, None);
+        restarted.update_session_status(&session.id, "waiting").unwrap();
+        let idle = restarted.list_sessions_healed(&project.id, |_| false).unwrap();
+        assert_eq!(idle[0].status, "exited");
+        assert_eq!(idle[0].recovered_running, None);
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_lifecycle_rejects_unwritable_layout_before_registering() {
+        let root = test_root();
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let blocked = workspace.join(".marionette");
+        fs::write(&blocked, b"user data").unwrap();
+        let service = StorageService::from_global_dir(root.join("global")).unwrap();
+        assert!(service.add_project(workspace.to_string_lossy().into_owned()).is_err());
+        assert_eq!(fs::read(&blocked).unwrap(), b"user data");
+        assert!(service.list_projects().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_lifecycle_ids_are_unique_in_a_burst() {
+        let ids: std::collections::HashSet<_> =
+            (0..1000).map(|_| super::next_session_id(&[])).collect();
+        assert_eq!(ids.len(), 1000);
+        assert!(ids.iter().all(|id| id.starts_with("session-") && id[8..].parse::<u64>().is_ok()));
+    }
+
+    #[test]
+    fn project_lifecycle_reopens_with_parent_worker_and_history() {
+        let root = test_root();
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let service = StorageService::from_global_dir(root.join("global")).unwrap();
+        let path = workspace.to_string_lossy().into_owned();
+        let project = service.add_project(path.clone()).unwrap();
+        let parent = service.create_session(&project.id, "codex".into(), "Parent".into()).unwrap();
+        let worker = service.create_child_session(
+            &project.id, &parent.id, "opencode".into(), "Check".into(),
+        ).unwrap();
+        assert_ne!(parent.id, worker.id);
+        fs::write(&parent.transcript_path, b"parent reply\n").unwrap();
+        fs::write(&worker.transcript_path, b"worker reply\n").unwrap();
+        let index = super::sessions_file(&workspace);
+        let before = fs::read(&index).unwrap();
+        service.set_project_shelf(&project.id, super::SHELF_LIBRARY).unwrap();
+        let again = service.add_project(path.clone()).unwrap();
+        assert_eq!(again.shelf.as_deref(), Some(super::SHELF_LOADED));
+        assert_eq!(service.list_projects().unwrap().len(), 1);
+        service.delete_project(&project.id).unwrap();
+        assert!(service.list_projects().unwrap().is_empty());
+        let reopened = StorageService::from_global_dir(root.join("global")).unwrap();
+        let restored = reopened.add_project(path).unwrap();
+        assert_eq!(restored.id, project.id);
+        assert_eq!(reopened.list_sessions(&restored.id).unwrap().len(), 1);
+        assert_eq!(reopened.list_sessions_all(&restored.id).unwrap().len(), 2);
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(fs::read(&parent.transcript_path).unwrap(), b"parent reply\n");
+        assert_eq!(fs::read(&worker.transcript_path).unwrap(), b"worker reply\n");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2848,6 +3025,46 @@ mod tests {
         StorageService::append_transcript_file(&path, &[], None).unwrap();
         assert_eq!(service.load_transcript(&session.id).unwrap().len(), 4);
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn import_refresh_preserves_diverged_local_history_and_retries_failed_writes() {
+        let root = test_root();
+        let work = root.join("workspace");
+        fs::create_dir_all(&work).unwrap();
+        let storage = StorageService::from_global_dir(root.join("global")).unwrap();
+        let project = storage.add_project(work.to_string_lossy().to_string()).unwrap();
+        let id = "ext-codex-source";
+        let event = |text: &str| serde_json::json!({
+            "type": "user_message", "sessionId": id, "text": text, "createdAt": "2026-08-24T15:52:48Z"
+        });
+        let sync = |time: &str, events| storage.import_cli_session(
+            &project.id, id, "codex", "Existing title", Some("2026-08-24T15:52:48Z"),
+            Some(time), Some("source"), events,
+        );
+        let local = vec![event("A"), event("local continuation")];
+        let (kind, session) = sync("2026-08-24T16:00:00Z", local.clone()).unwrap();
+        assert_eq!(kind, "added");
+        let newer = "2026-08-25T16:00:00Z";
+        let result = sync(newer, vec![event("A"), event("unrelated continuation")]);
+        assert_eq!(storage.load_transcript(id).unwrap(), local, "lost local continuation");
+        assert_ne!(result.unwrap().0, "updated");
+        assert_eq!(storage.find_session(id).unwrap().unwrap().last_active_at, session.last_active_at);
+        let path = Path::new(&session.transcript_path);
+        let saved = path.with_extension("saved");
+        fs::rename(path, &saved).unwrap();
+        fs::create_dir(path).unwrap();
+        let mut extended = local.clone();
+        extended.push(event("added"));
+        assert!(sync(newer, extended.clone()).is_err());
+        assert_eq!(storage.find_session(id).unwrap().unwrap().last_active_at, session.last_active_at);
+        fs::remove_dir(path).unwrap();
+        fs::rename(saved, path).unwrap();
+        assert_eq!(sync(newer, extended.clone()).unwrap().0, "updated");
+        assert_eq!(storage.load_transcript(id).unwrap(), extended);
+        assert_ne!(sync("2026-08-26T16:00:00Z", vec![]).unwrap().0, "updated");
+        assert_eq!(storage.find_session(id).unwrap().unwrap().last_active_at, newer);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2997,6 +3214,16 @@ mod tests {
             "only the last row counts"
         );
         assert_eq!(super::applied_cursor_of(&[row(Some(0), this_run)]), None);
+        let prompt = serde_json::json!({"type":"user_message", "text":"first"});
+        for (run, expected) in [(this_run, Some(0)), ("other-process", None)] {
+            let body = super::serialize_transcript_rows(
+                std::slice::from_ref(&prompt),
+                Some(super::TranscriptCursor { seq: 0, run }),
+            ).unwrap();
+            let stored = serde_json::from_str(&body).unwrap();
+            assert_eq!(super::applied_cursor_of(&[stored]), expected);
+        }
+        assert_eq!(super::applied_cursor_of(&[prompt]), None);
         assert_eq!(super::applied_cursor_of(&[]), None);
     }
 

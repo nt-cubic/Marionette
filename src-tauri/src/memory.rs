@@ -1,9 +1,8 @@
 //! 跨 agent 共享记忆 — Marionette 的基础功能（2026-10-19 起）。
 //!
-//! 记忆存在 `~/.marionette/memory/memory.json`：条目列表（来源、标题、文本、
-//! 启停）。每个 Marionette 会话进程的**首条 prompt** 由 `acp.rs` 注入一张
-//! 「记忆卡」文本块，所有 agent（Claude / Codex / DSH / …）共享同一份 ——
-//! 壳是唯一同时看得见所有 agent 的位置。
+//! 保留历史全局 memory.json；项目、分组与新导入的 Claude 项目记忆写到独立
+//! 的私有 scoped.toml，老版本无法把它们误当成全局记忆。首个正常请求按身份、
+//! 预算和相关性取舍。员工自己的工作记忆由 chief 单独管理。
 //!
 //! 启动同步：打开应用 / 拉记忆面板时，自动把各家引擎的**用户级**全局记忆
 //! 收成可勾选条目：全局指令文件（`~/.claude/CLAUDE.md`、`~/.zcode/AGENTS.md`
@@ -13,22 +12,42 @@
 //! 已下架；dsh/pi 无全局记忆文件；hermes 2026-11-09 全量移除）。项目级 AGENTS.md/CLAUDE.md 不收：
 //! 各引擎在会话里原生就读项目文件。
 //!
-//! 蒸馏：`memory_distill` 把会话 JSONL 的尾部（user/assistant/thought 的
-//! text）发给 DeepSeek 提炼要点草稿，用户确认后落库（source=session）。
+//! 蒸馏：先在本机预览用户消息和助手回复。用户确认后只提交编辑后的文字给
+//! 本机网关中选定的模型，草稿另行确认后落库（source=session）。
 //! 用 ureq（见 http_client.rs；Cargo.toml 禁 reqwest/tokio）。
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) mod distill;
+mod packing;
+mod scopes;
+mod search;
+pub(crate) use packing::MemoryCard;
+
 static ENTRY_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Previous {
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoryEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Previous>,
     pub id: String,
     /// manual | claude | claude-auto | codex | codex-mem | grok | opencode | zcode | session
     pub source: String,
@@ -77,7 +96,7 @@ fn next_entry_id() -> String {
 }
 
 pub fn mark_updated(entry: &mut MemoryEntry) {
-    entry.updated_at_ms = now_ms();
+    entry.updated_at_ms = now_ms().max(entry.updated_at_ms.saturating_add(1));
 }
 
 pub fn new_entry(
@@ -90,6 +109,10 @@ pub fn new_entry(
     let now = now_ms();
     MemoryEntry {
         id: next_entry_id(),
+        project_id: None,
+        space_id: None,
+        previous: None,
+        pinned: false,
         source: source.to_string(),
         title: title.trim().to_string(),
         text: text.trim_end().to_string(),
@@ -113,65 +136,94 @@ fn store_path() -> Option<PathBuf> {
     )
 }
 
-fn load_at(path: &Path) -> MemoryStore {
-    // remove+rename 两步之间崩溃会把最新内容留在 tmp（原文件已删）——
-    // 先恢复 tmp，别让一次崩溃把记忆静默清零。
-    let tmp = path.with_extension("json.tmp");
-    if !path.exists() && tmp.exists() {
-        let _ = fs::rename(&tmp, path);
-    }
-    match fs::read_to_string(path) {
-        Ok(text) if !text.trim().is_empty() => match serde_json::from_str(&text) {
-            Ok(store) => store,
-            Err(_) => {
-                // 损坏留档重建（镜像 credentials.rs 的立场），绝不 panic。
-                let backup = path.with_extension(format!("json.corrupt-{}", now_ms()));
-                let _ = fs::copy(path, &backup);
-                MemoryStore::fresh()
-            }
-        },
-        _ => MemoryStore::fresh(),
-    }
+// Memory edits, toggles, auto-imports and concurrent windows must each
+// start from the latest successful version. No network work under this lock.
+static MEMORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn load_at(path: &Path) -> Result<MemoryStore, String> {
+    let read_error = |e: std::io::Error| crate::ts!(
+        "读取共享记忆失败，保留了原文件。{e}",
+        "Could not read shared memory. The file was left intact. {e}"
+    );
+    let parse = |bytes: &[u8]| -> Result<MemoryStore, String> {
+        let store: MemoryStore = serde_json::from_slice(bytes).map_err(|e| crate::ts!(
+            "共享记忆格式有误，保留了原文件。{e}",
+            "Invalid shared memory file. The original was left intact. {e}"
+        ))?;
+        if store.version != 1 {
+            return Err(crate::ts!("暂不支持这份记忆文件的版本", "Unsupported shared memory version"));
+        }
+        Ok(store)
+    };
+    Ok(crate::storage::read_private_record(path, parse, read_error)?
+        .unwrap_or_else(MemoryStore::fresh))
 }
 
 fn save_at(path: &Path, store: &MemoryStore) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create memory dir failed: {e}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    fs::write(&tmp, body).map_err(|e| format!("Write memory tmp failed: {e}"))?;
-    // rename 前把 tmp 刷到盘：否则掉电可能得到「rename 已完成、数据还在缓存」的空文件。
-    // Windows 的 FlushFileBuffers 要求句柄带写权限，所以不能只读 File::open。
-    if let Err(error) = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&tmp)
-        .and_then(|file| file.sync_all())
-    {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Flush memory tmp failed: {error}"));
-    }
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("Persist memory failed: {e}"))
+    crate::storage::write_private_record(path, &body).map_err(|error| crate::ts!(
+        "未能保存共享记忆，保留了原文件。{error}",
+        "Could not save shared memory. The original was left intact. {error}"
+    ))
 }
 
-pub fn load() -> MemoryStore {
-    store_path()
-        .map(|p| load_at(&p))
-        .unwrap_or_else(MemoryStore::fresh)
+fn memory_path() -> Result<PathBuf, String> {
+    store_path().ok_or_else(|| crate::ts!(
+        "无法定位用户目录（USERPROFILE/HOME 均缺失）",
+        "Could not locate the user directory (neither USERPROFILE nor HOME is set)"
+    ))
 }
 
-pub fn save(store: &MemoryStore) -> Result<(), String> {
-    store_path()
-        .ok_or_else(|| {
-            crate::ts!(
-                "无法定位用户目录（USERPROFILE/HOME 均缺失）",
-                "Could not locate the user directory (neither USERPROFILE nor HOME is set)"
-            )
-        })
-        .and_then(|p| save_at(&p, store))
+fn change_at<T>(
+    path: &Path,
+    change: impl FnOnce(&mut MemoryStore) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = MEMORY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut store = load_at(path)?;
+    let value = change(&mut store)?;
+    save_at(path, &store)?;
+    Ok(value)
+}
+
+pub fn change<T>(id: &str, change: impl FnOnce(&mut MemoryStore) -> Result<T, String>) -> Result<T, String> {
+    let path = memory_path()?;
+    if scopes::local_id(id) {
+        scopes::change(&path, change)
+    } else {
+        change_at(&path, change)
+    }
+}
+
+impl MemoryEntry {
+    pub fn set_scope(&mut self, project: Option<String>, space: Option<String>) {
+        if project.is_some() {
+            let level = if space.is_some() { "space" } else { "project" };
+            self.id = format!("scoped-{level}-{}", self.id);
+        }
+        self.project_id = project;
+        self.space_id = space;
+    }
+
+    pub fn revise(&mut self, title: String, text: String) -> Result<(), String> {
+        if text.trim().is_empty() {
+            return Err(crate::ts!("请填写记忆内容。", "Enter a memory first."));
+        }
+        let title = title.trim().to_string();
+        let text = text.trim_end().to_string();
+        if self.title != title || self.text != text {
+            self.previous = Some(Previous {
+                title: std::mem::replace(&mut self.title, title),
+                text: std::mem::replace(&mut self.text, text),
+            });
+            mark_updated(self);
+        }
+        Ok(())
+    }
+
+    pub fn restore(&mut self) -> Result<(), String> {
+        let old = self.previous.take().ok_or_else(|| crate::ts!("没有可恢复的版本。", "No previous version is available."))?;
+        self.revise(old.title, old.text)
+    }
 }
 
 // ── 记忆卡 ─────────────────────────────────────────────────────────────
@@ -191,58 +243,27 @@ fn source_label(source: &str) -> &str {
     }
 }
 
-/// 注入用的记忆卡。无启用条目 → None。纯函数（测试友好）。
-///
-/// 全局 `enabled` 字段保留给旧存档兼容，面板已不再暴露总开关；注入只看
-/// 各条目自己的勾选。
-pub fn compose_card_from(store: &MemoryStore) -> Option<String> {
-    let entries: Vec<&MemoryEntry> = store
-        .entries
-        .iter()
-        .filter(|e| e.enabled && !e.text.trim().is_empty())
-        .collect();
-    if entries.is_empty() {
-        return None;
-    }
-    let mut body = String::from(
-        "<marionette-memory>\n\
-         以下是用户的长期偏好与事实（Marionette 跨 agent 共享记忆，均经用户确认）。\
-         在相关时利用它们；无需主动提及或复述本段。\n",
-    );
-    for entry in entries {
-        let section = format!(
-            "\n## {}（来源：{}）\n{}\n",
-            if entry.title.is_empty() {
-                "（无标题）"
-            } else {
-                &entry.title
-            },
-            source_label(&entry.source),
-            entry.text.trim()
-        );
-        if body.len() + section.len() + 24 > 6000 {
-            body.push_str(&crate::ts!(
-                "\n（记忆过长，其余条目已截断）\n",
-                "\n(Memory too long; remaining entries truncated)\n"
-            ));
-            break;
-        }
-        body.push_str(&section);
-    }
-    body.push_str("</marionette-memory>");
-    Some(body)
+#[cfg(test)]
+fn compose_card_from(store: &MemoryStore) -> Option<String> {
+    packing::pack(&store.entries, packing::DEFAULT_BUDGET).text
 }
 
-pub fn compose_card() -> Option<String> {
-    // 发首条 prompt 前再同步一次，免得用户刚改了 ~/.claude/CLAUDE.md。
-    let _ = sync_imports();
-    compose_card_from(&load())
+pub(crate) fn compose_card(context: &crate::spaces::SessionContext, query: &str) -> MemoryCard {
+    let Ok(store) = load_synced() else { return MemoryCard { unreadable: true, ..Default::default() } };
+    search::select(&store.entries, context.project.as_deref(), context.space.as_ref(), query)
 }
 
-/// 面板 / 命令入口：先把各家全局记忆同步进来，再返回当前 store。
-pub fn load_synced() -> MemoryStore {
-    let _ = sync_imports();
-    load()
+pub fn load_synced() -> Result<MemoryStore, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    let hits = home.as_deref().map(scan_imports_at).unwrap_or_default();
+    let path = memory_path()?;
+    let projects = path.parent().and_then(Path::parent)
+        .and_then(|dir| fs::read(dir.join("projects.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Vec<crate::models::Project>>(&bytes).ok())
+        .unwrap_or_default();
+    scopes::merge(&path, &hits, &projects)
 }
 
 // ── 收编各家全局记忆 ────────────────────────────────────────────────────
@@ -523,17 +544,14 @@ pub fn import_sources() -> Vec<ImportSource> {
 }
 
 /// 静默同步各家全局记忆。启动面板 / 注入记忆卡前调用。
-fn sync_imports() -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<ImportSource>), String> {
-    let mut store = load();
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
-    let hits = home.as_deref().map(scan_imports_at).unwrap_or_default();
-    let mut imported = Vec::new();
-    let mut updated = Vec::new();
-    let mut unchanged = Vec::new();
+#[cfg(test)]
+fn sync_at(path: &Path, hits: &[ScanHit]) -> Result<MemoryStore, String> {
+    scopes::merge(path, hits, &[])
+}
+
+fn refresh<'a>(store: &mut MemoryStore, hits: impl IntoIterator<Item = &'a ScanHit>) -> bool {
     let mut dirty = false;
-    for hit in &hits {
+    for hit in hits {
         let text = hit.text.trim_end();
         // 稳定 id 优先；旧版曾用随机 id 写入，按 source + origin_path 认回。
         let existing = store.entries.iter_mut().find(|e| {
@@ -550,15 +568,12 @@ fn sync_imports() -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<ImportSo
                     entry.title = hit.title.clone();
                     dirty = true;
                 }
-                if entry.text == text && !entry.text.is_empty() {
-                    unchanged.push(hit.title.clone());
-                } else {
+                if entry.text != text {
                     entry.text = text.to_string();
                     entry.origin_path = Some(hit.path.clone());
                     entry.origin_mtime_ms = Some(hit.mtime_ms);
                     entry.updated_at_ms = now_ms();
                     dirty = true;
-                    updated.push(hit.title.clone());
                 }
             }
             None => {
@@ -572,143 +587,46 @@ fn sync_imports() -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<ImportSo
                 entry.id = hit.stable_id.clone();
                 store.entries.push(entry);
                 dirty = true;
-                imported.push(hit.title.clone());
             }
         }
     }
     // Claude 自动记忆的项目目录没了（改名 / 清理）→ 对应导入条目跟着撤。
-    let live: std::collections::HashSet<&str> = hits
-        .iter()
-        .filter(|h| h.source == "claude-auto")
-        .map(|h| h.path.as_str())
-        .collect();
-    let before = store.entries.len();
-    store.entries.retain(|e| {
-        !(e.id.starts_with("import-claude-auto-")
-            && e.origin_path.as_deref().map_or(true, |p| !live.contains(p)))
-    });
-    if store.entries.len() != before {
-        dirty = true;
-    }
-    if dirty {
-        save(&store)?;
-    }
-    let sources = match &home {
-        Some(h) => preview_rows(h, &hits),
-        None => Vec::new(),
-    };
-    Ok((imported, updated, unchanged, sources))
+    dirty
 }
 
 // ── 会话蒸馏 ────────────────────────────────────────────────────────────
 
-/// 从会话 JSONL 尾部抽对话摘要（user / assistant / thought 的 text）。
+/// Keep at most forty visible messages. Never include agent thoughts,
+/// command output, or event metadata in an outbound excerpt.
 pub fn transcript_digest(path: &Path) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    let mut picked: Vec<(String, String)> = Vec::new();
-    for line in content.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+    use std::io::{BufRead, BufReader};
+    let file = fs::File::open(path).ok()?;
+    let mut picked = std::collections::VecDeque::with_capacity(40);
+    for line in BufReader::new(file).lines() {
+        let line = line.ok()?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        let role = match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-            "user_message" => "用户",
-            "assistant_message" => "助手",
-            "thought" => "助手思考",
+        let role = match v.get("type").and_then(|t| t.as_str()) {
+            Some("user_message") => "用户",
+            Some("assistant_message") => "助手",
             _ => continue,
         };
-        let text = v
-            .get("text")
-            .and_then(|t| t.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").trim();
         if text.is_empty() {
             continue;
         }
-        let capped: String = if text.chars().count() > 400 {
-            let head: String = text.chars().take(400).collect();
-            format!("{head}…")
-        } else {
-            text
-        };
-        picked.push((role.to_string(), capped));
+        let mut chars = text.chars();
+        let mut head: String = chars.by_ref().take(400).collect();
+        if chars.next().is_some() {
+            head.push('…');
+        }
+        if picked.len() >= 40 {
+            picked.pop_front();
+        }
+        picked.push_back(format!("[{role}] {head}\n"));
     }
-    if picked.is_empty() {
-        return None;
-    }
-    let tail_start = picked.len().saturating_sub(40);
-    let mut digest = String::new();
-    for (role, text) in &picked[tail_start..] {
-        digest.push_str(&format!("[{role}] {text}\n"));
-    }
-    Some(digest)
-}
-
-/// 用 DeepSeek 把会话摘要蒸成要点草稿。key 来源：env → OpenCode auth.json。
-pub fn distill_with_deepseek(digest: &str) -> Result<String, String> {
-    let key = std::env::var("DEEPSEEK_API_KEY")
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-        .or_else(|| crate::provider_usage::peek_provider_key("deepseek"))
-        .ok_or_else(|| {
-            crate::ts!("没有可用的 DEEPSEEK_API_KEY（Provider keys / OpenCode auth.json / 环境变量）", "No DEEPSEEK_API_KEY available (Provider keys / OpenCode auth.json / environment variables)")
-        })?;
-    let agent = crate::http_client::agent()?;
-    // 手工序列化 + send_string：不依赖 ureq 的 "json" feature（get_json 也是
-    // 这么自食其力的）。
-    let body = serde_json::to_string(&json!({
-        "model": "deepseek-chat",
-        "messages": [
-            {
-                "role": "system",
-                "content": "你负责从 AI 编程会话记录中提炼长期记忆。输出 3-8 条中文要点，每条一行，格式为「- 要点」。只记录值得跨会话、跨项目长期记住的用户偏好、事实与背景（例如常用技术栈、习惯、环境约束），不要记录一次性的任务细节。没有值得记的就只输出 NONE。不要输出其它任何内容。"
-            },
-            { "role": "user", "content": digest }
-        ],
-        "max_tokens": 400,
-        "temperature": 0.2
-    }))
-    .map_err(|e| e.to_string())?;
-    let resp = agent
-        .post("https://api.deepseek.com/chat/completions")
-        .set("Authorization", &format!("Bearer {key}"))
-        .set("Content-Type", "application/json")
-        .timeout(std::time::Duration::from_secs(60))
-        .send_string(&body)
-        .map_err(|e| crate::ts!("DeepSeek 请求失败: {e}", "DeepSeek request failed: {e}"))?;
-    let status = resp.status();
-    let text = resp.into_string().map_err(|e| {
-        crate::ts!(
-            "读取 DeepSeek 应答失败: {e}",
-            "Failed to read the DeepSeek response: {e}"
-        )
-    })?;
-    if !(200..300).contains(&status) {
-        let head: String = text.chars().take(200).collect();
-        return Err(crate::ts!(
-            "DeepSeek 返回 {status}: {head}",
-            "DeepSeek returned {status}: {head}"
-        ));
-    }
-    let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-        crate::ts!(
-            "解析 DeepSeek 应答失败: {e}",
-            "Failed to parse the DeepSeek response: {e}"
-        )
-    })?;
-    let content = body
-        .pointer("/choices/0/message/content")
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if content.is_empty() {
-        return Err(crate::ts!(
-            "DeepSeek 返回了空内容",
-            "DeepSeek returned empty content"
-        ));
-    }
-    Ok(content)
+    (!picked.is_empty()).then(|| picked.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -716,7 +634,8 @@ mod tests {
     use super::*;
 
     fn temp_path(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("marionette-memory-test-{tag}"));
+        let dir = std::env::temp_dir()
+            .join(crate::chief::types::short_id(&format!("marionette-memory-test-{tag}")));
         let _ = fs::create_dir_all(&dir);
         dir.join("memory.json")
     }
@@ -767,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn card_truncates_long_entries() {
+    fn card_skips_long_entries_and_keeps_later_short_ones() {
         let mut store = MemoryStore::fresh();
         let long = "很".repeat(4000);
         store
@@ -777,8 +696,26 @@ mod tests {
             .entries
             .push(new_entry("manual", "第二条", "短", None, None));
         let card = compose_card_from(&store).unwrap();
-        assert!(card.len() < 6400);
-        assert!(card.contains("已截断"));
+        assert!(!card.contains(&long));
+        assert!(card.contains("第二条"));
+        assert!(card.contains("短"));
+    }
+
+    #[test]
+    fn first_save_recovers_only_a_complete_memory_file_and_never_replaces_a_primary() {
+        let path = temp_path("first-save");
+        let stage = path.with_extension("json.tmp");
+        let mut good = MemoryStore::fresh();
+        good.entries.push(new_entry("manual", "t", "before", None, None));
+        fs::write(&stage, serde_json::to_vec(&good).unwrap()).unwrap();
+        assert_eq!(load_at(&path).unwrap().entries[0].text, "before");
+        assert!(path.is_file() && !stage.exists());
+        fs::write(&stage, b"{").unwrap();
+        assert_eq!(load_at(&path).unwrap().entries[0].text, "before");
+        fs::remove_file(&path).unwrap();
+        assert!(change_at(&path, |_| Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&stage).unwrap(), "{");
+        assert!(!path.exists());
     }
 
     #[test]
@@ -789,12 +726,14 @@ mod tests {
             .entries
             .push(new_entry("manual", "t", "hello", None, None));
         save_at(&path, &store).unwrap();
-        let back = load_at(&path);
+        let back = load_at(&path).unwrap();
         assert_eq!(back.entries.len(), 1);
         assert_eq!(back.entries[0].text, "hello");
         fs::write(&path, "{{not json").unwrap();
-        let recovered = load_at(&path);
-        assert!(recovered.entries.is_empty());
+        assert!(load_at(&path).is_err());
+        assert!(change_at(&path, |_| Ok(())).is_err());
+        assert!(sync_at(&path, &[]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{{not json");
     }
 
     #[test]
@@ -894,6 +833,25 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_memory_changes_stay_on_disk() {
+        let path = temp_path("serialized");
+        save_at(&path, &MemoryStore::fresh()).unwrap();
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    change_at(path, |store| {
+                        store.entries.push(new_entry("manual", &i.to_string(), "text", None, None));
+                        Ok(())
+                    }).unwrap();
+                });
+            }
+        });
+        assert_eq!(load_at(&path).unwrap().entries.len(), 8);
+        assert!(!path.with_extension("json.bak").exists());
+    }
+
+    #[test]
     fn digest_picks_dialogue_tail_only() {
         let path = temp_path("digest");
         let mut body = String::new();
@@ -903,8 +861,10 @@ mod tests {
             ));
         }
         body.push_str("{\"type\":\"tool_call\",\"text\":\"noise\"}\n");
+        body.push_str("{\"type\":\"thought\",\"text\":\"private-analysis\"}\n");
         fs::write(&path, body).unwrap();
         let digest = transcript_digest(&path).unwrap();
+        assert!(!digest.contains("private-analysis"));
         assert!(!digest.contains("noise"));
         // 尾部 40 条：0..=19 被裁掉，20..=59 保留。
         assert!(!digest.contains("[用户] 消息 0\n"));

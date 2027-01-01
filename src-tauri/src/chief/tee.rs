@@ -97,6 +97,7 @@ pub struct ReplaySegment {
 }
 
 struct TeeHandle {
+    meter: Option<std::sync::Arc<super::steps::Meter>>,
     tx: SyncSender<Value>,
     writer: Option<std::thread::JoinHandle<()>>,
     /// observe-side events lost because the queue was full or the writer was
@@ -252,6 +253,29 @@ pub fn health(session_id: &str) -> Result<TeeHealth, String> {
 /// 文件 IO（mkdir、数行、开文件）全部在 registry 锁**外**做——observe
 /// 是每个 UI 事件都要过的一道闸，锁内绝不能等磁盘。
 pub fn register(session_id: &str) -> Result<PathBuf, String> {
+    register_with_budget(session_id, None)
+}
+
+pub(super) fn register_with_budget(
+    session_id: &str,
+    budget: Option<&super::budget::TaskBudget>,
+) -> Result<PathBuf, String> {
+    let path = register_queue(session_id)?;
+    if let Some(budget) = budget {
+        let Some(mut guard) = TEES.get().and_then(|map| map.lock().ok()) else {
+            return Err("worker meter unavailable".into());
+        };
+        let handle = guard.get_mut(session_id).ok_or("worker tee missing")?;
+        handle.meter = Some(std::sync::Arc::new(super::steps::Meter::new(budget)));
+    }
+    Ok(path)
+}
+
+pub(super) fn meter(session_id: &str) -> Option<std::sync::Arc<super::steps::Meter>> {
+    TEES.get()?.lock().ok()?.get(session_id)?.meter.clone()
+}
+
+fn register_queue(session_id: &str) -> Result<PathBuf, String> {
     validate_session_id(session_id)?;
     let root = sessions_root()?;
     std::fs::create_dir_all(&root).map_err(|e| format!("chief tee: mkdir failed: {e}"))?;
@@ -293,6 +317,7 @@ pub fn register(session_id: &str) -> Result<PathBuf, String> {
     guard.insert(
         session_id.to_string(),
         TeeHandle {
+            meter: None,
             tx,
             writer: Some(writer),
             dropped,
@@ -377,12 +402,14 @@ pub fn observe(session_id: &str, kind: &str, method: Option<&str>, data: &Value)
                 handle.tx.clone(),
                 handle.dropped.clone(),
                 handle.enqueued.clone(),
+                handle.meter.clone(),
             )
         })
     };
-    let Some((tx, dropped, enqueued)) = sender else {
+    let Some((tx, dropped, enqueued, meter)) = sender else {
         return;
     };
+    if let Some(meter) = meter { meter.observe(method, data); }
     let event = json!({
         "sessionId": session_id,
         "kind": kind,

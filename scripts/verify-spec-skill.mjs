@@ -88,7 +88,8 @@ for (const key of ["title", "fields", "columns", "rows", "steps", "series", "poi
 
 // --- Copyable examples are complete JSON triples ----------------------------
 const exampleFences = [...skill.matchAll(/```spec\n([\s\S]*?)\n```/g)].map((m) => m[1]);
-assert.ok(exampleFences.length >= 2 && exampleFences.length <= 3, `expected 2-3 examples, got ${exampleFences.length}`);
+assert.ok(exampleFences.length >= 3 && exampleFences.length <= 4, `expected 2-3 examples plus a canvas, got ${exampleFences.length}`);
+assert.equal(exampleFences.filter(json => JSON.parse(json).type === "canvas" && JSON.parse(json).version === 1).length, 1);
 for (const [index, json] of exampleFences.entries()) {
   let parsed;
   try {

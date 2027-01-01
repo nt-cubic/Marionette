@@ -681,7 +681,8 @@ pub fn start(app: &AppHandle) {
             let known = {
                 let state = app.state::<AppState>();
                 let storage = state.storage.lock().unwrap_or_else(|p| p.into_inner());
-                storage.known_session_ids()
+                // An empty set tells load to preserve all links until storage recovers.
+                storage.known_session_ids().unwrap_or_default()
             };
             load(&known);
             loop {

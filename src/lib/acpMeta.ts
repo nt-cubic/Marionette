@@ -354,45 +354,7 @@ export function opencodeChildToolStatus(status: string): string | null {
   }
 }
 
-export type CompactionMarker = {
-  trigger: "manual" | "auto" | "unknown";
-  summary: string;
-};
-
-/** Claude / DeepSeek / Codex context compaction on session_info_update or a dedicated update. */
-export function parseCompactionUpdate(update: Record<string, unknown>): CompactionMarker | null {
-  const kind = String(update.sessionUpdate ?? update.type ?? "").toLowerCase();
-  const meta = getMeta(update);
-  const compaction =
-    (meta && (asRecord(meta.compaction) || asRecord(meta.contextCompaction))) ||
-    asRecord(update.compaction) ||
-    asRecord(update.contextCompaction);
-  const looksLike =
-    kind.includes("compaction") ||
-    kind.includes("compact") ||
-    compaction != null;
-  if (!looksLike) return null;
-  const triggerRaw = compaction
-    ? String(compaction.trigger ?? compaction.source ?? compaction.reason ?? "")
-    : "";
-  const trigger: CompactionMarker["trigger"] = /manual|user|command|slash/i.test(triggerRaw)
-    ? "manual"
-    : /auto|threshold|limit|window/i.test(triggerRaw)
-      ? "auto"
-      : kind.includes("manual")
-        ? "manual"
-        : "unknown";
-  const summary =
-    (compaction && typeof compaction.summary === "string" && compaction.summary.trim()) ||
-    (typeof update.message === "string" && update.message.trim()) ||
-    (typeof update.text === "string" && update.text.trim()) ||
-    (trigger === "manual"
-      ? t("acpmeta.compactManual")
-      : trigger === "auto"
-        ? t("acpmeta.compactAuto")
-        : t("acpmeta.compactPlain"));
-  return { trigger, summary };
-}
+export { parseCompactionUpdate, type CompactionMarker } from "./compaction";
 
 export type SessionNotice = {
   severity: "info" | "warning" | "error";

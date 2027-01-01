@@ -1,5 +1,6 @@
+import { eventTimeMs } from "./sessionOrder";
+import { applyCompaction, compactionText, type CompactionMarker } from "./compaction";
 import type { SessionEvent } from "./types";
-import { t } from "./i18n";
 import {
   extractAgentTranscript,
   nestedSubagentParentId,
@@ -69,6 +70,7 @@ export type AcpTextPart = {
   subagentResults?: SubagentResultPatch[];
   /** ACP/local advisory rendered as a conversation notice card. */
   notice?: SessionNotice;
+  compaction?: CompactionMarker;
 };
 
 /** A user prompt echo carried by an ACP session/update notification. */
@@ -87,6 +89,15 @@ export type SubagentResultPatch = {
 };
 
 type UpdateObj = Record<string, unknown>;
+
+function compactionPart(update: UpdateObj, sessionUpdate: string, messageId?: string): AcpTextPart | null {
+  const compaction = parseCompactionUpdate(update);
+  return compaction && {
+    role: "system",
+    text: compactionText(compaction.state, compaction.summary),
+    isDelta: false, sessionUpdate, messageId, compaction,
+  };
+}
 
 function asRecord(value: unknown): UpdateObj | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -874,23 +885,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
         toolDetail: live.detail,
       };
     }
-    const compaction = parseCompactionUpdate(update);
-    if (compaction) {
-      const how =
-        compaction.trigger === "manual"
-          ? t("transcript.compactionManual")
-          : compaction.trigger === "auto"
-            ? t("transcript.compactionAuto")
-            : t("transcript.compaction");
-      return {
-        role: "system",
-        text: `**${how}**\n\n${compaction.summary}`,
-        isDelta: false,
-        sessionUpdate,
-        messageId,
-      };
-    }
-    return null;
+    return compactionPart(update, sessionUpdate, messageId);
   }
 
   // Codex native team-of-agents / CodeBuddy teamUpdate on a non-session_info
@@ -967,25 +962,7 @@ export function extractAcpUpdateText(data: unknown): AcpTextPart | null {
     }
   }
 
-  // Dedicated compaction updates (not nested under session_info_update).
-  if (/compact/i.test(sessionUpdate)) {
-    const compaction = parseCompactionUpdate(update);
-    if (compaction) {
-      const how =
-        compaction.trigger === "manual"
-          ? t("transcript.compactionManual")
-          : compaction.trigger === "auto"
-            ? t("transcript.compactionAuto")
-            : t("transcript.compaction");
-      return {
-        role: "system",
-        text: `**${how}**\n\n${compaction.summary}`,
-        isDelta: false,
-        sessionUpdate,
-        messageId,
-      };
-    }
-  }
+  if (/compact/i.test(sessionUpdate)) return compactionPart(update, sessionUpdate, messageId);
 
   // ── tool_call / tool_call_update ──────────────────────────────────────────
   if (sessionUpdate === "tool_call" || sessionUpdate === "tool_call_update" || sessionUpdate.includes("tool_call")) {
@@ -1493,6 +1470,8 @@ export function userMessageEvent(
     modeLabel?: string;
     effortLabel?: string;
     attachments?: import("./imageAttachments").ImageAttachment[];
+    promptTargets?: import("./delegate").SubagentMentionBinding[];
+    filePaths?: string[];
     /** When this prompt goes over the wire — see `SessionEvent` user_message. */
     sentAt?: string;
     /** True while waiting for the live turn to be cancelled before this prompt is wired. */
@@ -1559,12 +1538,13 @@ export function sessionNoticeText(notice: SessionNotice): string {
 
 export function sessionNoticeEvent(
   sessionId: string,
-  notice: SessionNotice,
+  notice: SessionNotice & { localAction?: "stop" },
 ): SessionEvent {
   return {
     type: "notice",
     sessionId,
     text: sessionNoticeText(notice),
+    ...(notice.localAction ? { localAction: notice.localAction } : {}),
     severity: notice.severity,
     title: notice.title,
     description: notice.description,
@@ -2014,13 +1994,14 @@ export function applyAcpPartToEvents(
   }
 
   if (part.role === "system") {
+    if (part.compaction) return applyCompaction(current, sessionId, part.compaction);
     if (part.notice) {
       const lastIdx = findLastIndexForSession(current, sessionId);
       const last = lastIdx >= 0 ? current[lastIdx] : undefined;
       // Codex retry meta can update while the notice stays in place. Replace
       // only the adjacent same notice; a later turn gets a fresh card.
       if (
-        last?.type === "notice" &&
+        last?.type === "notice" && !last.compaction &&
         last.severity === part.notice.severity &&
         last.title === part.notice.title
       ) {
@@ -2327,7 +2308,7 @@ export function sealOpenAssistantReplies(
     // Notices and open Replies both get a duration so later streams cannot
     // fold them. Missing agentId is not the notice signal (edit&resend used
     // to drop it on the next You card).
-    const started = Date.parse(e.createdAt);
+    const started = eventTimeMs(e.createdAt);
     const durationMs =
       Number.isFinite(started) && started > 0
         ? Math.max(0, endedAtMs - started)

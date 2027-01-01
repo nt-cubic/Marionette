@@ -13,6 +13,11 @@ export type PermissionPlanOption = {
   kind?: string;
 };
 
+/** Escape must never infer permission from display text or option order. */
+export function oneTimeRefusal<T extends PermissionPlanOption>(options: readonly T[]): T | undefined {
+  return options.find(option => !!option.optionId && /^(reject|deny|cancel)(_once)?$/i.test(option.kind ?? ""));
+}
+
 export type PermissionPlanInput = {
   title?: string | null;
   detail?: string | null;

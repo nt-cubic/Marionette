@@ -343,6 +343,10 @@ pub(crate) fn summarize_worker_events(events: &[Value]) -> (Option<String>, u64,
     let mut files: Vec<String> = Vec::new();
     for event in events {
         let method = event.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "turn/start" {
+            text.clear();
+            tool_since_text = false;
+        }
         if method != "session/update" {
             continue;
         }
@@ -483,14 +487,15 @@ pub(crate) enum TurnFailureClass {
 /// 从 tee 事件流提取回合结局 (stopReason, 错误文本)。
 /// 纯函数（broker 测试直接喂事件）。
 ///
-/// 「被取消」看整条流而不只看最后一条：`AcpService::cancel` 在取消那一刻
-/// 就补发一条 `cancelled`，而 agent 之后可能还会再报一条自己的结局——
-/// 只认最后一条会把一次中止当成正常完成。一个任务的观测循环里，被取消
-/// 的回合必然是最后一个回合（取消即收尾），所以这个判定不会误伤更早的回合。
+/// 取消对本回合后到的重复结局有效。用户追加指令、交接或恢复任务后的
+/// turn/start 会开启新回合，前一轮的 cancelled 不能覆盖后来的真实结果。
 pub(crate) fn last_turn_outcome(events: &[Value]) -> (Option<String>, Option<String>) {
     let mut stop_reason = None;
     let mut error_text = None;
-    for event in events {
+    let first = events.iter().rposition(|event| {
+        event.get("method").and_then(Value::as_str) == Some("turn/start")
+    }).unwrap_or(0);
+    for event in &events[first..] {
         let method = event.get("method").and_then(Value::as_str).unwrap_or("");
         if method != "turn/complete" {
             continue;
@@ -747,14 +752,13 @@ fn ensure_chief_session(app: &AppHandle) -> Result<(String, bool), String> {
         return Ok((sid, false));
     }
     let migrated_registry = staff::load();
+    migrated_registry.require_readable()?;
     if migrated_registry.legacy_migration_completed_at > 0 {
-        return Err("还没有员工。请先在本地员工组雇一位员工。".to_string());
+        return Err(crate::ts!("还没有员工，请先雇一位员工。", "Hire an employee before starting a staff conversation."));
     }
-    let mut config = store::load_config();
+    let mut config = store::load_config_for_edit()?;
     if let Some(sid) = config.chief_session_id.clone() {
-        let exists = with_storage(app, |storage| {
-            storage.find_session(&sid).ok().flatten().is_some()
-        });
+        let exists = with_storage(app, |storage| storage.find_session(&sid))?.is_some();
         if exists {
             register_chief_session(&sid);
             // 复用的旧 Chief 会话也要补挂 tee（幂等）——修复前创建的会话
@@ -784,7 +788,13 @@ fn ensure_chief_session(app: &AppHandle) -> Result<(String, bool), String> {
     store::save_config(&config)?;
     let migrated = staff::StaffRegistry::from_legacy_config(&config);
     if !migrated.staff.is_empty() {
-        let _ = staff::save(&migrated);
+        staff::with_registry(|current| {
+            if current.legacy_migration_completed_at != 0 || !current.staff.is_empty() {
+                return Err(crate::ts!("名册已更新，请重试。", "The staff list has changed. Please retry."));
+            }
+            *current = migrated;
+            Ok(())
+        })?;
     }
     crate::debug_log::append(
         "chief",
@@ -815,12 +825,6 @@ fn ensure_chief_started(app: &AppHandle, chief_session_id: &str) -> Result<(), S
         Ok::<_, String>((session.agent_id, session.cwd))
     })?;
     runner::ensure_session(app, chief_session_id, &agent_id, &cwd)?;
-    if staff_commands::profile_for_session(chief_session_id).is_some() {
-        runner::enforce_read_only(app, chief_session_id).map_err(|error| {
-            runner::stop_session(app, chief_session_id);
-            format!("员工会话无法强制只读/plan 权限：{error}")
-        })?;
-    }
     // 配置里钉了 Chief 模型（chief_model）就推一次；失败只记日志，
     // 会话用 agent 默认模型照常工作。
     let pinned_model = staff_commands::profile_for_session(chief_session_id)
@@ -940,6 +944,11 @@ fn task_display_parts(task: &Task) -> (Option<String>, Option<String>) {
 }
 
 fn insert_task_display(map: &mut serde_json::Map<String, serde_json::Value>, task: &Task) {
+    if let Some(budget) = guard::snapshot(task, None) {
+        map.insert("toolCalls".into(), json!(budget.used));
+        map.insert("elapsedMs".into(), json!(budget.elapsed_ms));
+        map.insert("budget".into(), json!(budget));
+    }
     let (provider, model) = task_display_parts(task);
     map.insert("displayProvider".into(), json!(provider));
     map.insert("displayModelName".into(), json!(model));
@@ -962,6 +971,7 @@ pub(crate) fn task_card(task: &Task) -> Value {
         "title": task.title,
         "goal": task.goal,
         "projectId": task.project_id,
+        "spaceId": task.space_id,
         "workerSessionId": task.worker_session_id,
         "agentId": task.agent_id,
         "model": task.model,
@@ -976,6 +986,7 @@ pub(crate) fn task_card(task: &Task) -> Value {
             .or_else(|| task.model.clone()),
         "status": task.status,
         "waitingReason": task.waiting_reason,
+        "stopReason": task.stop_reason,
         "turnCount": task.turn_count,
         "costUsd": task.cost_usd,
         "lastSummary": task.last_summary,
@@ -1076,9 +1087,19 @@ pub(crate) fn task_observation_card(task: &Task) -> Value {
     })
 }
 
+/// Deleted or unreadable staff profiles must never wake a reused session.
+/// Keep the event unacknowledged so a later rebuild can deliver it safely.
+fn wake_target(task: &Task, fallback: &str) -> Option<String> {
+    let target = match task.staff_id.as_deref() {
+        Some(id) => staff_commands::profile_for_staff_id(id)?.session_id,
+        None => fallback.to_string(),
+    };
+    (!target.is_empty()).then_some(target)
+}
+
 /// 启动时从事件账本重建唤醒收件箱（第二期「可信」）：`delivered_at=None`
 /// 的终态事件重新入队——收件箱原先只在内存里，重启即丢，「没被答的回执」
-/// 从此跨重启存活。目标会话按 staff 档案优先、任务 chief 会话兜底
+/// 从此跨重启存活。员工任务只找对应档案，没有员工 ID 时按任务会话投递
 /// （与 finalize_task 同一口径）。剪过的任务（事件已随账本修剪）自然跳过。
 pub fn rebuild_wake_inbox_from_ledger() {
     let mut queued = 0usize;
@@ -1086,13 +1107,9 @@ pub fn rebuild_wake_inbox_from_ledger() {
         let Some(task) = store::find_task(&event.task_id) else {
             continue;
         };
-        let target = task
-            .staff_id
-            .as_deref()
-            .and_then(staff_commands::profile_for_staff_id)
-            .map(|profile| profile.session_id)
-            .filter(|session| !session.is_empty())
-            .unwrap_or_else(|| task.chief_session_id.clone());
+        let Some(target) = wake_target(&task, &task.chief_session_id) else {
+            continue;
+        };
         queue_wake(&target, event);
         queued += 1;
     }
@@ -1108,13 +1125,9 @@ pub fn rebuild_wake_inbox_from_ledger() {
 }
 
 fn task_belongs_to_session(task: &Task, chief_session_id: &str) -> bool {
-    if task.chief_session_id == chief_session_id {
-        return true;
-    }
-    let Some(profile) = staff_commands::profile_for_session(chief_session_id) else {
-        return false;
-    };
-    task.staff_id.as_deref() == Some(profile.staff_id.as_str())
+    let owner = task.staff_id.as_ref()
+        .and_then(|_| staff_commands::profile_for_session(chief_session_id));
+    policy::task_owned_by(task, chief_session_id, owner.as_ref().map(|p| p.staff_id.as_str()))
 }
 
 /// active = Starting / Running / WaitingUser（Chief 自身不算 worker 并发）。
@@ -1142,8 +1155,9 @@ fn count_active(tasks: &[Task], chief_session_id: &str, project_id: Option<&str>
 // ── 控制工具实现（envelope 返回值） ──────────────────────────────────────
 
 pub fn chief_projects_list(_chief_session_id: &str) -> Value {
-    let config = staff_commands::profile_for_session(_chief_session_id)
-        .map(|profile| staff_commands::config_for_staff(&profile))
+    let profile = staff_commands::profile_for_session(_chief_session_id);
+    let config = profile.as_ref()
+        .map(staff_commands::config_for_staff)
         .unwrap_or_else(store::load_config);
     let projects: Vec<Value> = config
         .allowed_projects
@@ -1151,6 +1165,9 @@ pub fn chief_projects_list(_chief_session_id: &str) -> Value {
         .map(|policy| {
             json!({
                 "projectId": policy.project_id,
+                "spaces": if profile.is_some() && policy.enabled && policy.remote_mode != RemoteMode::Blocked {
+                    crate::spaces::worker_groups(&policy.project_id)
+                } else { Vec::new() },
                 "enabled": policy.enabled,
                 "remoteMode": policy.remote_mode,
                 "allowedAgents": policy.allowed_agents,
@@ -1208,9 +1225,11 @@ pub fn chief_tasks_list(
     status_filter: Option<&str>,
     limit: usize,
 ) -> Value {
+    let profile = staff_commands::profile_for_session(chief_session_id);
+    let staff_id = profile.as_ref().map(|p| p.staff_id.as_str());
     let tasks: Vec<Value> = store::load_tasks()
         .into_iter()
-        .filter(|task| task_belongs_to_session(task, chief_session_id))
+        .filter(|task| policy::task_owned_by(task, chief_session_id, staff_id))
         .filter(|task| match status_filter {
             Some(status) => format!("{:?}", task.status).to_lowercase() == status.to_lowercase(),
             None => true,
@@ -1264,8 +1283,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         .iter()
         .find(|task| task.request_id == request_id)
     {
-        let same_owner = existing.chief_session_id == chief_session_id
-            || existing.staff_id.as_deref() == Some(profile.staff_id.as_str());
+        let same_owner = policy::task_owned_by(existing, chief_session_id, Some(&profile.staff_id));
         if same_owner {
             return envelope_ok(json!({
                 "task": task_card(existing),
@@ -1303,12 +1321,27 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
             "This project is disabled for this employee.",
         );
     }
+    let space = match args.get("spaceId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.is_empty() => match crate::spaces::worker_group(project_id, id) {
+            Ok(group) => Some(group),
+            Err(note) => return envelope_reject("space_unavailable", &note),
+        },
+        _ => return envelope_reject("bad_request", "spaceId must be a valid group ID from this project."),
+    };
+    let group_agent = space.as_ref().and_then(|s| s.default_agent_id.as_deref());
+    let same_agent = requested_agent.is_none() || requested_agent == group_agent;
+    let group_model = space.as_ref().filter(|s| same_agent && requested_model.is_none()
+        && (s.default_model.is_some() || s.bridge.is_some()));
     let target = match crate::delegation_routing::Routing::load().and_then(|routing| {
+        if let Some(group) = group_model {
+            return routing.space_default(&project_policy.allowed_agents, group);
+        }
         routing.select(
             &project_policy.allowed_agents,
             requested_agent,
             requested_model,
-            project_policy.default_agent_id.as_deref(),
+            group_agent.or(project_policy.default_agent_id.as_deref()),
             project_policy.default_model.as_deref(),
             None,
         )
@@ -1360,6 +1393,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         title,
         goal,
         project_id: project_id.clone(),
+        space_id: space.as_ref().map(|s| s.id.clone()),
         worker_session_id: None,
         agent_id,
         model,
@@ -1382,7 +1416,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         structured_output: None,
         checkpoint_base_commit: None,
         checkpoint_repo_root: None,
-        preferred_effort: None,
+        preferred_effort: group_model.and_then(|s| s.default_effort_id.clone()),
         bridge: target.bridge,
         routing_reason: Some(target.reason.to_string()),
         reported_model: None,
@@ -1394,6 +1428,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         workspace_branch: None,
         max_model_calls: profile.policy.max_model_calls_per_task,
         max_cost_usd: profile.policy.max_cost_per_task_usd,
+        budget: None,
     };
     enum ReserveOutcome {
         Existing(Task),
@@ -1404,8 +1439,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
     let owner_staff_id = profile.staff_id.clone();
     let reservation = store::with_tasks(|tasks| {
         if let Some(existing) = tasks.iter().find(|task| task.request_id == request_id) {
-            let same_owner = existing.chief_session_id == chief_session_id
-                || existing.staff_id.as_deref() == Some(owner_staff_id.as_str());
+            let same_owner = policy::task_owned_by(existing, chief_session_id, Some(&owner_staff_id));
             if same_owner {
                 return Ok(ReserveOutcome::Existing(existing.clone()));
             }
@@ -1417,8 +1451,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         let global_now = tasks
             .iter()
             .filter(|task| {
-                (task.chief_session_id == chief_session_id
-                    || task.staff_id.as_deref() == Some(owner_staff_id.as_str()))
+                policy::task_owned_by(task, chief_session_id, Some(&owner_staff_id))
                     && matches!(
                         task.status,
                         TaskStatus::Proposed
@@ -1437,8 +1470,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
         let project_now = tasks
             .iter()
             .filter(|task| {
-                (task.chief_session_id == chief_session_id
-                    || task.staff_id.as_deref() == Some(owner_staff_id.as_str()))
+                policy::task_owned_by(task, chief_session_id, Some(&owner_staff_id))
                     && matches!(
                         task.status,
                         TaskStatus::Proposed
@@ -1490,7 +1522,7 @@ pub fn chief_task_start(app: &AppHandle, chief_session_id: &str, args: &Value) -
             "background_work_disabled",
             "员工在任务预留期间关闭了后台工作，任务已取消。".to_string(),
         )),
-        Some(current) => match current.policy.policy_for(&task.project_id) {
+        Some(current) => match staff_commands::task_project_policy(&current, &task) {
             Some(policy) if policy.enabled && policy.remote_mode != RemoteMode::Blocked => None,
             Some(_) => Some((
                 "project_blocked",
@@ -1972,6 +2004,7 @@ fn try_fallback_preset(
             entry.push(next_key);
         }
     }
+    let spent = store::find_task(task_id).and_then(|task| guard::snapshot(&task, Some(false)));
     if let Some(worker_sid) = old_worker_session_id {
         runner::stop_session(app, worker_sid);
         with_storage(app, |storage| storage.update_session_status(worker_sid, "exited")).ok();
@@ -1998,6 +2031,7 @@ fn try_fallback_preset(
         t.bridge = target.bridge;
         t.target_provider_instance_id = routed_provider;
         t.routing_reason = Some("fallbackPreset".to_string());
+        t.budget = spent;
         t.worker_session_id = None;
         t.status = TaskStatus::Proposed;
         t.retry_at = None;
@@ -2042,6 +2076,27 @@ pub(crate) fn spawn_and_watch_worker(
     }
 }
 
+fn active_staff_policy(task: &Task) -> Option<super::types::ProjectPolicy> {
+    let profile = match task.staff_id.as_deref() {
+        Some(id) => staff_commands::profile_for_staff_id(id)?,
+        None => staff_commands::profile_for_session(&task.chief_session_id)?,
+    };
+    if profile.policy.paused_until_user_resumes || !profile.policy.allow_background_work {
+        return None;
+    }
+    staff_commands::task_project_policy(&profile, task)
+}
+
+// Agent startup can outlast a permission change. Keep the stricter of the
+// initial grant and the current one. Ordinary delegation uses the parent grant.
+fn recheck_start_mode(task: &Task, initial: RemoteMode) -> Option<RemoteMode> {
+    if task.staff_id.is_none() {
+        return Some(initial);
+    }
+    let latest = active_staff_policy(task)?;
+    Some(staff_commands::stricter_mode(initial, latest.remote_mode))
+}
+
 /// 单次 worker 启动与观测。返回 true 表示触发了替补预设，外层循环立即按新目标重起。
 #[allow(clippy::too_many_arguments)]
 fn spawn_and_watch_worker_once(
@@ -2055,11 +2110,10 @@ fn spawn_and_watch_worker_once(
     let Some(preview) = store::find_task(task_id) else {
         return false;
     };
-    let spawn_profile = preview
-        .staff_id
-        .as_deref()
-        .and_then(staff_commands::profile_for_staff_id)
-        .or_else(|| staff_commands::profile_for_session(chief_session_id));
+    let spawn_profile = match preview.staff_id.as_deref() {
+        Some(id) => staff_commands::profile_for_staff_id(id),
+        None => staff_commands::profile_for_session(chief_session_id),
+    };
     let blocked = match spawn_profile {
         Some(profile) if profile.policy.paused_until_user_resumes => {
             Some(("staff_paused", "员工已暂停，任务未启动。"))
@@ -2068,11 +2122,10 @@ fn spawn_and_watch_worker_once(
             "background_work_disabled",
             "员工已关闭后台工作，任务未启动。",
         )),
-        Some(profile) => match profile.policy.policy_for(&preview.project_id) {
-            Some(policy) if policy.enabled && policy.remote_mode != RemoteMode::Blocked => None,
-            Some(_) => Some(("project_blocked", "项目授权已禁用，任务未启动。")),
-            None => Some(("project_not_allowed", "项目授权已移除，任务未启动。")),
-        },
+        Some(profile) if staff_commands::task_project_policy(&profile, &preview).is_none() => {
+            Some(("project_not_allowed", "当前项目权限不允许此任务，未启动。"))
+        }
+        Some(_) => None,
         // AI 派活（普通会话，staff_id=None）：没有员工档案可查，也没有
         // 员工级的暂停/项目闸——能力天花板在 delegate_task 入口已经定死
         // （项目=父会话项目、并发上限 2），这里直接放行。
@@ -2211,14 +2264,7 @@ fn spawn_and_watch_worker_once(
                 lineage,
             )
         } else {
-            storage.create_session_with_lineage_at(
-                &task.project_id,
-                task.agent_id.clone(),
-                worker_label,
-                Some(worker_origin),
-                lineage,
-                worktree_cwd.as_deref(),
-            )
+            crate::spaces::create_worker(storage, &task, worker_label, worker_origin, lineage, worktree_cwd.as_deref())
         }
     }) {
         Ok(session) => session,
@@ -2239,7 +2285,11 @@ fn spawn_and_watch_worker_once(
     // canonical transcript JSONL -- that is the frontend `useSessionRails`
     // writer, driven by live events or by this tee replay. Do not add a
     // transcript append here: broker + tee + rails must not compete.
-    let _ = tee::register(&worker.id);
+    if let Err(error) = tee::register_with_budget(&worker.id, task.budget.as_ref()) {
+        let _ = finalize_task(app, chief_session_id, task_id, TaskStatus::Failed,
+            Some("worker_tee"), Some(&error));
+        return false;
+    }
     // Link the task before ACP starts: tools/list can arrive during agent
     // initialization, and staff policy (notably Computer Use) must already be
     // resolvable from the worker session id at that point.
@@ -2298,6 +2348,15 @@ fn spawn_and_watch_worker_once(
         );
         return false;
     }
+    let Some(remote_mode) = recheck_start_mode(&task, remote_mode) else {
+        runner::stop_session(app, &worker.id);
+        tee::unregister(&worker.id);
+        let _ = finalize_task(
+            app, chief_session_id, task_id, TaskStatus::Cancelled,
+            Some("project_not_allowed"), Some("员工或项目授权已变更，未发送任务。"),
+        );
+        return false;
+    };
     let settings = match apply_task_settings(app, &task, &worker.id, remote_mode) {
         Ok(settings) => settings,
         Err(error) => {
@@ -2451,6 +2510,9 @@ fn watch_worker_loop(
     loop {
         // 任务被外部取消/恢复：状态驱动退出。
         let Some(current) = store::find_task(task_id) else {
+            // Losing the ledger must not orphan an unmetered process.
+            runner::stop_session(app, worker_session_id);
+            tee::unregister(worker_session_id);
             return false;
         };
         match current.status {
@@ -2460,21 +2522,50 @@ fn watch_worker_loop(
             | TaskStatus::Interrupted => return false, // 终态已由相应路径落账
             _ => {}
         }
+        if current.worker_session_id.as_deref() != Some(worker_session_id) {
+            return false;
+        }
+        if current.budget.is_some() {
+            match guard::check(app, &current, worker_session_id) {
+                Ok(guard::Outcome::Run) => {}
+                Ok(guard::Outcome::Wait) => {
+                    std::thread::park_timeout(std::time::Duration::from_millis(2000));
+                    continue;
+                }
+                Ok(guard::Outcome::End) => return false,
+                Err(error) => {
+                    if store::find_task(task_id).is_some_and(|t| {
+                        t.status != current.status
+                            || t.budget.map(|b| b.revision) != current.budget.as_ref().map(|b| b.revision)
+                    }) {
+                        continue;
+                    }
+                    runner::stop_session(app, worker_session_id);
+                    let _ = finalize_task(app, chief_session_id, task_id, TaskStatus::Failed,
+                        Some("budget_record"), Some(&error));
+                    return false;
+                }
+            }
+        }
         // 额度/限流重试排程（第三期）：到点就重发目标（worker 死了先复活），
         // 没到点就安静等——这期间不算超时也不算卡死（它在午休，不在干活）。
         if let Some(retry_at) = current.retry_at {
             if now_ms() < retry_at {
-                std::thread::sleep(std::time::Duration::from_millis(2000));
+                std::thread::park_timeout(std::time::Duration::from_millis(2000));
                 continue;
             }
             if !reissue_goal_for_retry(app, task_id, worker_session_id) {
                 return false;
             }
-            std::thread::sleep(std::time::Duration::from_millis(2000));
+            std::thread::park_timeout(std::time::Duration::from_millis(2000));
             continue;
         }
-        let model_calls = worker_reported_model_calls(worker_session_id).max(current.turn_count);
-        let spent_usd = worker_reported_cost_usd(worker_session_id);
+        let model_calls = if current.max_model_calls > 0 {
+            worker_reported_model_calls(worker_session_id).max(current.turn_count)
+        } else { 0 };
+        let spent_usd = if current.max_cost_usd > 0.0 {
+            worker_reported_cost_usd(worker_session_id)
+        } else { 0.0 };
         if let Some((reason, summary)) = task_budget_exhaustion(&current, model_calls, spent_usd) {
             runner::cancel_turn(app, worker_session_id);
             let _ = runner::wait_turn_idle_checked(app, worker_session_id, 5_000, || true);
@@ -2534,7 +2625,7 @@ fn watch_worker_loop(
         }
         if current.status == TaskStatus::WaitingUser {
             // 等用户指示 / 权限卡：不判超时、不把回合结束当任务完成。
-            std::thread::sleep(std::time::Duration::from_millis(2000));
+            std::thread::park_timeout(std::time::Duration::from_millis(2000));
             continue;
         }
         if runner::turn_idle_now(app, worker_session_id) {
@@ -2558,13 +2649,22 @@ fn watch_worker_loop(
             // 收尾时间再读回。收尾前先分类：有替补预设 → 立即换预设重起；
             // 无替补的额度类瞬时失败 → 排队重试；其余走终态收尾。
             std::thread::sleep(std::time::Duration::from_millis(600));
+            // A user interruption, new instruction or budget decision may
+            // have arrived while waiting for the tee writer to flush.
+            if !runner::turn_idle_now(app, worker_session_id) || store::find_task(task_id)
+                .is_some_and(|latest| latest.status != TaskStatus::Running
+                    || latest.turn_count != current.turn_count
+                    || latest.budget.as_ref().is_some_and(|b| b.blocked()))
+            {
+                continue;
+            }
             match handle_turn_end(app, chief_session_id, task_id, worker_session_id) {
                 TurnEndOutcome::ContinueRetry => continue,
                 TurnEndOutcome::FallbackSpawn => return true,
                 TurnEndOutcome::Done => return false,
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(2000));
+        std::thread::park_timeout(std::time::Duration::from_millis(2000));
     }
 }
 
@@ -2967,7 +3067,9 @@ pub(crate) fn finalize_task(
     stop_reason: Option<&str>,
     summary: Option<&str>,
 ) -> Result<bool, String> {
-    let cost_usd = store::find_task(task_id)
+    let finishing = store::find_task(task_id);
+    let spent = finishing.as_ref().and_then(|t| guard::snapshot(t, Some(false)));
+    let cost_usd = finishing
         .and_then(|task| task.worker_session_id)
         .map(|worker_sid| worker_reported_cost_usd(&worker_sid))
         .unwrap_or(0.0);
@@ -2982,6 +3084,10 @@ pub(crate) fn finalize_task(
             return Ok(None);
         }
         task.status = status;
+        if let (Some(budget), Some(final_counts)) = (&mut task.budget, spent) {
+            budget.used = final_counts.used;
+            budget.elapsed_ms = final_counts.elapsed_ms;
+        }
         task.cost_usd = cost_usd;
         task.waiting_reason = None;
         task.retry_at = None;
@@ -3007,13 +3113,9 @@ pub(crate) fn finalize_task(
     notify(&task, kind, task.last_summary.as_deref());
     crate::delegation::emit_delegate_ui_event(app, &task, kind);
     crate::delegation::emit_staff_ui_event(app, &task, kind);
-    let wake_session_id = task
-        .staff_id
-        .as_deref()
-        .and_then(staff_commands::profile_for_staff_id)
-        .map(|profile| profile.session_id)
-        .unwrap_or_else(|| chief_session_id.to_string());
-    queue_wake(&wake_session_id, event);
+    if let Some(target) = wake_target(&task, chief_session_id) {
+        queue_wake(&target, event);
+    }
     if matches!(status, TaskStatus::Completed | TaskStatus::Failed) {
         activate_task_condition(&task, status);
     }
@@ -3030,6 +3132,7 @@ pub(crate) fn finalize_task(
             // 留一个 agent 进程。员工的 worker 维持原状（resume 语义不变）。
             if task.staff_id.is_none() {
                 runner::stop_session(app, worker_sid);
+                tee::unregister(worker_sid);
             }
         }
     }
@@ -3067,17 +3170,27 @@ fn record_task_journal(task: &Task, status: TaskStatus) {
 }
 
 fn activate_task_condition(task: &Task, status: TaskStatus) {
-    let outcome = if status == TaskStatus::Completed {
-        "completed"
-    } else {
-        "failed"
+    let outcome = match status {
+        TaskStatus::Completed => "completed",
+        TaskStatus::Failed => "failed",
+        _ => return,
+    };
+    let owner = match task.staff_id.as_deref() {
+        Some(id) => id.to_string(),
+        None => {
+            let Some(profile) = staff_commands::profile_for_session(&task.chief_session_id) else {
+                return;
+            };
+            profile.staff_id
+        }
     };
     let condition = format!("task:{}:{outcome}", task.task_id);
     let changed = super::commitments::with_ledger(|ledger| {
         let now = now_ms();
         let mut changed = Vec::new();
         for commitment in &mut ledger.commitments {
-            if commitment.status == super::commitments::CommitmentStatus::Open
+            if commitment.staff_id == owner
+                && commitment.status == super::commitments::CommitmentStatus::Open
                 && commitment.condition.as_deref() == Some(condition.as_str())
             {
                 commitment.status = super::commitments::CommitmentStatus::Due;
@@ -3121,6 +3234,15 @@ pub fn chief_task_send(app: &AppHandle, chief_session_id: &str, args: &Value) ->
         .and_then(Value::as_str)
         .unwrap_or("normal");
     let command_id = args.get("commandId").and_then(Value::as_str).unwrap_or("");
+    let Some(task) = store::find_task(task_id) else {
+        return envelope_reject("task_not_found", "任务不存在（或不属于这个 Chief）。");
+    };
+    let Some(profile) = staff_commands::profile_for_session(chief_session_id) else {
+        return envelope_reject("staff_missing", "当前会话没有绑定员工档案。");
+    };
+    if !policy::task_owned_by(&task, chief_session_id, Some(&profile.staff_id)) {
+        return envelope_reject("task_not_owned", "任务不属于这个 Chief。");
+    }
     if !command_id.is_empty() && sent_command_seen(task_id, command_id) {
         return envelope_ok(json!({
             "delivered": true,
@@ -3128,12 +3250,6 @@ pub fn chief_task_send(app: &AppHandle, chief_session_id: &str, args: &Value) ->
             "note": "同一 commandId 已送达过（幂等跳过）。",
         }));
     }
-    let Some(task) = store::find_task(task_id) else {
-        return envelope_reject("task_not_found", "任务不存在（或不属于这个 Chief）。");
-    };
-    let Some(profile) = staff_commands::profile_for_session(chief_session_id) else {
-        return envelope_reject("staff_missing", "当前会话没有绑定员工档案。");
-    };
     if profile.policy.paused_until_user_resumes {
         return envelope_reject(
             "staff_paused",
@@ -3154,15 +3270,12 @@ pub fn chief_task_send(app: &AppHandle, chief_session_id: &str, args: &Value) ->
     ) {
         return envelope_reject(error, &note);
     }
-    let Some(project_policy) = profile.policy.policy_for(&task.project_id) else {
-        return envelope_reject(
-            "project_not_allowed",
-            "项目已从员工白名单移除，不能继续向该任务发送指令。",
-        );
+    let Some(project_policy) = staff_commands::task_project_policy(&profile, &task) else {
+        return envelope_reject("project_not_allowed", &crate::ts!(
+            "请检查项目和 Agent 授权，当前无法继续此任务。",
+            "Check project and agent access before continuing this task."
+        ));
     };
-    if !project_policy.enabled || project_policy.remote_mode == RemoteMode::Blocked {
-        return envelope_reject("project_blocked", "项目授权已禁用，不能继续该任务。");
-    }
     if let Err(error) = crate::delegation_routing::check_task(&task) {
         return envelope_reject(error.code, &error.note);
     }
@@ -3206,6 +3319,39 @@ pub fn chief_task_send(app: &AppHandle, chief_session_id: &str, args: &Value) ->
         runner::cancel_turn(app, &worker_sid);
         let _ = runner::wait_turn_idle_checked(app, &worker_sid, 8_000, || true);
     }
+    if !runner::turn_idle_now(app, &worker_sid) {
+        return envelope_reject("worker_busy", &crate::ts!(
+            "任务仍在执行，请等本轮结束后再发送。",
+            "Wait until the current turn ends before sending again."
+        ));
+    }
+    // Cancellation may have taken seconds. Check both grants again.
+    let Some(current) = store::find_task(task_id).filter(|row| {
+        row.worker_session_id == task.worker_session_id
+            && row.project_id == task.project_id
+            && row.agent_id == task.agent_id
+            && policy::validate_task_access_for_staff(
+                row, chief_session_id, Some(&profile.staff_id), "send",
+            ).is_ok()
+    }) else {
+        return envelope_reject("task_changed", &crate::ts!(
+            "任务状态已变更，未发送补充说明。",
+            "The task changed. Your follow-up was not sent."
+        ));
+    };
+    let Some(latest) = active_staff_policy(&current) else {
+        return envelope_reject("project_not_allowed", &crate::ts!(
+            "当前授权不允许继续此任务。",
+            "Current permissions do not allow this task to continue."
+        ));
+    };
+    let read_only = staff_commands::stricter_mode(project_policy.remote_mode, latest.remote_mode)
+        == RemoteMode::ReadOnly;
+    if read_only {
+        if let Err(error) = runner::enforce_read_only(app, &worker_sid) {
+            return envelope_reject("read_only_not_enforceable", &error);
+        }
+    }
     if !command_id.is_empty() && !mark_sent_command(task_id, command_id) {
         return envelope_ok(json!({
             "delivered": true,
@@ -3214,10 +3360,10 @@ pub fn chief_task_send(app: &AppHandle, chief_session_id: &str, args: &Value) ->
         }));
     }
     let mut effective_message = message.to_string();
-    if project_policy.remote_mode == RemoteMode::ReadOnly {
+    if read_only {
         effective_message.push_str("\n\n[HOST 约束] 本任务为只读模式：不要修改任何文件。");
     }
-    if project_policy.self_modification {
+    if project_policy.self_modification || latest.self_modification {
         effective_message.push_str(
             "\n\n[HOST 约束] 自我修改仓库：只产出 worktree/diff/tests，不 push、不合并、不发布。",
         );
@@ -3435,15 +3581,12 @@ pub fn chief_task_resume(app: &AppHandle, chief_session_id: &str, args: &Value) 
             ),
         );
     }
-    let Some(project_policy) = profile.policy.policy_for(&task.project_id) else {
-        return envelope_reject(
-            "project_not_allowed",
-            "项目已从该员工的白名单移除，不能 resume。",
-        );
+    let Some(project_policy) = staff_commands::task_project_policy(&profile, &task) else {
+        return envelope_reject("project_not_allowed", &crate::ts!(
+            "请检查项目和 Agent 授权，当前无法继续此任务。",
+            "Check project and agent access before continuing this task."
+        ));
     };
-    if !project_policy.enabled || project_policy.remote_mode == RemoteMode::Blocked {
-        return envelope_reject("project_blocked", "项目授权已禁用，不能 resume。");
-    }
     if let Err(error) = crate::delegation_routing::check_task(&task) {
         return envelope_reject(error.code, &error.note);
     }
@@ -3457,6 +3600,9 @@ pub fn chief_task_resume(app: &AppHandle, chief_session_id: &str, args: &Value) 
         let Some(t) = tasks.iter_mut().find(|t| t.task_id == task_id) else {
             return Err("task vanished".to_string());
         };
+        if !policy::task_owned_by(t, chief_session_id, Some(&profile.staff_id)) {
+            return Err("任务归属已变更。".to_string());
+        }
         if t.status == TaskStatus::Starting {
             return Err("__resume_in_progress__".to_string());
         }
@@ -3581,6 +3727,15 @@ fn resume_and_watch(
         );
         return;
     }
+    let Some(remote_mode) = recheck_start_mode(&task, remote_mode) else {
+        runner::stop_session(app, worker_session_id);
+        tee::unregister(worker_session_id);
+        let _ = finalize_task(
+            app, chief_session_id, task_id, TaskStatus::Cancelled,
+            Some("project_not_allowed"), Some("员工或项目授权已变更，未发送任务。"),
+        );
+        return;
+    };
     if let Err(error) = apply_task_settings(app, &task, worker_session_id, remote_mode) {
         runner::stop_session(app, worker_session_id);
         let _ = finalize_task(
@@ -3735,7 +3890,8 @@ pub fn observe_chief_event(app: &AppHandle, session_id: &str, method: Option<&st
             let Some(task) = tasks.iter_mut().find(|t| t.task_id == task.task_id) else {
                 return Ok(None);
             };
-            if !task.status.can_transition(WaitingUser) {
+            if task.budget.as_ref().is_some_and(|b| b.blocked())
+                || !task.status.can_transition(WaitingUser) {
                 return Ok(None);
             }
             task.status = WaitingUser;
@@ -3767,6 +3923,7 @@ pub fn observe_chief_event(app: &AppHandle, session_id: &str, method: Option<&st
         let _ = store::append_events(&[event]);
         notify(&task, "task.waiting_user", task.last_summary.as_deref());
         crate::delegation::emit_staff_ui_event(app, &task, "task.waiting_user");
+        crate::delegation::emit_delegate_ui_event(app, &task, "task.waiting_user");
         // worker 会话行状态同步（UI 侧栏显示「等你」）。
         if let Some(worker_sid) = task.worker_session_id.as_deref() {
             app.state::<crate::AppState>()
@@ -3781,7 +3938,8 @@ pub fn observe_chief_event(app: &AppHandle, session_id: &str, method: Option<&st
             let Some(task) = tasks.iter_mut().find(|t| t.task_id == task.task_id) else {
                 return Ok(None);
             };
-            if task.status != WaitingUser {
+            if task.status != WaitingUser || task.budget.as_ref().is_some_and(|b| b.blocked())
+                || !matches!(task.waiting_reason.as_deref(), Some("permission" | "question" | "plan_approval" | "user_input")) {
                 return Ok(None);
             }
             task.status = Running;
@@ -3796,6 +3954,7 @@ pub fn observe_chief_event(app: &AppHandle, session_id: &str, method: Option<&st
         let event = emit_event(&task, "task.progress", Running, wait_cleared_summary(method));
         let _ = store::append_events(&[event]);
         crate::delegation::emit_staff_ui_event(app, &task, "task.progress");
+        crate::delegation::emit_delegate_ui_event(app, &task, "task.progress");
         if let Some(worker_sid) = task.worker_session_id.as_deref() {
             app.state::<crate::AppState>()
                 .storage
@@ -3908,9 +4067,7 @@ pub fn chief_cancel_staff_tasks(
 ) -> Result<usize, String> {
     let active: Vec<Task> = store::load_tasks()
         .into_iter()
-        .filter(|task| {
-            task.staff_id.as_deref() == Some(staff_id) || task.chief_session_id == chief_session_id
-        })
+        .filter(|task| policy::task_owned_by(task, chief_session_id, Some(staff_id)))
         .filter(|task| {
             matches!(
                 task.status,
@@ -4137,7 +4294,7 @@ fn heartbeat_staff(app: &AppHandle, profile: &staff::StaffProfile) {
 
     let tasks = store::load_tasks();
     for task in tasks {
-        if !task_belongs_to_session(&task, chief_sid) {
+        if !policy::task_owned_by(&task, chief_sid, Some(&profile.staff_id)) {
             continue;
         }
         if !matches!(
@@ -4494,6 +4651,8 @@ pub(crate) fn reset_for_tests() {
         queues.clear();
     }
 }
+
+pub(crate) mod guard;
 
 #[cfg(test)]
 mod tests;

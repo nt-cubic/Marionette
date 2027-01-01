@@ -52,15 +52,27 @@
 //   [<marker>] 1 2 … N END
 //
 // Set FAKE_ACP_LOG to append a timing log (one line per notable step).
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { RICH_REPLY, THOUGHT_TEXT, TOOL_STEPS } from "./stream-bench-fixture.mjs";
 
 const LOG_PATH = process.env.FAKE_ACP_LOG ?? "";
+const testFolderAccess = LOG_PATH && existsSync(LOG_PATH + ".folders");
+let folderReceipt = "none";
+const planSessions = new Set();
+const launchCwds = new Map();
+const testToolRetry = process.env.MARIONETTE_SESSION_ID === "session-e2e-tools";
+const partialConfig = process.env.MARIONETTE_SESSION_ID === "session-e2e-caps";
+const selectOption = (id, currentValue, ids) => ({
+  type:"select",id,name:id,currentValue,options:ids.map(value=>({value,name:value})),
+});
+const sampleEffort = value => selectOption("effort",value,["low","high","max"]);
+let staffTrace = "";
 const log = (line) => {
   if (!LOG_PATH) return;
   const stamp = new Date().toISOString();
   try {
-    appendFileSync(LOG_PATH, `${stamp} ${line}\n`);
+    appendFileSync(LOG_PATH, `${stamp} ${line}${staffTrace}\n`);
   } catch {
     /* logging is best-effort */
   }
@@ -76,19 +88,21 @@ const fail = (id, code, message) =>
 const notify = (sessionId, update) =>
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
 
-const DIRECTIVE = /#e2e\s+(\{[^\n]*\})/;
+const DIRECTIVE = /#e2e\s+(\{[^\n]*\})/g;
 
 function readDirective(prompt) {
+  // A newly spawned process gets earlier turns as context. Only the newest
+  // test instruction belongs to this send, even inside a combined text block.
   const blocks = Array.isArray(prompt) ? prompt : [];
-  for (const block of blocks) {
-    const text = block && typeof block.text === "string" ? block.text : "";
-    const match = DIRECTIVE.exec(text);
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const text = typeof blocks[i]?.text === "string" ? blocks[i].text : "";
+    const match = [...text.matchAll(DIRECTIVE)].at(-1);
     if (match) {
       try {
         const parsed = JSON.parse(match[1]);
         if (parsed && typeof parsed === "object") return parsed;
       } catch {
-        /* fall through: malformed directive behaves like no directive */
+        return {};
       }
     }
   }
@@ -138,13 +152,126 @@ const isRelayed = (prompt) =>
   Array.isArray(prompt) &&
   prompt.some((block) => String(block?.text ?? "").includes("<marionette-conversation-"));
 
+const fixtureReplies = new Map();
+async function testCommand(sessionId, marker) {
+  const rpc = (suffix, method, params) => new Promise((resolve,reject)=>{
+    const id = "s56-" + marker + "-" + suffix;
+    const timer = setTimeout(()=>{fixtureReplies.delete(id);reject(Error("timeout on " + id));},50000);
+    fixtureReplies.set(id, result=>{
+      clearTimeout(timer);
+      if (!result) reject(Error("failed " + id));
+      else resolve(result);
+    });
+    send({jsonrpc:"2.0",id,method,params:{sessionId,...params}});
+  });
+  if (marker==="S62") {
+    // A single ephemeral loopback listener owned by this test command.
+    const serve = "const http=require('node:http'),fs=require('node:fs'),stop=process.argv[1];" +
+      "const s=http.createServer((_,res)=>res.end('Local fixture'));"+
+      "s.listen(0,'127.0.0.1',()=>console.log('Local: http://127.0.0.1:'+s.address().port+'/'));"+
+      "const end=setTimeout(()=>{clearInterval(check);s.close()},60000);"+
+      "const check=setInterval(()=>{if(fs.existsSync(stop)){clearTimeout(end);clearInterval(check);"+
+      "s.close(()=>fs.writeFileSync(stop+'.closed','closed',{flag:'wx'}))}},100);";
+    await rpc("service","terminal/create",{command:process.execPath,args:["-e",serve,LOG_PATH+".s62-stop"]});
+    log("S62 service session="+sessionId);
+    return;
+  }
+  if (marker==="S56B") {
+    const short = await rpc("short","terminal/create",{command:process.execPath,args:["-e","console.log('ready')"]});
+    const done = await rpc("done","terminal/wait_for_exit",short);
+    const output = await rpc("tail","terminal/output",short);
+    if (done.exitStatus?.exitCode!==0 || output.output?.trim()!=="ready") throw Error("missing final result");
+  }
+  // Fixed local fixtures only. The second Agent waits for the user to stop
+  // the command. A natural timeout must not be counted as a successful stop.
+  const args = ["-e", "setTimeout(()=>{},45000)", marker];
+  const task = await rpc("quiet","terminal/create",{command:process.execPath,args});
+  log(marker+" quiet session="+sessionId);
+  if (marker==="S56B") {
+    const {exitStatus} = await rpc("wait","terminal/wait_for_exit",task);
+    if (!exitStatus?.signal && !exitStatus?.exitCode) throw Error("quiet command exited normally");
+    log(marker+" stopped by user");
+  }
+}
+
+async function testNotice(sessionId, kind, suffix) {
+  const id = "s29-" + kind + "-" + suffix;
+  const label = "S29 " + (kind === "permission" ? "Reject " : "Answer ") + suffix;
+  const request = kind === "permission" ? {
+    method:"session/request_permission",
+    params:{sessionId, toolCall:{toolCallId:id,title:"S29 example " + suffix,kind:"other",status:"pending"},
+      options:[{kind:"reject_once",optionId:"reject-" + suffix,name:label}]},
+  } : {
+    method:"_x.ai/ask_user_question",
+    params:{sessionId,questions:[{question:"Select " + suffix,options:[{label},{label:"Other"}],multiSelect:suffix==="S54"}]},
+  };
+  const result = await new Promise((resolve,reject)=>{
+    const timer = setTimeout(()=>{fixtureReplies.delete(id);reject(Error("timeout on " + id));},30000);
+    fixtureReplies.set(id, value=>{clearTimeout(timer);resolve(value);});
+    log("notice request " + id);
+    send({jsonrpc:"2.0",id,...request});
+  });
+  const ok = kind === "permission"
+    ? result?.outcome?.optionId === "reject-" + suffix
+    : suffix === "S54"
+      ? JSON.stringify(result?.answers?.["Select S54"]) === JSON.stringify([label,"Other"])
+      : result?.answers?.["Select " + suffix] === label;
+  if (!ok) throw Error("wrong notification response for " + id);
+  log("notice answered " + id);
+  // Exercise both a rapid replacement and a fresh request after dismissal.
+  await sleep(suffix === "A" ? 80 : 520);
+}
+
 async function runPrompt(id, params) {
   const sessionId = params.sessionId;
   // A relayed round quotes the other dialog's prompt, directive included.
+  const bootstrap = params.prompt.find(block => block.text?.includes("[HOST BOOTSTRAP: staff="));
+  if (bootstrap) {
+    const duty = "只核对测试结果。\n列出失败用例和复现步骤。";
+    // Only log a fixture match. Do not copy employee profiles into logs.
+    log("staff bootstrap exact=" + bootstrap.text.includes("【人设与工作方式】\n" + duty + "\n\n【Host 策略】"));
+  }
+  if (process.env.MARIONETTE_SESSION_ID === "session-e2e-history-limit") {
+    const joined = params.prompt.map(b=>b.text || "").join("\n");
+    const answers = [...joined.matchAll(/Assistant:\n第 (\d+) 组样例通过。/g)].map(m=>Number(m[1]));
+    const questions = [...joined.matchAll(/User:\n请核对第 (\d+) 组样例。/g)].map(m=>Number(m[1]));
+    const recent = [questions,answers].every(ns=>ns.length===40 && ns.every((n,i)=>n===i+6));
+    const prefix = joined.includes("[Marionette — prior conversation");
+    log("S42 local="+(recent && prefix ? "recent" : !prefix && !answers.length && !questions.length ? "none" : "wrong"));
+  }
+  if (testToolRetry) {
+    const restored = params.prompt.some(block => block.text?.includes("Assistant:\nS41_HISTORY_ANCHOR"));
+    log("S41 replayed=" + restored);
+  }
   const relayed = isRelayed(params.prompt);
   let script = relayed
     ? (relayScripts.get(sessionId)?.shift() ?? { say: "no relay script left" })
     : readDirective(params.prompt);
+  // Offline policy probes: the host sends a final text-only handoff and,
+  // after a desktop decision, precisely one continuation.
+  const last = params.prompt.at(-1)?.text ?? "";
+  if (testFolderAccess && last.trim().endsWith("请核对这份素材。")) {
+    script = {marker:"S57A", say:"已核对素材清单。"};
+  }
+  if (last.trim().endsWith("把验收结果整理成一句话，方便发给团队。")) {
+    script = { marker: "S46", say: "中英文问候语已完成迁移，14 个用例全部通过。" };
+  }
+  if (last.trim().endsWith("先看看交付范围，暂时不要改动。")) {
+    script = {marker:"S50A",preChunks:3,chunks:1,intervalMs:80,delayMs:60000};
+  }
+  if (last.trim().endsWith("还需要确认安装步骤。")) {
+    script = {marker:"S50B",chunks:3,intervalMs:35};
+  }
+  if (last.trim().endsWith("核对今天的交付清单。") && LOG_PATH) {
+    const base = realpathSync.native(path.join(path.dirname(LOG_PATH),"owners"));
+    const cwd = realpathSync.native(process.cwd());
+    if (path.dirname(path.dirname(cwd))===base) {
+      const owner = readFileSync("owner.txt","utf8");
+      script = {marker:"S49"+owner, say:"已核对 "+owner+" 组的交付清单。",delayMs:owner==="A" ? 4000 : 40};
+    }
+  }
+  if (last.startsWith("预算已到。")) script = { marker: "BUDGET-HANDOFF", say: "Verified the first step. Pending: finish later." };
+  if (last.startsWith("用户已明确增加预算")) script = { marker: "BUDGET-CONTINUE", say: "Continued once." };
   if (Array.isArray(script.relay)) relayScripts.set(sessionId, script.relay);
   if (Object.keys(script).length === 0 && wakeScripts.has(sessionId)) {
     script = wakeScripts.get(sessionId);
@@ -152,6 +279,48 @@ async function runPrompt(id, params) {
   }
   if (script.wake) wakeScripts.set(sessionId, script.wake);
   const marker = typeof script.marker === "string" ? script.marker : "E2E";
+  if (/^S49[ABCD]$/.test(marker) && LOG_PATH) {
+    // Write only within the synthetic owner fixtures beside this test log.
+    const base = realpathSync.native(path.join(path.dirname(LOG_PATH),"owners"));
+    const cwd = realpathSync.native(process.cwd());
+    if (path.dirname(path.dirname(cwd))===base && realpathSync.native(launchCwds.get(sessionId))===cwd &&
+        readFileSync("owner.txt","utf8")===marker.at(-1)) {
+      writeFileSync(marker+".proof",process.env.MARIONETTE_SESSION_ID ?? "",{flag:"wx"});
+    }
+  }
+  if (/^S57/.test(marker)) log("folders " + marker + "=" + folderReceipt);
+  if (/^S58/.test(marker)) {
+    const text = params.prompt.map(block => block.text ?? "").join("\n");
+    const flags = ["PRIVATE-A-58","PRIVATE-B-58","AUTO-A-58","AUTO-B-58","COMMON-58"]
+      .map(key=>Number(text.includes(key))).join("");
+    log("memory " + marker + "=" + flags);
+  }
+  if (marker === "S43A" || marker === "S43B") {
+    const text = params.prompt.map(block => block.text ?? "").join("\n");
+    const prefix = text.includes("先确认中文文案。") && text.includes("已确认。");
+    const notes = text.includes("Full handoff notes:") || text.includes("handoff from the previous agent");
+    const leaked = text.includes("暂不交接的日文草稿。");
+    const absent = !notes && !text.includes("先确认中文文案。") && !text.includes("已确认。");
+    log("S43 branch=" + (leaked ? "leak" : notes && prefix ? "prefix" : absent ? "none" : "partial"));
+  }
+  if (script.workerGroup) {
+    const input=params.prompt.map(block => block.text ?? "").join("\n");
+    log("S27 worker plan=" + planSessions.has(sessionId) + " read-only=" + input.includes("本任务为只读模式"));
+    log("staff group instructions=" + input.includes("S27-BRIEF") +
+      " memory=" + input.includes("S27-MEMORY") + " foreign=" + input.includes("S27-OTHER"));
+  }
+  if (script.verifyGroup) {
+    // Record flags only. Never write a real prompt, project path or memory to this log.
+    const input = params.prompt.map(block => block.text ?? "").join("\n");
+    const flags = ["S26-GLOBAL", "S26-PROJECT", "S26-PRIVATE", "S26-OTHER", "S26-BRIEF",
+      "Assets/UI", "design-spec.md", "S26-AUTO", "S26-FOREIGN", "S26-INJECT"].map(key => input.includes(key) ? "1" : "0").join("");
+    log("group " + marker + " flags=" + flags + " root=" + /[\\/]app$/i.test(process.cwd()));
+  }
+  if (script.verifyExcerpt) {
+    const text = params.prompt.map(block => block.text ?? "").join("\n");
+    log("excerpt first=" + (text.match(/S19-orchid/g) ?? []).length +
+      " future=" + (text.match(/S19-iris/g) ?? []).length);
+  }
   const interval = num(script.intervalMs, 200);
   const preChunks = num(script.preChunks, 0);
   const chunks = num(script.chunks, 10);
@@ -185,6 +354,11 @@ async function runPrompt(id, params) {
 
   const total = preChunks + chunks;
   const emit = async (index) => {
+    if (marker==="S50A") {
+      notify(sessionId, {sessionUpdate:"agent_message_chunk",content:{type:"text",
+        text:["我检查了","两个文件，","接下来","会整理结果。"][index-1]}});
+      return;
+    }
     const head = index === 1 ? `[${marker}] ` : "";
     const tail = index === total ? "END " : "";
     notify(sessionId, {
@@ -307,6 +481,68 @@ async function runPrompt(id, params) {
     if (num(script.startDelayMs, 0) > 0) {
       await sleepUnlessCancelled(num(script.startDelayMs, 0));
     }
+    if (LOG_PATH && (marker==="S56A" || marker==="S56B" || marker==="S62")) await testCommand(sessionId,marker);
+    if (marker === "S39") {
+      const compact = (compactionId, status, fields) =>
+        sendUpdate({sessionUpdate:"compaction_update", compactionId, status, ...fields});
+      sendUpdate({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"已确认原始需求。"}});
+      compact("step", "in_progress", {_meta:{trigger:"manual", tokensBefore:241000}});
+      await sleepUnlessCancelled(1500);
+      for (const text of ["保留", "用户的原始需求。"]) {
+        sendUpdate({sessionUpdate:"compaction_summary_chunk",compactionId:"step",content:{type:"text",text}});
+        await sleepUnlessCancelled(90);
+      }
+      compact("step", "completed", {_meta:{tokensAfter:60200}});
+      sendUpdate({sessionUpdate:"session_info_update",_meta:{compaction:{
+        trigger:"auto", tokensBefore:85000, summary:"已记录当前任务。", status:"completed",
+      }}});
+      compact("empty", "completed", {});
+      compact("retry", "failed", {error:"服务暂时不可用。"});
+      await sleepUnlessCancelled(200);
+    }
+    if (/^S38[AB][PQ]$/.test(marker)) {
+      const kind = marker.endsWith("P") ? "permission" : "question";
+      if (marker.startsWith("S38A")) {
+        sendUpdate({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"已完成第一步 " + marker}});
+        await sleep(400);
+        // End this fixture process with stdout and stderr open at the same
+        // time, leaving the host's request unanswered.
+        void testNotice(sessionId, kind, "S38").catch(error => log(String(error)));
+        await sleep(3250);
+        log("exit awaiting " + marker);
+        process.exit(23);
+      }
+      await testNotice(sessionId,kind,"S38");
+    }
+    if (marker === "S54") await testNotice(sessionId, "question", marker);
+    if (/^S53[AB]$/.test(marker)) {
+      await testNotice(sessionId, "question", marker);
+    }
+    if (marker === "S53P") {
+      await Promise.all(["first", "second"].map(suffix => testNotice(sessionId, "permission", suffix)));
+    }
+    if (script.notices === true && marker === "S29") {
+      for(const kind of ["permission","question"]) for(const suffix of ["A","B"]) {
+        await testNotice(sessionId,kind,suffix);
+      }
+    }
+    if (script.crash === true) {
+      await sleepUnlessCancelled(delayMs);
+      log("simulated crash " + marker);
+      process.exit(23);
+    }
+    if (script.staffGroup) {
+      const options=script.staffGroup;
+      const listed=await callHostTool(sessionId,"marionette_projects_list",{}).catch(String);
+      log("staff listed=" + listed.includes(options.spaceId) +
+        " private=" + (listed.includes("S27-MEMORY")||listed.includes("S27-BRIEF")));
+      const call = args => callHostTool(sessionId,"marionette_task_start",args).catch(String);
+      const bad = await call({...options,requestId:"S27-deny",spaceId:"missing"});
+      const denied = await call({...options,requestId:"S27-block",agentId:"fake-disallowed"});
+      const allowed = await call(options);
+      log("staff missing=" + bad.includes("space_unavailable") + " blocked=" + denied.includes("agent_not_allowed") +
+          " accepted=" + allowed.includes("taskId"));
+    }
     if (script.delegate) {
       const answer = await callHostTool(sessionId, "marionette_delegate_task", script.delegate).catch(String);
       log(`delegate session=${sessionId} answer=${answer.slice(0, 400)}`);
@@ -380,6 +616,15 @@ async function runPrompt(id, params) {
     reply(id, { stopReason: "end-turn" });
     log(`respond id=${id} session=${sessionId} stopReason=end-turn`);
   } catch (error) {
+    if (cancelled && script.lateAfterCancel) {
+      // A misbehaving adapter keeps writing until its prompt handler exits.
+      await sleep(380);
+      notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD-CANCEL-CHUNK" } });
+      log("late chunk " + marker);
+      if (script.neverAck) return;
+      await sleep(850);
+      log("cancel ack " + marker);
+    }
     reply(id, { stopReason: "cancelled" });
     log(`respond id=${id} session=${sessionId} stopReason=cancelled`);
   } finally {
@@ -390,13 +635,25 @@ async function runPrompt(id, params) {
 async function handle(message) {
   const { id, method, params = {} } = message;
   log(`rpc ${method}${id === undefined ? "" : ` id=${id}`}`);
+  if (method === undefined && typeof id === "string" && (id.startsWith("s29-") || id.startsWith("s56-"))) {
+    const respond = fixtureReplies.get(id);
+    if (respond) { fixtureReplies.delete(id); respond(message.result); }
+    else log("unexpected duplicate notice response " + id);
+    return;
+  }
   switch (method) {
     case "initialize":
+      if (LOG_PATH && existsSync(LOG_PATH + ".cold")) {
+        log("cold handshake started");
+        await sleep(4000);
+        log("cold handshake ready");
+      }
       reply(id, {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: false,
           promptCapabilities: { image: false },
+          ...(testFolderAccess ? {sessionCapabilities:{additionalDirectories:true}} : {}),
           mcpCapabilities: { http: true },
         },
         authMethods: [],
@@ -407,12 +664,43 @@ async function handle(message) {
       return;
     case "session/new":
       sessionCounter += 1;
+      launchCwds.set("fake-session-" + sessionCounter, params.cwd);
+      if (testFolderAccess) {
+        const folders = params.additionalDirectories ?? [];
+        const expected = path.join(path.dirname(LOG_PATH), "access-local", "artwork");
+        folderReceipt = !folders.length ? "none" :
+          folders.length===1 && path.resolve(folders[0])===expected ? "artwork" : "unexpected";
+      }
+      if (testToolRetry) {
+        const attached = params.mcpServers?.some(s => s.name === "marionette-tools");
+        log("S41 connect " + (attached ? "tools" : params.mcpServers?.length ? "other" : "empty"));
+        if (params.mcpServers?.length && LOG_PATH && existsSync(LOG_PATH + ".reject-tools")) {
+          // Some adapters return a localized message and echo sensitive parameters.
+          fail(id, -32602, "连接参数格式无效 TEST_ONLY_PRIVATE_ECHO");
+          return;
+        }
+      }
       for (const server of Array.isArray(params.mcpServers) ? params.mcpServers : []) {
         if (server.name === "marionette-tools") hostTools.set(`fake-session-${sessionCounter}`, server);
       }
+      if (/[\\/]\.marionette[\\/]?$/i.test(params.cwd)) {
+        // Multiple employees can be bootstrapping concurrently in the same test log.
+        staffTrace = " staffSession=" + encodeURIComponent(process.env.MARIONETTE_SESSION_ID ?? "");
+        log("staff session handshake");
+        await sleep(380);
+      }
       reply(id, {
         sessionId: `fake-session-${sessionCounter}`,
-        configOptions: [],
+        configOptions: partialConfig ? [
+          selectOption("mode","workspace-write",["read-only","workspace-write","danger-full-access"]),
+          selectOption("agent","standard",["standard","minimal"]),
+          selectOption("model","first",["first","second"]),
+          sampleEffort("high"),
+        ] : [],
+        ...(/[\\/]\.marionette[\\/]?$/i.test(params.cwd) || (LOG_PATH && existsSync(LOG_PATH+".staff-plan")) ? { modes: {
+          availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}],
+          currentModeId: "default",
+        } } : {}),
       });
       return;
     case "session/load":
@@ -427,7 +715,26 @@ async function handle(message) {
       return;
     }
     case "session/set_mode":
+      if (params.modeId === "plan") planSessions.add(params.sessionId);
+      log("mode selected=" + params.modeId);
+      reply(id, {});
+      return;
     case "session/set_config_option":
+      if (partialConfig) {
+        const { configId, value } = params;
+        log("S40 patch " + configId + "=" + value);
+        if (configId !== "effort") reply(id, {});
+        else if (value === "low") reply(id, {configOptions:[sampleEffort(value)]});
+        else reply(id, {configOptions:[
+          sampleEffort(value),
+          value === "high" ? selectOption("model","first",["first"]) : selectOption("model","",[]),
+        ]});
+        return;
+      }
+      if (params.value === "plan") {
+        planSessions.add(params.sessionId);
+        log("mode selected=plan");
+      }
       reply(id, {});
       return;
     default:

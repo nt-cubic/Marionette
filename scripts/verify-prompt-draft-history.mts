@@ -5,6 +5,10 @@
  * Run: npx tsx scripts/verify-prompt-draft-history.mts
  */
 
+import { DraftUndo, type ComposerMessage } from "../src/lib/draftUndo";
+import { draftReferences, readyReference, type SessionReferenceChipState } from "../src/lib/referenceDraft";
+import { composerBuffer, discardComposerDraft, transferEmptyDraft } from "../src/lib/composerBuffer";
+import { IMAGE_CHAR, PILL_CHAR } from "../src/lib/composerEditor";
 import {
   PROMPT_DRAFT_MAX_BYTES,
   isEmptyPromptDraft,
@@ -84,14 +88,25 @@ check("references count as content", !isEmptyPromptDraft({
   text: "",
   references: [{ status: "ready", target: { sessionId: "s" }, snapshot: {} }],
 }));
-const withRefs = serializePromptDraft({
-  text: "",
-  references: [
-    { status: "ready", target: { sessionId: "s" }, snapshot: { ok: true } },
-    { status: "loading", target: { sessionId: "t" }, snapshot: null },
-  ],
-});
-check("only ready references persist", withRefs != null && withRefs.includes('"sessionId":"s"') && !withRefs.includes('"sessionId":"t"'));
+const rawReferences = [
+  { status: "ready", target: { sessionId: "s" }, snapshot: { sessionId: "s", text: "节选", metadata: { label:"A" },
+    turns:[{ text:"not the excerpt" }], truncation:{ turnsKept:3, truncated:true } } },
+  { status: "loading", target: { sessionId: "t" }, snapshot: null },
+  { status: "error", target: { sessionId: "u" }, errorDetail: "old file path" },
+  { status: "ready", target: { sessionId: "w" }, snapshot: { sessionId:"other", text:"wrong body" } },
+  { status: "ready", target: { sessionId: "v" }, snapshot: {} },
+];
+const withRefs = serializePromptDraft({ text: "", references: rawReferences });
+const restoredReferences = draftReferences(JSON.parse(withRefs!).references);
+check("ready excerpt retains text and size without redundant history", readyReference(restoredReferences[0]!) &&
+  restoredReferences[0]?.snapshot?.truncation.bytes === 6 &&
+  restoredReferences[0]?.snapshot.text === "节选" && !withRefs!.includes("not the excerpt"));
+check("interrupted, failed or mismatched targets need a new explicit read on restart",
+  restoredReferences.length === 5 && restoredReferences.slice(1).every(chip =>
+    !readyReference(chip) && chip.error === "needs_reload" && chip.snapshot === null) &&
+  !withRefs!.includes("old file path") && !withRefs!.includes("wrong body"));
+check("invalid and duplicate ids are ignored", draftReferences([...rawReferences, ...rawReferences.slice(1,2),
+  { target:{ sessionId:"../file" } }]).length === 5);
 check("pills count as content", !isEmptyPromptDraft({ text: "", pills: [{ uid: "1", alias: "a", agentId: "zcode", agentLabel: "Z", modelId: null, modelLabel: null, sourceLabel: null }] }));
 
 check("write draft", writeStoredDraft("sess-1", { text: "draft text" }) === "saved");
@@ -118,7 +133,162 @@ check("marks preserved", sanitizePromptDraft({
 removeStoredDraft("sess-1");
 check("remove is idempotent", readStoredDraft("sess-1") === null);
 
+// Drafts switch owners before the new tab mounts. IO may finish on either
+// side of that transition and must never spill into an unrelated project.
+{
+  const source = composerBuffer("session-empty-a");
+  const detach = source.subscribe(() => {});
+  const other = composerBuffer("session-empty-b");
+  other.setText("private");
+  source.setText(PILL_CHAR + "see " + IMAGE_CHAR + " C:/notes.txt");
+  source.setPills([{ uid: "1", alias: "review", agentId: "codex", agentLabel: "Codex",
+    modelId: null, modelLabel: null, sourceLabel: null }]);
+  source.setImages([{ id: "pic", name: "a.png", mimeType: "image/png", path: "C:/a.png",
+    marks: [{ id: "m", kind: "point", nx: 0.5, ny: 0.25, comment: "read this" }] }]);
+  source.droppedPaths.add("C:/notes.txt");
+  source.droppedPaths.add("C:/removed.txt");
+  const first = source.beginPaste(), second = source.beginPaste();
+  const order: string[] = [];
+  second(() => order.push("b"));
+  check("pending paste holds later images and prevents sending", !source.beginSend(false) && !order.length);
+  transferEmptyDraft("session-empty-a", "new-a");
+  detach();
+  await Promise.resolve();
+  const promoted = composerBuffer("new-a");
+  check("in-flight read follows the new tab", promoted === source && promoted.snapshot().pendingPastes === 2);
+  const close = promoted.subscribe(() => {});
+  first(() => order.push("a"));
+  check("reverse reads commit in paste order", order.join("") === "ab" && !promoted.snapshot().pendingPastes);
+  check("no other draft consumed", composerBuffer("session-empty-b").snapshot().message.text === "private");
+  check("no stale draft left behind", composerBuffer("session-empty-a").snapshot().message.text === "");
+  const fail = promoted.beginSend(false)!;
+  check("prevents duplicate sends", !promoted.beginSend(true));
+  check("failed submission keeps the draft", !fail(false) && promoted.snapshot().message.pills.length === 1);
+  close();
+  await Promise.resolve();
+  const restored = composerBuffer("new-a");
+  const leave = restored.subscribe(() => {});
+  const saved = restored.snapshot().message;
+  check("restored exact text, @ binding and image marks", restored !== promoted && saved.text === source.snapshot().message.text
+    && saved.images[0]?.marks[0]?.comment === "read this" && saved.pills[0]?.alias === "review");
+  check("keeps only file paths present in text", [...restored.droppedPaths].join() === "C:/notes.txt");
+  const quoteSend = restored.beginSend(false)!;
+  const quoted = restored.stagedDraft("1. 选区\uFFFC\n批注\uFFF9");
+  check("quoted text cannot steal the next bound agent or image", quoted?.text === "1. 选区\n批注\n\n" + saved.text &&
+    quoted?.images.length === 1 && quoted?.pills.length === 1);
+  restored.remember({ type: "user_message", sessionId: "new-a", text: "wire", createdAt: "attempt" }, quoted);
+  check("submission can only be reclaimed by the matching event", quoteSend(true) &&
+    !restored.reclaim({ createdAt: "older", text: "wire" }) && restored.reclaim({ createdAt: "attempt", text: "wire" }));
+  check("quotes, marked images, paths and @ references all come back together",
+    restored.snapshot().message.text === quoted?.text && restored.snapshot().message.pills[0]?.agentId === "codex" &&
+    restored.snapshot().message.images[0]?.marks[0]?.comment === "read this" && restored.droppedPaths.has("C:/notes.txt"));
+  const accepted = restored.beginSend(true)!;
+  const queued = restored.stagedDraft();
+  restored.setText("already writing");
+  check("scheduled retry takes the exact original draft, not the next edit", queued?.text === quoted?.text &&
+    restored.stagedDraft()?.text === quoted?.text && restored.snapshot().message.text === "already writing");
+  leave();
+  await Promise.resolve();
+  const next = composerBuffer("new-a");
+  const release = next.subscribe(() => {});
+  next.setText("another message");
+  check("late acknowledgement preserves the next draft", !accepted(true) && next.snapshot().message.text === "another message");
+  check("success consumes current draft", next.beginSend(false)!(true) && !next.snapshot().message.text);
+  const pending = next.beginPaste();
+  discardComposerDraft("new-a");
+  pending(() => next.setText("stale"));
+  release();
+  check("late paste cannot restore a deleted tab", !readStoredDraft("new-a"));
+  discardComposerDraft("session-empty-b");
+  discardComposerDraft("session-empty-a");
+}
+
 // ── 1C: prompt history ───────────────────────────────────────────────────
+{
+  const message = (text: string): ComposerMessage => ({text, pills: [], images: [], references: []});
+  const at = (start: number, end = start) => ({ start, end });
+  const history = new DraftUndo();
+  const input = (s: number, e: number, type = "insertText") => ({ type, before: at(s), after: at(e) });
+  const before = message(""), a = message("a"), ab = message("ab"), abc = message("abc");
+  history.record(before, a, input(0, 1), 100);
+  history.record(a, ab, input(1, 2), 290);
+  history.record(ab, abc, input(2, 3), 1200);
+  history.record(abc, ab, input(3, 2, "deleteContentBackward"), 1300);
+  check("changing direction separates deletes from typing", history.restore(ab, false)?.message === abc);
+  check("paused typing is independent", history.restore(abc, false)?.message === ab);
+  const typed = history.restore(ab, false);
+  check("contiguous input shares one frame", typed?.message === before && typed.selection.start === 0 && !history.restore(before, false));
+  check("redo restores selected range", history.restore(before, true)?.selection.end === 2);
+  check("unchanged input does not discard redo", !history.record(ab, message("ab")) && history.restore(ab, true)?.message === abc);
+  history.record(abc, a, {type:"insertText",before:at(1,3),after:at(1)}, 1400);
+  check("typing after an undo drops old future", !history.restore(a, true));
+  const selected = history.restore(a, false)?.selection;
+  check("replacing a selection restores both ends", selected?.start === 1 && selected.end === 3);
+  history.reset();
+  for (let i = 0; i < 100; i++) history.record(message(String(i)), message(String(i + 1)));
+  let count = 0;
+  while (history.restore(a, false)) count++;
+  check("undo history is bounded", count === 80);
+  history.reset();
+  history.record(message("x".repeat(1_000_001)), a);
+  check("oversized frames cannot pin unbounded text", !history.restore(a, false));
+}
+
+{
+  const id = "draft-undo-switch";
+  const buffer = composerBuffer(id);
+  const release = buffer.subscribe(() => {});
+  const path = "C:/designs/A.txt";
+  buffer.droppedPaths.add(path);
+  buffer.setText("read " + path);
+  buffer.setText("second");
+  const pending: SessionReferenceChipState = {
+    target: { sessionId: "source" }, status: "loading", snapshot: null, error: null, errorDetail: null,
+  };
+  const finished: SessionReferenceChipState = { ...pending, status: "error", error: "read_failed" };
+  {
+    const holder = composerBuffer("retry-reference");
+    const unsubscribe = holder.subscribe(() => {});
+    holder.addReference(pending);
+    holder.resolveReference(pending,finished);
+    const retry = holder.retryReference(finished);
+    check("only the visible failed read can be retried once", !!retry && !holder.retryReference(finished));
+    holder.setReferences([]);
+    holder.resolveReference(retry!, restoredReferences[0]!);
+    check("completion after dismissal cannot reinsert the chip", holder.snapshot().message.references.length === 0);
+    check("undo dismissal restores the ready excerpt", holder.restore(false)?.message.references[0] === restoredReferences[0]);
+    unsubscribe();
+    discardComposerDraft("retry-reference");
+  }
+  buffer.addReference(pending);
+  check("undo pending reference", buffer.restore(false)?.message.references.length === 0);
+  release();
+  await Promise.resolve();
+  buffer.resolveReference(pending, finished);
+  const active = composerBuffer(id);
+  const unsubscribe = active.subscribe(() => {});
+  check("late result updates redo of the same read after a tab switch", active.restore(true)?.message.references[0] === finished);
+  active.restore(false);
+  const sameId = {...pending};
+  active.addReference(sameId);
+  active.resolveReference(pending, finished);
+  check("a newer read of the same target cannot be resolved by an older one", active.snapshot().message.references[0] === sameId);
+  active.restore(false);
+  check("undo across tabs restores original dropped file accounting", active.restore(false)?.message.text === "read " + path && active.droppedPaths.has(path));
+  const done = active.beginSend(false)!;
+  check("no undo while sending", !active.restore(true));
+  done(true);
+  check("acceptance clears both sides of history", !active.restore(false) && !active.restore(true));
+  active.setText("first window");
+  active.setText("still open");
+  unsubscribe();
+  await Promise.resolve();
+  writeStoredDraft(id, {text:"changed by pop-out"});
+  const remote = composerBuffer(id);
+  check("remote edits invalidate paused local history", remote.snapshot().message.text === "changed by pop-out" && !remote.restore(false));
+  discardComposerDraft(id);
+}
+
 writePromptHistory("hist-1", []);
 check("empty history", readPromptHistory("hist-1").length === 0);
 recordPromptHistory("hist-1", "first");

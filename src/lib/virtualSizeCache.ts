@@ -125,12 +125,25 @@ export function sizeMapForKey(key: string): Map<number, number> {
   }
   const saved = readPersistedStore()?.get(key);
   const next = saved ? new Map(saved) : new Map<number, number>();
-  sizeCache.set(key, next);
+  cacheVirtualSizes(key, next);
+  return next;
+}
+
+export function cacheVirtualSizes(key: string, sizes: Map<number, number>) {
+  sizeCache.delete(key);
+  sizeCache.set(key, sizes);
   while (sizeCache.size > SIZE_CACHE_LIMIT) {
     const oldest = sizeCache.keys().next().value;
     if (oldest == null) break;
     sizeCache.delete(oldest);
   }
+}
+
+/** A prepended row keeps the height of its own content, not its old index. */
+export function shiftVirtualSizes(sizes: Map<number, number>, added: number) {
+  if (!added) return sizes;
+  const next = new Map<number, number>();
+  for (const [index, height] of sizes) if (index + added >= 0) next.set(index + added, height);
   return next;
 }
 

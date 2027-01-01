@@ -6,6 +6,26 @@ export const TRANSCRIPT_NEAR_BOTTOM_PX = 80;
  */
 export const TRANSCRIPT_RESTICK_PX = 8;
 
+const GLIDE_OMEGA = (2 * Math.PI) / 0.32;
+const GLIDE_LAND = 0.1;
+
+/** Keep subpixel spring progress independently of the pixel grid. WebView2
+ * rounds scrollTop on assignment. Only motion since our last write (for
+ * example a row measurement) should feed back into the next step. */
+export function stepBottomGlide(
+  at: number, velocity: number, lastWrite: number, actual: number, target: number, dt: number,
+) {
+  const x = at + (actual - lastWrite) - target;
+  const decay = Math.exp(-GLIDE_OMEGA * dt);
+  const slope = velocity + GLIDE_OMEGA * x;
+  const nextVelocity = (velocity - GLIDE_OMEGA * slope * dt) * decay;
+  const displacement = (x + slope * dt) * decay;
+  if (displacement >= 0 || (Math.abs(displacement) < GLIDE_LAND && Math.abs(nextVelocity) < 40 * GLIDE_LAND)) {
+    return { at: target, velocity: 0, landed: true };
+  }
+  return { at: Math.max(0, target + displacement), velocity: nextVelocity, landed: false };
+}
+
 /**
  * Following the end of the list (2026-12-17): the last line always sits right
  * on the composer. Content that arrives grows out from under that edge and the

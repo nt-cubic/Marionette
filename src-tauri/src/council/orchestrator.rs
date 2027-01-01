@@ -996,19 +996,18 @@ fn run_loop(
                     fail_run(&mut state, run_id, emitter, "执行前找不到计划".into());
                     return Ok(());
                 };
-                // 恢复位:上次线程死掉时 Running 的任务复位 Pending,
-                // 其遗留 worktree 若在则先清(重跑这一步)。
+                // Never delete an interrupted task's recorded worktree: it may
+                // contain the only copy of uncommitted work from the worker.
                 for t in state.tasks.iter_mut() {
                     if t.status == super::tasks::TaskStatus::Running {
-                        if let (Some(w), true) = (t.worktree.clone(), t.worktree.is_some()) {
-                            let _ = crate::git_service::remove_worktree(
-                                &std::path::PathBuf::from(&executor.cwd),
-                                std::path::Path::new(&w),
-                            );
+                        if let Some(path) = t.worktree.as_deref() {
+                            let reason = format!("任务中断，工作区已保留: {path}");
+                            t.status = super::tasks::TaskStatus::Failed { reason: reason.clone() };
+                            t.error = Some(reason);
+                        } else {
+                            t.status = super::tasks::TaskStatus::Pending;
+                            t.branch = None;
                         }
-                        t.status = super::tasks::TaskStatus::Pending;
-                        t.worktree = None;
-                        t.branch = None;
                     }
                 }
                 // 任务账本初始化(恢复时已有账目则沿用——以账本为进度,
@@ -1044,7 +1043,7 @@ fn run_loop(
                 };
                 // on_task_update 只发事件(闭包不能借用 state/batch 的
                 // 独占写);进度落盘在批次边界——批内崩溃时该批任务
-                // 从 Pending 重来,worktree 产物由复位逻辑清理。
+                // 从 Pending 重来；已存在的 worktree 不会被自动删除。
                 let mut task_emitter = |t: &super::tasks::TaskProgress| {
                     emitter.emit(run_id, "task", serde_json::to_value(t).unwrap_or(json!({})));
                 };
@@ -2084,11 +2083,10 @@ mod tests {
         let spec = setup_run(&sandbox, "route");
         let mock = Arc::new(MockClient::new());
         for m in &spec.members {
-            if m.is_chair {
-                mock.enqueue(&m.model, vec![MOCK_PLAN.to_string()]);
-            } else {
-                mock.enqueue(&m.model, vec!["resp".into()]);
-            }
+            // A distinct response per model catches a completion credited
+            // to the wrong author even if all members finished the round.
+            let reply = if m.is_chair { MOCK_PLAN } else { &m.model };
+            mock.enqueue(&m.model, vec![reply.to_string()]);
         }
         start_run(
             CouncilEventEmitter::new(None),
@@ -2105,14 +2103,36 @@ mod tests {
             .iter()
             .filter(|m| m.kind == MessageKind::Critique)
             .collect();
-        assert!(!critiques.is_empty());
-        // prompts::pending_critiques_for 已单测路由;这里验证可见性函数
-        // 对真实消息流的行为:每个被质询作者都能取到自己的质询。
-        for round in 1..=2u32 {
-            for author in spec.members.iter().map(|m| &m.id) {
-                let pending = prompts::pending_critiques_for(&messages, author, round);
-                let _ = pending; // 存在性由上一测试覆盖;此处防 panic
+        assert_eq!(spec.rounds, 2);
+        assert_eq!(critiques.len(), spec.members.len() * 2);
+        for member in &spec.members {
+            let expected = if member.is_chair { MOCK_PLAN } else { &member.model };
+            for round in 1..=2 {
+                let mut credited = critiques
+                    .iter()
+                    .filter(|m| m.round == round && m.from == member.id);
+                let critique = credited.next().expect("each member reviews both rounds");
+                assert!(credited.next().is_none(), "duplicate critique");
+                assert_eq!(critique.content, expected);
+                let targets = prompts::critique_targets(critique);
+                assert_eq!(targets.len(), spec.members.len() - 1);
+                for other in &spec.members {
+                    assert_eq!(targets.contains(&other.id), other.id != member.id);
+                }
             }
+            // Round-one revisions clear those critiques. Round two reaches
+            // the round limit with exactly the other members' reviews open.
+            assert!(prompts::pending_critiques_for(&messages, &member.id, 1).is_empty());
+            let pending = prompts::pending_critiques_for(&messages, &member.id, 2);
+            assert_eq!(pending.len(), spec.members.len() - 1);
+        }
+        let chair = spec.members.iter().find(|m| m.is_chair).unwrap();
+        for kind in [MessageKind::Synthesis, MessageKind::Plan] {
+            let mut results = messages.iter().filter(|m| m.kind == kind);
+            let result = results.next().expect("chair result");
+            assert_eq!(result.round, 2);
+            assert_eq!(result.from, chair.id);
+            assert!(results.next().is_none(), "duplicate chair result");
         }
         // 质询 prompt 里确实渲染了他人方案(验收 #4 的输入面)。
         let calls = mock.calls.lock().unwrap().clone();

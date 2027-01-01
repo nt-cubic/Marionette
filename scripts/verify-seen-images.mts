@@ -204,6 +204,10 @@ check("model id lookup ignores case", resolveImageSupport({ modelId: "Grok-4.6",
 const engine = { "opencode-go/deepseek-v4.1-flash": true, "opencode-go/deepseek-v4-pro": false };
 check("bridged model → engine catalog", resolveImageSupport({ modelId: "marionette/opencode-go/deepseek-v4.1-flash", engineImages: engine }) === "yes" && resolveImageSupport({ modelId: "marionette::opencode-go/deepseek-v4-pro", engineImages: engine }) === "no");
 check("bridged model missing from catalog → unknown", resolveImageSupport({ modelId: "marionette/ghost/model", engineImages: engine }) === "unknown");
+check("a text-only bridge cannot be upgraded by the adapter", resolveImageSupport({
+  modelId:"marionette::opencode-go/deepseek-v4-pro",
+  modelImages:{"marionette::opencode-go/deepseek-v4-pro":true}, engineImages:engine,
+})==="no");
 check("no model-name guessing: a vision-sounding name alone means nothing", resolveImageSupport({ modelId: "deepseek-v4-vision" }) === "unknown" && resolveImageSupport({ modelId: "text-only-model" }) === "unknown");
 
 console.log(failed === 0 ? "\n全部通过" : `\n${failed} 项失败`);

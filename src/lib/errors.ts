@@ -1,6 +1,18 @@
 import { agentAuthSpec } from "./agentAuth";
 import { t } from "./i18n";
 
+/** Only the prompt IPC can certify that nothing entered the agent writer.
+ * Transport errors (including lost replies) must remain ambiguous. */
+export class PromptNotSent extends Error {
+  static fromIPC(raw: unknown): unknown {
+    if (raw && typeof raw === "object" && "code" in raw && raw.code === "prompt_not_sent"
+        && "message" in raw && typeof raw.message === "string") {
+      return new PromptNotSent(raw.message);
+    }
+    return raw;
+  }
+}
+
 export type AgentErrorKind =
   | "auth"
   | "auth_transient"

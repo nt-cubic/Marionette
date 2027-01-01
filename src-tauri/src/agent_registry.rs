@@ -142,7 +142,7 @@ pub fn harness_meta(agent_id: &str) -> AgentHarnessMeta {
             distribution: DistributionKind::Manual,
             distribution_label: dist_label(DistributionKind::Manual),
             cmd: "grok",
-            args: &["--trust", "agent", "stdio"],
+            args: &["agent", "stdio"],
             node_required: None,
             requires_commands: &[],
             launch_env: &[],

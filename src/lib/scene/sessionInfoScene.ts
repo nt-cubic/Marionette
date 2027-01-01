@@ -1,6 +1,10 @@
 export type SessionInfoDevServer = {
   label: string;
   port: number;
+  origin?: string;
+  terminalId?: string;
+  serviceKey?: string;
+  unavailable?: "unknown" | "unreachable";
 };
 
 export type SessionInfoEnvironment = {

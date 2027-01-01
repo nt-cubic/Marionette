@@ -156,7 +156,7 @@ pub fn find_match<'a>(
         return Some((row, MatchKind::SameId));
     }
     let first = cli_first_user.unwrap_or("").trim();
-    if let Some(row) = rows.iter().find(|row| native_hits(row, &conv.native_id)) {
+    if let Some(row) = rows.iter().find(|row| row.agent_id == conv.agent_id && native_hits(row, &conv.native_id)) {
         // Older refresh passes could attach an unrelated native id to an import
         // row after a weak title/first-user match. A stopped import only owns
         // that extra id when its visible identity still confirms the match.
@@ -174,7 +174,11 @@ pub fn find_match<'a>(
     if cli_first_user.is_some() {
         if let Some(row) = rows
             .iter()
-            .find(|row| row.agent_id == conv.agent_id && titles_match(&row.label, &conv.title))
+            .find(|row| {
+                !is_import_row(row)
+                    && row.agent_id == conv.agent_id
+                    && titles_match(&row.label, &conv.title)
+            })
         {
             let first_disagrees = first.chars().count() >= FIRST_USER_MIN
                 && row.first_user.chars().count() >= FIRST_USER_MIN
@@ -186,7 +190,8 @@ pub fn find_match<'a>(
     }
     if first.chars().count() >= FIRST_USER_MIN {
         if let Some(row) = rows.iter().find(|row| {
-            row.agent_id == conv.agent_id
+            !is_import_row(row)
+                && row.agent_id == conv.agent_id
                 && row.first_user.chars().count() >= FIRST_USER_MIN
                 && row.first_user == first
         }) {
@@ -200,35 +205,9 @@ pub fn is_resume_injection_text(text: &str) -> bool {
     text.contains(HISTORY_MARK)
 }
 
-/// Import copies that duplicate a dialog opened in Marionette.
-/// Each pair is `(import id to drop, local dialog to keep)`.
-pub fn import_ids_to_drop(rows: &[ExistingRow]) -> Vec<(String, String)> {
-    let mut drop_ids = Vec::new();
-    for row in rows {
-        if !is_import_row(row) || row.live {
-            continue;
-        }
-        let twin = rows.iter().find(|other| {
-            if other.id == row.id || other.agent_id != row.agent_id || is_import_row(other) {
-                return false;
-            }
-            let first_disagrees = other.first_user.chars().count() >= FIRST_USER_MIN
-                && row.first_user.chars().count() >= FIRST_USER_MIN
-                && other.first_user != row.first_user;
-            (titles_match(&other.label, &row.label) && !first_disagrees)
-                || first_users_match(&other.first_user, &row.first_user)
-                || row
-                    .native_ids
-                    .iter()
-                    .any(|native| native_hits(other, native))
-        });
-        if let Some(twin) = twin {
-            drop_ids.push((row.id.clone(), twin.id.clone()));
-        }
-    }
-    drop_ids
-}
-
+// Title and first-message matches can help avoid adding an untracked
+// local clone. They never authorize deleting an existing import, merging
+// two CLI identities or persisting a native binding.
 pub fn titles_match(a: &str, b: &str) -> bool {
     let Some(left) = title_key(a) else {
         return false;
@@ -522,7 +501,18 @@ mod tests {
     }
 
     #[test]
-    fn drops_import_twin_of_local_dialog() {
+    fn distinct_cli_dialogs_can_share_their_title_and_first_prompt() {
+        let title = "Update daily report for the morning";
+        let first = "Run the same check as yesterday";
+        let rows = vec![row("ext-grok-yesterday", "grok-build", title, "import", &["yesterday"], first)];
+        let today = conv(title, "today", "grok-build");
+        assert!(find_match(&rows, &today, "ext-grok-today", Some(first)).is_none());
+        let other = conv(title, "yesterday", "other-agent");
+        assert!(find_match(&rows, &other, "ext-other-yesterday", Some(first)).is_none());
+    }
+
+    #[test]
+    fn same_import_id_wins_even_if_a_local_dialog_has_the_same_title() {
         let rows = vec![
             row(
                 "session-1",
@@ -549,13 +539,10 @@ mod tests {
                 "",
             ),
         ];
-        let drop = import_ids_to_drop(&rows);
-        assert_eq!(
-            drop,
-            vec![(
-                "ext-grok-01a149ea-a17f-7d21-9398-5e505eb46ae3".to_string(),
-                "session-1".to_string()
-            )]
-        );
+        let id = &rows[1].id;
+        let source = conv(&rows[1].label, &rows[1].native_ids[0], "grok-build");
+        let (matched, kind) = find_match(&rows, &source, id, Some("")).unwrap();
+        assert_eq!(&matched.id, id);
+        assert_eq!(kind, MatchKind::SameId);
     }
 }

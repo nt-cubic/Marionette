@@ -5,6 +5,7 @@ use super::*;
 #[tauri::command]
 pub async fn refresh_external_sessions(
     project_id: String,
+    protected_ids: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> Result<ExternalRefreshResult, String> {
     let _trace = crate::debug_log::CmdTrace::new("refresh_external_sessions");
@@ -20,6 +21,10 @@ pub async fn refresh_external_sessions(
             .ok_or_else(|| format!("Unknown project: {project_id}"))?
             .root_path
     };
+    if !std::path::Path::new(&root_path).is_dir() {
+        return Err("Project directory is not available".to_string());
+    }
+    let protected: std::collections::HashSet<_> = protected_ids.unwrap_or_default().into_iter().collect();
     let convs = tauri::async_runtime::spawn_blocking({
         let root_path = root_path.clone();
         move || crate::parsers::list_all(&root_path)
@@ -31,65 +36,35 @@ pub async fn refresh_external_sessions(
     let mut updated = 0u32;
     let mut skipped = 0u32;
     let mut failed = 0u32;
-    let mut removed = 0u32;
-    let mut redirected = Vec::new();
+    let mut updated_ids = Vec::new();
+    let mut preserved = 0;
 
-    let mut index = {
-        let storage = state
-            .storage
-            .lock()
-            .map_err(|_| "Storage lock poisoned".to_string())?;
-        let listed = storage.list_sessions_all(&project_id)?;
-        listed
-            .iter()
-            .map(|session| {
-                let live = state.acp.is_live(&session.id);
-                crate::parsers::dedup::row_from_session(session, live)
-            })
-            .collect::<Vec<_>>()
+    // This is an import operation, never a purge. Existing dialogs may
+    // have a local continuation, children, drafts and pending approvals.
+    let listed = {
+        let storage = state.storage.lock().map_err(|_| "Storage lock poisoned".to_string())?;
+        storage.list_sessions_all(&project_id)?
     };
-
-    for (drop_id, keep_id) in crate::parsers::dedup::import_ids_to_drop(&index) {
-        let storage = state
-            .storage
-            .lock()
-            .map_err(|_| "Storage lock poisoned".to_string())?;
-        match storage.delete_session(&project_id, &drop_id) {
-            Ok(()) => {
-                removed += 1;
-                redirected.push(SessionRedirect {
-                    from: drop_id.clone(),
-                    to: keep_id,
-                });
-                index.retain(|row| row.id != drop_id);
-            }
-            Err(e) => {
-                crate::debug_log::append(
-                    "external",
-                    "warn",
-                    "",
-                    "drop duplicate import failed",
-                    Some(&e),
-                );
-            }
-        }
-    }
+    let live: std::collections::HashSet<String> = listed.iter()
+        .filter(|s| state.acp.is_live(&s.id))
+        .map(|s| s.id.clone())
+        .collect();
+    let latest: std::collections::HashMap<_, _> = listed.iter()
+        .map(|s| (s.id.clone(), crate::parsers::util::recency_ms(&s.last_active_at)))
+        .collect();
+    // Peeking at existing history can take time. Other projects should
+    // still be able to open and save while this scan runs.
+    let mut index = tauri::async_runtime::spawn_blocking(move || {
+        listed.iter()
+            .map(|s| crate::parsers::dedup::row_from_session(s, live.contains(&s.id)))
+            .collect::<Vec<_>>()
+    }).await.map_err(|e| format!("external index join: {e}"))?;
 
     for conv in convs {
         let session_id = crate::parsers::imported_session_id(&conv.source, &conv.native_id);
         let title_twin = crate::parsers::dedup::find_match(&index, &conv, &session_id, None)
             .and_then(|(row, kind)| (row.id != session_id).then(|| (row.id.clone(), kind)));
         if let Some((twin_id, kind)) = title_twin {
-            let storage = state
-                .storage
-                .lock()
-                .map_err(|_| "Storage lock poisoned".to_string())?;
-            let _ = storage.remember_native_session_id(&twin_id, &conv.native_id);
-            if let Some(row) = index.iter_mut().find(|row| row.id == twin_id) {
-                if !row.native_ids.iter().any(|id| id == &conv.native_id) {
-                    row.native_ids.push(conv.native_id.clone());
-                }
-            }
             skipped += 1;
             crate::debug_log::append(
                 "external",
@@ -100,37 +75,20 @@ pub async fn refresh_external_sessions(
             );
             continue;
         }
-        let existing_live = index
-            .iter()
-            .find(|row| row.id == session_id)
-            .map(|row| row.live);
-        let need_load = match existing_live {
-            None => true,
-            Some(live) => {
-                let session = {
-                    let storage = state
-                        .storage
-                        .lock()
-                        .map_err(|_| "Storage lock poisoned".to_string())?;
-                    storage.find_session(&session_id)?
-                };
-                let ours_newer = session
-                    .as_ref()
-                    .map(|s| {
-                        crate::parsers::util::recency_ms(&s.last_active_at)
-                            >= crate::parsers::util::recency_ms(
-                                conv.last_active_at
-                                    .as_deref()
-                                    .or(conv.started_at.as_deref())
-                                    .unwrap_or(""),
-                            )
-                            && crate::parsers::util::recency_ms(&s.last_active_at) > 0
-                    })
-                    .unwrap_or(false);
-                !live && !ours_newer
+        if let Some(existing) = index.iter().find(|row| row.id == session_id) {
+            let incoming = crate::parsers::util::recency_ms(
+                conv.last_active_at.as_deref().or(conv.started_at.as_deref()).unwrap_or(""),
+            );
+            if latest.get(&session_id).is_some_and(|&at| at > 0 && at >= incoming) {
+                skipped += 1;
+                continue;
             }
-        };
-        let events = if need_load {
+            if existing.live || protected.contains(&session_id) {
+                preserved += 1;
+                continue;
+            }
+        }
+        let events = {
             let source = conv.source.clone();
             let locator = conv.locator.clone();
             match tauri::async_runtime::spawn_blocking(move || {
@@ -169,11 +127,9 @@ pub async fn refresh_external_sessions(
                     continue;
                 }
             }
-        } else {
-            Vec::new()
         };
 
-        if crate::parsers::dedup::events_are_resume_injection(&events) {
+        if events.is_empty() || crate::parsers::dedup::events_are_resume_injection(&events) {
             skipped += 1;
             continue;
         }
@@ -183,16 +139,7 @@ pub async fn refresh_external_sessions(
                 crate::parsers::dedup::find_match(&index, &conv, &session_id, Some(&first_user))
                     .and_then(|(row, kind)| (row.id != session_id).then(|| (row.id.clone(), kind)));
             if let Some((twin_id, kind)) = text_twin {
-                let storage = state
-                    .storage
-                    .lock()
-                    .map_err(|_| "Storage lock poisoned".to_string())?;
-                let _ = storage.remember_native_session_id(&twin_id, &conv.native_id);
-                if let Some(row) = index.iter_mut().find(|row| row.id == twin_id) {
-                    if !row.native_ids.iter().any(|id| id == &conv.native_id) {
-                        row.native_ids.push(conv.native_id.clone());
-                    }
-                }
+                // A similar title is a hint, not a durable CLI identity.
                 skipped += 1;
                 crate::debug_log::append(
                     "external",
@@ -205,11 +152,15 @@ pub async fn refresh_external_sessions(
             }
         }
 
+        if state.acp.is_live(&session_id) {
+            preserved += 1;
+            continue;
+        }
         let storage = state
             .storage
             .lock()
             .map_err(|_| "Storage lock poisoned".to_string())?;
-        match storage.import_cli_session(
+        let outcome = storage.import_cli_session(
             &project_id,
             &session_id,
             &conv.agent_id,
@@ -218,12 +169,18 @@ pub async fn refresh_external_sessions(
             conv.last_active_at.as_deref(),
             Some(conv.native_id.as_str()),
             events,
-        ) {
+        );
+        drop(storage);
+        match outcome {
             Ok(("added", session)) => {
                 added += 1;
                 index.push(crate::parsers::dedup::row_from_session(&session, false));
             }
-            Ok(("updated", _)) => updated += 1,
+            Ok(("updated", _)) => {
+                updated += 1;
+                updated_ids.push(session_id);
+            }
+            Ok(("preserved", _)) => preserved += 1,
             Ok(_) => skipped += 1,
             Err(e) => {
                 crate::debug_log::append("external", "warn", "", "import failed", Some(&e));
@@ -237,7 +194,9 @@ pub async fn refresh_external_sessions(
             .storage
             .lock()
             .map_err(|_| "Storage lock poisoned".to_string())?;
-        storage.list_sessions_healed(&project_id, |session_id| state.acp.is_live(session_id))?
+        let mut rows = storage.list_sessions_healed(&project_id, |session_id| state.acp.is_live(session_id))?;
+        crate::spaces::attach_memberships(storage.global_dir(), &project_id, &mut rows);
+        rows
     };
 
     crate::debug_log::append(
@@ -245,7 +204,7 @@ pub async fn refresh_external_sessions(
         "info",
         "",
         &format!(
-            "refresh {project_id}: added={added} updated={updated} skipped={skipped} failed={failed} removed={removed}"
+            "refresh {project_id}: added={added} updated={updated} skipped={skipped} failed={failed} preserved={preserved}"
         ),
         None,
     );
@@ -255,24 +214,28 @@ pub async fn refresh_external_sessions(
         updated,
         skipped,
         failed,
-        removed,
-        redirected,
+        updated_ids,
+        preserved,
+        removed: 0,
+        redirected: Vec::new(),
         sessions,
     })
 }
 
-#[tauri::command(async)]
-pub fn list_sessions(
+#[tauri::command]
+pub async fn list_sessions(
     project_id: String,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Vec<Session>, String> {
     let _trace = crate::debug_log::CmdTrace::new("list_sessions");
-    let storage = state
-        .storage
-        .lock()
-        .map_err(|_| "Storage lock poisoned".to_string())?;
-    // Only this process can own a live agent — anything else on disk is stale.
-    storage.list_sessions_healed(&project_id, |session_id| state.acp.is_live(session_id))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (global, mut rows) = crate::storage::shelf::list(&state.storage, &project_id, |id| state.acp.is_live(id))?;
+        crate::spaces::attach_memberships(&global, &project_id, &mut rows);
+        Ok(rows)
+    })
+    .await
+    .map_err(|error| format!("Session shelf read failed: {error}"))?
 }
 
 #[tauri::command(async)]
@@ -358,9 +321,6 @@ pub fn delete_session(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let _trace = crate::debug_log::CmdTrace::new("delete_session");
-    crate::links::forget_session(&session_id);
-    crate::acp::unregister_parent_session(&session_id);
-    crate::acp::set_detached_visible(&session_id, false);
     // Belt-and-suspenders: deleting a session must never leave an orphan ACP
     // process behind. The frontend already stops running sessions before this
     // command, but its decision relies on a status snapshot (exited-but-alive
@@ -373,13 +333,20 @@ pub fn delete_session(
         .storage
         .lock()
         .map_err(|_| "Storage lock poisoned".to_string())?;
-    let result = storage.delete_session(&project_id, &session_id);
-    // The transcript is gone; its search sidecar must not outlive it (a stale
-    // sidecar would serve hits for a deleted conversation until rebuilt).
-    if let Ok(global_dir) = crate::app_paths::global_dir() {
-        crate::transcript_search::forget_idx(&global_dir, &session_id);
+    let removed = storage.delete_session_rows(&project_id, &session_id)?;
+    drop(storage);
+    crate::model_bridge::forget_deleted_bindings(&removed);
+    let global_dir = crate::app_paths::global_dir().ok();
+    for id in removed {
+        crate::window_support::note_transcript_save(&id, true);
+        crate::links::forget_session(&id);
+        crate::acp::unregister_parent_session(&id);
+        crate::acp::set_detached_visible(&id, false);
+        if let Some(dir) = &global_dir {
+            crate::transcript_search::forget_idx(dir, &id);
+        }
     }
-    result
+    Ok(())
 }
 
 /// Plan 5B: the 60s frontend tick reports whether agent work is in flight;
@@ -387,6 +354,11 @@ pub fn delete_session(
 #[tauri::command(async)]
 pub fn keep_awake_set(active: bool) {
     crate::keep_awake::set_keep_awake(active);
+}
+
+#[tauri::command]
+pub fn keep_awake_status() -> crate::keep_awake::KeepAwakeStatus {
+    crate::keep_awake::status()
 }
 
 /// Cross-session transcript body search (plan 4A / S10). The frontend supplies
@@ -398,7 +370,7 @@ pub fn transcript_search(
     sessions: Vec<crate::transcript_search::SearchSessionInput>,
     limit: Option<usize>,
     state: State<'_, AppState>,
-) -> Result<Vec<crate::transcript_search::TranscriptSearchHit>, String> {
+) -> Result<crate::transcript_search::SearchBatch, String> {
     let _trace = crate::debug_log::CmdTrace::new("transcript_search");
     let global_dir = crate::app_paths::global_dir()?;
     let path_map: HashMap<String, PathBuf> = {
@@ -411,7 +383,7 @@ pub fn transcript_search(
             .filter_map(|s| storage.transcript_path_for(&s.id).ok().map(|p| (s.id.clone(), p)))
             .collect()
     };
-    crate::transcript_search::search_transcripts(
+    crate::transcript_search::search_batch(
         &global_dir,
         &sessions,
         &|id| path_map.get(id).cloned(),
@@ -516,12 +488,11 @@ pub fn set_session_presentation(
 fn transcript_cursor(
     applied_seq: Option<u64>,
 ) -> Option<crate::storage::TranscriptCursor<'static>> {
-    applied_seq
-        .filter(|seq| *seq > 0)
-        .map(|seq| crate::storage::TranscriptCursor {
-            seq,
-            run: crate::acp::run_id(),
-        })
+    // Some(0) is a real checkpoint before the first delivery of this run.
+    applied_seq.map(|seq| crate::storage::TranscriptCursor {
+        seq,
+        run: crate::acp::run_id(),
+    })
 }
 
 #[tauri::command(async)]
@@ -540,6 +511,7 @@ pub fn write_transcript(
     };
     let cursor = transcript_cursor(applied_seq);
     let result = crate::storage::StorageService::write_transcript_file(&path, &events, cursor);
+    crate::window_support::note_transcript_save(&session_id, result.is_ok());
     if result.is_ok() {
         if let Some(cursor) = &cursor {
             crate::acp_journal::note_applied(&session_id, cursor.seq);
@@ -649,6 +621,7 @@ pub fn append_transcript_events(
         storage.transcript_path_for(&session_id)?
     };
     let result = crate::storage::StorageService::append_transcript_file(&path, &events, cursor);
+    crate::window_support::note_transcript_save(&session_id, result.is_ok());
     if result.is_ok() {
         if let Some(cursor) = &cursor {
             crate::acp_journal::note_applied(&session_id, cursor.seq);
@@ -673,12 +646,19 @@ pub fn settle_stale_sessions(state: State<'_, AppState>) -> Result<usize, String
     let acp = &state.acp;
     let process_alive = |session_id: &str| Some(acp.is_live(session_id));
     let prompt_in_flight = |session_id: &str| acp.prompt_in_flight(session_id);
+    let live_projects = acp.live_projects_for_settle();
+    if live_projects.as_ref().is_some_and(|ids| ids.is_empty()) {
+        return Ok(0);
+    }
     let mut settled = storage.settle_stale_running(
         crate::app_paths::CHAT_PROJECT_ID,
         process_alive,
         prompt_in_flight,
     )?;
     for project in storage.list_projects()? {
+        if live_projects.as_ref().is_some_and(|ids| !ids.contains(&project.id)) {
+            continue;
+        }
         settled += storage.settle_stale_running(&project.id, process_alive, prompt_in_flight)?;
     }
     if settled > 0 {

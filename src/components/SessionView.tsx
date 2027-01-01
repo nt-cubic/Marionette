@@ -1,3 +1,4 @@
+import { ViewBoundary } from "./ViewBoundary";
 import { useMemo, useState } from "react";
 import { formatTokenCount } from "../lib/sessionStats";
 import { codexGoalControl, type ChiefTask } from "../lib/api";
@@ -13,6 +14,7 @@ import { type StreamPromptHandlers } from "./StreamPromptCard";
 import { MarkdownImageCwdContext } from "./MarkdownBody";
 
 import { TranscriptView, type UserMessageAnchor } from "./TranscriptView";
+import type { PromptEditor } from "../app/usePromptEditors";
 
 export type { ForkAnchor };
 export type { UserMessageAnchor };
@@ -32,22 +34,22 @@ type SessionViewProps = {
   /** Start native login (browser/CLI). */
   onSignIn?: () => void | Promise<void>;
   signInBusy?: boolean;
-  /** Grok: open `grok update` in a console window. */
-  onUpdate?: () => void | Promise<void>;
-  updateBusy?: boolean;
+  onManageAgent?: () => void;
   onTabSelect?: (session: Session) => void;
   onTabClose?: (sessionId: string) => void;
   onNewTab?: () => void;
   onSessionStatusChange?: (status: SessionStatus) => void;
   onCapabilities?: (caps: import("../lib/types").CapabilitySnapshot | null) => void;
   /** P2-UX-4: edit You → truncate following + resend. */
-  onEditResend?: (anchor: UserMessageAnchor, newText: string) => void | Promise<void>;
+  promptEditor: PromptEditor;
+  onEditResend?: (anchor: UserMessageAnchor, newText: string, keepLegacyHint: boolean) => Promise<boolean>;
   /** Fork: copy this dialog up to that reply into a new session. */
   onForkReply?: (anchor: ForkAnchor) => void;
   /** Hand a reply to another dialog, or get one to watch this one. */
-  onShareReply?: (text: string, at: { x: number; y: number }) => void;
+  onShareReply?: (text: string, at: { x: number; y: number; replyId: string }) => void;
+  receiptFor?: (sessionId: string, replyId: string, text: string) => React.ReactNode;
   /** This dialog watches another: send a remark back to it. */
-  sendBack?: { label: string; run: (text: string) => void } | null;
+  sendBack?: { label: string; run: (text: string, replyId: string) => void } | null;
   onOpenRelaySource?: (sessionId: string) => void;
   /** Last ACP activity ms for this session (heartbeat / stale). */
   lastActivityAt?: number | null;
@@ -76,9 +78,10 @@ type SessionViewProps = {
   delegateTasks?: ReadonlyMap<string, ChiefTask>;
   onSubtaskQuote?: (summary: string) => void;
   /** 头部还有未加载的转录历史（尾部优先加载）→ 顶部渲染「加载更早」。 */
+  searchAnchor?: import("../app/useSearchJump").SearchAnchor | null;
   olderCount?: number;
   olderLoading?: boolean;
-  onLoadOlder?: () => void;
+  onLoadOlder?: () => Promise<boolean>;
   onSubtaskRetry?: (childSessionId: string) => void;
   /** Live Plan / Ask waiter — interactive while pending, otherwise a settled card. */
   streamPrompt?: StreamPromptHandlers;
@@ -96,11 +99,12 @@ export function SessionView({
   bannerKind = "auth",
   onSignIn,
   signInBusy = false,
-  onUpdate,
-  updateBusy = false,
+  onManageAgent,
+  promptEditor,
   onEditResend,
   onForkReply,
   onShareReply,
+  receiptFor,
   sendBack = null,
   onOpenRelaySource,
   lastActivityAt = null,
@@ -122,6 +126,7 @@ export function SessionView({
   streamPrompt,
   webReplyWidthPercent = 85,
   onWebReplyWidthChange,
+  searchAnchor,
   olderCount = 0,
   olderLoading = false,
   onLoadOlder,
@@ -141,7 +146,7 @@ export function SessionView({
   }, [events]);
 
   return (
-    <section className="session-view" aria-label="Session view">
+    <section className="session-view" aria-label={session.label || t("workspace.session")}>
 
       {authBanner && (
         <div
@@ -152,14 +157,9 @@ export function SessionView({
             <strong>{bannerKind === "upgrade" ? t("session.needsUpdate") : t("session.needsLogin")}</strong>
             <span>{authBanner}</span>
           </div>
-          {bannerKind === "upgrade" && onUpdate ? (
-            <button
-              className="session-auth-banner__button"
-              type="button"
-              disabled={updateBusy}
-              onClick={() => void onUpdate()}
-            >
-              {updateBusy ? t("session.openingUpdate") : t("session.updateAgent", { name: agent.label })}
+          {bannerKind === "upgrade" ? (
+            <button className="session-auth-banner__button" type="button" onClick={onManageAgent}>
+              {t("agents.manage")}
             </button>
           ) : onSignIn ? (
             <button
@@ -179,21 +179,22 @@ export function SessionView({
       <div className="session-stage">
         <MarkdownImageCwdContext.Provider value={session.cwd ?? null}>
         <div className="session-stage__clean">
+          <ViewBoundary area="transcript" owner={session.id}>
+          {/* Capture scroll against the departing list, before the next
+              session's rows or scroll range can replace it. */}
           <TranscriptView
+            key={session.id}
             agent={agent}
             session={session}
             events={events}
             staffIdentity={staffIdentity}
             staffWork={staffWork}
             authBanner={authBanner}
-            bannerKind={bannerKind}
-            onSignIn={onSignIn}
-            signInBusy={signInBusy}
-            onUpdate={onUpdate}
-            updateBusy={updateBusy}
+            promptEditor={promptEditor}
             onEditResend={onEditResend}
             onForkReply={onForkReply}
             onShareReply={onShareReply}
+            receiptFor={receiptFor}
             sendBack={sendBack}
             onOpenRelaySource={onOpenRelaySource}
             lastActivityAt={lastActivityAt}
@@ -217,10 +218,12 @@ export function SessionView({
             streamPrompt={streamPrompt}
             webReplyWidthPercent={webReplyWidthPercent}
             onWebReplyWidthChange={onWebReplyWidthChange}
+            searchAnchor={searchAnchor}
             olderCount={olderCount}
             olderLoading={olderLoading}
             onLoadOlder={onLoadOlder}
           />
+          </ViewBoundary>
         </div>
         </MarkdownImageCwdContext.Provider>
       </div>

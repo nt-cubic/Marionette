@@ -1,4 +1,5 @@
-import { Pause, Play, Plus, UserRound } from "lucide-react";
+import { useState } from "react";
+import { Pause, Play, Plus, UserRound, X } from "lucide-react";
 import { useT } from "../lib/i18n";
 import { SoftPerson, useSoftStyle } from "./soft/softIcons";
 import type { StaffDisplayState } from "../lib/staffStatus";
@@ -9,6 +10,7 @@ export type StaffRosterState = StaffDisplayState;
 export interface StaffRosterItem {
   staffId: string;
   sessionId?: string | null;
+  agentId?: string;
   name: string;
   title: string;
   displayState: StaffRosterState;
@@ -61,6 +63,10 @@ export function StaffRoster({
 }: StaffRosterProps) {
   const t = useT();
   const soft = useSoftStyle();
+  const [hideIntro, setHideIntro] = useState(() => {
+    try { return localStorage.getItem("marionette.staffIntro.dismissed") === "1"; }
+    catch { return false; }
+  });
   const hasPausableWork = staff.some(
     (member) =>
       member.paused ||
@@ -84,23 +90,32 @@ export function StaffRoster({
               {paused ? <Play size={11} /> : <Pause size={11} />}
             </button>
           ) : null}
-          <button
-            className="shelf-group__add"
-            type="button"
-            title={t("staff.hire")}
-            aria-label={t("staff.hire")}
-            onClick={onHire}
-          >
-            <Plus size={12} />
-          </button>
+          {(staff.length > 0 || hideIntro) && (
+            <button
+              className="shelf-group__add"
+              type="button"
+              title={t("staff.hire")}
+              aria-label={t("staff.hire")}
+              onClick={onHire}
+            >
+              <Plus size={12} />
+            </button>
+          )}
         </div>
       </div>
 
       {staff.length === 0 ? (
-        <button className="staff-roster__empty" type="button" onClick={onHire}>
-          <UserRound size={13} />
-          <span>{t("staff.hireFirst")}</span>
-        </button>
+        !hideIntro && <div className="staff-intro">
+          <button className="staff-intro__add" type="button" onClick={onHire}
+            title={t("shelf.staffTitle") + " · " + t("shelf.staffHint")}>
+            <Plus size={13} aria-hidden />{t("shelf.addStaff")}
+          </button>
+          <button className="staff-intro__hide" type="button" title={t("shelf.hideStaffHint")}
+            aria-label={t("shelf.hideStaffHint")} onClick={() => {
+              setHideIntro(true);
+              try { localStorage.setItem("marionette.staffIntro.dismissed", "1"); } catch { /* session only */ }
+            }}><X size={13} aria-hidden /></button>
+        </div>
       ) : (
         staff.map((member) => {
           const active = Boolean(member.sessionId && member.sessionId === activeSessionId);

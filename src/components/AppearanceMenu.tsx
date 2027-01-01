@@ -40,7 +40,7 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
     height: relaxed ? 3 : 2,
     width,
     borderRadius: 1,
-    background: classic ? "rgba(255,255,255,.28)" : "color-mix(in srgb, var(--text-muted) 34%, transparent)",
+    background: "color-mix(in srgb, var(--text-muted) 40%, transparent)",
   });
   const painted = relaxed
     ? "radial-gradient(80% 90% at 0% 100%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%), radial-gradient(60% 70% at 30% 85%, color-mix(in srgb, var(--text-muted) 24%, transparent), transparent 70%), var(--panel)"
@@ -58,16 +58,13 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
       ? "0 1px 2px color-mix(in srgb, var(--text-strong) 14%, transparent)"
       : "none",
   };
-  const center: CSSProperties = { ...column, background: classic ? "#2a2f36" : "var(--panel-raised)" };
-  if (classic) {
-    column.background = "#1f2329";
-  }
+  const center: CSSProperties = { ...column, background: classic ? "var(--panel-muted)" : "var(--panel-raised)" };
   return (
     <span
       aria-hidden
       style={{
         display: "grid",
-        gridTemplateColumns: "24% 1fr 24%",
+        gridTemplateColumns: "7% 25% minmax(0, 1fr)",
         gap,
         padding: pad,
         ...(fill ? { width: "100%", aspectRatio: "16 / 10" } : { height: 62 }),
@@ -75,13 +72,17 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
         borderRadius: radius,
         overflow: "hidden",
         background: classic
-          ? "#15181c"
+          ? "var(--border)"
           : "color-mix(in srgb, var(--text-strong) 10%, var(--panel))",
         boxShadow: relaxed
           ? "inset 0 0 0 1px color-mix(in srgb, var(--text-strong) 8%, transparent)"
           : "inset 0 0 0 1px var(--border)",
       }}
     >
+      <span style={{ ...column, paddingInline: "18%", background: "var(--panel-soft)" }}>
+        {Array.from({ length: 4 }, (_, index) => <span key={index}
+          style={{ ...lineStyle("100%"), height: 4, ...(index === 0 && { background: "var(--accent)" }) }} />)}
+      </span>
       <span style={column}>
         <span style={lineStyle("70%")} />
         <span style={lineStyle("55%")} />
@@ -98,14 +99,10 @@ export function StyleThumb({ variant, fill = false }: { variant: Style; fill?: b
             height: compact ? 8 : 9,
             borderRadius: compact ? 0 : "0 2px 2px 0",
             borderLeft: "2px solid var(--accent)",
-            background: classic ? "#3a4048" : "var(--panel-raised)",
+            background: "var(--panel-raised)",
+            boxShadow: "0 1px 3px var(--shadow)",
           }}
         />
-      </span>
-      <span style={column}>
-        <span style={lineStyle("66%")} />
-        <span style={lineStyle("48%")} />
-        <span style={lineStyle("58%")} />
       </span>
     </span>
   );

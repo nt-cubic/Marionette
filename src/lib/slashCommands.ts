@@ -81,11 +81,13 @@ export function parseAvailableCommandsUpdate(data: unknown): AvailableCommand[] 
     update.commands;
   if (!Array.isArray(raw)) return [];
   const out: AvailableCommand[] = [];
+  const names = new Set<string>();
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
-    const name = typeof rec.name === "string" ? rec.name.trim() : "";
-    if (!name) continue;
+    const name = typeof rec.name === "string" ? rec.name.trim().replace(/^\/+/, "").trim() : "";
+    if (!name || /[\r\n\t]/.test(name) || names.has(name)) continue;
+    names.add(name);
     const description =
       typeof rec.description === "string" ? rec.description : "";
     let input: AvailableCommand["input"];
@@ -96,7 +98,7 @@ export function parseAvailableCommandsUpdate(data: unknown): AvailableCommand[] 
         input = { hint: hint.trim() };
       }
     }
-    out.push({ name: name.replace(/^\//, ""), description, input });
+    out.push({ name, description, input });
   }
   return out;
 }
@@ -132,13 +134,16 @@ export function filterSlashCommands(
 ): AvailableCommand[] {
   const q = query.toLowerCase();
   if (!q) return commands.slice(0, 12);
-  return commands
-    .filter((c) => {
-      // startsWith is subsumed by includes for a non-empty query.
-      const name = c.name.toLowerCase();
-      return name.includes(q) || c.description.toLowerCase().includes(q);
-    })
-    .slice(0, 12);
+  // Apply the visible limit only after ranking. A description match must
+  // never hide the exact command when a large list lands mid-typing.
+  const groups: AvailableCommand[][] = [[], [], [], []];
+  for (const command of commands) {
+    const name = command.name.toLowerCase();
+    const rank = name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2
+      : command.description.toLowerCase().includes(q) ? 3 : -1;
+    if (rank >= 0 && groups[rank]!.length < 12) groups[rank]!.push(command);
+  }
+  return groups.flat().slice(0, 12);
 }
 
 /** Insert `/name ` (or `/name ` with hint placeholder only as suffix space). */

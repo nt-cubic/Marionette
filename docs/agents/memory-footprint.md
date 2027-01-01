@@ -72,6 +72,14 @@ magpie 120–160MB——前两个是「运行时入场费」，调不掉，能�
    句柄故意持有到进程退出；这个每会话一个、RAII）。沙箱收编 Assign 失败 →
    warn 降级为旧行为。红线：**JobGuard 只许 RAII/terminate()，禁止手动
    CloseHandle**。
+   **Agent 启动的命令**由 `terminal_runtime.rs` 单独管理。不同进程可能使用相同的
+   Agent 会话号。读取、等待、停止和释放都要核对所属的提线木偶对话。
+   退出对话仅释放该对话的命令。启动前和登记前检查发起进程是否仍有效。
+   等待退出不能持有全局登记表锁，也不能把一段时间没有输出当作退出。
+   每个对话只裁剪已退出命令的历史，运行中命令仍需保留。
+   后台列表读取失败时保留上次确认的活跃会话，显示核对中，刷新成功后才更新休眠判断。
+   停止动作携带命令编号和对话编号，未收到确认时提示用户并立即重新查询。
+   用 `terminal_runtime::tests`、工作台 `command-status` 和桌面 S56 复核。
 3. **空闲会话工作集压制（X3）**：前端 60s 巡逻 tick 对「waiting 且安静 ≥2 分钟
    （`sessionSuspend` 的 `TRIM_QUIET_MS`）且不在 busy 豁免集合（子代理/ACP 终端/
    定时发送/待决权限卡）」的会话调 `trim_session_working_set` ——Rust 经 job 枚举
@@ -80,7 +88,10 @@ magpie 120–160MB——前两个是「运行时入场费」，调不掉，能�
    的树上，禁止对 running 会话/主进程/WebView2 进程调用**（活跃流会疯狂换页）。
    不做 LRU 数量上限（用户主权，2026-11-06 定案——别再提）。
 4. **主窗最小化 → webview TrySuspend**（main.rs `MINIMIZE_SUSPENDED`）：Resized
-   事件看 `is_minimized()`，最小化 webview 级 hide、还原 show；Focused(true) 兜底
+   事件看 `is_minimized()`。Windows 先由 `window_suspend.rs` 检查页面是否仍在准备发送。
+   `promptPreparation.ts` 分别跟踪编辑器确认与实际交给 ACP 的过程，消息出现在对话流中时，
+   Agent 可能还在启动。主窗最小化或收进托盘时等发送交接结束，再对 WebView 调用 hide。
+   原生线程不等待脚本回调。恢复时作废待挂起操作并配对 show，Focused(true) 兜底
    resume。**check-then-clear，绝不先 swap 再查最小化**（清了账本却没 resume =
    白屏）。贴边窗口不会最小化，天然不进这条。**挂起期间到达的 ACP 事件不丢**（WebView2 代为
    排队，还原时原样送达——2026-12-06 实测）；真正会丢的是页面不在时发出的事件，见下文「投递持久性」。

@@ -1143,6 +1143,15 @@
   color: var(--text-strong);
 }
 
+.composer .composer-menu--info .session-info__source {
+  font-size: var(--type-meta);
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  padding: 3px 0;
+}
+.composer .composer-menu--info .si-pop__sec .session-info__source { padding: 0 14px 6px; }
 .composer .composer-menu--info .session-info__ctx {
   display: flex;
   align-items: baseline;

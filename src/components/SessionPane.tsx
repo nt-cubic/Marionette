@@ -6,18 +6,24 @@ export const SessionPane = memo(function SessionPane({
   focused,
   onFocus,
   tabs,
+  windowCorner,
+  windowStart,
   children,
 }: {
   leaf: PaneLeaf;
   focused: boolean;
   onFocus: (paneId: string) => void;
   tabs: ReactNode;
+  windowCorner?: boolean;
+  windowStart?: boolean;
   children: ReactNode;
 }) {
   return (
     <div
       className={focused ? "session-pane is-focused" : "session-pane"}
       data-pane-id={leaf.id}
+      data-window-corner={windowCorner || undefined}
+      data-window-start={windowStart || undefined}
       onPointerDownCapture={() => {
         if (!focused) onFocus(leaf.id);
       }}

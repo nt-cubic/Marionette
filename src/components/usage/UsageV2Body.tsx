@@ -29,7 +29,7 @@ import {
 } from "../../lib/usageOverrides";
 import { stashUsageScheduleRequest, type ScheduleAfterResetPayload } from "../../lib/usageSchedule";
 import { engineQuota, revealInFileManager } from "../../lib/api";
-import { cachedEngineQuota, cacheEngineQuota } from "../../lib/quotaCache";
+import { initialQuotaSnapshot, receiveEngineQuota } from "../../lib/quotaCache";
 import { dismissToast, showToast } from "../../lib/toast";
 import { fmtPct } from "./primitives";
 import { UsageHero } from "./UsageHero";
@@ -58,14 +58,6 @@ const RANGES: readonly InsightRange[] = [1, 7, 30, 90, 180];
 
 const VIEWS: readonly UsageView[] = ["cost", "tokens", "limits"];
 
-/** Best-effort quota snapshot: live rows when the engine is up, else the disk cache. */
-function initialQuota(): UsageQuotaState {
-  const cached = cachedEngineQuota();
-  return cached
-    ? { entries: cached.entries, stale: true, savedAt: cached.savedAt }
-    : { entries: [], stale: false, savedAt: null };
-}
-
 export function UsageV2Body({
   onOpenSession,
   onScheduleAfterReset,
@@ -84,7 +76,7 @@ export function UsageV2Body({
   const [detail, setDetail] = useState<SessionRow | null>(null);
   const [view, setView] = useState<UsageView>(readUsageView);
   const [more, setMore] = useState<boolean>(readMoreOpen);
-  const [quota, setQuota] = useState<UsageQuotaState>(initialQuota);
+  const [quota, setQuota] = useState<UsageQuotaState>(initialQuotaSnapshot);
 
   useEffect(() => {
     let alive = true;
@@ -100,22 +92,7 @@ export function UsageV2Body({
     let alive = true;
     void engineQuota(false).then((result) => {
       if (!alive) return;
-      if (result.entries.length === 0) {
-        const cached = cachedEngineQuota();
-        setQuota(
-          cached
-            ? { entries: cached.entries, stale: true, savedAt: cached.savedAt }
-            : { entries: [], stale: false, savedAt: null },
-        );
-        return;
-      }
-      const cached = cachedEngineQuota();
-      cacheEngineQuota(result.entries);
-      setQuota({
-        entries: result.entries,
-        stale: result.stale,
-        savedAt: result.stale ? (cached?.savedAt ?? null) : Date.now(),
-      });
+      setQuota(receiveEngineQuota(result, initialQuotaSnapshot()));
     });
     return () => {
       alive = false;

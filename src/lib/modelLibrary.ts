@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime, type BridgeModel, type BridgeModelsResult } from "./api";
-import { bridgePresetLabel, engineProviderLabel, invalidateBridgeModels } from "./bridge";
+import { bridgePresetLabel, engineProviderLabel, invalidateBridgeModels, withModelReadDeadline } from "./bridge";
 import { modelProviderGroup, modelSourceProviderLabel } from "./modelLabel";
 import { previewSourceScan } from "./mockData";
 import { previewModelSettingsPreferences, previewModelSettingsScan } from "./scene/modelSettingsScene";
@@ -68,6 +68,7 @@ export type LibraryGroup = { key: string; label: string; rows: LibraryRow[] };
 export const DEFAULT_MODEL_PREFERENCES: ModelLibraryPreferences = { hiddenProviders: [], hiddenModels: [], providerOrder: [], modelOrder: {} };
 /** 浏览器预览 / 旧负载没有 `signedIn` 时的稳定空表（引用不变，memo 不白算）。 */
 const NO_SIGN_IN: string[] = [];
+const NO_ENGINE_ACCOUNTS: EngineAccount[] = [];
 const EVENT = "model-library-changed";
 const SOURCES_EVENT = "model-library-sources-changed";
 const settingsPreview = isTauriRuntime() ? null : previewModelSettingsScan();
@@ -89,25 +90,28 @@ function normalize(value: Partial<ModelLibraryPreferences>): ModelLibraryPrefere
 }
 const notify = () => subscribers.forEach(fn => fn());
 
-export async function refreshModelSources(): Promise<SourceScan> {
-  if (!isTauriRuntime()) return scan;
-  scanPromise = invoke<SourceScan>("model_library_scan");
-  try {
-    const next = await scanPromise;
-    // 内容级比较（2026-11-06）：等价的 scan 不再 invalidate + notify——那次
-    // 通知会让所有挂载的 picker 白拉一轮 bridge_list_models，菜单当场闪变
-    // （多源异步换装的次因）。跨窗口广播照发，对端有自己的同款比较。
+/** Initial opens share one scan. A deliberate refresh supersedes earlier
+ * reads, including their menu invalidations and cross-window broadcasts. */
+export function refreshModelSources(): Promise<SourceScan> {
+  if (!isTauriRuntime()) return Promise.resolve(scan);
+  const request: Promise<SourceScan> = withModelReadDeadline(invoke<SourceScan>("model_library_scan")).then(async next => {
+    if (scanPromise !== request) return scanPromise ?? scan;
     const changed = JSON.stringify(scan) !== JSON.stringify(next);
-    scan = next; scannedAt = Date.now();
+    scan = next;
+    scannedAt = Date.now();
     if (changed) { invalidateBridgeModels(); notify(); }
     await emit(SOURCES_EVENT, scan);
     return scan;
-  }
-  catch (error) { scanPromise = null; throw error; }
+  }).finally(() => {
+    if (scanPromise === request) scanPromise = null;
+  });
+  scanPromise = request;
+  return request;
 }
 
-export async function ensureModelSources(): Promise<SourceScan> {
-  if (scanPromise && Date.now() - scannedAt < 15_000) return scanPromise;
+export function ensureModelSources(): Promise<SourceScan> {
+  if (scanPromise) return scanPromise;
+  if (scannedAt && Date.now() - scannedAt < 15_000) return Promise.resolve(scan);
   return refreshModelSources();
 }
 
@@ -156,7 +160,7 @@ export function useModelLibrary(scanOnMount = true) {
     subscribers.add(changed);
     loaded ??= load().catch(e => { loaded = null; throw e; });
     void loaded.catch(e => { if (active) setError(String(e)); });
-    if (scanOnMount && !scanPromise) void refreshModelSources().catch(e => { if (active) setError(String(e)); });
+    if (scanOnMount && !scannedAt && !scanPromise) void ensureModelSources().catch(e => { if (active) setError(String(e)); });
     const disposers: (() => void)[] = [];
     if (isTauriRuntime()) {
       void listen(EVENT, () => { void load().catch(e => { if (active) setError(String(e)); }); }).then(fn => { if (active) disposers.push(fn); else fn(); });
@@ -169,7 +173,7 @@ export function useModelLibrary(scanOnMount = true) {
     }
     return () => { active = false; subscribers.delete(changed); disposers.forEach(fn => fn()); };
   }, [scanOnMount]);
-  return { preferences, sources: scan.sources, warnings: scan.warnings, paths: scan.paths ?? [], aliases: scan.aliases ?? {}, accounts: scan.accounts ?? [], signedIn: scan.signedIn ?? NO_SIGN_IN, familyAccounts: scan.familyAccounts ?? {}, error };
+  return { preferences, sources: scan.sources, warnings: scan.warnings, paths: scan.paths ?? [], aliases: scan.aliases ?? {}, accounts: scan.accounts ?? NO_ENGINE_ACCOUNTS, signedIn: scan.signedIn ?? NO_SIGN_IN, familyAccounts: scan.familyAccounts ?? {}, error };
 }
 
 export function ordered<T>(items: T[], order: string[], key: (item: T) => string, label: (item: T) => string): T[] {
@@ -248,7 +252,7 @@ export function libraryGroups(agentId: string, native: ModelDef[], catalog: Brid
     .filter(a => (groups.get(aliases[`engine:${a.engine}`] ?? `engine:${a.engine}`)?.rows.length ?? 0) > 0)
     .map(a => accountName(a.provider)));
   for (const m of native) {
-    if (m.id.startsWith("marionette/") || m.id.startsWith("marionette::")) continue;
+    if (m.id.startsWith("marionette/") || m.id.startsWith("marionette::") || m.id.startsWith("marionette\\")) continue;
     if ([...groups.values()].some(g => g.rows.some(r => r.native?.id === m.id))) continue;
     if (sources.some(s => s.models.some(row => row.nativeIds[agentId]?.includes(m.id)))) continue;
     const label = modelProviderGroup(m);

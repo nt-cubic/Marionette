@@ -306,6 +306,14 @@ fn usage_path(root: &Path) -> PathBuf {
 
 // ─── config ──────────────────────────────────────────────────────────────
 
+/// A suggestion for an explicit user action. Never call auto_pick_route here:
+/// enabling title generation is not consent to send conversation excerpts.
+pub(crate) fn preferred_model_id() -> Option<String> {
+    let config = read_config_at(&root().ok()?);
+    (config.enabled && config.configured())
+        .then(|| format!("{}/{}", config.source, config.model))
+}
+
 fn read_config_at(root: &Path) -> CheapTextConfig {
     let Ok(text) = fs::read_to_string(config_path(root)) else {
         return CheapTextConfig::default().normalized();

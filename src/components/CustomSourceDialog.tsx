@@ -300,7 +300,7 @@ export function CustomSourceDialog({
           disabled={busy}
           onChange={event => setImageSide(event.target.value)}
         />
-        <small style={{ color: "var(--text-faint)", fontSize: 11.5 }}>{t("creds.csImageSideHint")}</small>
+        <small className="custom-source-dialog__field-hint">{t("creds.csImageSideHint")}</small>
       </label>
       <label className="project-dialog__field">
         <span>{t("v2dialogs.apiKey")}</span>

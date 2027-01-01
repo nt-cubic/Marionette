@@ -1224,7 +1224,7 @@ function CardFoot({
           onToggleTags();
         }}
       >
-        <span aria-hidden>＋</span>
+        <span aria-hidden>+</span>
         {t("memo.tagsAction")}
       </button>
       <span className="memo-box__age">{age}</span>

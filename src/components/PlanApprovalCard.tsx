@@ -4,6 +4,7 @@ import type { PlanApprovalDecision } from "../lib/api";
 import { permissionOptionTone } from "../lib/permissionPlan";
 import { MarkdownBody } from "./MarkdownBody";
 import { useT } from "../lib/i18n";
+import { createPromptDraft } from "./usePromptDraft";
 import type { PermissionOption } from "./PermissionDialog";
 
 export type PlanApprovalPrompt = {
@@ -17,9 +18,14 @@ export type PlanApprovalPrompt = {
   permissionOptions?: PermissionOption[] | null;
 };
 
+const useChanges = createPromptDraft<boolean>();
+const useFeedback = createPromptDraft<string>();
+
 type PlanApprovalCardProps = {
+  draftOwner: PlanApprovalPrompt;
   prompt: PlanApprovalPrompt;
   busy?: boolean;
+  failed?: boolean;
   onAnswer: (decision: PlanApprovalDecision, feedback?: string) => void | Promise<void>;
   onPermissionChoose?: (optionId: string) => void;
 };
@@ -30,14 +36,16 @@ type PlanApprovalCardProps = {
  */
 export function PlanApprovalCard({
   prompt,
+  draftOwner,
   busy = false,
+  failed = false,
   onAnswer,
   onPermissionChoose,
 }: PlanApprovalCardProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [changesOpen, setChangesOpen] = useState(false);
-  const [feedback, setFeedback] = useState("");
+  const [changesOpen, setChangesOpen] = useChanges(draftOwner, () => false);
+  const [feedback, setFeedback] = useFeedback(draftOwner, () => "");
   const inFlight = useRef(false);
   const t = useT();
 
@@ -170,8 +178,8 @@ export function PlanApprovalCard({
         </div>
       )}
 
-      {error && (
-        <p className="plan-approval-card__error">{t("plan.submitFailed")}{error}</p>
+      {(failed || error) && (
+        <p className="plan-approval-card__error" role="alert">{failed ? t("stream.replyFailed") : t("plan.submitFailed") + error}</p>
       )}
     </div>
   );

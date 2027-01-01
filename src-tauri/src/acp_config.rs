@@ -27,7 +27,17 @@ pub(crate) enum ConfigTarget {
 /// One classifier for both directions on purpose: an id this app accepts as
 /// "the model select" while setting must be the same id it parsed as the model
 /// select, or a patch lands on a knob nobody parsed.
-fn config_target_for_id(id: &str) -> ConfigTarget {
+fn config_target_for_id(id: &str, caps: Option<&CapabilitySnapshot>) -> ConfigTarget {
+    // Some adapters call the sandbox "mode" and the actual mode "agent".
+    // The parsed session knows the role even when a bare id is ambiguous.
+    for target in [
+        ConfigTarget::Permission, ConfigTarget::Mode, ConfigTarget::Model,
+        ConfigTarget::Effort, ConfigTarget::Speed,
+    ] {
+        if config_id_is_advertised(caps, target, id) {
+            return target;
+        }
+    }
     match knob_by_id(id) {
         Some(ConfigKnob::Model) => ConfigTarget::Model,
         Some(ConfigKnob::Mode) => ConfigTarget::Mode,
@@ -36,6 +46,21 @@ fn config_target_for_id(id: &str) -> ConfigTarget {
         Some(ConfigKnob::Speed) => ConfigTarget::Speed,
         None => ConfigTarget::Other,
     }
+}
+
+fn check_permission_value(
+    caps: Option<&CapabilitySnapshot>,
+    id: &str,
+    value: &Value,
+) -> Result<(), String> {
+    if let (Some(caps), Some(level)) = (caps, value.as_str()) {
+        if caps.permission_config_id.as_deref() == Some(id)
+            && caps.permission_options.iter().any(|option| option.id == level)
+        {
+            return Ok(());
+        }
+    }
+    Err("This permission level is not available in the current session.".to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +86,10 @@ pub(crate) fn expand_config_updates(
             .as_str()
             .ok_or_else(|| "configId must be a string".to_string())?
             .to_string();
-        let target = config_target_for_id(&id);
+        let target = config_target_for_id(&id, caps);
+        if target == ConfigTarget::Permission {
+            check_permission_value(caps, &id, value)?;
+        }
         return Ok(vec![ConfigUpdate {
             target,
             config_id: Some(id),
@@ -83,10 +111,11 @@ pub(crate) fn expand_config_updates(
     if let Some(mode) = obj.get("mode") {
         updates.push(ConfigUpdate {
             target: ConfigTarget::Mode,
-            config_id: Some(
-                caps.and_then(|c| c.mode_config_id.clone())
-                    .unwrap_or_else(|| "mode".to_string()),
-            ),
+            config_id: caps.and_then(|c| c.mode_config_id.clone()).or_else(|| {
+                // A legacy session/set_mode may coexist with a permission selector named mode.
+                (caps.and_then(|c| c.permission_config_id.as_deref()) != Some("mode"))
+                    .then(|| "mode".to_string())
+            }),
             value: mode.clone(),
         });
     }
@@ -103,6 +132,9 @@ pub(crate) fn expand_config_updates(
     // that advertises no such option gets a clear error rather than a silent
     // no-op — this is the one knob where pretending would be unsafe.
     if let Some(permission) = obj.get("permission") {
+        if let Some(id) = caps.and_then(|c| c.permission_config_id.as_deref()) {
+            check_permission_value(caps, id, permission)?;
+        }
         updates.push(ConfigUpdate {
             target: ConfigTarget::Permission,
             config_id: caps.and_then(|c| c.permission_config_id.clone()),
@@ -721,30 +753,27 @@ pub(crate) fn advertised_context_size(session_response: &Value) -> Option<u64> {
     model_entry_context_size(pick)
 }
 
-pub(crate) fn apply_local_config_change(caps: &mut CapabilitySnapshot, config_id: &str, value: &Value) {
+pub(crate) fn apply_local_config_change(
+    caps: &mut CapabilitySnapshot,
+    target: ConfigTarget,
+    config_id: &str,
+    value: &Value,
+) {
     let text = value
         .as_str()
         .map(str::to_string)
         .or_else(|| value.as_f64().map(|n| n.to_string()));
-    if Some(config_id) == caps.model_config_id.as_deref() || config_id == "model" {
+    if target == ConfigTarget::Model {
         if let Some(text) = text.clone() {
             caps.current_model = Some(text);
         }
     }
-    // Mode aliases: older clients used approval-policy as the mode knob id.
-    if Some(config_id) == caps.mode_config_id.as_deref()
-        || config_id == "mode"
-        || config_id == "approval-policy"
-        || config_id == "approvalPolicy"
-    {
+    if target == ConfigTarget::Mode {
         if let Some(text) = text.clone() {
             caps.current_mode = Some(text);
         }
     }
-    if Some(config_id) == caps.effort_config_id.as_deref()
-        || config_id == "effort"
-        || config_id == "thought_level"
-    {
+    if target == ConfigTarget::Effort {
         if let Some(n) = value.as_f64() {
             caps.current_effort = Some(n);
             caps.current_effort_id = Some(n.to_string());
@@ -756,9 +785,7 @@ pub(crate) fn apply_local_config_change(caps: &mut CapabilitySnapshot, config_id
     // File permission / sandbox: an echo-less agent (no `configOptions` in its
     // response) still changed the level, and the chip has to follow it. Same
     // classifier as everywhere else, so an alias cannot drift apart.
-    if Some(config_id) == caps.permission_config_id.as_deref()
-        || knob_by_id(config_id) == Some(ConfigKnob::Permission)
-    {
+    if target == ConfigTarget::Permission {
         if let Some(text) = text.clone() {
             caps.current_permission = Some(text);
         }
@@ -768,7 +795,7 @@ pub(crate) fn apply_local_config_change(caps: &mut CapabilitySnapshot, config_id
     if let Some(option) = caps
         .speed_options
         .iter()
-        .find(|o| o.config_id == config_id)
+        .find(|o| target == ConfigTarget::Speed && o.config_id == config_id)
         .map(|o| o.id.clone())
     {
         let enabled = value.as_bool().unwrap_or_else(|| {

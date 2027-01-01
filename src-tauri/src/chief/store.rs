@@ -11,8 +11,7 @@
 //!
 //! 纪律：
 //! - 快照与事件都是**本地真相**；Telegram 消息不是事实源。
-//! - tasks.json 坏档 fail-open 成空表 + dev.log warn（事件日志仍在，
-//!   可人工对账）；与 memos index 同姿态。
+//! - 账本损坏只允许只读降级。派活、回写与裁剪必须保留原件，禁止空表覆盖。
 //! - 写全部走 [`crate::storage::write_atomic`]（进程级 .tmp 写锁 + 重试）。
 //! - 测试沙箱：[`set_root_override_for_tests`] + [`SANDBOX_LOCK`]（对齐
 //!   council store 模式——broker 测试与 store 测试共用一把锁）。
@@ -65,34 +64,34 @@ fn warn(scope: &str, message: &str, detail: Option<&str>) {
 
 /// 读 Chief 配置。坏档 / 无档 fail-open 成默认（mode=off，绝不带凭据）。
 pub fn load_config() -> ChiefConfig {
+    load_config_for_edit().unwrap_or_else(|error| {
+        warn(
+            "chief",
+            "chief config unreadable — using defaults",
+            Some(&error),
+        );
+        ChiefConfig::default()
+    })
+}
+
+// An unreadable policy must never become the basis for a write.
+pub fn load_config_for_edit() -> Result<ChiefConfig, String> {
     let _guard = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let path = match config_path() {
-        Ok(path) => path,
-        Err(_) => return ChiefConfig::default(),
+    let failure = |detail: String| {
+        format!(
+            "{} ({detail})",
+            crate::ts!(
+                "无法读取项目权限，请检查 chief/config.json 后重试",
+                "Cannot read project permissions. Check chief/config.json and try again."
+            )
+        )
     };
-    let config = match std::fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str::<ChiefConfig>(&raw) {
-            Ok(config) => config,
-            Err(err) => {
-                warn(
-                    "chief",
-                    "chief config unreadable — using defaults",
-                    Some(&err.to_string()),
-                );
-                ChiefConfig::default()
-            }
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ChiefConfig::default(),
-        Err(err) => {
-            warn(
-                "chief",
-                "chief config read failed — using defaults",
-                Some(&err.to_string()),
-            );
-            ChiefConfig::default()
-        }
-    };
-    config
+    let path = config_path().map_err(failure)?;
+    match std::fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|error| failure(error.to_string())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ChiefConfig::default()),
+        Err(error) => Err(failure(error.to_string())),
+    }
 }
 
 pub fn save_config(config: &ChiefConfig) -> Result<(), String> {
@@ -107,83 +106,74 @@ pub fn save_config(config: &ChiefConfig) -> Result<(), String> {
 
 // ── tasks snapshot ────────────────────────────────────────────────────────
 
-fn decode_tasks(raw: &str) -> Vec<Task> {
-    // 顶层既接受 `{version, tasks:[…]}`，也兜底接受裸数组（手改兼容）。
-    let parsed: Value = match serde_json::from_str(raw) {
-        Ok(value) => value,
-        Err(err) => {
-            warn(
-                "chief",
-                "tasks.json unreadable — starting empty",
-                Some(&err.to_string()),
-            );
-            return Vec::new();
+/// A partial ledger is unsafe for writes, deduplication and budgets. In
+/// particular an older .bak may predate a dispatch, so never replay it here.
+pub(crate) fn try_load_tasks() -> Result<Vec<Task>, String> {
+    let path = tasks_path()?;
+    let invalid = || crate::ts!(
+        "任务记录无法读取，已保留原文件。请检查 chief/tasks.json。",
+        "Task history is unreadable. The original file was preserved. Check chief/tasks.json."
+    );
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            for ext in ["json.bak", "json.corrupt"] {
+                if path.with_extension(ext).try_exists().map_err(|_| invalid())? {
+                    return Err(invalid());
+                }
+            }
+            return Ok(Vec::new());
         }
+        Err(_) => return Err(invalid()),
     };
-    let list = if parsed.is_array() {
+    let mut parsed: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let rows = if parsed.is_array() {
         parsed
     } else {
-        parsed
-            .get("tasks")
-            .cloned()
-            .unwrap_or(Value::Array(Vec::new()))
-    };
-    match serde_json::from_value::<Vec<Task>>(list) {
-        Ok(tasks) => tasks,
-        Err(err) => {
-            warn(
-                "chief",
-                "tasks.json entries unreadable — starting empty",
-                Some(&err.to_string()),
-            );
-            Vec::new()
+        if parsed.get("version").is_some_and(|v| v.as_u64() != Some(1)) {
+            return Err(invalid());
         }
+        parsed.get_mut("tasks").ok_or_else(invalid)?.take()
+    };
+    let mut ids = std::collections::HashSet::new();
+    for row in rows.as_array().ok_or_else(invalid)? {
+        let id = row.get("taskId").and_then(Value::as_str).ok_or_else(invalid)?;
+        if id.trim().is_empty() || !ids.insert(id) { return Err(invalid()); }
     }
+    serde_json::from_value(rows).map_err(|_| invalid())
 }
 
-/// 读任务快照（无锁；调用方在 [`with_tasks`] 里用，或只读场景直接用）。
 pub fn load_tasks() -> Vec<Task> {
-    let path = match tasks_path() {
-        Ok(path) => path,
-        Err(_) => return Vec::new(),
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => decode_tasks(&raw),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => {
-            warn(
-                "chief",
-                "tasks.json read failed — starting empty",
-                Some(&err.to_string()),
-            );
-            Vec::new()
-        }
-    }
-}
-
-fn encode_tasks(tasks: &[Task]) -> String {
-    serde_json::to_string_pretty(&json!({
-        "version": 1,
-        "tasks": tasks,
-    }))
-    .unwrap_or_else(|_| "[]".to_string())
+    try_load_tasks().unwrap_or_else(|reason| {
+        warn("chief", "cannot display task ledger", Some(&reason));
+        Vec::new()
+    })
 }
 
 /// 锁内读-改-写任务快照。转移/幂等检查全部应经由这里，保证单写者。
 pub fn with_tasks<T>(f: impl FnOnce(&mut Vec<Task>) -> Result<T, String>) -> Result<T, String> {
     let _guard = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut tasks = load_tasks();
+    let mut tasks = try_load_tasks()?;
     let result = f(&mut tasks)?;
     save_tasks(&tasks)?;
     Ok(result)
 }
 
 pub fn save_tasks(tasks: &[Task]) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    if tasks.iter().any(|task| task.task_id.trim().is_empty() || !ids.insert(task.task_id.as_str())) {
+        return Err(crate::ts!(
+            "任务编号为空或重复，未写入记录。",
+            "Missing or duplicate task ID. History was left unchanged."
+        ));
+    }
     let path = tasks_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("chief: mkdir failed: {e}"))?;
     }
-    crate::storage::write_atomic(&path, &encode_tasks(tasks))
+    let body = serde_json::to_string_pretty(&json!({ "version": 1, "tasks": tasks }))
+        .map_err(|e| e.to_string())?;
+    crate::storage::write_atomic(&path, &body)
 }
 
 #[cfg(test)]
@@ -254,7 +244,7 @@ pub fn mark_interrupted_on_startup() -> Result<Vec<Task>, String> {
 pub fn prune_ledger(retention_ms: u64) -> Result<usize, String> {
     let _guard = STORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let now = now_ms();
-    let tasks = load_tasks();
+    let tasks = try_load_tasks()?;
     let mut kept: Vec<Task> = Vec::with_capacity(tasks.len());
     let mut dropped = 0usize;
     for task in tasks {
@@ -542,9 +532,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_tasks().len(), 1);
-        // 坏档 fail-open
-        std::fs::write(root.join("tasks.json"), "nope").unwrap();
-        assert!(load_tasks().is_empty());
+        for invalid in ["nope", "{}", "[{}]", r#"{"tasks":[],"version":2}"#, r#"[{"taskId":"a"},{"taskId":"a"}]"#] {
+            let path = root.join("tasks.json");
+            std::fs::write(&path, invalid).unwrap();
+            assert!(try_load_tasks().is_err());
+            assert!(with_tasks::<()>(|_| unreachable!()).is_err());
+            assert!(prune_ledger(1000).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        }
         set_root_override_for_tests(None);
         drop(guard);
         std::fs::remove_dir_all(&root).ok();

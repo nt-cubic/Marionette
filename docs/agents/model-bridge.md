@@ -384,14 +384,22 @@ key-plan → ZCode 个人 provider 层（`~/.zcode/v2/provider_config.json` 的
 - **订阅详情可直接登录**：未登录时给「登录」按钮，走 `start_agent_login`
   （claude-code / codex / grok-build / antigravity 各自的登录流程，antigravity 是
   一次性 ACP authenticate），登录在它自己的窗口里完成，8 秒后自动刷新一次、也可手点。
-- **Ctrl K 前两项固定**：「开始使用（引导）」→「模型设置」；其它动作排在后面。
-  模型设置的常驻实例在 ProjectShelf，Ctrl K 通过 `lib/modelSettings.ts` 的
-  `MODEL_SETTINGS_EVENT` 请求打开（别为此把对话框提升到 App 再复制状态）。
-- **首启引导**：一页式，不做向导。自动检测已登录订阅 / 已有 API 来源 / 已启用 agent：
-  有任意一条 → 主按钮「开始第一场对话」（当前 agent 默认模型，不强制先配来源）；
-  一条都没有 → 三条路（登录订阅 / 加 API Key 或自定义来源 / 先直接看看）。自动弹出
-  条件：**没有任何会话**且没点过跳过（localStorage `marionette-getting-started-v1`）；
-  Ctrl K「开始使用」随时重开。引导里的「打开模型设置」自己挂一份 ModelSettingsDialog。
+- **Ctrl K** 空查询先列出至多四个最近对话，再列快捷操作。输入「安装」或「依赖」可找到设置里的 Agent 管理。
+  模型设置仍走 `lib/modelSettings.ts` 的 `MODEL_SETTINGS_EVENT`，Agent 管理走 `requestOpenSettings("agent-management")`。
+- **首启引导** 每步只问一件事。没有会话且未跳过时显示，也能从 Ctrl K 重开。只有一个可用 Agent 或者已有模型来源时，跳过相应步骤。
+  无可用 Agent 时打开设置，返回后根据最新本机状态显示选择。创建对话时传入明确选择的 id，只有创建成功或主动跳过才写入 `marionette-getting-started-v1`。失败保留当前步骤。
+- **Agent 管理** 由 `src/lib/agentEnvironment.ts` 统一维护本机状态与进行中的任务。启动时读取本机命令和版本，设置页负责查询可用更新、检查环境、安装、修复与自定义 Agent。切换对话或重开设置不能重复安装。
+  对话选择器只读可用状态。没有绑定的空白页可以使用首个可用 Agent，失效的显式绑定必须由用户重新选择。切勿把缺失的自定义 id 替换成第一项。
 - 回归：`npx tsc --noEmit`、`node scripts/verify-all.mjs`、
   `cargo test --features engine-rust --bin marionette`（新命令不改网关合同）。
 
+
+### 分组预设与发送时的模型确认
+
+- 在分组里编辑预设不会切换已有会话。直接选择原生模型时保留原生映射，选共享来源时以来源和模型的组合为准。新会话从分组取默认值，后续模型选择仍由会话持有。
+- `acp_route.rs` 在启动需要注入来源的进程前检查配置。Claude Code、Codex、Grok Build、Antigravity 的进程启动绑定与当前绑定须一致。OpenCode、DeepSeek、Pi、ZCode、Grok Build 的共享模型 ID 还要与 Agent 实际确认的 ID 匹配。Grok Build 两项都检查。
+- 启动或发送时缺少所需的来源、密钥或模型确认，就显示重连或重选提示，保留用户的选择。模型列表刷新不能把请求发到其他账号或默认来源。
+- 检查入口见 `cargo test --bin marionette acp_route` 与 `node scripts/verify-durability-e2e.mjs --only S26,S28`。投递前失败与回执不明的区别见 [投递持久性](delivery-durability.md)。
+
+- `capabilityCache.ts` 按 Agent 区分模型目录，另按原生模型 ID 记录最近 12 个模型的推理与速度菜单。过期、未知和老缓存只用于恢复仍有依据的信息。实时协商尚未切到目标模型时，不展示其他模型的档位。连接后以 Agent 最新结果为准。
+- 分组可以保存指定模型的力度，点「跟随模型」可以清除。分组编辑器只读取匹配的菜单，在用户保存分组前不会改变已有会话。原生模型名称与输入框一致，标题保留原始 ID。

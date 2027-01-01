@@ -175,6 +175,8 @@ pub struct Task {
     pub title: String,
     pub goal: String,
     pub project_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
     pub worker_session_id: Option<String>,
     pub agent_id: String,
     pub model: Option<String>,
@@ -240,6 +242,8 @@ pub struct Task {
     /// Optional host-enforced budget. Zero means unlimited.
     pub max_model_calls: u32,
     pub max_cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<super::budget::TaskBudget>,
 }
 
 impl Default for Task {
@@ -253,6 +257,7 @@ impl Default for Task {
             title: String::new(),
             goal: String::new(),
             project_id: String::new(),
+            space_id: None,
             worker_session_id: None,
             agent_id: String::new(),
             model: None,
@@ -287,6 +292,7 @@ impl Default for Task {
             workspace_branch: None,
             max_model_calls: 0,
             max_cost_usd: 0.0,
+            budget: None,
         }
     }
 }

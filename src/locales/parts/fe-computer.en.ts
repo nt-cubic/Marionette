@@ -2,7 +2,11 @@
 export const en = {
   "computer.title": "Computer Use · Share windows",
   "computer.hint":
-    "Once shared, the agent can see (read) or operate (click/type) the window. Agent-initiated requests surface as permission cards in the conversation; this panel is your manual entry.",
+    "Read-only lets an agent see a window. Control also allows clicks and typing. You can review requests from agents directly in the conversation.",
+  "computer.desktopOnly": "Open the Marionette desktop app to view and share windows.",
+  "computer.loading": "Checking window sharing…",
+  "computer.readFailed": "Couldn’t check sharing. Refresh to try again. Stop all is still available.",
+  "computer.stopFailed": "Couldn’t confirm that sharing stopped. Select Stop all again, then refresh to check.",
   "computer.installIntro": "First use downloads the action engine (~35MB, from the open-source trycua/cua project; SHA-256 verified, installed under ~/.marionette/cua/). Never downloaded unless you use this feature.",
   "computer.installButton": "Download and install engine",
   "computer.progressMb": "Downloading {done} / {total} MB",

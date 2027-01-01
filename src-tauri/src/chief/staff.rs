@@ -475,6 +475,18 @@ impl StaffRegistry {
         self.legacy_migration_completed_at == CORRUPT_REGISTRY_MARKER
     }
 
+    /// Startup can still open ordinary conversations if the roster is
+    /// unavailable. Never treat that fallback as an editable empty roster.
+    pub fn require_readable(&self) -> Result<(), String> {
+        if self.is_corrupt() {
+            return Err(crate::ts!(
+                "无法读取员工名册，已保留原文件。请检查 staff.json 后重试。",
+                "Could not read the staff list. The original file is intact. Check staff.json and try again."
+            ));
+        }
+        Ok(())
+    }
+
     /// 旧版只有单个 `config.chiefSessionId`。只创建一个稳定员工；已有
     /// 注册表时该函数返回注册表本身，调用方不应在启动恢复中重复迁移。
     pub fn from_legacy_chief_session(session_id: Option<&str>) -> Self {
@@ -630,8 +642,15 @@ fn decode_registry(raw: &str) -> Result<StaffRegistry, String> {
             staff,
         }
     } else {
+        if !value.get("staff").is_some_and(Value::is_array) {
+            return Err("missing staff list".to_string());
+        }
         serde_json::from_value::<StaffRegistry>(value).map_err(|error| error.to_string())?
     };
+    if registry.version > STAFF_REGISTRY_VERSION {
+        return Err("unrecognized staff registry version".to_string());
+    }
+    registry.require_readable()?;
     registry.validate()?;
     Ok(registry.normalized())
 }
@@ -646,7 +665,7 @@ fn load_unlocked() -> StaffRegistry {
     };
     let path = match staff_path() {
         Ok(path) => path,
-        Err(_) => return StaffRegistry::default(),
+        Err(_) => return corrupt(),
     };
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
@@ -682,6 +701,7 @@ pub fn load() -> StaffRegistry {
 }
 
 fn save_unlocked(registry: &StaffRegistry) -> Result<(), String> {
+    registry.require_readable()?;
     let registry = registry.clone().normalized();
     registry.validate()?;
     let path = staff_path()?;
@@ -693,10 +713,12 @@ fn save_unlocked(registry: &StaffRegistry) -> Result<(), String> {
     crate::storage::write_atomic(&path, &body)
 }
 
+#[cfg(test)]
 pub fn save(registry: &StaffRegistry) -> Result<(), String> {
     let _guard = REGISTRY_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    load_unlocked().require_readable()?;
     save_unlocked(registry)
 }
 
@@ -708,6 +730,7 @@ pub fn with_registry<T>(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut registry = load_unlocked();
+    registry.require_readable()?;
     let result = operation(&mut registry)?;
     save_unlocked(&registry)?;
     Ok(result)
@@ -803,6 +826,25 @@ mod tests {
             CORRUPT_REGISTRY_MARKER
         );
         assert!(corrupt.is_corrupt());
+        // A transient read failure may look like an empty roster. Neither
+        // adding a member nor a stale previously loaded copy may replace it.
+        let changed = with_registry(|registry| registry.add(profile("staff_b", "session_b")));
+        assert!(
+            changed.is_err(),
+            "a write after a failed read replaced staff.json"
+        );
+        assert!(save(&loaded).is_err(), "a stale copy replaced staff.json");
+        let path = staff_path().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+        for raw in ["{}", r#"{"members":[]}"#, r#"{"version":9999,"staff":[]}"#] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(with_registry(|_| Ok(())).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        std::fs::write(&path, json).unwrap();
+        assert!(load().is_staff_session("session_a"));
+        with_registry(|registry| registry.add(profile("staff_b", "session_b"))).unwrap();
+        assert_eq!(load().staff.len(), 2);
         set_root_override_for_tests(None);
         let _ = std::fs::remove_dir_all(root);
     }

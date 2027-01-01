@@ -7,10 +7,10 @@ import type {
 import type {
   StaffHireDraft,
   StaffProjectDraftPolicy,
-} from "../components/StaffHireDialog";
+} from "./staffEditor";
 import type { StaffRosterItem, StaffRosterState } from "../components/StaffRoster";
 import { projectStaffStatus } from "./staffStatus";
-import { selectStaffWorkbench } from "./staffWorkbench";
+import { selectStaffWorkbench, tasksForStaff } from "./staffWorkbench";
 
 export function staffForSession(
   staff: readonly StaffProfile[],
@@ -50,12 +50,7 @@ export function buildStaffRoster(
   now: number = Date.now(),
 ): StaffRosterItem[] {
   return staff.map((member) => {
-    const memberTasks = member.sessionId
-      ? tasks.filter(
-          (task) =>
-            task.staffId === member.staffId || task.chiefSessionId === member.sessionId,
-        )
-      : tasks.filter((task) => task.staffId === member.staffId);
+    const memberTasks = tasksForStaff(tasks, member.staffId, member.sessionId);
     const projected = projectStaffStatus(memberTasks, {
       commitments: commitmentsByStaff.get(member.staffId) ?? [],
       now,
@@ -72,6 +67,7 @@ export function buildStaffRoster(
     return {
       staffId: member.staffId,
       sessionId: member.sessionId,
+      agentId: member.agentId,
       name: member.name,
       title: member.title,
       displayState: projected.displayState as StaffRosterState,
@@ -150,7 +146,7 @@ export function staffProfileFromDraft(
     allowTelegram: draft.allowTelegram,
     pausedUntilUserResumes: existing?.pausedUntilUserResumes ?? false,
     createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
+    updatedAt: existing?.updatedAt ?? now,
   };
 }
 

@@ -31,8 +31,10 @@ export const zh = {
   "session.webReplyWidthTitle": "GPT 回复宽度：{n}%",
   "session.webReplyWidth": "GPT 回复宽度",
   "session.replyTokens": "{tokens} tok",
+  "session.unknownAuthor": "助手",
   "session.handoffRule": "交接给 {agent} · 摘要随下一条消息发送",
   "session.handoffSoftTarget": "交接给 {agent}",
+  "session.handoffSoftCarryOne": "· 带上摘要和 1 处改动",
   "session.handoffSoftCarry": "· 带上摘要和 {count} 处改动",
   "session.handoffSoftCarryNone": "· 带上摘要",
   "session.subtaskRunning": "进行中",
@@ -105,6 +107,8 @@ export const zh = {
 
   "stream.pendingReply": "待回复",
   "stream.skipped": "已跳过",
+  "stream.replyFailed": "未能提交，请重试。你的选择和填写内容已保留。",
+  "stream.interrupted": "已中断 · Agent 连接已结束",
   "stream.timedOut": "已超时",
   "stream.answered": "已回复",
   "stream.selected": "已选择",
@@ -156,7 +160,7 @@ export const zh = {
   "perm.eyebrow": "需要你批准",
   "perm.fromSession": "来自对话：{label}",
 
-  "session.tabGroupChat": "聊天",
+  "session.tabGroupChat": "对话",
   "session.tabGroupOther": "其它",
   "session.tabGroupToggle": "折叠或展开「{name}」分组",
   "session.tabMenuClose": "关闭标签",

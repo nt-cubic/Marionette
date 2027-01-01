@@ -21,6 +21,7 @@ import {
   resetTranscriptScrollSnaps,
   resolveScrollAnchorTop,
   stepFollow,
+  stepBottomGlide,
   type FollowState,
   TRANSCRIPT_NEAR_BOTTOM_PX,
   TRANSCRIPT_RESTICK_PX,
@@ -36,7 +37,9 @@ import {
   resetVirtualSizeCache,
   serializeSizeStore,
   sizeMapForKey,
+  shiftVirtualSizes,
 } from "../src/lib/virtualSizeCache.ts";
+import { countPrependedRows } from "../src/lib/useHistoryOrigin.ts";
 import { isSelectionDrag } from "../src/lib/selectionGesture.ts";
 
 let passed = 0;
@@ -45,6 +48,27 @@ function check(name: string, fn: () => void) {
   passed += 1;
   console.log(`  ok  ${name}`);
 }
+
+check("prepended height estimates follow the same rows without mutating a committed viewport", () => {
+  const old = new Map([[0, 96], [4, 327.5]]);
+  assert.equal(shiftVirtualSizes(old, 0), old);
+  const shifted = shiftVirtualSizes(old, 132);
+  assert.deepEqual([...shifted], [[132, 96], [136, 327.5]]);
+  shifted.set(132, 202);
+  assert.deepEqual([...old], [[0, 96], [4, 327.5]]);
+});
+
+check("paging counts visible rows, including a tool run split across pages", () => {
+  const rows = [
+    { kind: "row", index: 0 },
+    { kind: "activity", items: [{ index: 1 }, { index: 2 }, { index: 3 }] },
+    { kind: "delivery" },
+    { kind: "row", index: 4 },
+  ] as const;
+  assert.equal(countPrependedRows(rows, 0), 0);
+  assert.equal(countPrependedRows(rows, 3), 1);
+  assert.equal(countPrependedRows(rows, 4), 3);
+});
 
 check("near-bottom uses the chat slack", () => {
   assert.equal(TRANSCRIPT_NEAR_BOTTOM_PX, 80);
@@ -183,6 +207,30 @@ check("explicit jump-to-bottom owns the camera while the virtual tail grows", ()
   );
   assert.equal(next.stickToBottom, true);
   assert.equal(next.released, false);
+});
+
+check("a jump lands on rounded scroll offsets and follows late measurements", () => {
+  for (const scale of [1, 1.25, 1.5, 2]) {
+    for (const hz of [60, 120, 165, 240]) {
+      let at = 54_555, last = at, velocity = 0, target = 55_801;
+      let landed = false;
+      for (let i = 0; i < hz; i++) {
+        const correction = i === 5 ? 112 : 0;
+        target += correction + (i === 9 ? 370 : 0);
+        const next = stepBottomGlide(at, velocity, last, last + correction, target, 1 / hz);
+        assert(next.at >= at && next.at <= target);
+        at = next.at;
+        last = Math.round(at * scale) / scale;
+        velocity = next.velocity;
+        if (next.landed) {
+          landed = true;
+          assert.equal(at, target);
+          break;
+        }
+      }
+      assert(landed, "stuck at " + (target - last) + "px for scale " + scale + " and " + hz + "Hz");
+    }
+  }
 });
 
 check("snap persists the live stick flag, not the 80px guess", () => {

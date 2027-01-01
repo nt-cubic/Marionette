@@ -16,11 +16,11 @@
  *
  * Protocol (HTTP long-poll, no WebSocket dependency):
  *   POST /hello              { client, bootId, href }
- *   GET  /next?client=&n=    -> { id, op, args } | { id: null } after 25s
+ *   GET  /next?client=&bootId=&n=    -> { id, op, args } | { id: null } after 25s
  *   POST /result             { client, id, ok, result }
  */
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { listProjects, listSessions } from "../lib/api";
 import {
   openDetachedSessionWindow,
@@ -28,9 +28,12 @@ import {
   requestMergeBack,
 } from "../lib/detachedWindow";
 import { SPEC_ACTION_EVENT } from "../lib/specSchema";
+import { readStoredDraft } from "../lib/promptDraft";
+import { SEEN_IMAGE_DRAG_TYPE, encodeSeenImageDrag } from "../lib/seenImageDrag";
 import { getSessionUpdate, getSessionUpdateKind } from "../lib/acpTranscript";
 import type { Session } from "../lib/types";
-import { saveUiRestore } from "../lib/uiRestore";
+import { loadUiRestore, saveUiRestore } from "../lib/uiRestore";
+import { migrateFromFlat, serialize, splitPane } from "../lib/splitWorkspace";
 
 type E2EWindow = Window & { __e2eMarker?: string };
 
@@ -75,19 +78,37 @@ async function findSession(sessionId: string): Promise<Session> {
 }
 
 const composerArea = () =>
-  document.querySelector<HTMLElement>('[aria-label="Prompt composer"]');
+  document.querySelector<HTMLElement>('.composer__editor[role="textbox"][contenteditable="true"]');
 const sendButtons = () =>
   Array.from(document.querySelectorAll<HTMLButtonElement>("button.send-button")).map(
     (button) => `${button.className} | ${button.title} | ${button.getAttribute("aria-label")}`,
   );
 
 /** Prefill through the same event spec-card buttons use, then hand back the enabled Send button. */
-async function readySendButton(text: string): Promise<HTMLButtonElement> {
+async function readySendButton(text: string, immediate = false): Promise<HTMLButtonElement> {
   window.dispatchEvent(new CustomEvent<string>(SPEC_ACTION_EVENT, { detail: text }));
-  const button = await waitFor<HTMLButtonElement>(
-    () => document.querySelector<HTMLButtonElement>("button.send-button--send.is-ready"),
-    5000,
-  );
+  const ready = () => {
+    // A draft restored on reload can already have an enabled Send button.
+    // Wait for this prompt to reach its own editor before clicking.
+    const area = composerArea();
+    if (!area || area.textContent !== text) return null;
+    return area.closest(".composer")?.querySelector<HTMLButtonElement>("button.send-button--send.is-ready") ?? null;
+  };
+  // S45 clicks on the first available paint. A 100 ms polling interval
+  // masks a first send that beats all Agent handshake events to disk.
+  const button = immediate ? await new Promise<HTMLButtonElement | null>(resolve => {
+    const observer = new MutationObserver(check);
+    const timeout = window.setTimeout(() => { observer.disconnect(); resolve(null); }, 5000);
+    function check() {
+      const button = ready();
+      if (!button) return;
+      observer.disconnect();
+      window.clearTimeout(timeout);
+      resolve(button);
+    }
+    observer.observe(document.body, { subtree: true, attributes: true, childList: true, characterData: true });
+    check();
+  }) : await waitFor<HTMLButtonElement>(ready, 5000);
   if (!button) {
     const area = composerArea();
     const hasVal = area instanceof HTMLTextAreaElement ? Boolean(area.value) : Boolean(area?.textContent);
@@ -99,8 +120,8 @@ async function readySendButton(text: string): Promise<HTMLButtonElement> {
 }
 
 /** Prefill through the same event spec-card buttons use, then click Send. */
-async function sendFromComposer(text: string): Promise<boolean> {
-  (await readySendButton(text)).click();
+async function sendFromComposer(text: string, immediate = false): Promise<boolean> {
+  (await readySendButton(text, immediate)).click();
   return true;
 }
 
@@ -155,9 +176,8 @@ type FrameRun = {
    */
   laid: { at: number; bottom: number }[];
   resizeObserver: ResizeObserver | null;
-  watchedRow: Element | null;
-  /** Direct children of the transcript when `watchedRow` was last looked up. */
-  watchedCount: number;
+  rowsObserver: MutationObserver | null;
+  resizeErrors: number;
   ticks: number;
   /** When reply text chunks reached the page, for the arrival cadence. */
   arrivals: number[];
@@ -165,6 +185,8 @@ type FrameRun = {
   arrivedChars: number;
   longTasks: { at: number; ms: number }[];
   observer: PerformanceObserver | null;
+  frameObserver: PerformanceObserver | null;
+  blockingFrames: PerformanceEntry[];
   visibility: Set<string>;
   anchor: { row: HTMLElement; key: string | null; top: number } | null;
   anchorAt: number;
@@ -172,15 +194,24 @@ type FrameRun = {
   edge: EdgeMark | null;
   edgeJumps: number[];
   edgeUnresolved: number;
-  /** Running subagents: rows of the old strip above the composer (must stay 0), and every height their cards had. */
-  workers: { dockMaxRows: number; cardHeights: Set<number> };
+  /** The single attached summary must track simultaneous workers without adding a second strip. */
+  workers: { dockMaxRows: number; summaries: number; running: number; cardHeights: Set<number> };
 };
 let frameRun: FrameRun | null = null;
+function recordResizeError(event: ErrorEvent) {
+  if (frameRun && event.message?.startsWith("ResizeObserver loop")) frameRun.resizeErrors++;
+}
 
 const dockRowCount = () => document.querySelectorAll(".worker-dock__row").length;
 
 function trackWorkers(run: FrameRun): void {
   run.workers.dockMaxRows = Math.max(run.workers.dockMaxRows, dockRowCount());
+  const summaries = document.querySelectorAll<HTMLElement>('.composer-slot__input .crew__trigger[data-state="running"]');
+  run.workers.summaries = Math.max(run.workers.summaries, summaries.length);
+  if (summaries.length) {
+    const count = Number(summaries[0]?.textContent?.match(/\d+/)?.[0] ?? 0);
+    run.workers.running = Math.max(run.workers.running, count);
+  }
   for (const card of document.querySelectorAll<HTMLElement>(".event-card.is-tool-working-block")) {
     run.workers.cardHeights.add(card.offsetHeight);
   }
@@ -556,31 +587,51 @@ const OPS: Record<string, Op> = {
     (window as E2EWindow).__e2eMarker = String(value);
     return String(value);
   },
-  send: async ({ text }) => {
+  enqueue: async ({ text }) => {
+    const primary = await readySendButton(String(text));
+    primary.closest(".composer")?.querySelector<HTMLButtonElement>("button.send-button--options")?.click();
+    const row = await waitFor(() =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>(".composer-menu--send .composer-menu__queue-row")).pop(), 2000);
+    if (!row || row.disabled) throw Error("cannot enqueue");
+    row.click();
+    if (!await waitFor(() => document.querySelector(".queued-strip__row"), 3000)) throw Error("not queued");
+    return true;
+  },
+  schedule: async ({ text, atMs }) => {
+    if (typeof text !== "string" || typeof atMs !== "number") throw new Error("invalid schedule");
+    const primary = await readySendButton(text);
+    primary.closest(".composer")?.querySelector<HTMLButtonElement>("button.send-button--options")?.click();
+    const field = await waitFor(() => document.querySelector<HTMLInputElement>(".composer-menu__schedule input"), 3000);
+    if (!field) throw new Error("missing date field");
+    const date = new Date(atMs);
+    const value = new Date(atMs - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(50);
+    const schedule = field.parentElement?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    if (!schedule || Date.parse(field.value) !== Date.parse(value)) throw new Error("invalid scheduled date " + field.value);
+    schedule.click();
+    if (!await waitFor(() => document.querySelector(".queued-strip"), 5000)) throw new Error("no scheduled card");
+    return true;
+  },
+  send: async ({ text, immediate }) => {
     if (typeof text !== "string" || !text.trim()) throw new Error("send: text is required");
-    return sendFromComposer(text);
+    return sendFromComposer(text, immediate === true);
   },
   /** `send`, and how many frames passed before the You card was in the DOM. */
   sendTimed: async ({ text }) => {
     if (typeof text !== "string" || !text.trim()) throw new Error("sendTimed: text is required");
     const list = transcriptList();
-    const userCards = () => {
-      const all = document.getElementsByClassName("event-card--user_message");
-      if (!list) return all.length;
-      let total = 0;
-      for (let index = 0; index < all.length; index += 1) {
-        if (list.contains(all[index]!)) total += 1;
-      }
-      return total;
-    };
+    // Virtual rows can leave the DOM in the same commit as a new user card.
+    const userCards = () => Array.from((list ?? document).getElementsByClassName("event-card--user_message"));
     const button = await readySendButton(text);
-    const before = userCards();
+    const before = new Set(userCards());
     const clickedAt = performance.now();
     const card = await new Promise<{ frames: number; ms: number } | null>((resolve) => {
       let frames = 0;
       const tick = () => {
         frames += 1;
-        if (userCards() > before) {
+        if (userCards().some(card => !before.has(card) && card.textContent?.includes(text.slice(0, 12)))) {
           resolve({ frames, ms: Math.round(performance.now() - clickedAt) });
           return;
         }
@@ -596,7 +647,7 @@ const OPS: Record<string, Op> = {
     return { card };
   },
   /** Begin sampling the frame the page is about to paint (see `framesStop`). */
-  framesStart: () => {
+  framesStart: ({ trace }) => {
     if (frameRun) throw new Error("frames: a run is already in progress");
     const run: FrameRun = {
       raf: 0,
@@ -605,13 +656,15 @@ const OPS: Record<string, Op> = {
       samples: [],
       laid: [],
       resizeObserver: null,
-      watchedRow: null,
-      watchedCount: -1,
+      rowsObserver: null,
+      resizeErrors: 0,
       ticks: 0,
       arrivals: [],
       arrivedChars: 0,
       longTasks: [],
       observer: null,
+      frameObserver: null,
+      blockingFrames: [],
       visibility: new Set<string>(),
       anchor: null,
       anchorAt: -1,
@@ -619,8 +672,18 @@ const OPS: Record<string, Op> = {
       edge: null,
       edgeJumps: [],
       edgeUnresolved: 0,
-      workers: { dockMaxRows: 0, cardHeights: new Set() },
+      workers: { dockMaxRows: 0, summaries: 0, running: 0, cardHeights: new Set() },
     };
+    // Keep script attribution only for opt-in traces. A slow frame can be
+    // caused by one task, by layout, or by several smaller callbacks.
+    if (trace && PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame")) {
+      run.frameObserver = new PerformanceObserver(entries => {
+        for (const entry of entries.getEntries()) {
+          if (run.blockingFrames.length < 80) run.blockingFrames.push(entry);
+        }
+      });
+      run.frameObserver.observe({ type: "long-animation-frame" });
+    }
     // Blocks over 50ms: the stalls a frame-by-frame view cannot tell apart.
     try {
       if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {
@@ -633,6 +696,7 @@ const OPS: Record<string, Op> = {
       /* no longtask entries on this runtime: the frame deltas still tell the story */
     }
     frameRun = run;
+    window.addEventListener("error", recordResizeError);
     // The transcript's last row is the one that grows. Resize callbacks run
     // after layout and before paint, and observers are notified in the order
     // they were created — so this one is re-created whenever the app rebuilds
@@ -644,21 +708,24 @@ const OPS: Record<string, Op> = {
       run.laid.push({ at: performance.now(), bottom: list.scrollHeight - list.scrollTop - list.clientHeight });
     };
     if (run.list && typeof ResizeObserver !== "undefined") {
-      run.resizeObserver = new ResizeObserver(onLaid);
+      const list = run.list;
+      // A virtual jump may swap rows without changing their count. Detach
+      // before the browser reports the old row's disappearance at size zero.
+      const watchTail = () => {
+        let row = list.lastElementChild;
+        while (row && !row.hasAttribute("data-unit-key")) row = row.previousElementSibling;
+        run.resizeObserver?.disconnect();
+        run.resizeObserver = new ResizeObserver(onLaid);
+        if (row) run.resizeObserver.observe(row);
+      };
+      watchTail();
+      run.rowsObserver = new MutationObserver(watchTail);
+      run.rowsObserver.observe(list, { childList: true });
     }
     const tick = (at: number) => {
       if (frameRun !== run) return;
       run.visibility.add(document.visibilityState);
       const { list } = run;
-      if (run.resizeObserver && list && list.childElementCount !== run.watchedCount) {
-        run.watchedCount = list.childElementCount;
-        const rows = list.querySelectorAll("[data-unit-key]");
-        const last = rows.length > 0 ? rows[rows.length - 1]! : null;
-        run.resizeObserver.disconnect();
-        run.resizeObserver = new ResizeObserver(onLaid);
-        run.watchedRow = last;
-        if (last) run.resizeObserver.observe(last);
-      }
       run.ticks += 1;
       run.samples.push({
         at,
@@ -711,7 +778,10 @@ const OPS: Record<string, Op> = {
     frameRun = null;
     cancelAnimationFrame(run.raf);
     run.observer?.disconnect();
+    run.frameObserver?.disconnect();
+    run.rowsObserver?.disconnect();
     run.resizeObserver?.disconnect();
+    window.removeEventListener("error", recordResizeError);
     const samples = run.samples;
     const end = samples.length > 0 ? samples[samples.length - 1]!.at : run.startedAt;
     // The streaming stretch: from the first Reply text on screen to the last
@@ -735,8 +805,12 @@ const OPS: Record<string, Op> = {
     const relative = (time: number) => Math.round(time - run.startedAt);
     return {
       visibility: [...run.visibility],
+      resizeErrors: run.resizeErrors,
       workers: {
         dockMaxRows: run.workers.dockMaxRows,
+        summaries: run.workers.summaries,
+        running: run.workers.running,
+        summaryEnd: document.querySelectorAll('.composer-slot__input .crew__trigger[data-state="running"]').length,
         dockEndRows: dockRowCount(),
         cardHeights: [...run.workers.cardHeights],
       },
@@ -767,6 +841,8 @@ const OPS: Record<string, Op> = {
               prevH: samples.map((sample) => Math.round(sample.prevH)),
               prevKind: samples.map((sample) => sample.prevKind),
               spare: samples.map((sample) => Math.round(sample.spare)),
+              highlighted: document.querySelectorAll(".md-code .shiki").length,
+              blockingFrames: run.blockingFrames.map(frame => ({ ...frame.toJSON(), at: relative(frame.startTime) })),
               laidAt: run.laid.map((row) => relative(row.at)),
               laidBottom: run.laid.map((row) => Math.round(row.bottom)),
               scrollTaps: scrollTap ? scrollTap.entries.slice() : null,
@@ -947,13 +1023,22 @@ const OPS: Record<string, Op> = {
     return "parking";
   },
   /** Open a dialog the way a relaunch would: restore snapshot, then reload. */
-  open: ({ sessionId, projectId, tabs }) => {
+  snapshot: () => loadUiRestore(),
+  open: ({ sessionId, projectId, tabs, split }) => {
     if (typeof sessionId !== "string" || typeof projectId !== "string") {
       throw new Error("open: sessionId and projectId are required");
     }
-    saveUiRestore({ sessionId, projectId, openSessionIds: Array.isArray(tabs) ? tabs.map(String) : [sessionId] });
+    const openSessionIds = Array.isArray(tabs) ? tabs.map(String) : [sessionId];
+    const flat = migrateFromFlat(openSessionIds, sessionId);
+    const splitLayout = split ? serialize(splitPane(flat,flat.focusedPaneId,"right",sessionId)) : undefined;
+    saveUiRestore({ sessionId, projectId, openSessionIds, splitLayout });
     setTimeout(() => window.location.reload(), 100);
     return "reloading";
+  },
+  windowState: async () => {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const owner = getCurrentWindow();
+    return { label: owner.label, minimized: await owner.isMinimized(), visible: await owner.isVisible() };
   },
   dom: () => {
     const area = composerArea();
@@ -991,6 +1076,64 @@ const OPS: Record<string, Op> = {
     await requestMergeBack(sessionId);
     return true;
   },
+  liveShelf: async ({ action }) => {
+    if (action === "clear") performance.clearMarks("shelf-index");
+    if (action === "focus") {
+      for (let i = 0; i < 10; i++) window.dispatchEvent(new Event("focus"));
+      await sleep(360);
+    }
+    if (action === "overflow") {
+      await emitTo("main", "shelf-index-invalidated", { projects: [], lost: false, rescan: true });
+    }
+    const editor = composerArea();
+    if (action === "type") {
+      if (!editor || document.activeElement !== editor) throw Error("editor lost focus");
+      const frames: number[] = [];
+      const stalls: { index: number; at: number; script: number; total: number }[] = [];
+      const scriptTimes: number[] = [];
+      const rendered: Promise<void>[] = [];
+      const animation: PerformanceEntry[] = [];
+      const observer = new PerformanceObserver(entries => animation.push(...entries.getEntries()));
+      if (PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame")) {
+        observer.observe({ type: "long-animation-frame" });
+      }
+      const inputStart = performance.now();
+      for (let i = 0; i < 72; i++) {
+        const start = performance.now();
+        if (!document.execCommand("insertText", false, "字")) throw Error("insertText refused");
+        const script = performance.now() - start;
+        scriptTimes.push(script);
+        rendered.push(new Promise<void>(resolve => requestAnimationFrame(() => {
+          const total = performance.now() - start;
+          if (total > 50) stalls.push({ index: i, at: start, script, total });
+          frames[i] = total;
+          resolve();
+        })));
+        // Waiting for paint before dispatching the next input hides how
+        // many characters queue up during a single slow WebView frame.
+        await sleep(16);
+      }
+      await Promise.all(rendered);
+      animation.push(...observer.takeRecords());
+      observer.disconnect();
+      const checks = performance.getEntriesByName("shelf-index", "mark").filter(e => e.startTime >= inputStart).length;
+      return { frames: frames.map(ms => Math.round(ms * 10) / 10),
+        scriptTimes: scriptTimes.map(ms => Math.round(ms * 10) / 10), checks, stalls, animation };
+    }
+    const caret = window.getSelection();
+    const range = document.createRange();
+    if (editor && caret?.focusNode && editor.contains(caret.focusNode)) {
+      range.selectNodeContents(editor);
+      range.setEnd(caret.focusNode, caret.focusOffset);
+    }
+    return {
+      active: document.querySelector(".project-tree .session-row.is-active")?.textContent,
+      focused: !!editor && document.activeElement === editor,
+      position: range.toString().length,
+      draft: editor?.textContent,
+      calls: performance.getEntriesByName("shelf-index", "mark").map(e => (e as PerformanceMark).detail),
+    };
+  },
   prefill: async ({ text }) => {
     window.dispatchEvent(new CustomEvent<string>(SPEC_ACTION_EVENT, { detail: String(text) }));
     await sleep(200);
@@ -1003,6 +1146,274 @@ const OPS: Record<string, Op> = {
       area.dispatchEvent(new KeyboardEvent("keyup", { key: "End", bubbles: true }));
     }
     return true;
+  },
+  staffNote: async ({ text }) => {
+    const field = await waitFor(() => document.querySelector<HTMLTextAreaElement>(".staff-section__memory:not([readonly])"), 6000);
+    if (!field) throw new Error("Staff note is not editable");
+    if (typeof text === "string") {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      if (!setter) throw new Error("Missing textarea setter");
+      field.focus();
+      setter.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return field.value;
+  },
+  /** Simulate pasting a path in the real React-controlled project dialog. */
+  projectPath: async ({ path }) => {
+    const field = await waitFor(() => document.querySelector<HTMLInputElement>(".project-open #project-path"), 5000);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!field || !setValue || field.readOnly) throw new Error("Project path field not ready");
+    setValue.call(field, String(path));
+    field.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", bubbles: true }));
+    return field.value;
+  },
+  searchBody: async ({ query }) => {
+    const field = await waitFor(() => document.querySelector<HTMLInputElement>(".command-palette input"), 4000);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!field || !setValue) throw Error("global search did not open");
+    field.focus();
+    setValue.call(field, String(query));
+    field.dispatchEvent(new InputEvent("input", { inputType: "insertText", bubbles: true }));
+    return field.value;
+  },
+  mentionFilter: async ({ query }) => {
+    const field = await waitFor(() => document.querySelector<HTMLInputElement>(".composer-mention__search"), 4000);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!field || !setValue || document.activeElement !== field) throw Error("Mention filter not focused");
+    setValue.call(field, String(query));
+    field.dispatchEvent(new InputEvent("input", { inputType: "insertText", bubbles: true }));
+    return field.value;
+  },
+  returnDuringStream: async () => {
+    const list = transcriptList();
+    if (!list || !frameRun) throw Error("missing live transcript");
+    const run = frameRun;
+    list.dispatchEvent(new WheelEvent("wheel", { deltaY: -640, bubbles: true }));
+    list.scrollTop = 0;
+    const summary = await waitFor(() => list.querySelector<HTMLElement>('[data-unit-index="1"] .activity-panel summary'), 3000);
+    if (!summary) throw Error("tool row not mounted after scroll");
+    await sleep(200);
+    const position = () => summary.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    const top = position();
+    let drift = 0, beforeLayout = 0, samples = 0;
+    const before = run.arrivedChars;
+    const start = performance.now();
+    summary.click();
+    while (performance.now() - start < 1250) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      // rAF sees the new CSS animation height before the app's layout
+      // correction. Keep that sample and separately verify the painted row.
+      beforeLayout = Math.max(beforeLayout, Math.abs(position() - top));
+      await new Promise<void>(resolve => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          drift = Math.max(drift, Math.abs(position() - top));
+          samples++;
+          resolve();
+        });
+        observer.observe(list);
+      });
+    }
+    const open = summary.isConnected && !!summary.closest(".activity-panel[open]");
+    const moreText = run.arrivedChars > before;
+    const visible = top >= 0 && top + summary.offsetHeight <= list.clientHeight + 1;
+    const chip = document.querySelector<HTMLButtonElement>(".scroll-to-bottom");
+    if (!chip) throw Error("jump to latest missing while reading");
+    chip.click();
+    const resumed = await waitFor(() =>
+      !list.classList.contains("is-reading") && !document.querySelector(".scroll-to-bottom") &&
+      list.scrollHeight - list.clientHeight - list.scrollTop <= 80, 2500);
+    const atReturn = run.arrivedChars;
+    const stillStreaming = await waitFor(() => run.arrivedChars > atReturn, 1500);
+    return { open, moreText, visible, drift, beforeLayout, samples, resumed: !!resumed, stillStreaming: !!stillStreaming, before, atReturn };
+  },
+  /** Exercise the actual rich-text widgets in the paged transcript fixture. */
+  expandHistory: async () => {
+    const list = transcriptList();
+    if (!list) throw Error("missing history");
+    list.scrollTop = 0;
+    const image = await waitFor(() => {
+      const el = list.querySelector<HTMLImageElement>(".md-image-card img");
+      return el?.naturalWidth && el.complete ? el : null;
+    }, 6000);
+    if (!image) throw Error("no inline image at the page boundary");
+    image.click();
+    const close = await waitFor(() => document.querySelector<HTMLElement>(".seen-viewer__x"), 4000);
+    if (!close) throw Error("image viewer did not open");
+    close.click();
+    list.querySelector<HTMLElement>(".md-code__more")?.click();
+    list.querySelector<HTMLElement>(".activity-panel summary")?.click();
+    await sleep(450);
+    list.scrollTop = 0;
+    await sleep(250);
+    if (!list.querySelector(".activity-panel[open]") || !list.querySelector(".md-code:not(.is-folded)"))
+      throw Error("expected expanded tools and code before loading history");
+    return true;
+  },
+  canvasExample: async () => {
+    const report = await waitFor(() => document.querySelector<HTMLElement>(".event-card--assistant_message .md-canvas"),4000);
+    if (!report || !document.querySelector(".event-card--user_message .md-code") ||
+        document.querySelector(".event-card--user_message .md-spec") || report.querySelector('[aria-checked=true]')) {
+      throw Error("example activated or selection leaked across sessions");
+    }
+    const toggle = report.querySelector<HTMLButtonElement>(".md-canvas__toggle")!;
+    report.querySelector<HTMLButtonElement>(".md-canvas__select")!.click();
+    await sleep(80);
+    toggle.click();
+    await sleep(80);
+    if (report.querySelector(".md-canvas__item")) throw Error("closed report retained its item tree");
+    toggle.click();
+    if (!await waitFor(() => report.querySelector('[aria-checked=true]'),1500)) throw Error("lost selection while reopening");
+    return true;
+  },
+  canvasReading: async () => {
+    const list = transcriptList();
+    if (!list) throw Error("missing canvas list");
+    const target = () => Array.from(list.querySelectorAll<HTMLElement>(".event-card--user_message"))
+      .find(card => card.textContent?.includes("请检查第 2 份记录"));
+    const report = () => target()?.closest("[data-unit-index]")?.nextElementSibling?.querySelector<HTMLElement>(".md-canvas");
+    async function readOlder() {
+      list!.dispatchEvent(new WheelEvent("wheel",{bubbles:true,deltaY:-1200}));
+      list!.scrollTop=0;
+      if (!await waitFor(report,4000)) throw Error("second report missing near start");
+      await sleep(300);
+      const anchor = target()!;
+      list!.scrollTop += anchor.getBoundingClientRect().top - list!.getBoundingClientRect().top - 25;
+      await sleep(250);
+    }
+    await readOlder();
+    const anchor = target()!, current = report()!;
+    const position = () => anchor.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    const top = position();
+    const before = top>=0 && top<100;
+    const theme = document.documentElement.dataset.theme;
+    let maxDrift = 0, disconnected = false;
+    async function measure() {
+      for (let i=0; i<12; i++) {
+        await new Promise(requestAnimationFrame);
+        if (!anchor.isConnected) disconnected = true;
+        maxDrift = Math.max(maxDrift,Math.abs(position()-top));
+      }
+    }
+    const scrollBox = () => current.querySelector<HTMLDivElement>(".md-canvas__groups")!;
+    scrollBox().scrollTop = 84;
+    await measure();
+    const innerTop = scrollBox().scrollTop;
+    const toggle = current.querySelector<HTMLButtonElement>(".md-canvas__toggle")!;
+    toggle.click();
+    await measure();
+    toggle.click();
+    await measure();
+    const innerRestored = innerTop>5 && Math.abs(innerTop - scrollBox().scrollTop)<1.1;
+    const select = current.querySelector<HTMLButtonElement>(".md-canvas__select")!;
+    select.click();
+    await measure();
+    const input = current.querySelector<HTMLInputElement>("input[type=search]")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"导出");
+    input.dispatchEvent(new InputEvent("input",{inputType:"insertText",bubbles:true}));
+    await measure();
+    const resetOnFilter = scrollBox().scrollTop<1.1;
+    const appearance = document.querySelector<HTMLButtonElement>("[data-appearance-trigger]")!;
+    appearance.click();
+    const choice = await waitFor(() => document.querySelector<HTMLButtonElement>(
+      '.appearance-segments [data-key="' + (theme==="dim" ? "light" : "dark") + '"]'),2000);
+    if (!choice) throw Error("appearance menu unavailable");
+    choice.click();
+    await measure();
+    if (appearance.getAttribute("aria-expanded")==="true") appearance.click();
+    await measure();
+    const themeChanged = !!document.documentElement.dataset.theme && theme !== document.documentElement.dataset.theme;
+    list.dispatchEvent(new WheelEvent("wheel",{bubbles:true,deltaY:1200}));
+    list.scrollTop=list.scrollHeight;
+    if (!await waitFor(() => !current.isConnected, 4000)) throw Error("off-screen report never released");
+    await readOlder();
+    const again = report()!;
+    const after = (target()!.getBoundingClientRect().top - list.getBoundingClientRect().top)>=0;
+    return {
+      mounted:list.querySelectorAll(".md-canvas").length,
+      checked:!!again.querySelector('[aria-checked=true]'),
+      filter:again.querySelector<HTMLInputElement>("input")?.value,
+      siblingSelected:Array.from(list.querySelectorAll(".md-canvas")).some(el => el!==again && el.querySelector('[aria-checked=true]')),
+      maxDrift, disconnected, before, after, themeChanged, innerRestored, innerTop, resetOnFilter,
+    };
+  },
+  pageHistory: async () => {
+    const list = transcriptList();
+    const card = list?.querySelector<HTMLElement>(".event-card--user_message");
+    const row = card?.closest<HTMLElement>("[data-unit-index]");
+    const image = list?.querySelector<HTMLImageElement>(".md-image-card img");
+    const button = list?.querySelector<HTMLButtonElement>(".event-list__older-btn");
+    if (!list || !row || !image || !button || !card?.textContent?.includes("检查导出的明细"))
+      throw Error("expected the first card and pagination button");
+    const position = () => card.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    const top = position();
+    if (top<0 || top>120) throw Error("page anchor outside viewport: " + top);
+    let maxDrift = 0, disconnected = false, frames = 0, after = 0;
+    const start = performance.now();
+    button.click();
+    while (after < 30 && performance.now() - start < 6000) {
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+      frames++;
+      if (!card.isConnected || !image.isConnected) { disconnected = true; break; }
+      maxDrift = Math.max(maxDrift, Math.abs(position()-top));
+      if (Number(row.dataset.unitIndex) === 600) after++;
+    }
+    return {frames, after, maxDrift, disconnected, index:Number(row.dataset.unitIndex),
+      expanded: Boolean(image.naturalWidth && list.querySelector(".md-code:not(.is-folded)") &&
+        list.querySelector(".activity-panel[open]"))};
+  },
+  checkHistoryJump: async () => {
+    await sleep(320);
+    const list = transcriptList();
+    const item = list?.querySelector<HTMLElement>(".is-locate-hit .event-card--user_message");
+    if (!list || !item) throw Error("history target did not stay mounted");
+    const rect = item.getBoundingClientRect(), box = list.getBoundingClientRect();
+    if (rect.top<box.top-1 || rect.bottom>box.bottom+1) throw Error("history target outside viewport");
+    return true;
+  },
+  /** Exercise React's hover path without moving the user's system cursor. */
+  previewHistory: async () => {
+    const rail = await waitFor(() => document.querySelector<HTMLElement>(".message-outline__rail"), 5000);
+    if (!rail) throw Error("missing conversation outline");
+    const editor = composerArea();
+    editor?.focus();
+    rail.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, view: window }));
+    const list = await waitFor(() => document.querySelector<HTMLElement>(".message-outline__panel.is-preview .jump-list"), 4000);
+    if (!list) throw Error("history preview did not open");
+    return {
+      count: list.querySelectorAll(".jump-list__row").length,
+      dots: rail.childElementCount,
+      focusPreserved: editor != null && document.activeElement === editor,
+      atEnd: list.scrollHeight - list.scrollTop - list.clientHeight <= 1,
+    };
+  },
+  outlinePage: async ({ query }) => {
+    const root = document.querySelector<HTMLElement>(".message-outline__panel");
+    const list = root?.querySelector<HTMLElement>(".jump-list");
+    if (!root || !list) throw Error("outline closed while paging");
+    const input = root.querySelector<HTMLInputElement>(".jump-bar input");
+    if (typeof query === "string") {
+      if (!input || document.activeElement !== input) throw Error("search did not receive focus");
+      input.select();
+      if (!document.execCommand("insertText", false, query)) throw Error("search input refused");
+      await sleep(100);
+    }
+    const bounds = list.getBoundingClientRect();
+    const visible = [...list.querySelectorAll<HTMLElement>(".jump-list__text")].filter(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+    });
+    return {
+      editor: !!composerArea() && document.activeElement === composerArea(),
+      search: !!input && document.activeElement === input,
+      query: input?.value,
+      visible: visible.map(el => el.innerText),
+      count: list.childElementCount,
+      earlier: !!root.querySelector(".message-outline__earlier"),
+      header: root.querySelector(".message-outline__panel-head span")?.textContent,
+      selected: list.querySelector(".jump-list__row.is-active .jump-list__text")?.textContent,
+    };
   },
   /** Click the last visible match, through the real UI. */
   click: async ({ selector, text }) => {
@@ -1023,6 +1434,32 @@ const OPS: Record<string, Op> = {
       const box = el.getBoundingClientRect();
       return [el.className.slice(0, 60), Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)];
     }),
+  // The same data-transfer event as the image rail. The test never reads
+  // or writes the user's clipboard, and never requests a remote image.
+  draftBatch: ({ texts, image }) => {
+    const area = composerArea();
+    if (!area || !Array.isArray(texts) || typeof image !== "string" ||
+        !image.startsWith("data:image/png;base64,")) throw new Error("Invalid draft test input");
+    area.focus();
+    for (const text of texts) {
+      const data = new DataTransfer();
+      data.setData("text/plain", String(text));
+      area.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }
+    const transfer = new DataTransfer();
+    transfer.setData(SEEN_IMAGE_DRAG_TYPE, encodeSeenImageDrag({src:image, name:"fixture.png"}));
+    area.dispatchEvent(new DragEvent("drop", {dataTransfer:transfer, bubbles:true, cancelable:true}));
+    return true;
+  },
+  draftState: ({ sessionId }) => {
+    if (sessionId !== "session-e2e-draft-a" && sessionId !== "session-e2e-draft-b") throw new Error("Expected a fixture draft");
+    const editor = composerArea();
+    return {
+      text: editor?.textContent,
+      images: editor?.querySelectorAll("[data-image-id]").length,
+      stored: readStoredDraft(sessionId),
+    };
+  },
   /** Paste plain text into the composer on screen. */
   paste: ({ text }) => {
     const area = composerArea();
@@ -1045,7 +1482,7 @@ let nextId = 0;
 
 async function poll(): Promise<{ id: number; op: string; args: Record<string, unknown> } | null> {
   const response = await fetch(
-    `${BASE}/next?client=${encodeURIComponent(client)}&n=${nextId}`,
+    `${BASE}/next?client=${encodeURIComponent(client)}&bootId=${encodeURIComponent(bootId)}&n=${nextId}`,
     { cache: "no-store" },
   );
   if (!response.ok) throw new Error(`control server answered ${response.status}`);
@@ -1065,7 +1502,9 @@ async function run(command: { id: number; op: string; args: Record<string, unkno
     result = await op(command.args);
   } catch (error) {
     ok = false;
-    result = error instanceof Error ? error.message : String(error);
+    result = error instanceof Error ? error.message :
+      error && typeof error === "object" && "code" in error && error.code === "prompt_not_sent"
+        ? JSON.stringify(error) : String(error);
   }
   try {
     await post("/result", { client, id: command.id, ok, result });

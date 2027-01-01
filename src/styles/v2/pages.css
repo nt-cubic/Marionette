@@ -228,8 +228,27 @@
 }
 
 .md-body .md-code pre code {
+  display: block;
+  border: 0;
+  padding: 0;
   font-size: 12px;
   line-height: 1.6;
+}
+:root[data-style="soft"] .md-body .md-code.md-code {
+  background: color-mix(in srgb, var(--panel-muted) 54%, var(--panel-raised));
+  border-radius: var(--radius-ctl);
+}
+:root[data-style="soft"] .md-code .md-code__bar {
+  min-height: 28px;
+  color: var(--text-muted);
+  font-size: var(--type-secondary);
+}
+:root[data-style="soft"] .md-body .md-code .pill-action.md-code__copy {
+  width: 25px;
+  height: 25px;
+}
+:root[data-style="soft"][data-theme="white"] .md-code .shiki span[style] {
+  color: color-mix(in srgb, var(--shiki-light, var(--text)) 80%, var(--text-strong));
 }
 
 .md-body .md-code__more {

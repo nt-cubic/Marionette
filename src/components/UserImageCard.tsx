@@ -1,19 +1,27 @@
 import { useState } from "react";
+import { useT } from "../lib/i18n";
 import type { ImageAttachment, ImageMark } from "../lib/imageAttachments";
 import { imagePreviewStyle, useLocalImage } from "../lib/localImageCache";
 import { ImageLightbox } from "./ImageLightbox";
 
 type UserImageCardProps = {
   attachments: ImageAttachment[];
+  preview?: number | null;
+  onPreview?: (index: number | null) => void;
+  showComments?: boolean;
 };
 
-/** Renders sent image attachments with mark overlays on a You card. */
-export function UserImageCard({ attachments }: UserImageCardProps) {
+/** Use the same ordinal as the editor and the image blocks sent over ACP. */
+export function UserImageCard({ attachments, preview, onPreview, showComments }: UserImageCardProps) {
+  const [localPreview, setLocalPreview] = useState<number | null>(null);
   if (!attachments.length) return null;
+  const display = onPreview ?? setLocalPreview;
   return (
-    <div className="user-images">
-      {attachments.map((att) => (
-        <UserImageThumb key={att.id} attachment={att} />
+    <div className={"user-images" + (attachments.length > 1 ? " has-many" : "")}>
+      {attachments.map((att, index) => (
+        <UserImageThumb key={att.id ?? index} attachment={att} index={index}
+          open={(onPreview ? preview : localPreview) === index}
+          showComments={showComments} onPreview={display} />
       ))}
     </div>
   );
@@ -54,10 +62,17 @@ function AttachmentMarks({ marks }: { marks?: ImageMark[] }) {
   );
 }
 
-function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
+function UserImageThumb({ attachment, index, open, onPreview, showComments }: {
+  attachment: ImageAttachment;
+  index: number;
+  open: boolean;
+  onPreview: (index: number | null) => void;
+  showComments?: boolean;
+}) {
+  const t = useT();
+  const label = t("composer.inlineImage", { n: index + 1 });
   const { image, dimensions, failed: unreadable } = useLocalImage(attachment.path);
   const [broken, setBroken] = useState(false);
-  const [open, setOpen] = useState(false);
   const failed = broken || unreadable;
 
   return (
@@ -66,12 +81,12 @@ function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
         type="button"
         className="user-image-card__frame"
         style={imagePreviewStyle(dimensions, 260, 180, 13 / 9)}
-        onClick={() => {
-          if (image && !failed) setOpen(true);
-        }}
-        title={attachment.path}
+        onClick={() => onPreview(index)}
+        aria-label={t("prompt.viewImage", { label })}
+        title={failed ? t("md.imageReadFailed") : attachment.name}
       >
-        {failed && <span className="user-image-card__error">{attachment.name}</span>}
+        <span className="user-image-card__index" aria-hidden>#{index + 1}</span>
+        {failed && <span className="user-image-card__error">{t("md.imageReadFailed")}</span>}
         {!failed && !image && <span className="user-image-card__muted">…</span>}
         {image && !failed && (
           <>
@@ -86,15 +101,22 @@ function UserImageThumb({ attachment }: { attachment: ImageAttachment }) {
           </>
         )}
       </button>
-      {open && image ? (
+      {showComments && attachment.marks?.map((m, i) => (
+        <button key={m.id ?? i} type="button" className="user-image-card__comment" onClick={() => onPreview(index)}>
+          <span>{i + 1}</span>{m.comment}
+        </button>
+      ))}
+      {open && image && !failed ? (
         <ImageLightbox
           src={image.fullSrc}
-          alt={attachment.name}
-          caption={attachment.path}
-          onClose={() => setOpen(false)}
+          alt={label}
+          caption={[label, ...(attachment.marks ?? []).map((m, i) => `${i + 1}. ${m.comment}`)].join(" · ")}
+          onClose={() => onPreview(null)}
         >
           <AttachmentMarks marks={attachment.marks} />
         </ImageLightbox>
+      ) : open && failed ? (
+        <span role="status" className="user-image-card__error">{attachment.name}</span>
       ) : null}
     </div>
   );

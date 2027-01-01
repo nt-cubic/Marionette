@@ -1,7 +1,7 @@
 import type { zh } from "./fe-v2shelf.zh";
 
 export const en = {
-  "v2shelf.search": "Search conversations…",
+  "v2shelf.search": "Search chats…",
   "v2shelf.searchAria": "Search conversations",
   "v2shelf.searchHint": "Ctrl K",
   "v2shelf.projects": "Projects",

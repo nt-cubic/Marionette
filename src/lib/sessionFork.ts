@@ -2,27 +2,34 @@ import type { SessionEvent } from "./types";
 
 /** A reply the user forks from: the new dialog keeps everything up to it. */
 export type ForkAnchor = {
-  /** Reply text — the fallback matcher when the agent sent no message id. */
   text: string;
   messageId?: string;
+  createdAt?: string;
+  sessionId?: string;
 };
 
 /**
- * Index of the reply a fork starts from: the last assistant row that matches.
- *
- * Message ids are the primary key. Agents that send none — or churn a fresh id
- * per token — fall back to the reply text, where the *last* match is the row
- * the user clicked.
+ * Prepending a history page keeps the clicked object, even when replies share
+ * text, a timestamp, or a reused agent id. After a reload accept only one
+ * exact match. A later lookalike would pass unrelated turns to the next agent.
  */
 export function forkCutIndex(events: SessionEvent[], anchor: ForkAnchor): number {
+  let match = -1;
+  let ambiguous = false;
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const event = events[i]!;
     if (event.type !== "assistant_message") continue;
-    if (anchor.messageId ? event.messageId === anchor.messageId : event.text === anchor.text) {
-      return i;
-    }
+    if (event === anchor) return i;
+    if (anchor.sessionId !== undefined && event.sessionId !== anchor.sessionId) continue;
+    if (anchor.messageId ? event.messageId !== anchor.messageId : event.text !== anchor.text) continue;
+    // Legacy callers have only an id or text. The UI always supplies the reply.
+    if (anchor.createdAt === undefined) return i;
+    if (event.createdAt !== anchor.createdAt || event.text !== anchor.text ||
+        (event.messageId ?? "") !== (anchor.messageId ?? "")) continue;
+    if (match !== -1) ambiguous = true;
+    match = i;
   }
-  return -1;
+  return ambiguous ? -1 : match;
 }
 
 /** Rows that must not travel into a fork — they point at the old dialog. */

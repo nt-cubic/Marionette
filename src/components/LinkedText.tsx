@@ -15,6 +15,8 @@ import { useT } from "../lib/i18n";
  * and executables need a second, explicit confirmation.
  */
 
+export const PromptInlineContext = createContext<((text: string) => ReactNode) | null>(null);
+
 /** Project root used to resolve relative paths — provided per dialog. */
 export const LinkCwdContext = createContext<string | null>(null);
 
@@ -117,17 +119,19 @@ function linkActionPath(target: LinkTarget): string {
 
 export function LinkedText({ text, className }: { text: string; className?: string }): ReactNode {
   const { openMenu, primaryAction, renderMenu } = useLinkMenu();
-
+  // Only the authoring You card can supply verified inline image/Agent bindings.
+  const inline = useContext(PromptInlineContext);
+  const t = useT();
   const segments = splitLinkSegments(text);
 
   if (segments.length === 1 && segments[0]!.type === "text") {
-    return <>{text}</>;
+    return inline ? inline(text) : text;
   }
 
   return (
     <>
       {segments.map((segment, index) => {
-        if (segment.type === "text") return <span key={index}>{segment.text}</span>;
+        if (segment.type === "text") return <span key={index}>{inline ? inline(segment.text) : segment.text}</span>;
         const { target } = segment;
         return (
           <button
@@ -135,7 +139,7 @@ export function LinkedText({ text, className }: { text: string; className?: stri
             type="button"
             className={className ? `inline-link ${className}` : "inline-link"}
             data-link-kind={target.kind}
-            title={`${target.raw}\nClick to open · right-click for more`}
+            title={`${target.raw}\n${t("prompt.linkActions")}`}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();

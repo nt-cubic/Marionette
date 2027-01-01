@@ -460,7 +460,10 @@ export function expandAcpConfigAttempts(
       "mode",
     ].filter(Boolean) as string[];
     for (const id of [...new Set(ids)]) {
-      attempts.push({ configId: id, value: modeValue });
+      if (id !== caps?.permissionConfigId) attempts.push({ configId: id, value: modeValue });
+    }
+    if (!caps?.modeConfigId && caps?.permissionConfigId === "mode" && caps.modes.length) {
+      attempts.push({ mode: modeValue });
     }
   }
 

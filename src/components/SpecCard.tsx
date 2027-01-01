@@ -9,7 +9,8 @@ import {
   type SpecSpec,
   type SpecState,
 } from "../lib/specSchema";
-import { t, useT } from "../lib/i18n";
+import { t, useLocale } from "../lib/i18n";
+import { ConversationCanvas } from "./ConversationCanvas";
 
 /**
  * ` ```spec ` fence → interactive card (generative UI, research-codeg.md B4).
@@ -17,19 +18,13 @@ import { t, useT } from "../lib/i18n";
  * The fence body is parsed by specSchema's three guards first; this component
  * is guard four: a React error boundary so a render-time failure (a shape the
  * validator passed but the view chokes on) degrades this one card instead of
- * the transcript. Failed/incomplete parses show the raw source quietly —
- * during streaming the JSON is half-arrived and the note reads as "waiting",
- * which is the truthful state; a genuinely malformed fence keeps the same
- * card so the user can see what the agent actually wrote.
+ * the transcript. While a block is arriving, show a single line without
+ * parsing partial JSON. A stopped or invalid delivery keeps its source.
  *
  * Action buttons never send anything themselves: they dispatch
  * SPEC_ACTION_EVENT and App.tsx routes the prompt into the composer
  * (prefill, never auto-send).
  */
-
-function dispatchSpecAction(prompt: string): void {
-  window.dispatchEvent(new CustomEvent<string>(SPEC_ACTION_EVENT, { detail: prompt }));
-}
 
 function SpecActions({ actions }: { actions: SpecAction[] }) {
   if (actions.length === 0) return null;
@@ -40,7 +35,8 @@ function SpecActions({ actions }: { actions: SpecAction[] }) {
           key={`${action.label}\u0000${action.prompt}`}
           type="button"
           className="pill-action md-spec__action"
-          onClick={() => dispatchSpecAction(action.prompt)}
+          onClick={event => event.currentTarget.dispatchEvent(
+            new CustomEvent<string>(SPEC_ACTION_EVENT, { detail: action.prompt, bubbles: true }))}
         >
           {action.label}
         </button>
@@ -283,7 +279,7 @@ function ChartView({ spec }: { spec: Extract<SpecSpec, { type: "chart" }> }) {
   );
 }
 
-function SpecBody({ spec }: { spec: SpecSpec }) {
+function SpecBody({ spec, position }: { spec: SpecSpec; position?: string }) {
   switch (spec.type) {
     case "card":
       return <CardView spec={spec} />;
@@ -293,6 +289,8 @@ function SpecBody({ spec }: { spec: SpecSpec }) {
       return <StepsView spec={spec} />;
     case "chart":
       return <ChartView spec={spec} />;
+    case "canvas":
+      return <ConversationCanvas spec={spec} position={position} />;
   }
 }
 
@@ -321,16 +319,22 @@ function SpecFailure({ note, raw }: { note: string; raw: string }) {
   );
 }
 
-export const SpecCard = memo(function SpecCard({ raw }: { raw: string }) {
-  const t = useT();
-  const parsed = useMemo(() => parseSpecSpec(raw.replace(/\n$/, "")), [raw]);
-  if (!parsed.ok) {
-    return <SpecFailure note={t("md.specIncomplete")} raw={raw} />;
+export const SpecCard = memo(function SpecCard({ raw, status = "ready", position }: {
+  raw: string;
+  status?: "receiving" | "ready" | "unfinished";
+  position?: string;
+}) {
+  const locale = useLocale();
+  const parsed = useMemo(() => status === "ready" ? parseSpecSpec(raw.replace(/\n$/, "")) : null, [raw, status, locale]);
+  if (status === "receiving") {
+    return <div className="md-spec md-spec--pending" role="status">{t("md.specReceiving")}</div>;
   }
+  if (!parsed) return <SpecFailure note={t("md.specUnfinished")} raw={raw} />;
+  if (!parsed.ok) return <SpecFailure note={parsed.invalidJson ? t("md.specIncomplete") : parsed.error} raw={raw} />;
   return (
     <div className={`md-spec md-spec--${parsed.spec.type}`}>
-      <SpecBoundary raw={raw}>
-        <SpecBody spec={parsed.spec} />
+      <SpecBoundary key={raw.trimEnd()} raw={raw}>
+        <SpecBody spec={parsed.spec} position={position} />
       </SpecBoundary>
     </div>
   );

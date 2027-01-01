@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import {
   parseUiRestore,
   pickRestoredSession,
+  pendingWorkspaceTabs,
+  recoverBackgroundTabs,
+  workspaceView,
   restoreSplitFromSnapshot,
   type UiRestoreSnapshot,
 } from "../src/lib/uiRestore.ts";
@@ -311,6 +314,57 @@ check("split snapshot drops browser page tabs on cold start", () => {
     isKnownTab: (id) => id === "memo",
   });
   assert.deepEqual(openTabIds(restored), ["A", "memo"]);
+});
+
+check("partial startup does not fall back to another dialog in a detached window", () => {
+  const snapshot = {sessionId:"A",projectId:"p",openSessionIds:["A"],updatedAt:1};
+  assert.equal(pickRestoredSession([row("A")],{snapshot,detachedSessionId:"missing"}),null);
+  assert.deepEqual(openTabIds(restoreSplitFromSnapshot(snapshot,new Set(["A"]),{detachedSessionId:"missing"})),[]);
+});
+
+check("restore tabs around the current selection without bringing back a closed tab", () => {
+  const original = migrateFromFlat(["newly-readable","before","closed","again","other"],"again");
+  const live = migrateFromFlat(["before","other","user-created"],"user-created");
+  const result = recoverBackgroundTabs(live,original,new Set(["newly-readable","again"]));
+  assertInvariants(result);
+  assert.deepEqual(openTabIds(result),["newly-readable","before","again","other","user-created"]);
+  assert.equal(focusedSessionId(result),"user-created");
+  assert.deepEqual(openTabIds(live),["before","other","user-created"]);
+  assert.equal(recoverBackgroundTabs(result,original,new Set(["again"])),result);
+});
+
+check("an offline checkpoint survives a second partial boot without reviving closed or detached tabs", () => {
+  const ids = ["closed","offline","already-out","readable-again","active"];
+  const original = splitPane(migrateFromFlat(ids,"closed"),"pane-1","right","offline");
+  const snapshot = {sessionId:"offline",projectId:"p",openSessionIds:ids,updatedAt:1,splitLayout:serialize(original)};
+  const pending = pendingWorkspaceTabs(snapshot,[row("closed"),row("active")]);
+  pending.available([row("readable-again")]);
+  const live = migrateFromFlat(["active","new"],"new");
+  const saved = pending.checkpoint(live,new Set(["already-out"]));
+  assertInvariants(saved);
+  assert.deepEqual(openSessionIds(saved),["active","new","offline"]);
+  assert.deepEqual(openSessionIds(live),["active","new"]);
+  const reload = { ...snapshot, sessionId:"new",openSessionIds:openSessionIds(saved),splitLayout:serialize(saved) };
+  assert.equal(workspaceView(restoreSplitFromSnapshot(reload,new Set(["new","active"]))),workspaceView(live));
+  assert.equal(workspaceView(restoreSplitFromSnapshot(reload,new Set([...ids,"new"]))),workspaceView(saved));
+  pending.available([row("offline")]);
+  assert.equal(pending.checkpoint(live,new Set()),live);
+});
+
+check("edited layout keeps surface tabs, split focus and pane history", () => {
+  const previous = splitPane(migrateFromFlat(["A","B","C","D"],"A"),"pane-1","right","D");
+  const split = splitPane(migrateFromFlat(["A","C","D"],"A"),"pane-1","bottom","D");
+  const live = addTabToPane(split,split.focusedPaneId,"document:/review.md");
+  const result = recoverBackgroundTabs(live,previous,new Set(["B"]));
+  assertInvariants(result);
+  assert.equal(focusedSessionId(result),"document:/review.md");
+  assert.equal(result.root.type === "split" && result.root.axis, "horizontal");
+  assert.deepEqual(paneOfSession(result,"A")?.tabIds,["A","B","C"]);
+  assert.equal(paneOfSession(result,"A")?.activeTabId, "A");
+  const flat = migrateFromFlat(["A","C"],"A");
+  assert.equal(workspaceView(flat), workspaceView(focusSession(focusSession(flat,"C"),"A")));
+  assert.notEqual(workspaceView(flat),workspaceView(focusSession(flat,"C")));
+  assert.notEqual(workspaceView(result),workspaceView(previous));
 });
 
 console.log(`\n${passed} checks passed`);

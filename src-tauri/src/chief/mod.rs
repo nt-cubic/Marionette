@@ -15,6 +15,7 @@
 //! 全在独立 writer 线程；队列满丢事件计数，不反压 ACP 流。
 
 pub mod broker;
+pub mod budget;
 pub mod commands;
 pub mod commitments;
 pub mod memory;
@@ -24,6 +25,7 @@ pub mod runner;
 pub mod staff;
 pub mod staff_commands;
 pub mod staff_status;
+mod steps;
 pub mod store;
 pub mod tee;
 pub mod tools;

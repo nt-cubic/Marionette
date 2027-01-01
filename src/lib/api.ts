@@ -1,4 +1,6 @@
+import { searchBatches, type SearchBatch, type SearchCandidate, type SearchRun } from "./transcriptSearch";
 import { invoke } from "@tauri-apps/api/core";
+import { PromptNotSent } from "./errors";
 import { previewFamilyModels } from "./mockData";
 import { t } from "./i18n";
 import { normalizeCredentialScan } from "./credentialScan";
@@ -17,11 +19,12 @@ export async function setUiLocale(lang: string): Promise<void> {
   await invoke("set_ui_locale", { lang });
 }
 
-export async function listProjects(): Promise<Project[]> {
+export async function listProjects(strict = false): Promise<Project[]> {
   if (!isTauriRuntime()) return previewScene() === "ref" ? sceneProjects : mockProjects;
   try {
     return await invoke<Project[]>("list_projects");
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }
@@ -55,16 +58,25 @@ export async function takeLaunchOpenPath(): Promise<string | null> {
   }
 }
 
-/** Event name when a second process hands off an open-here path. */
+/** A wake-up signal. Only the mounted main window can consume a handoff. */
+export async function takePendingOpenPath(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>("take_pending_open_path");
+}
 export const OPEN_PATH_EVENT = "marionette-open-path";
 
 /**
  * Real exit: engine kill, stop agents, then exit(0).
  * Rust side — the only legitimate quit path while close-to-background is on.
  */
-export function quitApp(): Promise<void> {
+export function quitApp(confirmedRevision?: number): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
-  return invoke("quit_app");
+  return invoke("quit_app", { confirmedRevision: confirmedRevision ?? null });
+}
+
+/** A missing prefix or failed IPC can prevent a write from reaching storage. */
+export async function markTranscriptUnsaved(sessionId: string): Promise<void> {
+  if (isTauriRuntime()) await invoke("mark_transcript_unsaved", { sessionId });
 }
 
 /** Virtual project ID for chat sessions. */
@@ -111,20 +123,25 @@ export async function openHere(path: string, agentId: string): Promise<OpenHereR
 }
 
 /** List chat sessions (sessions under the virtual chat project). */
-export async function listChatSessions(): Promise<Session[]> {
+export async function listChatSessions(strict = false): Promise<Session[]> {
   if (!isTauriRuntime()) return previewScene() === "ref" ? sceneChatSessions : [];
   try {
     return await invoke<Session[]>("list_sessions", { projectId: CHAT_PROJECT_ID });
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }
 
 /** Native folder picker. Returns null if the user cancels. */
+/** Dialogs which offer a retry need to distinguish an error from Cancel. */
+export async function pickFolderStrict(): Promise<string | null> {
+  return isTauriRuntime() ? invoke<string | null>("pick_folder") : null;
+}
+
 export async function pickFolder(): Promise<string | null> {
-  if (!isTauriRuntime()) return null;
   try {
-    return await invoke<string | null>("pick_folder");
+    return await pickFolderStrict();
   } catch {
     return null;
   }
@@ -165,10 +182,27 @@ function downloadTextFile(fileName: string, content: string, mime = "text/markdo
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+export type ProjectRemovalPreview = {
+  ticket: number;
+  rootPath: string;
+  conversations: number;
+  archived: number;
+  workers: number;
+};
+
+export async function previewProjectRemoval(projectId: string): Promise<ProjectRemovalPreview | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<ProjectRemovalPreview>("preview_project_removal", { projectId });
+}
+
+export function cancelProjectRemoval(ticket: number) {
+  if (ticket && isTauriRuntime()) void invoke("cancel_project_removal", { ticket }).catch(() => {});
+}
+
 /** Remove project from Marionette list (does not delete workspace files). */
-export async function deleteProject(projectId: string): Promise<void> {
+export async function deleteProject(projectId: string, ticket: number): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke("delete_project", { projectId });
+    await invoke("delete_project", { projectId, ticket });
     return;
   }
   // Browser mock: caller updates local state.
@@ -334,10 +368,12 @@ export type ExternalRefreshResult = {
   failed: number;
   removed: number;
   redirected: { from: string; to: string }[];
+  updatedIds: string[];
+  preserved: number;
   sessions: Session[];
 };
 
-export async function refreshExternalSessions(projectId: string): Promise<ExternalRefreshResult> {
+export async function refreshExternalSessions(projectId: string, protectedIds: string[] = []): Promise<ExternalRefreshResult> {
   if (!isTauriRuntime()) {
     return {
       added: 0,
@@ -346,25 +382,53 @@ export async function refreshExternalSessions(projectId: string): Promise<Extern
       failed: 0,
       removed: 0,
       redirected: [],
+      updatedIds: [],
+      preserved: 0,
       sessions: [],
     };
   }
-  return invoke<ExternalRefreshResult>("refresh_external_sessions", { projectId });
+  return invoke<ExternalRefreshResult>("refresh_external_sessions", { projectId, protectedIds });
 }
 
-export async function listSessions(projectId: string): Promise<Session[]> {
+/** Never create a replacement conversation just because an index failed to load. */
+export async function listProjectSessions(projectId: string): Promise<Session[]> {
   if (!isTauriRuntime()) {
     const source = previewScene() === "ref" ? sceneSessions : mockSessions;
     return source.filter((session) => session.projectId === projectId);
   }
+  return invoke<Session[]>("list_sessions", { projectId });
+}
+
+export async function listSessions(projectId: string): Promise<Session[]> {
   try {
-    return await invoke<Session[]>("list_sessions", { projectId });
+    return await listProjectSessions(projectId);
   } catch {
     return [];
   }
 }
 
-export async function createSession(projectId: string, agentId: string, label = "New session"): Promise<Session | null> {
+export async function projectSpaces(projectId: string): Promise<import("./projectSpaces").SpaceBook> {
+  if (!isTauriRuntime()) return { projectId, version: 1, revision: 0, spaces: [], members: {} };
+  return invoke("project_spaces", { projectId });
+}
+
+export async function spaceChange(projectId: string, expectedRevision: number, mutation: import("./projectSpaces").SpaceMutation): Promise<import("./projectSpaces").SpaceBook> {
+  return invoke("space_change", { projectId, expectedRevision, mutation });
+}
+
+export async function readSpaceInstructions(projectId: string, file: string): Promise<string> {
+  return invoke("space_read_instructions", { projectId, file });
+}
+
+export async function spaceFromSession(projectId: string, sessionId: string): Promise<import("./projectSpaces").Space> {
+  return invoke("space_from_session", { projectId, sessionId });
+}
+
+export async function createSpaceSession(projectId: string, spaceId: string, expectedRevision: number, agentId: string, label = t("api.newConversation")): Promise<Session> {
+  return invoke("create_space_session", { projectId, spaceId, expectedRevision, agentId, label });
+}
+
+export async function createSession(projectId: string, agentId: string, label = t("api.newConversation")): Promise<Session | null> {
   if (isTauriRuntime()) return invoke<Session>("create_session", { projectId, agentId, label });
   const project = mockProjects.find((candidate) => candidate.id === projectId);
   if (!project) return null;
@@ -552,6 +616,13 @@ export async function keepAwakeSet(active: boolean): Promise<void> {
   await invoke("keep_awake_set", { active });
 }
 
+export type KeepAwakeStatus = { requested: boolean; state: string };
+
+export async function keepAwakeStatus(): Promise<KeepAwakeStatus | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<KeepAwakeStatus>("keep_awake_status");
+}
+
 /** One transcript body hit (S10 cross-session search). */
 export type TranscriptSearchHit = {
   sessionId: string;
@@ -562,22 +633,17 @@ export type TranscriptSearchHit = {
   snippet: string;
 };
 
-/**
- * Cross-session transcript body search. `sessions` is the caller's visible
- * shelf (recency order); the Rust sidecar index rebuilds stale entries under a
- * per-call budget, so a hit list may lag by one query for very stale sessions.
- */
+/** Cross-session search. Stop before the next batch when the palette closes
+ * or a more recent query replaces this one. */
 export async function transcriptSearch(
   query: string,
-  sessions: { id: string; label: string }[],
-  limit?: number,
+  sessions: SearchCandidate[],
+  limit = 12,
+  run?: SearchRun,
 ): Promise<TranscriptSearchHit[]> {
   if (!isTauriRuntime() || !query.trim()) return [];
-  return invoke<TranscriptSearchHit[]>("transcript_search", {
-    query,
-    sessions,
-    limit: limit ?? 12,
-  });
+  return searchBatches(sessions, limit, (candidates, remaining) =>
+    invoke<SearchBatch>("transcript_search", { query, sessions: candidates, limit: remaining }), run);
 }
 
 /**
@@ -625,7 +691,7 @@ export async function settleStaleSessions(): Promise<number> {
 /**
  * 窗口化转录页：events + 全文件行数 + 窗口首行（0 基，> 0 表示头部截断）。
  * `appliedSeq`：读到文件末尾时给出——末行携带的投递游标（写入方已处理到
- * 的 `acp-event` 序号），且只在它属于本次应用运行时才有；向上翻页恒为空。
+ * 的 `acp-event` 序号）。本次运行的提问可从 0 补收，旧进程或向上翻页为空。
  */
 export interface TranscriptPage {
   events: unknown[];
@@ -648,7 +714,7 @@ export async function loadTranscriptPage(sessionId: string, tail?: number): Prom
   }
 }
 
-/** 向上翻页：读 [firstLine, firstLine + count)。失败给空页（firstLine 回退到请求起点）。 */
+/** 向上翻页读取 [firstLine, firstLine + count)。读失败必须抛出，不能推进已加载的起点。 */
 export async function loadTranscriptWindow(
   sessionId: string,
   firstLine: number,
@@ -658,11 +724,7 @@ export async function loadTranscriptWindow(
     if (previewScene() === "ref") return { ...sceneTranscriptPage(sessionId), firstLine };
     return { events: [], totalLines: 0, firstLine };
   }
-  try {
-    return await invoke<TranscriptPage>("load_transcript_window", { sessionId, firstLine, count });
-  } catch {
-    return { events: [], totalLines: 0, firstLine };
-  }
+  return invoke<TranscriptPage>("load_transcript_window", { sessionId, firstLine, count });
 }
 
 /** Bounded explicit read: tail window, failures surface (unlike loadTranscriptPage). */
@@ -788,7 +850,7 @@ export async function sendAcpPrompt(
     filePaths: filePaths.length > 0 ? filePaths : null,
     probe: probe || null,
     silent: silent || null,
-  });
+  }).catch((error: unknown) => { throw PromptNotSent.fromIPC(error); });
 }
 
 /** Load a local image as a data URL for preview / annotator. */
@@ -875,14 +937,15 @@ export async function readClipboardFiles(): Promise<ClipboardFileEntry[]> {
   }
 }
 
-export async function cancelAcpSession(sessionId: string): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke("cancel_acp_session", { sessionId });
+/** True while an old prompt still owes its final JSON-RPC response. */
+export async function cancelAcpSession(sessionId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("cancel_acp_session", { sessionId });
 }
 
-export async function stopAcpSession(sessionId: string): Promise<void> {
+export async function stopAcpSession(sessionId: string, options?: { idleOnly: boolean }): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("stop_acp_session", { sessionId });
+  await invoke("stop_acp_session", { sessionId, idleOnly: options?.idleOnly ?? false });
 }
 
 /** X3（内存压制批）：空闲会话进程树物理工作集压出去（EmptyWorkingSet）。 */
@@ -915,11 +978,9 @@ export type AcpTerminalRow = {
 
 export async function listAcpTerminals(): Promise<AcpTerminalRow[]> {
   if (!isTauriRuntime()) return previewScene() === "ref" ? sceneTerminals : [];
-  try {
-    return await invoke<AcpTerminalRow[]>("list_acp_terminals");
-  } catch {
-    return [];
-  }
+  // Callers keep the last confirmed list on transport failure. An empty
+  // array means that the host actually reports no commands.
+  return invoke<AcpTerminalRow[]>("list_acp_terminals");
 }
 
 export type AcpTerminalOutput = {
@@ -931,16 +992,12 @@ export type AcpTerminalOutput = {
 
 export async function listAcpTerminalOutputs(): Promise<AcpTerminalOutput[]> {
   if (!isTauriRuntime()) return [];
-  try {
-    return await invoke<AcpTerminalOutput[]>("list_acp_terminal_outputs");
-  } catch {
-    return [];
-  }
+  return invoke<AcpTerminalOutput[]>("list_acp_terminal_outputs");
 }
 
-export async function killAcpTerminal(terminalId: string): Promise<void> {
+export async function killAcpTerminal(terminalId: string, sessionId: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("kill_acp_terminal", { terminalId });
+  await invoke("kill_acp_terminal", { terminalId, sessionId });
 }
 
 // ─── ACP Capability API ─────────────────────────────────────────────────────
@@ -1103,16 +1160,12 @@ export async function generateHandoff(params: {
       createdAt: new Date().toISOString(),
     };
   }
-  try {
-    return await invoke("generate_handoff", {
-      projectId: params.projectId,
-      sessionId: params.sessionId,
-      targetAgentId: params.targetAgentId,
-      sourceAgentId: params.sourceAgentId ?? null,
-    });
-  } catch {
-    return null;
-  }
+  return invoke("generate_handoff", {
+    projectId: params.projectId,
+    sessionId: params.sessionId,
+    targetAgentId: params.targetAgentId,
+    sourceAgentId: params.sourceAgentId ?? null,
+  });
 }
 
 export async function getChangedFiles(projectId: string): Promise<import("./types").ChangedFile[]> {
@@ -1250,6 +1303,7 @@ export async function respondAcpPlanApproval(
 }
 
 export type AppUpdateInfo = {
+  applyFailed?: boolean;
   currentVersion: string;
   latestVersion: string | null;
   updateAvailable: boolean;
@@ -1375,12 +1429,8 @@ export async function checkOutsideProjectPaths(
         isDirectory: false,
       }));
   }
-  if (!projectId || paths.length === 0) return [];
-  try {
-    return await invoke<OutsidePath[]>("check_outside_project_paths", { projectId, paths });
-  } catch {
-    return [];
-  }
+  if (paths.length === 0) return [];
+  return invoke<OutsidePath[]>("check_outside_project_paths", { projectId, paths });
 }
 
 /**
@@ -1389,11 +1439,21 @@ export async function checkOutsideProjectPaths(
  */
 export async function grantWorkspaceRoot(
   projectId: string,
-  dir: string,
-  sessionId?: string | null
+  dirs: string[],
+  sessionId: string
 ): Promise<{ workspaceRoots: string[]; restartNeeded: boolean }> {
   if (!isTauriRuntime()) return { workspaceRoots: [], restartNeeded: false };
-  return invoke("grant_workspace_root", { projectId, dir, sessionId: sessionId ?? null });
+  return invoke("grant_workspace_root", { projectId, dirs, sessionId });
+}
+
+export async function listWorkspaceRoots(projectId: string): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke("list_workspace_roots", { projectId });
+}
+
+export async function revokeWorkspaceRoot(projectId: string, dir: string): Promise<{ workspaceRoots: string[]; pending: number }> {
+  if (!isTauriRuntime()) return { workspaceRoots: [], pending: 0 };
+  return invoke("revoke_workspace_root", { projectId, dir });
 }
 
 /** Skills preamble for an agent that has no skill system of its own. */
@@ -1659,11 +1719,8 @@ export async function engineModelImages(): Promise<Record<string, boolean>> {
 
 export async function bridgeListModels(agentId: string): Promise<BridgeModelsResult> {
   if (!isTauriRuntime()) return previewScene() === "ref" ? sceneBridgeModels : { models: [], note: null };
-  try {
-    return await invoke<BridgeModelsResult>("bridge_list_models", { agentId });
-  } catch {
-    return { models: [], note: null };
-  }
+  // A failed IPC read must not replace the last good catalog with a successful empty one.
+  return invoke<BridgeModelsResult>("bridge_list_models", { agentId });
 }
 
 /**
@@ -1687,11 +1744,8 @@ export async function bridgeBind(
  */
 export async function bridgeGetBinding(sessionId: string): Promise<BridgeSelection | null> {
   if (!isTauriRuntime() || !sessionId) return null;
-  try {
-    return await invoke<BridgeSelection | null>("bridge_get_binding", { sessionId });
-  } catch {
-    return null;
-  }
+  // An unreadable binding does not mean that this session uses its native account.
+  return invoke<BridgeSelection | null>("bridge_get_binding", { sessionId });
 }
 
 // ─── M2 Translation Engine (翻译引擎) ────────────────────────────────────────
@@ -1794,7 +1848,12 @@ export async function engineFamilyModels(): Promise<EngineFamilyModels> {
 /** Subscription quotas from the engine; empty when the engine is not running.
  * `stale = true`：两条取数路都失败，entries 是上一次成功的快照——UI 必须
  * 标注（2026-11-13 全量审计批，别让静止数字冒充实时额度）。 */
-export type EngineQuotaResult = { entries: EngineQuotaEntry[]; stale: boolean };
+export type EngineQuotaResult = {
+  entries: EngineQuotaEntry[];
+  stale: boolean;
+  fetchedAt?: number | null;
+  issue?: import("./types").EngineQuotaIssue;
+};
 
 export async function engineQuota(force = false): Promise<EngineQuotaResult> {
   if (!isTauriRuntime()) {
@@ -1806,12 +1865,17 @@ export async function engineQuota(force = false): Promise<EngineQuotaResult> {
   }
   try {
     const res = await invoke<Partial<EngineQuotaResult>>("engine_quota", { force });
+    if (!res || !Array.isArray(res.entries) || typeof res.stale !== "boolean") {
+      return { entries: [], stale: true, issue: "failed" };
+    }
     return {
-      entries: Array.isArray(res?.entries) ? res.entries : [],
-      stale: res?.stale === true,
+      entries: res.entries,
+      stale: res.stale,
+      fetchedAt: res.fetchedAt,
+      issue: res.issue ?? undefined,
     };
   } catch {
-    return { entries: [], stale: false };
+    return { entries: [], stale: true, issue: "failed" };
   }
 }
 
@@ -2072,8 +2136,12 @@ export async function telegramAck(
 
 // ── 跨 agent 共享记忆（memory.rs） ──────────────────────────────────────
 
-export type MemoryEntry = {
+export type MemoryScope = { projectId?: string | null; spaceId?: string | null };
+export type MemoryTarget = MemoryScope & { sessionId?: string | null; expectedProject?: string | null; expectedSpace?: string | null };
+export type MemoryEntry = MemoryScope & {
   id: string;
+  pinned?: boolean;
+  hasPrevious?: boolean;
   source: string;
   title: string;
   text: string;
@@ -2085,6 +2153,9 @@ export type MemoryEntry = {
 };
 
 export type MemoryStore = {
+  targets?: { id: string; name: string; rootPath?: string; spaces: { id: string; name: string; archived: boolean }[] }[];
+  active?: MemoryScope & { sessionId?: string | null; skipProjectMemory?: boolean };
+  injection?: { eligible: number; included: number; tokens: number; unreadable: boolean } | null;
   version: number;
   enabled: boolean;
   entries: MemoryEntry[];
@@ -2107,36 +2178,47 @@ export type MemoryImportResult = {
   sources: MemoryImportSource[];
 };
 
-export async function memoryGet(): Promise<MemoryStore> {
+export async function memoryGet(sessionId?: string | null): Promise<MemoryStore> {
   if (!isTauriRuntime()) return mockMemoryStore;
-  return await invoke<MemoryStore>("memory_get");
+  return await invoke<MemoryStore>("memory_get", { sessionId: sessionId ?? null });
 }
 
 export async function memoryAdd(
   title: string,
   text: string,
   source?: string,
+  destination?: MemoryTarget,
 ): Promise<MemoryEntry> {
   return await invoke<MemoryEntry>("memory_add", {
     title,
     text,
     source: source ?? null,
+    destination: destination ?? null,
   });
 }
 
-export async function memoryUpdate(id: string, title: string, text: string): Promise<void> {
-  await invoke("memory_update", { id, title, text });
+export async function memoryRestore(id: string, expected: number): Promise<void> {
+  await invoke("memory_restore", { id, expected });
 }
 
-export async function memoryDelete(id: string): Promise<void> {
-  await invoke("memory_delete", { id });
+export async function memoryPin(id: string, pinned: boolean, expected: number): Promise<void> {
+  await invoke("memory_pin", { id, pinned, expected });
+}
+
+export async function memoryUpdate(id: string, title: string, text: string, expected?: number): Promise<void> {
+  await invoke("memory_update", { id, title, text, expected });
+}
+
+export async function memoryDelete(id: string, expected?: number): Promise<void> {
+  await invoke("memory_delete", { id, expected });
 }
 
 export async function memorySetEntryEnabled(
   id: string,
   enabled: boolean,
+  expected?: number,
 ): Promise<void> {
-  await invoke("memory_set_entry_enabled", { id, enabled });
+  await invoke("memory_set_entry_enabled", { id, enabled, expected });
 }
 
 export async function memoryImportPreview(): Promise<{
@@ -2145,8 +2227,23 @@ export async function memoryImportPreview(): Promise<{
   return await invoke("memory_import_preview");
 }
 
-export async function memoryDistill(sessionId: string): Promise<{ draft: string }> {
-  return await invoke("memory_distill", { sessionId });
+export type MemoryRoutes = { models: string[]; preferred: string | null };
+
+export async function memoryDistillRoutes(): Promise<MemoryRoutes> {
+  return await invoke("memory_distill_routes");
+}
+
+export async function memoryDistillPreview(sessionId: string): Promise<{ excerpt: string; routes: MemoryRoutes }> {
+  return await invoke("memory_distill_preview", { sessionId });
+}
+
+export type GroupDraft = Pick<import("./projectSpaces").Space, "instructions" | "focusPaths" | "referenceFiles">;
+export async function spaceDraft(excerpt: string, model: string): Promise<GroupDraft> {
+  return invoke("space_draft", { excerpt, model });
+}
+
+export async function memoryDistill(excerpt: string, model: string): Promise<{ draft: string }> {
+  return await invoke("memory_distill", { excerpt, model });
 }
 
 // ── 共通插件层（plugins.rs / plugin_host.rs） ───────────────────────────
@@ -2255,7 +2352,27 @@ export interface ChiefConfig {
   maxConcurrentWorkers: number;
 }
 
+export type TaskBudget = {
+  state: "running" | "warned" | "handoff" | "paused" | "resuming";
+  used: number;
+  soft: number;
+  hard: number;
+  elapsedMs: number;
+  minutes: number;
+  graceMinutes: number;
+  warnedAtMs?: number | null;
+  revision: number;
+  onHard: "handoff" | "stop" | "ask";
+};
+
+export async function delegationBudgetAction(taskId: string, revision: number, action: "extend" | "hold"): Promise<ChiefTask> {
+  return invoke("delegation_budget_action", { taskId, revision, action });
+}
+
 export interface ChiefTask {
+  budget?: TaskBudget | null;
+  toolCalls?: number;
+  elapsedMs?: number;
   taskId: string;
   requestId: string;
   staffId?: string | null;
@@ -2282,7 +2399,7 @@ export interface ChiefTask {
   /** Raw persisted bridge binding from Task; list endpoints may expose it. */
   bridge?: { entryId: string; modelId: string } | null;
   status: "proposed" | "starting" | "running" | "waiting_user" | "completed" | "failed" | "cancelled" | "interrupted";
-  waitingReason?: "permission" | "question" | "plan_approval" | "user_input" | "user_interrupt" | "auto_retry" | null;
+  waitingReason?: "permission" | "question" | "plan_approval" | "user_input" | "user_interrupt" | "auto_retry" | "budget" | null;
   turnCount?: number;
   costUsd?: number;
   createdAt: number;
@@ -2363,6 +2480,7 @@ export interface StaffMemoryJournal {
 
 export interface StaffMemorySnapshot {
   staffId: string;
+  index?: { tombstones?: Array<{ target: string }> };
   pinned: string;
   state: string;
   recentJournals: StaffMemoryJournal[];
@@ -2540,6 +2658,16 @@ export async function chiefTaskSend(
   return staffEnvelopeOf(await invoke("chief_task_send", { taskId, message, interrupt }));
 }
 
+export type StaffProjectLimit = Pick<
+  ChiefProjectPolicy,
+  "projectId" | "enabled" | "remoteMode" | "allowComputerUse" | "selfModification"
+>;
+
+export async function chiefStaffProjectLimits(): Promise<StaffProjectLimit[]> {
+  if (!isTauriRuntime()) return [];
+  return await invoke<StaffProjectLimit[]>("chief_staff_project_limits");
+}
+
 export async function chiefStaffList(): Promise<StaffRegistrySnapshot> {
   if (!isTauriRuntime()) {
     return previewScene() === "ref" ? sceneStaffSnapshot : { paused: false, staff: [] };
@@ -2589,12 +2717,14 @@ export async function chiefStaffMemoryWrite(
   staffId: string,
   layer: "pinned" | "state",
   text: string,
+  expected: string,
 ): Promise<StaffMemorySnapshot | null> {
   if (!isTauriRuntime()) return null;
   return await invoke<StaffMemorySnapshot>("chief_staff_memory_write", {
     staffId,
     layer,
     text,
+    expected,
   });
 }
 

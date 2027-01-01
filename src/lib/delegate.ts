@@ -1,3 +1,4 @@
+import { prettyModelLabel } from "./modelLabel";
 import { cachedCapabilitiesFor } from "./capabilityCache";
 import type { AgentConfig } from "./types";
 import {
@@ -63,7 +64,7 @@ export function delegateQueryAtCursor(
   const before = draft.slice(0, Math.max(0, cursor));
   const lineStart = before.lastIndexOf("\n") + 1;
   const line = before.slice(lineStart);
-  const m = line.match(/(?:^|[^A-Za-z0-9._@-])@([^\s@]*)$/);
+  const m = line.match(/(?:^|[^A-Za-z0-9._@-])@([^\s@\uFFF9\uFFFC]*)$/);
   if (!m) return null;
   const raw = m[1]!;
   const atOffsetInLine = line.length - raw.length - 1;
@@ -85,7 +86,8 @@ function scoreCandidate(c: SubagentCandidate, rawQuery: string): number {
     if (c.isDefault) return 1000;
     if (c.isPreset) return 900;
     if (c.isRecent) return 800;
-    return c.modelId ? 200 : 300;
+    // Keep browser sign-in bridges below ready local agents for a bare @.
+    return (c.modelId ? 200 : 300) - (c.agentId.startsWith("web-") ? 150 : 0);
   }
 
   const aliasLower = c.alias.toLowerCase();
@@ -135,12 +137,37 @@ function scoreCandidate(c: SubagentCandidate, rawQuery: string): number {
   return score;
 }
 
-export function filterSubagentCandidates(
+/** The installed catalogue is authoritative for availability. A routing
+ * snapshot adds delegation policy. Unknown model ids can be valid saved picks
+ * from an idle agent, so only explicit denials remove an exact binding. */
+export function subagentPolicy(snapshot: RoutingSnapshot | null, ready: ReadonlySet<string>) {
+  const rules = new Map(snapshot?.settings.agents.map(rule => [rule.agentId, rule]));
+  const disabled = new Set<string>();
+  const denied = new Set<string>();
+  for (const agent of snapshot?.agents ?? []) {
+    if (!agent.enabled) disabled.add(agent.agentId);
+    for (const model of agent.models) {
+      if (model.allowed === false) denied.add(agent.agentId + "::" + model.id);
+    }
+  }
+  return (id: string, modelId: string | null) => {
+    const rule = rules.get(id);
+    if (!ready.has(id) || disabled.has(id) || rule?.disabled) return false;
+    if (!modelId) return rule?.allowedModels == null;
+    if (denied.has(id + "::" + modelId)) return false;
+    const key = modelId.replace(/^models\//, "");
+    return rule?.allowedModels == null ||
+      rule.allowedModels.some(allowed => allowed.replace(/^models\//, "") === key);
+  };
+}
+
+/** Build once per open picker. Keystrokes only score its in-memory rows. */
+export function subagentCatalog(
   snapshot: RoutingSnapshot | null,
   fallbackAgents: AgentConfig[],
   recentPicks: RecentSubagentPick[],
-  rawQuery: string,
-): SubagentCandidate[] {
+  allowed = subagentPolicy(snapshot, new Set(fallbackAgents.filter(a => a.enabled).map(a => a.id))),
+) {
   const sourceLabelMap = new Map<string, string>();
   for (const s of snapshot?.sources ?? []) {
     const label = s.label ?? s.host ?? s.id;
@@ -152,10 +179,32 @@ export function filterSubagentCandidates(
   for (const a of fallbackAgents) agentLabelMap.set(a.id, a.label);
   for (const a of snapshot?.agents ?? []) agentLabelMap.set(a.agentId, a.label);
 
-  const disabledAgents = new Set(
-    (snapshot?.settings.agents ?? []).filter((r) => r.disabled).map((r) => r.agentId),
-  );
-
+  // Native custom agents frequently publish opaque ids with much clearer
+  // localized names. Keep those display names across the main/recent lists.
+  const labels = new Map<string, string>();
+  const cached = new Map<string, ReturnType<typeof cachedCapabilitiesFor>>();
+  for (const agent of snapshot?.agents ?? []) {
+    for (const model of agent.models) {
+      if (model.label && model.label !== model.id) labels.set(agent.agentId + "::" + model.id, model.label);
+    }
+  }
+  for (const agent of fallbackAgents) {
+    if (!agent.enabled) continue;
+    const provided = snapshot?.agents.find(row => row.agentId === agent.id);
+    if (provided?.models.every(model => model.label && model.label !== model.id)) continue;
+    const caps = cachedCapabilitiesFor(agent.id);
+    cached.set(agent.id, caps);
+    for (const model of caps?.models ?? []) {
+      if (model.label && model.label !== model.id) labels.set(agent.id + "::" + model.id, model.label);
+    }
+  }
+  function display(agentId: string, modelId: string | null) {
+    const split = splitModelDisplay(modelId, sourceLabelMap);
+    if (!modelId) return split;
+    const label = labels.get(agentId + "::" + modelId);
+    if (label) split.modelText = prettyModelLabel({ id: modelId, label });
+    return split;
+  }
   const seenKeys = new Set<string>();
   const presetItems: SubagentCandidate[] = [];
   const allItems: SubagentCandidate[] = [];
@@ -166,10 +215,11 @@ export function filterSubagentCandidates(
   presets.sort((a, b) => (a.id === defaultId ? -1 : b.id === defaultId ? 1 : 0));
 
   for (const p of presets) {
-    if (disabledAgents.has(p.agentId)) continue;
+    if (!allowed(p.agentId, p.modelId)) continue;
     const key = `${p.agentId}::${p.modelId ?? ""}`;
+    if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    const { modelText, sourceText } = splitModelDisplay(p.modelId, sourceLabelMap);
+    const { modelText, sourceText } = display(p.agentId, p.modelId);
     presetItems.push({
       key,
       section: "presets",
@@ -187,11 +237,11 @@ export function filterSubagentCandidates(
 
   // 2. Recent picks not already in presets
   for (const r of recentPicks) {
-    if (disabledAgents.has(r.agentId)) continue;
+    if (!allowed(r.agentId, r.modelId)) continue;
     const key = `${r.agentId}::${r.modelId ?? ""}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    const { modelText, sourceText } = splitModelDisplay(r.modelId, sourceLabelMap);
+    const { modelText, sourceText } = display(r.agentId, r.modelId);
     presetItems.push({
       key,
       section: "presets",
@@ -206,26 +256,29 @@ export function filterSubagentCandidates(
   }
 
   // 3. All available Harness × Model combinations
-  const agentSources = snapshot?.agents.length
-    ? snapshot.agents.filter((a) => a.enabled && !disabledAgents.has(a.agentId))
-    : fallbackAgents
-        .filter((a) => a.enabled && !disabledAgents.has(a.id))
+  const reported = snapshot?.agents ?? [];
+  const known = new Set(reported.map(agent => agent.agentId));
+  const agentSources = [
+    ...reported.filter(agent => agent.enabled),
+    ...fallbackAgents
+        .filter(a => a.enabled && !known.has(a.id))
         .map((a) => ({
           agentId: a.id,
           label: a.label,
           enabled: a.enabled,
-          models: (cachedCapabilitiesFor(a.id)?.models ?? []).map((m) => ({
+          models: (cached.get(a.id)?.models ?? []).map((m) => ({
             id: m.id,
             label: m.label,
             sourceId: null as string | null,
             allowed: true,
           })),
-        }));
+        })),
+  ];
 
   for (const agent of agentSources) {
     // Agent default entry
     const defaultKey = `${agent.agentId}::`;
-    if (!seenKeys.has(defaultKey)) {
+    if (allowed(agent.agentId, null) && !seenKeys.has(defaultKey)) {
       seenKeys.add(defaultKey);
       allItems.push({
         key: defaultKey,
@@ -240,11 +293,11 @@ export function filterSubagentCandidates(
     }
     // Agent models (native + bridged)
     for (const m of agent.models) {
-      if (m.allowed === false) continue;
+      if (!allowed(agent.agentId, m.id)) continue;
       const key = `${agent.agentId}::${m.id}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
-      const { modelText, sourceText } = splitModelDisplay(m.id, sourceLabelMap);
+      const { modelText, sourceText } = display(agent.agentId, m.id);
       allItems.push({
         key,
         section: "all",
@@ -258,6 +311,12 @@ export function filterSubagentCandidates(
     }
   }
 
+  return { presetItems, allItems };
+}
+
+export function filterSubagentCandidates(
+  { presetItems, allItems }: ReturnType<typeof subagentCatalog>, rawQuery: string,
+): SubagentCandidate[] {
   const scoredPresets = presetItems
     .map((item) => ({ item, score: scoreCandidate(item, rawQuery) }))
     .filter((x) => x.score >= 0)
@@ -274,6 +333,40 @@ export function filterSubagentCandidates(
   return [...scoredPresets.slice(0, 6), ...scoredAll].slice(0, 14);
 }
 
+/** User-created aliases take precedence. Machine ids remain searchable and are
+ * available in the title for disambiguating accounts and model revisions. */
+export function subagentOption(item: SubagentCandidate, defaultModel: string) {
+  const named = !!item.alias && item.alias !== suggestPresetAlias(item.agentId, item.modelId);
+  const title = named ? item.alias : item.modelLabel || item.agentLabel;
+  const detail = [...new Set([
+    item.agentLabel, item.modelLabel ?? defaultModel, item.sourceLabel,
+  ].filter(value => value && value !== title))].join(" · ");
+  return { title, detail, hint: ["@" + item.alias, item.agentLabel, item.modelId, item.sourceLabel].filter(Boolean).join(" · ") };
+}
+
+/** A short model alias can occur on more than one route. Keep one alias per
+ * selected route so removing a mention in a later edit removes only that route.
+ * The saved presets and the agent/model parameters are never rewritten. */
+export function distinctPromptAliases<T extends SubagentMentionBinding>(bindings: T[]): T[] {
+  if (bindings.length < 2) return bindings;
+  const reserved = new Set(bindings.map(item => item.alias));
+  const assigned = new Map<string, string>();
+  const counts = new Map<string, number>();
+  return bindings.map(item => {
+    const route = JSON.stringify([item.alias, item.agentId, item.modelId]);
+    let alias = assigned.get(route);
+    if (!alias) {
+      let n = (counts.get(item.alias) ?? 0) + 1;
+      if (n > 1) while (reserved.has(item.alias + "-" + n)) n++;
+      alias = n === 1 ? item.alias : item.alias + "-" + n;
+      reserved.add(alias);
+      assigned.set(route, alias);
+      counts.set(item.alias, n);
+    }
+    return alias === item.alias ? item : { ...item, alias };
+  });
+}
+
 /** Replace the `@query` token with an inline pill sentinel (`\uFFFC`) + trailing space. */
 export function applySubagentMention(
   draft: string,
@@ -284,7 +377,10 @@ export function applySubagentMention(
   const before = draft.slice(0, start);
   const after = draft.slice(end);
   const needsSpaceAfter = !after.startsWith(" ") && !after.startsWith("\n");
-  const inserted = `\uFFFC${needsSpaceAfter ? " " : ""}`;
+  // An empty insertion range comes from the start page. Separate the alias
+  // from the previous word so it cannot look like an email in the wire text.
+  const gap = start === end && before && !/\s$/.test(before) ? " " : "";
+  const inserted = `${gap}\uFFFC${needsSpaceAfter ? " " : ""}`;
   const nextDraft = `${before}${inserted}${after}`;
   const nextCaret = before.length + inserted.length;
   return {
@@ -305,6 +401,8 @@ export function applySubagentMention(
  * Append a compact, unambiguous structured routing hint for the parent agent
  * when the user attached one or more subagent target pills.
  */
+export const SUBAGENT_HINT_HEADER = "[Marionette subagent targets selected by the user — pass these exact parameters to marionette_delegate_task when delegating:";
+
 export function appendSubagentTargetHints(
   text: string,
   bindings: SubagentMentionBinding[],
@@ -323,6 +421,6 @@ export function appendSubagentTargetHints(
       ? `- ${b.modelLabel ?? b.alias} (${b.agentLabel}) -> agentId: "${b.agentId}", model: "${b.modelId}"`
       : `- ${b.agentLabel} -> agentId: "${b.agentId}" (use default model)`,
   );
-  return `${text.trimEnd()}\n\n[Marionette subagent targets selected by the user — pass these exact parameters to marionette_delegate_task when delegating:\n${lines.join("\n")}]`;
+  return `${text.trimEnd()}\n\n${SUBAGENT_HINT_HEADER}\n${lines.join("\n")}]`;
 }
 

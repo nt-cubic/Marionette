@@ -13,7 +13,7 @@
 import { useState } from "react";
 import type { EngineQuotaEntry } from "../../lib/api";
 import { useT } from "../../lib/i18n";
-import { pctLevel } from "../../lib/quotaRail";
+import { pctLevel, usedPct } from "../../lib/quotaRail";
 import type { UsageInsights } from "../../lib/usageInsights";
 import {
   buildScheduleAfterResetPayload,
@@ -22,27 +22,13 @@ import {
 } from "../../lib/usageSchedule";
 import { SectionHead, fmtPct, fmtUsd } from "./primitives";
 
-export type UsageQuotaState = {
-  entries: EngineQuotaEntry[];
-  stale: boolean;
-  savedAt: number | null;
-};
+export type UsageQuotaState = import("../../lib/quotaCache").QuotaSnapshot;
 
 function whenText(value: string | null | undefined): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-
-function usedPct(window: EngineQuotaEntry["windows"][number]): number | null {
-  if (typeof window.used === "number" && Number.isFinite(window.used)) {
-    return Math.min(100, Math.max(0, window.used));
-  }
-  if (typeof window.remaining === "number" && Number.isFinite(window.remaining)) {
-    return Math.min(100, Math.max(0, 100 - window.remaining));
-  }
-  return null;
 }
 
 function QuotaRow({
@@ -223,7 +209,7 @@ export function UsageLimits({
           title={t("usageV2.limits.quota.title")}
           meta={t("usageV2.limits.quota.meta")}
           right={
-            quota.stale ? (
+            quota.stale && rows.length > 0 ? (
               <span className="uv2-tag uv2-tag--estimated">
                 {staleWhen
                   ? t("usageV2.limits.quota.stale", { when: staleWhen })
@@ -232,8 +218,11 @@ export function UsageLimits({
             ) : undefined
           }
         />
+        {quota.issue === "rateLimited" && <p className="uv2-limits__empty">{t("rail.quotaThrottled")}</p>}
         {rows.length === 0 ? (
-          <p className="uv2-limits__empty">{t("usageV2.limits.quota.empty")}</p>
+          quota.issue !== "rateLimited" && <p className="uv2-limits__empty">
+            {quota.issue === "failed" ? t("rail.quotaFailed") : t("usageV2.limits.quota.empty")}
+          </p>
         ) : (
           <div className="uv2-limits__provs">
             {rows.map((entry) => (

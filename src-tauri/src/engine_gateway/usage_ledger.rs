@@ -1176,8 +1176,6 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    static DIR_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
     /// 沙箱（presets.rs/quotas.rs 同款）：TEST_SANDBOX_LOCK 串行 +
     /// XDG_CONFIG_HOME 重定向 config_dir，Drop 恢复。台账路径在
     /// UsageLedger::open() 时定死，之后的 env 恢复不影响已开的台账。
@@ -1190,11 +1188,7 @@ mod tests {
         let lock = crate::engine_gateway::TEST_SANDBOX_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let dir = std::env::temp_dir().join(format!(
-            "marionette-engine-usage-{}-{}",
-            std::process::id(),
-            DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
+        let dir = crate::engine_gateway::fresh_test_dir("engine-usage");
         // config_dir() = XDG_CONFIG_HOME/magpie（不是 XDG 根本身）
         std::fs::create_dir_all(dir.join("magpie")).expect("temp config dir");
         let prior_xdg = std::env::var("XDG_CONFIG_HOME").ok();

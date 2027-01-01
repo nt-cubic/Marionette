@@ -2,6 +2,83 @@
     use std::sync::mpsc::Receiver;
 
     #[test]
+    fn grok_trust_is_opt_in_on_all_default_launch_paths() {
+        let config = crate::models::AgentConfig::defaults().into_iter()
+            .find(|agent| agent.id == "grok-build").unwrap();
+        let meta = crate::agent_registry::harness_meta("grok-build");
+        assert_eq!(config.args, vec!["agent", "stdio"]);
+        assert_eq!(meta.args, &["agent", "stdio"]);
+        let (command, args) = crate::process_util::prefer_fast_acp_launch(&config.command, &config.args);
+        assert!(grok_trust_notice(&command, &args).is_some());
+        let explicit = vec!["--trust".to_string(), "agent".to_string(), "stdio".to_string()];
+        let (command, args) = crate::process_util::prefer_fast_acp_launch("grok", &explicit);
+        assert_eq!(args, explicit);
+        assert!(grok_trust_notice(&command, &args).is_none());
+        assert!(grok_trust_notice("codex", &[]).is_none());
+    }
+
+    #[test]
+    fn removal_reserves_only_idle_launches_and_invalidates_waiters_on_success() {
+        let acp = AcpService::new();
+        let ids = vec!["session-a".into(), "worker-a".into()];
+        let worker = acp.launch_gate("worker-a");
+        let held = worker.lock().unwrap();
+        assert_eq!(acp.with_idle_launches(&ids, || Ok(())).unwrap_err(), "project_session_busy");
+        drop(held);
+        assert!(acp.with_idle_launches::<()>(&ids, || Err("offline".into())).is_err());
+        assert!(Arc::ptr_eq(&worker, &acp.launch_gate("worker-a")));
+        acp.with_idle_launches(&ids, || {
+            assert!(acp.launch_gate("session-a").try_lock().is_err());
+            assert!(acp.launch_gate("other").try_lock().is_ok());
+            Ok(())
+        }).unwrap();
+        assert!(!Arc::ptr_eq(&worker, &acp.launch_gate("worker-a")));
+    }
+
+    #[test]
+    fn concurrent_attaches_share_only_their_own_session_start() {
+        let acp = AcpService::new();
+        let first = acp.launch_gate("staff");
+        let held = first.lock().unwrap();
+        let other = acp.clone();
+        let waiter = std::thread::spawn(move || {
+            let attach = other.launch_gate("staff");
+            assert!(attach.try_lock().is_err());
+            assert!(other.launch_gate("worker").try_lock().is_ok());
+            attach
+        })
+        .join()
+        .unwrap();
+        drop(held);
+        drop(first);
+        assert!(Arc::ptr_eq(&waiter, &acp.launch_gate("staff")));
+        drop(waiter);
+        let _active = acp.launch_gate("next");
+        assert_eq!(acp.launches.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn process_exit_intentional_stop_only_announces_reader_completion() {
+        let exit = ProcessExit::default();
+        exit.stop();
+        assert!(exit.intentional());
+        assert!(!exit.claim(true), "child.kill() may close stdin first");
+        assert!(exit.claim(false), "stdout reports one intentional stop");
+        assert!(!exit.claim(false));
+    }
+
+    #[test]
+    fn process_exit_broken_input_and_eof_notify_once_in_either_order() {
+        for writer_first in [false, true] {
+            let exit = ProcessExit::default();
+            assert!(exit.claim(writer_first));
+            assert!(!exit.claim(!writer_first));
+            exit.stop();
+            assert!(!exit.claim(false), "cleanup must not announce another exit");
+        }
+    }
+
+    #[test]
     fn replay_ring_keeps_per_session_order_and_filters_target() {
         // Unique ids keep this test independent of other tests sharing the
         // process-global ring/seq maps. `emit_acp_event` stamps the seq then
@@ -17,11 +94,11 @@
             };
             file_for_replay(&event);
         }
-        let replayed = replay_events(&sid, 0, "main", 16);
+        let replayed = replay_events(&sid, 0, "main", 16).unwrap();
         let seqs: Vec<u64> = replayed.iter().map(|event| event.seq).collect();
         assert_eq!(seqs, vec![1, 2, 3], "replay must be oldest-first, gap-free");
         // since_seq is exclusive; limit is respected.
-        let replayed = replay_events(&sid, 1, "main", 1);
+        let replayed = replay_events(&sid, 1, "main", 1).unwrap();
         assert_eq!(replayed.len(), 1);
         assert_eq!(replayed[0].seq, 2);
     }
@@ -234,6 +311,7 @@
             permission_label: None,
             prompt_image: true,
             agent_prompt_image: None,
+            omitted_mcp_servers: Vec::new(),
             model_images: HashMap::new(),
             model_context_sizes: HashMap::new(),
             model_effort_menus: HashMap::new(),
@@ -428,6 +506,28 @@
     /// A set_config_option echo has no `models` field. The per-model menus
     /// from session/new have to survive, or the clamp after a model switch
     /// has nothing to read.
+    #[test]
+    fn a_switch_can_remove_the_effort_control_but_a_partial_echo_cannot() {
+        let mut prev = parse_session_capabilities(&json!({ "sessionId": "s" }));
+        prev.current_model = Some("large".into());
+        prev.model_config_id = Some("model".into());
+        prev.effort_config_id = Some("reasoning_effort".into());
+        prev.current_effort_id = Some("deep".into());
+        prev.effort_options.push(ModeDef {
+            id: "deep".into(), label: "Deep".into(), description: None,
+        });
+        let mut echo = parse_session_capabilities(&json!({ "sessionId":"s" }));
+        carry_forward_unsaid(&mut echo, &prev);
+        assert_eq!(echo.current_model.as_deref(), Some("large"));
+        assert_eq!(echo.effort_options.len(), 1);
+        let mut next = parse_session_capabilities(&json!({ "sessionId":"s" }));
+        next.current_model = Some("fast".into());
+        carry_forward_unsaid(&mut next, &echo);
+        assert!(next.effort_options.is_empty());
+        assert!(next.current_effort_id.is_none());
+        assert!(next.effort_config_id.is_none());
+    }
+
     #[test]
     fn a_config_echo_keeps_per_model_effort_menus() {
         let prev = parse_session_capabilities(&grok_mixed_catalog());
@@ -746,6 +846,89 @@
                 }
             ]
         })
+    }
+
+    #[test]
+    fn sparse_echo_keeps_the_other_controls_and_respects_explicit_model_withdrawal() {
+        let fixture = openma_dsh_session_new();
+        let mut caps = parse_session_capabilities(&fixture);
+        caps.speed_options.push(SpeedOption {
+            id: "fast".into(), config_id: "fast-mode".into(),
+            label: "Fast".into(), description: None,
+        });
+        caps.current_speed = Some("fast".into());
+        let mut effort = fixture["configOptions"][3].clone();
+        effort["currentValue"] = json!("low");
+        let echo = json!({ "sessionId":"s-dsh", "configOptions":[effort] });
+        let next = refreshed_capabilities(&echo, Some(&caps));
+        assert_eq!(next.current_effort_id.as_deref(), Some("low"));
+        assert_eq!(next.current_model, caps.current_model);
+        assert_eq!(next.models.len(), 2);
+        assert_eq!(next.permission_options.len(), 3);
+        assert_eq!(next.current_permission, caps.current_permission);
+        assert_eq!(next.mode_config_id.as_deref(), Some("agent"));
+        assert_eq!(next.current_mode.as_deref(), Some("standard"));
+        assert_eq!(next.current_speed.as_deref(), Some("fast"));
+        assert_eq!(next.speed_options.len(), 1);
+
+        let value_only = refreshed_capabilities(&json!({
+            "configOptions":[{"id":"model","currentValue":"deepseek-official::deepseek-v4-pro"}],
+        }), Some(&next));
+        assert_eq!(value_only.models.len(), 2);
+        assert_eq!(value_only.current_model.as_deref(), Some("deepseek-official::deepseek-v4-pro"));
+        let mut model = fixture["configOptions"][2].clone();
+        model["options"].as_array_mut().unwrap().truncate(1);
+        let smaller = refreshed_capabilities(&json!({"configOptions":[model]}), Some(&next));
+        assert_eq!(smaller.models.len(), 1);
+        assert_eq!(smaller.current_permission, caps.current_permission);
+        let silent = refreshed_capabilities(&json!({"configOptions":[]}), Some(&smaller));
+        assert_eq!(silent.models.len(), 1);
+        model["options"] = json!([]);
+        model["currentValue"] = json!("");
+        let empty = refreshed_capabilities(&json!({"configOptions":[model]}), Some(&silent));
+        assert!(empty.models.is_empty());
+        assert!(empty.current_model.is_none());
+        assert_eq!(empty.mode_config_id.as_deref(), Some("agent"));
+        let legacy = refreshed_capabilities(
+            &json!({"configOptions":[], "models":{"availableModels":[]}}), Some(&next),
+        );
+        assert!(legacy.models.is_empty());
+    }
+
+    #[test]
+    fn openma_separates_mode_and_permission_through_wire_and_local_updates() {
+        let mut caps = parse_session_capabilities(&openma_dsh_session_new());
+        for (key, value, target, mode, permission) in [
+            ("mode", "read-only", ConfigTarget::Permission, "standard", "read-only"),
+            ("agent", "minimal", ConfigTarget::Mode, "minimal", "read-only"),
+        ] {
+            let updates = expand_config_updates(
+                &json!({ "configId":key, "value":value }), Some(&caps),
+            ).unwrap();
+            assert_eq!(updates[0].target, target);
+            apply_local_config_change(&mut caps, updates[0].target, key, &updates[0].value);
+            assert_eq!(caps.current_mode.as_deref(), Some(mode));
+            assert_eq!(caps.current_permission.as_deref(), Some(permission));
+        }
+        let partial = refreshed_capabilities(&json!({
+            "configOptions":[{"id":"mode", "currentValue":"workspace-write"}]
+        }), Some(&caps));
+        assert_eq!(partial.current_permission.as_deref(), Some("workspace-write"));
+        assert_eq!(partial.current_mode.as_deref(), Some("minimal"));
+        assert_eq!(partial.mode_config_id.as_deref(), Some("agent"));
+        for patch in [
+            json!({"permission":"unknown"}),
+            json!({"configId":"mode","value":"minimal"}),
+            json!({"configId":"mode","value":true}),
+            json!({"configId":"sandbox","value":"danger-full-access"}),
+        ] {
+            assert!(expand_config_updates(&patch, Some(&caps)).is_err());
+        }
+        caps.mode_config_id = None;
+        let legacy = expand_config_updates(&json!({"mode":"standard"}), Some(&caps)).unwrap();
+        assert_eq!(legacy[0].config_id, None);
+        assert_eq!(legacy[0].target, ConfigTarget::Mode);
+        assert_eq!(caps.current_permission.as_deref(), Some("read-only"));
     }
 
     #[test]
@@ -1324,7 +1507,7 @@
                 "currentModelId": "gpt-5.6-luna[xhigh]"
             }
         }));
-        apply_local_config_change(&mut caps, "model", &json!("gpt-5.4[low]"));
+        apply_local_config_change(&mut caps, ConfigTarget::Model, "model", &json!("gpt-5.4[low]"));
         assert_eq!(caps.current_model.as_deref(), Some("gpt-5.4"));
         assert_eq!(caps.current_effort_id.as_deref(), Some("low"));
         assert!(caps.effort_in_model_id);
@@ -1770,14 +1953,6 @@
     }
 
     #[test]
-    fn take_in_flight_prompt_id_is_single_shot() {
-        let slot = AtomicU64::new(42);
-        assert_eq!(take_in_flight_prompt_id(&slot), Some(42));
-        assert_eq!(take_in_flight_prompt_id(&slot), None);
-        assert_eq!(slot.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
     fn extract_stop_reason_normalizes_variants() {
         assert_eq!(
             extract_stop_reason(Some(&json!({ "stopReason": "end_turn" }))),
@@ -1799,6 +1974,8 @@
         set_detached_visible("s-owner", false);
         assert_eq!(acp_ui_target("s-owner"), "main");
         set_detached_visible("s-owner", true);
+        assert_eq!(acp_ui_target("s-owner"), "detached-s-owner");
+        unregister_emitter("s-owner");
         assert_eq!(acp_ui_target("s-owner"), "detached-s-owner");
         set_detached_visible("s-owner", false);
         assert_eq!(acp_ui_target("s-owner"), "main");
@@ -1966,14 +2143,32 @@
         let mut echo = parse_session_capabilities(&json!({ "sessionId": "s1" }));
         let mut prev = caps.clone();
         prev.agent_prompt_image = Some(false);
+        prev.omitted_mcp_servers = vec!["marionette-tools".to_string()];
         carry_forward_unsaid(&mut echo, &prev);
         assert_eq!(echo.model_images.get("grok-4.6"), Some(&true));
         assert_eq!(echo.agent_prompt_image, Some(false));
+        assert_eq!(echo.omitted_mcp_servers, prev.omitted_mcp_servers);
         // initialize said nothing → None, not false
         assert_eq!(
             parse_session_capabilities(&json!({ "sessionId": "s1" })).agent_prompt_image,
             None
         );
+    }
+
+    #[test]
+    fn session_new_retries_only_rejected_parameters() {
+        assert!(session_params_rejected(r#"{"code":-32602,"message":"参数有误"}"#));
+        assert!(session_params_rejected(r#"{"message":"invalid params: remote server"}"#));
+        assert!(!session_params_rejected(r#"{"code":-32001,"data":"Invalid params -32602"}"#));
+        assert!(!session_params_rejected("response channel closed"));
+        let servers = vec![
+            json!({"name":"marionette-tools", "headers":[{"value":"private"}]}),
+            json!({"name":"https://example.org/private","command":"private"}),
+            json!({"name":"工具\nprivate"}),
+        ];
+        assert_eq!(mcp_display_names(&servers), ["marionette-tools", "MCP #2", "MCP #3"]);
+        let clean = parse_session_capabilities(&json!({"sessionId":"s2"}));
+        assert!(serde_json::to_value(clean).unwrap().get("omittedMcpServers").is_none());
     }
 
     /// deepseek-acp 0.9.0 initialize: close/fork only. No additionalDirectories.
@@ -2252,4 +2447,29 @@
         ));
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn attachment_refusal_reports_ordinal_without_leaking_or_renumbering_paths() {
+        let dir = std::env::temp_dir().join(crate::chief::types::short_id("acp-image"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("one.png");
+        let second = dir.join("secret-name.png");
+        std::fs::write(&first, [1, 2, 3]).unwrap();
+        let paths = [first.to_string_lossy().to_string(), second.to_string_lossy().to_string()];
+        assert!(prepare_images(&[], false).unwrap().is_empty());
+        assert!(prepare_images(&paths, false).is_err());
+        let absent = prepare_images(&paths, true).unwrap_err();
+        assert!(absent.contains("#2") && !absent.contains("secret-name"), "{absent}");
+        let empty = std::fs::File::create(&second).unwrap();
+        assert!(prepare_images(&paths, true).unwrap_err().contains("#2"));
+        empty.set_len(12 * 1024 * 1024 + 1).unwrap();
+        drop(empty);
+        let oversized = prepare_images(&paths, true).unwrap_err();
+        assert!(oversized.contains("#2") && oversized.contains("12 MB"), "{oversized}");
+        std::fs::write(&second, [4, 5, 6]).unwrap();
+        let blocks = prepare_images(&paths, true).unwrap();
+        assert_eq!(blocks[0]["data"], "AQID");
+        assert_eq!(blocks[1]["data"], "BAUG");
+        std::fs::remove_dir_all(dir).unwrap();
     }

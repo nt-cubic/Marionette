@@ -128,7 +128,7 @@ export const zh = {
   "shelf.removeProject": "移除项目",
   "shelf.deleteConversation": "删除对话",
   "shelf.confirmDelete": "确认删除",
-  "shelf.removeProjectDesc": "仅从列表中移除，不会删除磁盘上的文件。",
+  "shelf.removeProjectDesc": "项目文件和对话会保留在原文件夹里。重新添加文件夹即可继续。",
   "shelf.deleteConversationDesc": "8 秒内可撤销，之后会移除本地对话记录。",
   "shelf.sessionDeleted": "已删除对话「{label}」",
   "shelf.importedSuffix": " · 导入",

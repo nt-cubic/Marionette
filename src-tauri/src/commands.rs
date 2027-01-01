@@ -88,6 +88,12 @@ pub fn open_here(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let _trace = crate::debug_log::CmdTrace::new("open_here");
+    let path = crate::shell_integration::normalize_open_path(&path).ok_or_else(|| {
+        crate::ts!(
+            "指定的文件或目录不存在，或当前无法访问。",
+            "The specified file or folder is missing or inaccessible."
+        )
+    })?;
     if crate::storage::StorageService::has_marionette_dir(&path) {
         let storage = state
             .storage
@@ -202,16 +208,6 @@ pub fn pick_files() -> Result<Vec<String>, String> {
         .map(|path| path.to_string_lossy().to_string())
         .collect();
     Ok(picked)
-}
-
-#[tauri::command(async)]
-pub fn delete_project(project_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    let _trace = crate::debug_log::CmdTrace::new("delete_project");
-    let storage = state
-        .storage
-        .lock()
-        .map_err(|_| "Storage lock poisoned".to_string())?;
-    storage.delete_project(&project_id)
 }
 
 /// Reorder the global project list (`projects.json` array order = shelf order).
@@ -435,7 +431,7 @@ pub fn scan_project_context(
 ) -> Result<serde_json::Value, String> {
     let root = project_root_of(&project_id, &state)?;
     let inventory = crate::context_inventory::scan(&root);
-    let selection = crate::context_inventory::load_selection(&root);
+    let selection = crate::context_inventory::try_load_selection(&root)?;
     Ok(serde_json::json!({
         "projectId": project_id,
         "inventory": inventory,
@@ -458,7 +454,7 @@ pub fn mcp_server_set_enabled(id: String, enabled: bool) -> Result<(), String> {
     crate::context_inventory::set_mcp_enabled(&id, enabled)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_project_context_enabled(
     project_id: String,
     kind: String,
@@ -501,48 +497,70 @@ pub fn set_project_context_enabled(
     Ok(serde_json::to_value(selection).unwrap_or_default())
 }
 
-/// Which paths in a draft message point outside the project and are not granted.
+fn folder_scope(
+    project_id: &str,
+    session_id: Option<&str>,
+    state: &State<'_, AppState>,
+) -> Result<(PathBuf, crate::workspace_access::Scope), String> {
+    let storage = state.storage.lock().map_err(|_| "Storage lock poisoned".to_string())?;
+    let root = PathBuf::from(storage.project_by_id(project_id)?.root_path);
+    if let Some(id) = session_id {
+        if !storage.find_session(id)?.is_some_and(|s| s.project_id == project_id) {
+            return Err(crate::ts!("对话已不属于这个项目，请重新选择。", "This conversation no longer belongs to this project. Select it again."));
+        }
+    }
+    let scope = crate::workspace_access::Scope::new(storage.global_dir(), project_id, &root)?;
+    Ok((root, scope))
+}
+
 #[tauri::command(async)]
 pub fn check_outside_project_paths(
     project_id: String,
     paths: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let root = project_root_of(&project_id, &state)?;
-    Ok(crate::context_inventory::outside_project_paths(
-        &root, &paths,
-    ))
+    let (root, scope) = folder_scope(&project_id, None, &state)?;
+    crate::context_inventory::outside_project_paths(&root, &paths, &scope.list()?)
 }
 
-/// Grant a folder outside the project to this project's agents.
-///
-/// Returns `restartNeeded` when a live ACP session already exists: the scope is
-/// fixed at `session/new`, so it only applies from the next connection.
+#[tauri::command(async)]
+pub fn list_workspace_roots(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    folder_scope(&project_id, None, &state)?.1.list()
+}
+
+/// A multi-folder prompt is one atomic decision. Send only the project id
+/// across windows. Each window fetches its own current list when visible.
 #[tauri::command(async)]
 pub fn grant_workspace_root(
     project_id: String,
-    dir: String,
-    session_id: Option<String>,
+    dirs: Vec<String>,
+    session_id: String,
     state: State<'_, AppState>,
-) -> Result<serde_json::Value, String> {
-    let root = project_root_of(&project_id, &state)?;
-    let roots = crate::context_inventory::grant_workspace_root(&root, &dir)?;
-    let restart_needed = session_id
-        .as_deref()
-        .map(|id| state.acp.is_live(id))
-        .unwrap_or(false);
-    crate::debug_log::append(
-        "context",
-        "info",
-        session_id.as_deref().unwrap_or(""),
-        &format!("granted workspace root: {dir}"),
-        Some(if restart_needed {
-            "live session will be restarted to apply it"
-        } else {
-            "applies on next connect"
-        }),
-    );
-    Ok(serde_json::json!({ "workspaceRoots": roots, "restartNeeded": restart_needed }))
+    app: AppHandle,
+) -> Result<Value, String> {
+    use tauri::Emitter;
+    let (_, scope) = folder_scope(&project_id, Some(&session_id), &state)?;
+    let roots = scope.grant(&dirs)?;
+    let _ = app.emit("project-folders-changed", &project_id);
+    Ok(serde_json::json!({ "workspaceRoots": roots, "restartNeeded": state.acp.is_live(&session_id) }))
+}
+
+#[tauri::command(async)]
+pub fn revoke_workspace_root(
+    project_id: String,
+    dir: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Value, String> {
+    use tauri::Emitter;
+    let (_, scope) = folder_scope(&project_id, None, &state)?;
+    let roots = scope.revoke(&dir)?;
+    let pending = state.acp.release_revoked_folders(&project_id);
+    let _ = app.emit("project-folders-changed", &project_id);
+    Ok(serde_json::json!({ "workspaceRoots": roots, "pending": pending }))
 }
 
 /// Skills preamble for an agent that has no skill system of its own.
@@ -562,67 +580,171 @@ pub fn project_context_prompt(
 // ── 跨 agent 共享记忆（memory.rs） ──────────────────────────────────────
 
 #[tauri::command(async)]
-pub fn memory_get() -> Result<serde_json::Value, String> {
-    // 打开面板即同步各家全局记忆（Claude/Codex/Grok/OpenCode/ZCode…，
-    // 阵容见 memory.rs 的 IMPORT_SPECS）。
-    serde_json::to_value(crate::memory::load_synced()).map_err(|e| e.to_string())
+pub fn memory_get(
+    session_id: Option<String>, state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let (projects, global, context) = {
+        let storage = state.storage.lock().map_err(|_| "Storage lock poisoned".to_string())?;
+        let context = session_id.as_deref().map(|sid| crate::spaces::SessionContext::resolve(&storage, sid)).transpose()?;
+        (storage.list_projects()?, storage.global_dir().to_path_buf(), context)
+    };
+    let mut store = crate::memory::load_synced()?;
+    let mut targets = Vec::new();
+    let active_project = context.as_ref().and_then(|c| c.project.as_deref());
+    let active_group = context.as_ref().and_then(|c| c.space.as_ref());
+    if context.is_some() {
+        store.entries.retain(|entry| {
+            if entry.project_id.is_none() { return entry.source != "claude-auto" && entry.space_id.is_none(); }
+            entry.project_id.as_deref() == active_project &&
+                entry.space_id.as_deref().map_or(true, |id| active_group.is_some_and(|s| s.id == id))
+        });
+    }
+    for project in projects {
+        if context.is_some() && active_project != Some(&project.id) { continue; }
+        if project.id == crate::app_paths::CHAT_PROJECT_ID { continue; }
+        let groups = crate::spaces::load(&global, &project.id).ok().map(|book| {
+            book.spaces.iter().filter(|s| context.is_none() || active_group.is_some_and(|active| active.id == s.id))
+                .map(|s| serde_json::json!({ "id": s.id, "name": s.name, "archived": s.archived })).collect::<Vec<_>>()
+        }).unwrap_or_default();
+        targets.push(serde_json::json!({
+            "id": project.id, "name": project.name, "rootPath": project.root_path, "spaces": groups
+        }));
+    }
+    let mut data = serde_json::to_value(store).map_err(|e| e.to_string())?;
+    if let Some(entries) = data["entries"].as_array_mut() {
+        for entry in entries {
+            if let Some(fields) = entry.as_object_mut() {
+                let previous = fields.remove("previous").is_some();
+                fields.insert("hasPrevious".to_owned(), previous.into());
+            }
+        }
+    }
+    data["targets"] = targets.into();
+    data["active"] = serde_json::json!({
+        "projectId": active_project, "spaceId": active_group.map(|s| &s.id),
+        "skipProjectMemory": active_group.is_some_and(|s| s.skip_project_memory),
+        "sessionId": session_id,
+    });
+    data["injection"] = session_id.as_deref().and_then(|sid| state.acp.memory_summary(sid)).unwrap_or_default();
+    Ok(data)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryDestination {
+    project_id: Option<String>,
+    space_id: Option<String>,
+    session_id: Option<String>,
+    expected_project: Option<String>,
+    expected_space: Option<String>,
 }
 
 #[tauri::command(async)]
 pub fn memory_add(
-    title: String,
-    text: String,
-    source: Option<String>,
+    title: String, text: String, source: Option<String>, destination: Option<MemoryDestination>,
+    state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    let mut store = crate::memory::load();
-    let entry = crate::memory::new_entry(
-        source.as_deref().unwrap_or("manual"),
-        &title,
-        &text,
-        None,
-        None,
-    );
-    store.entries.push(entry.clone());
-    crate::memory::save(&store)?;
+    if text.trim().is_empty() { return Err(crate::ts!("请填写记忆内容。", "Enter a memory first.")); }
+    let source = if source.as_deref() == Some("session") { "session" } else { "manual" };
+    let mut entry = crate::memory::new_entry(source, &title, &text, None, None);
+    if let Some(target) = destination {
+        let changed = || crate::ts!("记忆范围已更改，请重新选择保存位置。", "Memory scope changed. Choose the destination again.");
+        let storage = state.storage.lock().map_err(|_| "Storage lock poisoned".to_string())?;
+        if let Some(sid) = target.session_id {
+            let context = crate::spaces::SessionContext::resolve(&storage, &sid)?;
+            if context.project != target.expected_project || context.space.as_ref().map(|s| &s.id) != target.expected_space.as_ref()
+                || (target.project_id.is_some() && target.project_id != context.project)
+                || (target.space_id.is_some() && target.space_id != target.expected_space) {
+                return Err(changed());
+            }
+        }
+        if let Some(project) = &target.project_id {
+            if project == crate::app_paths::CHAT_PROJECT_ID { return Err(changed()); }
+            storage.project_by_id(project)?;
+            if let Some(space) = target.space_id.as_deref() {
+                let book = crate::spaces::load(storage.global_dir(), project)?;
+                book.active(space).ok_or_else(changed)?;
+            }
+        } else if target.space_id.is_some() { return Err(changed()); }
+        entry.set_scope(target.project_id, target.space_id);
+    }
+    crate::memory::change(&entry.id, |store| {
+        store.entries.push(entry.clone());
+        Ok(())
+    })?;
     serde_json::to_value(&entry).map_err(|e| e.to_string())
 }
 
-#[tauri::command(async)]
-pub fn memory_update(id: String, title: String, text: String) -> Result<(), String> {
-    let mut store = crate::memory::load();
-    let entry = store
-        .entries
-        .iter_mut()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("Memory entry not found: {id}"))?;
-    entry.title = title.trim().to_string();
-    entry.text = text.trim_end().to_string();
-    crate::memory::mark_updated(entry);
-    crate::memory::save(&store)
-}
-
-#[tauri::command(async)]
-pub fn memory_delete(id: String) -> Result<(), String> {
-    let mut store = crate::memory::load();
-    let before = store.entries.len();
-    store.entries.retain(|e| e.id != id);
-    if store.entries.len() == before {
-        return Err(format!("Memory entry not found: {id}"));
+fn memory_position(
+    store: &crate::memory::MemoryStore,
+    id: &str,
+    expected: Option<u64>,
+    local_only: bool,
+) -> Result<usize, String> {
+    let position = store.entries.iter().position(|e| e.id == id)
+        .ok_or_else(|| crate::ts!("没有找到这条记忆，请刷新", "Memory no longer available. Refresh the list."))?;
+    let entry = &store.entries[position];
+    if expected.is_some_and(|v| v != entry.updated_at_ms) {
+        return Err(crate::ts!(
+            "这条记忆已在其他窗口中更改。请先保留你的修改，再刷新。",
+            "Changed in another window. Keep a copy of your edits before refreshing."
+        ));
     }
-    crate::memory::save(&store)
+    if local_only && entry.origin_path.is_some() {
+        return Err(crate::ts!(
+            "这条记忆来自外部文件，可以取消勾选停止共享。",
+            "This memory comes from a file. Uncheck it to stop sharing."
+        ));
+    }
+    Ok(position)
 }
 
 #[tauri::command(async)]
-pub fn memory_set_entry_enabled(id: String, enabled: bool) -> Result<(), String> {
-    let mut store = crate::memory::load();
-    let entry = store
-        .entries
-        .iter_mut()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("Memory entry not found: {id}"))?;
-    entry.enabled = enabled;
-    crate::memory::mark_updated(entry);
-    crate::memory::save(&store)
+pub fn memory_update(id: String, title: String, text: String, expected: Option<u64>) -> Result<(), String> {
+    crate::memory::change(&id, |store| {
+        let position = memory_position(store, &id, expected, true)?;
+        let entry = &mut store.entries[position];
+        entry.revise(title, text)
+    })
+}
+
+#[tauri::command(async)]
+pub fn memory_restore(id: String, expected: Option<u64>) -> Result<(), String> {
+    crate::memory::change(&id, |store| {
+        let position = memory_position(store, &id, expected, true)?;
+        store.entries[position].restore()
+    })
+}
+
+#[tauri::command(async)]
+pub fn memory_pin(id: String, pinned: bool, expected: Option<u64>) -> Result<(), String> {
+    crate::memory::change(&id, |store| {
+        let position = memory_position(store, &id, expected, false)?;
+        let entry = &mut store.entries[position];
+        entry.pinned = pinned;
+        crate::memory::mark_updated(entry);
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn memory_delete(id: String, expected: Option<u64>) -> Result<(), String> {
+    crate::memory::change(&id, |store| {
+        let position = memory_position(store, &id, expected, true)?;
+        store.entries.remove(position);
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn memory_set_entry_enabled(id: String, enabled: bool, expected: Option<u64>) -> Result<(), String> {
+    crate::memory::change(&id, |store| {
+        let position = memory_position(store, &id, expected, false)?;
+        let entry = &mut store.entries[position];
+        entry.enabled = enabled;
+        crate::memory::mark_updated(entry);
+        Ok(())
+    })
 }
 
 #[tauri::command(async)]
@@ -630,9 +752,9 @@ pub fn memory_import_preview() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "sources": crate::memory::import_sources() }))
 }
 
-/// 把会话尾部发给 DeepSeek 提炼记忆草稿；用户确认后走 `memory_add` 落库。
+/// Local only. A preview cannot start a network request.
 #[tauri::command(async)]
-pub fn memory_distill(
+pub fn memory_distill_preview(
     session_id: String,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
@@ -649,7 +771,25 @@ pub fn memory_distill(
             "No text in the transcript to distill"
         )
     })?;
-    let draft = crate::memory::distill_with_deepseek(&digest)?;
+    Ok(serde_json::json!({
+        "excerpt": digest, "routes": crate::memory::distill::preview_routes(),
+    }))
+}
+
+/// Explicit refresh only. Previewing an excerpt must not start the gateway.
+#[tauri::command(async)]
+pub fn memory_distill_routes() -> Result<crate::memory::distill::Routes, String> {
+    crate::memory::distill::refresh_routes()
+}
+
+/// Send the reviewed text verbatim. Do not reread a live transcript after
+/// confirmation: it may now contain newer messages the user did not see.
+#[tauri::command(async)]
+pub fn memory_distill(excerpt: String, model: String) -> Result<serde_json::Value, String> {
+    if excerpt.trim().is_empty() || excerpt.chars().count() > 18000 {
+        return Err(crate::ts!("请保留 1 到 18000 个字符", "Keep between 1 and 18,000 characters"));
+    }
+    let draft = crate::memory::distill::run(&excerpt, &model)?;
     Ok(serde_json::json!({ "draft": draft }))
 }
 

@@ -151,6 +151,16 @@ ChatGPT 订阅那边的两个「速度与长跑」功能，都走 codex-acp 的 
   点 ⚡ 选 Fast，下一轮请求体带 `service_tier: priority`；GPT-6.3 Astra 上点 ∞ 后
   回合不结束、目标条出现、暂停/清除可用。
 
+### MCP 接入和本地记录恢复
+
+`session/new` 带有 MCP 条目时，遇到参数拒绝可以清空条目再试一次。中间的错误可能含有请求参数，使用 `request_quiet`，不将它放进对话或重试日志。重试成功时由 `CapabilitySnapshot.omitted_mcp_servers` 记录省略的名称。局部选项回传保留本进程的结果，重新连接时重新判定。按 Agent 保存的通用能力缓存不能带项目服务名称。收到参数只说明请求被接受，不能据此断定所有服务均可调用。
+
+当前对话重连走新建会话。首条消息用 `src/lib/sessionHistory.ts` 拼接本地转录中的最近问答，按对话隔离，从最近一轮往回选，再按原时间顺序交付。上限 40 轮，正文预算 28,000 个 UTF-16 代码单元。单轮过长时保留提问和最近的活动，文字超长保留首尾。没有本地前缀时保留待发交接正文。实际可用范围还受已加载的历史分页影响，不承诺恢复原生 Agent 的私有状态。桌面测试见 S41 和 S42。
+
+### 设置回传与权限隔离
+
+按 Agent 声明的选项用途和实际传输 ID 区分权限、工作模式与推理力度。即使权限项叫 `mode`，切换工作模式仍只操作对应的工作选项。未知权限值在发出请求前拒绝。只回传力度时保留其他选项和模型，明确返回空候选列表时清空旧候选。可运行 `node scripts/verify-durability-e2e.mjs --only S40`，用模拟 ACP 进程检查 Windows 桌面端的往返和请求记录。
+
 ## DeepSeek Harness 接入（@openma/deepseek-harness-acp，2026-10-19 起）
 
 Marionette 的 DSH agent 走 `@openma/deepseek-harness-acp`（bin `dsh-acp`），不再用停更的社区适配器

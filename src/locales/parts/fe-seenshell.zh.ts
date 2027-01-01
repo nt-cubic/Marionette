@@ -19,8 +19,8 @@ export const zh = {
   "seenImages.meta": "{total} · ≈ {tokens} token",
   "seenImages.partial": "已加载部分 · 更早的随「加载更早」补进来",
   "seenImages.tip": "{via} · {time}",
-  "seenImages.notSentModel": "当前模型 {model} 的目录写明只收文字：这些图没有送到它那里。",
-  "seenImages.notSentAgent": "{agent} 不接收图片：这些图没有送到它那里。",
+  "seenImages.notSentModel": "当前模型 {model} 的目录标明不支持图片。",
+  "seenImages.notSentAgent": "{agent} 声明不接收图片。",
   "seenImages.switchModel": "换成能看图的模型",
   "seenImages.locateMissing": "找不到这张图所在的卡：更早的对话还没加载，先点「加载更早」。",
 } as const;

@@ -113,6 +113,7 @@ pub(super) fn parse_session_capabilities_after(
         .as_ref()
         .is_some_and(|(list, _)| looks_like_sandbox_modes(list));
     let held = KnobClaims {
+        previous,
         model: previous.is_some_and(|caps| caps.model_config_id.is_some()),
         effort: previous.is_some_and(|caps| caps.effort_config_id.is_some()),
         mode: (!legacy_is_sandbox && legacy_modes.is_some())
@@ -369,7 +370,8 @@ pub(super) enum ConfigKnob {
 
 /// Knobs already spoken for: the model/mode/effort control has been found.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct KnobClaims {
+pub(super) struct KnobClaims<'a> {
+    pub(super) previous: Option<&'a CapabilitySnapshot>,
     pub(super) model: bool,
     pub(super) mode: bool,
     pub(super) effort: bool,
@@ -479,8 +481,23 @@ pub(super) fn knob_by_category(category: Option<&str>) -> Option<ConfigKnob> {
 pub(super) fn config_option_knob(
     id: &str,
     category: Option<&str>,
-    held: KnobClaims,
+    held: KnobClaims<'_>,
 ) -> Option<ConfigKnob> {
+    // A value-only echo omits the choices used to identify an ambiguous id.
+    if let Some(prev) = held.previous {
+        if prev.permission_config_id.as_deref() == Some(id) {
+            return Some(ConfigKnob::Permission);
+        }
+        if prev.mode_config_id.as_deref() == Some(id) {
+            return Some(ConfigKnob::Mode);
+        }
+        if prev.model_config_id.as_deref() == Some(id) {
+            return Some(ConfigKnob::Model);
+        }
+        if prev.effort_config_id.as_deref() == Some(id) {
+            return Some(ConfigKnob::Effort);
+        }
+    }
     if let Some(knob) = knob_by_id(id) {
         return Some(knob);
     }
@@ -579,6 +596,42 @@ pub(super) fn log_raw_model_options(path: &str, options: &[(String, String, Opti
     }
 }
 
+/// A missing option is an incremental echo. An explicitly empty model list
+/// withdraws the previous choices, even if the current selection still has an id.
+pub(super) fn refreshed_capabilities(
+    response: &Value,
+    previous: Option<&CapabilitySnapshot>,
+) -> CapabilitySnapshot {
+    let mut next = parse_session_capabilities_after(response, previous);
+    let Some(prev) = previous else { return next };
+    // Both parsers may synthesize a single row from currentValue. Inspect the
+    // actual wire list before deciding whether any choices were withdrawn.
+    let option = response.get("configOptions").and_then(Value::as_array).and_then(|options| {
+        options.iter().find(|opt| {
+            next.model_config_id.as_deref().is_some_and(|id| {
+                opt.get("id").and_then(Value::as_str) == Some(id)
+            })
+        })
+    });
+    let choices = option.and_then(|opt| opt.get("options")).and_then(Value::as_array)
+        .or_else(|| response.pointer("/models/availableModels").and_then(Value::as_array));
+    if choices.is_none() && option.is_some() {
+        next.models.clear();
+    }
+    let empty_models = choices.is_some_and(Vec::is_empty);
+    let current = next.current_model.clone();
+    carry_forward_unsaid(&mut next, prev);
+    if empty_models {
+        next.models.clear();
+        next.current_model = current.filter(|id| !id.trim().is_empty());
+        next.model_context_sizes.clear();
+        next.model_images.clear();
+        next.model_effort_menus.clear();
+        next.model_default_efforts.clear();
+    }
+    next
+}
+
 /// A `session/set_config_option` echo is a *partial* session state: it speaks
 /// about the options it changed and omits everything else. Carry forward what it
 /// stayed silent about, or the Composer loses controls it still needs — the
@@ -594,6 +647,7 @@ pub(super) fn carry_forward_unsaid(next: &mut CapabilitySnapshot, prev: &Capabil
     if next.model_images.is_empty() {
         next.model_images = prev.model_images.clone();
     }
+    next.omitted_mcp_servers.clone_from(&prev.omitted_mcp_servers);
     if next.agent_prompt_image.is_none() {
         next.agent_prompt_image = prev.agent_prompt_image;
     }
@@ -613,7 +667,23 @@ pub(super) fn carry_forward_unsaid(next: &mut CapabilitySnapshot, prev: &Capabil
     if prev.effort_in_model_id {
         next.effort_in_model_id = true;
     }
-    if next.effort_options.is_empty() && next.current_effort_id.is_none() {
+    // A model-scoped selector can disappear on a model switch (e.g. Haiku).
+    // A partial mode/permission echo, or a legacy agent advertising effort via
+    // set_model instead of a config selector, still needs the old catalogue.
+    let switched = matches!((&prev.current_model, &next.current_model),
+        (Some(old), Some(new)) if old != new);
+    if next.current_model.is_none() {
+        next.current_model = prev.current_model.clone();
+    }
+    if next.model_config_id.is_none() {
+        next.model_config_id = prev.model_config_id.clone();
+    }
+    if next.effort_options.is_empty()
+        && next.current_effort_id.is_none()
+        && next.thinking_effort.is_none()
+        && next.effort_config_id.is_none()
+        && !(switched && prev.effort_config_id.is_some())
+    {
         next.effort_options = prev.effort_options.clone();
         next.current_effort_id = prev.current_effort_id.clone();
         next.current_effort = prev.current_effort;
@@ -622,9 +692,18 @@ pub(super) fn carry_forward_unsaid(next: &mut CapabilitySnapshot, prev: &Capabil
             next.effort_config_id = prev.effort_config_id.clone();
         }
     }
-    if next.modes.is_empty() && next.current_mode.is_none() {
+    if !switched && next.speed_options.is_empty() {
+        next.speed_options = prev.speed_options.clone();
+        next.current_speed = prev.current_speed.clone();
+    }
+    if next.modes.is_empty() {
         next.modes = prev.modes.clone();
-        next.current_mode = prev.current_mode.clone();
+        if next.current_mode.is_none() {
+            next.current_mode = prev.current_mode.clone();
+        }
+    }
+    if next.mode_config_id.is_none() {
+        next.mode_config_id = prev.mode_config_id.clone();
     }
     // File permission is a config option, so an echo that mentions other options
     // may still have left it out — an empty list is "not mentioned", not
@@ -767,7 +846,7 @@ pub(super) fn merge_legacy_models_field(session_response: &Value, caps: &mut Cap
 pub(super) fn parse_capabilities_from_typed(
     response: acp_schema::NewSessionResponse,
     legacy_modes: Option<(Vec<ModeDef>, Option<String>)>,
-    held: KnobClaims,
+    held: KnobClaims<'_>,
 ) -> CapabilitySnapshot {
     use acp_schema::SessionConfigKind as Kind;
 
@@ -956,6 +1035,7 @@ pub(super) fn parse_capabilities_from_typed(
     }
 
     // Ensure current model appears even if not in options list
+    current_model = current_model.filter(|id| !id.trim().is_empty());
     if let Some(current) = &current_model {
         if !models.iter().any(|m| &m.id == current) {
             models.insert(
@@ -990,6 +1070,7 @@ pub(super) fn parse_capabilities_from_typed(
         permission_label,
         prompt_image: true,
         agent_prompt_image: None,
+        omitted_mcp_servers: Vec::new(),
         model_images: HashMap::new(),
         model_context_sizes: HashMap::new(),
         model_effort_menus: HashMap::new(),
@@ -1002,7 +1083,7 @@ pub(super) fn parse_capabilities_from_typed(
 pub(super) fn parse_capabilities_fallback(
     session_response: &Value,
     legacy_modes: Option<(Vec<ModeDef>, Option<String>)>,
-    held: KnobClaims,
+    held: KnobClaims<'_>,
 ) -> CapabilitySnapshot {
     let config_options = session_response
         .get("configOptions")
@@ -1217,6 +1298,7 @@ pub(super) fn parse_capabilities_fallback(
         }
     }
 
+    current_model = current_model.filter(|id| !id.trim().is_empty());
     if let Some(current) = &current_model {
         if !models.iter().any(|m| &m.id == current) {
             models.insert(
@@ -1251,6 +1333,7 @@ pub(super) fn parse_capabilities_fallback(
         permission_label,
         prompt_image: true,
         agent_prompt_image: None,
+        omitted_mcp_servers: Vec::new(),
         model_images: HashMap::new(),
         model_context_sizes: HashMap::new(),
         model_effort_menus: HashMap::new(),

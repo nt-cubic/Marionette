@@ -37,12 +37,17 @@
               9990 pane split-drop overlay (.split-drop-overlay)
               9995 split-beside context menu (.split-beside-menu)
               10000 tab tear-off ghost (.tab-tear-ghost)
-   ────────────────────────────────────────────────────────────────────────/* ── prefers-reduced-motion：用户要求减少动效时关停全部动画/过渡 ──────── */
+   ────────────────────────────────────────────────────────────────────────*/
+/* ── prefers-reduced-motion：用户要求减少动效时关停全部动画/过渡 ──────── */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    /* A nonzero duration animates even an otherwise unstyled spacer
+       (transition-property defaults to all). Its height must be immediate. */
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 #root {
@@ -53,37 +58,63 @@
   width: 100vw;
   height: 100vh;
   overflow: hidden;
+  overflow: clip;
   background: var(--bg);
   /* Frameless window: light outline so the shell stays readable on desktop */
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
+/* Only folding changes the open fractions. Resizing a grip, a window or a
+   font never leaves an animated track chasing its already resized pane. */
+@property --shelf-open {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+@property --context-open {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
 .workspace-grid {
+  --shelf-open: 1;
+  --context-open: 1;
+  --shelf-slot: calc(var(--left-panel-width, 224px) * var(--shelf-open));
+  --context-slot: calc(var(--right-panel-width, 270px) * var(--context-open));
+  --rail-motion: 150ms;
+  --rail-transitions: --shelf-open var(--rail-motion) var(--ease-standard),
+    --context-open var(--rail-motion) var(--ease-standard);
+  position: relative;
   display: grid;
-  /* Widths are set inline from remembered left/right panel sizes. */
-  grid-template-columns: var(--left-panel-width, 224px) minmax(0, 1fr) var(--right-panel-width, 270px);
+  grid-template-columns: var(--shelf-slot) minmax(0, 1fr) var(--context-slot);
   grid-template-rows: 34px minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
+  transition: var(--rail-transitions);
 }
+.workspace-grid.is-left-collapsed { --shelf-open: 0; }
+.workspace-grid.is-right-collapsed { --context-open: 0; }
 
-/* Collapsed: fully hide sidebar (0px) — no rail */
-.workspace-grid.is-left-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr) var(--right-panel-width, 270px);
+/* Keep each rail at its reading width throughout the grid transition.
+   The inside edge follows the centre, with overflow clipped by .app-shell.
+   This also keeps wrapping and scroll positions stable during quick reversals. */
+.workspace-grid > .left-rail {
+  width: var(--left-panel-width, 224px);
+  justify-self: end;
 }
-
-.workspace-grid.is-right-collapsed {
-  grid-template-columns: var(--left-panel-width, 224px) minmax(0, 1fr) 0px;
+.workspace-grid > .context-panel {
+  width: var(--right-panel-width, 270px);
+  justify-self: start;
 }
-
-.workspace-grid.is-left-collapsed.is-right-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr) 0px;
-}
-
-/* Smooth transition for the expand/collapse animation */
-.workspace-grid {
-  transition: grid-template-columns 0.15s ease;
+@media (prefers-reduced-motion: no-preference) {
+  :root .workspace-grid:not(.is-split-lifted) > :is(.left-rail, .context-panel) {
+    transition: opacity var(--dur-fast) var(--ease-standard), visibility 0s, border-radius var(--dur-base) var(--ease-out);
+  }
+  :root .workspace-grid:not(.is-split-lifted) > :is(.left-rail, .context-panel).is-collapsed {
+    opacity: 0;
+    transition-delay: 0s, var(--rail-motion), 0s;
+  }
 }
 
 /* But not during resize — keep performance */
@@ -124,7 +155,8 @@ body.is-panel-resizing .workspace-grid {
   top: 0;
   bottom: 0;
   z-index: 8;
-  width: 6px;
+  touch-action: none;
+  width: 7px;
   padding: 0;
   border: 0;
   cursor: col-resize;
@@ -137,12 +169,17 @@ body.is-panel-resizing .workspace-grid {
   background: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
+.panel-resizer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .panel-resizer--left {
-  right: -3px;
+  right: 0;
 }
 
 .panel-resizer--right {
-  left: -3px;
+  left: 0;
 }
 
 .left-rail.is-collapsed .panel-resizer,
@@ -150,59 +187,47 @@ body.is-panel-resizing .workspace-grid {
   display: none;
 }
 
-/* Floating trigger buttons — 28px round pills on the workspace edge. */
-.floating-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+/* Persistent chrome controls avoid hit targets over selectable chat text.
+   Collapsed panes keep their scroll state but leave keyboard navigation. */
+.workspace-grid > :is(.left-rail, .context-panel).is-collapsed {
+  visibility: hidden;
+  pointer-events: none;
+}
+.rail-toggle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  flex: none;
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: var(--panel);
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: opacity 0.18s ease, background 0.15s ease, color 0.15s ease;
-  opacity: 0;
-  pointer-events: none;
+  -webkit-app-region: no-drag;
 }
-
-.floating-trigger.is-visible {
-  opacity: 0.85;
-  pointer-events: auto;
-}
-
-.floating-trigger:hover {
-  background: var(--panel-soft);
-  color: var(--text);
-  opacity: 1;
-}
-
-/* Sidebar collapsed: keep the left chevron visible when a dialog just finished. */
-.floating-trigger.is-done {
-  opacity: 0.95;
-  pointer-events: auto;
-  border-color: color-mix(in srgb, var(--green) 55%, var(--border));
-  color: var(--green);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 24%, transparent);
-}
-
-/* Anchored inside .center-workspace so they never straddle the rail border. */
-.floating-trigger--center-left,
-.floating-trigger--center-right {
+.rail-toggle:hover { color: var(--text-strong); background: color-mix(in srgb, var(--text) 8%, transparent); }
+.rail-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rail-toggle--left { position: absolute; z-index: 8; top: 3px; left: 5px; }
+.rail-toggle--right { margin-right: 4px; }
+.rail-toggle.is-done::after {
+  content: "";
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 10;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--panel);
 }
-
-.floating-trigger--center-left {
-  left: 6px;
-}
-
-.floating-trigger--center-right {
-  right: 6px;
+.workspace-grid .project-tree .sidebar-title.titlebar-row { padding-left: 32px; }
+.workspace-grid .sidebar-title .sidebar-search--titlebar { min-width: 0; }
+.workspace-grid:not(.is-detached) .workspace-titlebar {
+  padding-left: max(0px, 36px - var(--shelf-slot));
 }
 
 body.is-panel-resizing {
@@ -715,3 +740,31 @@ body.is-pane-splitting * {
   pointer-events: none;
 }
 
+
+.workspace-grid.is-split-lifted.workspace-grid { transition: none; }
+.split-workspace.is-stacked { flex-direction: column; }
+.split-workspace.is-stacked .pane-splitter { display: none; }
+.split-workspace.is-stacked .session-pane { min-width: 0; }
+.split-workspace__switch {
+  display: flex;
+  flex: 0 0 34px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 110px 0 8px;
+}
+.split-workspace__switch button {
+  flex: 0 1 200px;
+  min-width: 0;
+  padding: 5px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: var(--radius);
+  font-size: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+.split-workspace__switch button:hover { background: var(--panel-soft); }
+.split-workspace__switch button[aria-pressed="true"] { background: var(--panel-raised); color: var(--text-strong); font-weight: 600; }

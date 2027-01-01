@@ -1,30 +1,39 @@
 import type { Session } from "./types";
 
-/**
- * Recency in ms. Rows store either epoch-millis strings or ISO timestamps
- * depending on how old they are, so accept both and fall back to the id.
- */
-export function sessionRecency(session: Session): number {
-  const raw = session.lastActiveAt || session.startedAt || "";
-  const asNum = Number(raw);
-  if (Number.isFinite(asNum) && asNum > 1e11) return asNum;
-  const parsed = Date.parse(raw);
-  if (Number.isFinite(parsed)) return parsed;
-  // Fallback: session-… millis ids
-  const idNum = Number(String(session.id).replace(/^session-/, ""));
-  return Number.isFinite(idNum) ? idNum : 0;
+/** Newer desktop builds write epoch milliseconds as strings, while imported
+ * histories and browser fixtures can contain ISO dates. Don't parse "0" as
+ * January 2000 or a single digit as a month. */
+export function stampMs(raw: string | number | null | undefined): number | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) {
+    const n = Number(value);
+    return n === 0 || (n > 1e11 && n <= 8.64e15) ? n : null;
+  }
+  // CLI imports without timestamps use stable keys like "grok-000001".
+  // Date.parse accepts those as January 2001, skewing both order and duration.
+  // Only parse a string containing an actual calendar date.
+  if (!/(?:^\d{4}[-/]\d{1,2}[-/]\d{1,2}|\b\d{1,2} [a-z]{3} \d{4}\b|\b[a-z]{3} \d{1,2} \d{4}\b)/i.test(value)) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Pin timestamp in ms, or null when the dialog is not pinned. */
+/** Epoch zero denotes an unset time in session data. Keep the Date.parse
+ * contract for callers that compare durations or check Number.isFinite. */
+export function eventTimeMs(raw: string | number | null | undefined): number {
+  return stampMs(raw) || Number.NaN;
+}
+
+export function sessionRecency(session: Session): number {
+  const last = stampMs(session.lastActiveAt) ?? stampMs(session.startedAt);
+  if (last != null) return last;
+  const epoch = /^session-(\d+)$/.exec(session.id)?.[1];
+  return stampMs(epoch) ?? 0;
+}
+
+/** A corrupt pinnedAt must not sort an unpinned dialog to the top. */
 export function pinStamp(session: Session): number | null {
-  const raw = session.pinnedAt;
-  if (!raw) return null;
-  const asNum = Number(raw);
-  if (Number.isFinite(asNum) && asNum > 1e11) return asNum;
-  const parsed = Date.parse(raw);
-  // A corrupt pinnedAt must not masquerade as "pinned at epoch 0" — null
-  // keeps the dialog in the unpinned group, sorted by activity instead.
-  return Number.isFinite(parsed) ? parsed : null;
+  return stampMs(session.pinnedAt) || null;
 }
 
 /**

@@ -172,6 +172,7 @@
 }
 
 .chat-section__new.chat-section__new {
+  margin-right: -6px;
   width: 22px;
   height: 22px;
   padding: 0;
@@ -506,14 +507,11 @@
   padding-right: 12px;
 }
 
-/* Selection = accent: a 2px bar and a faint accent wash; ink stays on the dot. */
+/* A quiet surface separates the current conversation from agent status. */
 .project-tree .session-row.session-row.is-active,
 .project-tree .chat-row.chat-row.is-active {
-  background: color-mix(in srgb, var(--accent) 7%, var(--panel-raised));
-  box-shadow:
-    inset 2px 0 0 var(--accent),
-    inset 0 1px 0 var(--hairline),
-    inset 0 -1px 0 var(--hairline);
+  background: var(--panel-raised);
+  box-shadow: inset 0 1px 0 var(--hairline), inset 0 -1px 0 var(--hairline);
   color: var(--text-strong);
 }
 
@@ -632,32 +630,6 @@
 
 .shelf-clip__more.shelf-clip__more:hover {
   color: var(--accent);
-}
-
-/* Section-header buttons are chrome, not information: fade them in on hover/focus. */
-.project-tree .shelf-group .shelf-group__add,
-.project-tree .chat-section__header .chat-section__new,
-.staff-roster__head .staff-roster__actions {
-  opacity: 0;
-  transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
-}
-
-.project-tree .shelf-group:hover .shelf-group__add,
-.project-tree .shelf-group:focus-within .shelf-group__add,
-.project-tree .chat-section__header:hover .chat-section__new,
-.project-tree .chat-section__header:focus-within .chat-section__new,
-.staff-roster__head:hover .staff-roster__actions,
-.staff-roster__head:focus-within .staff-roster__actions {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .project-tree .shelf-group .shelf-group__add,
-  .project-tree .chat-section__header .chat-section__new,
-  .staff-roster__head .staff-roster__actions {
-    opacity: 1;
-    transition: none;
-  }
 }
 
 /* ---- PL2 · project shelf + project library ------------------------------------------
@@ -881,17 +853,10 @@
   }
 }
 
-/* PL2 flow: the project library row, Memo Box, Roundtable and Chats follow the
-   projects instead of sitting pinned above the footer. The project list only
-   takes the height its rows need and scrolls once the rail runs out of room;
-   the footer is pushed down by the free space instead. */
+/* A short classic shelf allows the project list to scroll independently. */
 .project-tree__body > .project-list {
   flex: 0 1 auto;
   min-height: 84px;
-}
-
-.project-tree__body > .sidebar-bottom {
-  margin-top: auto;
 }
 
 /* Reference: one hairline separates the project block (ending with the library
@@ -914,4 +879,71 @@
 
 :root[data-style="soft"] .project-tree__body > .shelf-library-entry::after {
   background: var(--line);
+}
+
+.staff-intro {
+  display: flex;
+  margin: 0 12px 4px;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: var(--type-ui);
+  line-height: var(--leading-ui);
+}
+.staff-intro button, .project-tree button.shelf-start, .project-tree button.shelf-search__hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
+  padding: 0;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.staff-intro .staff-intro__hide { width: 22px; height: 22px; opacity: 0; }
+.staff-intro:is(:hover, :focus-within) .staff-intro__hide { opacity: 1; }
+.staff-intro .staff-intro__add { min-height: 30px; padding: 0 6px; }
+.project-tree button.shelf-start {
+  align-self: flex-start;
+  justify-content: flex-start;
+  margin-inline: 12px;
+  padding-inline: 6px;
+  height: 30px;
+  font-size: var(--type-ui);
+}
+.project-tree .sidebar-search button.shelf-search__hint {
+  font-family: inherit;
+  letter-spacing: 0;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  padding: 1px 4px;
+  background: color-mix(in srgb, var(--panel-raised) 72%, transparent);
+}
+.staff-intro button:hover, .project-tree button.shelf-start:hover, .project-tree button.shelf-search__hint:hover {
+  color: var(--text-strong);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.project-tree .shelf-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 12px 12px 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.project-tree .shelf-tools.shelf-tools .shelf-memo-entry.shelf-memo-entry {
+  flex: 1 0 auto;
+  justify-content: flex-start;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  height: 30px;
+  padding: 0 6px;
+  font-size: var(--type-secondary);
+  color: var(--text-muted);
+  border: 0;
 }

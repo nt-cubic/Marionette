@@ -24,6 +24,12 @@ pub fn generate_handoff(
         let session = storage
             .find_session(&session_id)?
             .ok_or_else(|| format!("Unknown session: {session_id}"))?;
+        if session.project_id != project_id {
+            return Err(crate::ts!(
+                "对话所属项目已经变化，未写入交接记录。",
+                "The conversation’s project has changed. No handoff was written."
+            ));
+        }
         let chat_root = storage.chat_data_dir();
         let project = if project_id == crate::app_paths::CHAT_PROJECT_ID {
             None
@@ -38,6 +44,11 @@ pub fn generate_handoff(
         };
         (session, chat_root, project)
     };
+
+    let data_root = project.as_ref()
+        .map(|p| Path::new(&p.root_path).join(crate::app_paths::DIR_NAME))
+        .unwrap_or_else(|| chat_root.clone());
+    crate::handoff::check_owner(&data_root, &session.id, Path::new(&session.transcript_path))?;
 
     let agents = crate::models::AgentConfig::defaults();
     let agent_label = |id: &str| {

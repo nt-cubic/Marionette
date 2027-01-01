@@ -1,8 +1,10 @@
+import { calendarDay, compactDate } from "../lib/localDates";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Check, Folder, Plus, Search, X } from "lucide-react";
 import type { Project, Session } from "../lib/types";
 import { useLocale, useT } from "../lib/i18n";
 import { withoutGhostProjects } from "../lib/sessionGroups";
+import { sessionRecency, stampMs } from "../lib/sessionOrder";
 import { DialogShell } from "./DialogShell";
 
 /** Activity inside this window lands in “Recent”; everything older goes to “Earlier”. */
@@ -63,8 +65,8 @@ export function ProjectLibraryDialog({
 
     for (const session of sessions) {
       if (session.status === "waiting") waitingProjects.add(session.projectId);
-      const ms = Date.parse(session.lastActiveAt);
-      if (!Number.isFinite(ms)) continue;
+      const ms = sessionRecency(session);
+      if (!ms) continue;
       const previous = latestByProject.get(session.projectId);
       if (previous === undefined || ms > previous) {
         latestByProject.set(session.projectId, ms);
@@ -79,10 +81,10 @@ export function ProjectLibraryDialog({
           project.rootPath.toLowerCase().includes(q),
       )
       .map((project) => {
-        const fallback = Date.parse(project.lastOpenedAt || project.createdAt);
+        const fallback = stampMs(project.lastOpenedAt) ?? stampMs(project.createdAt) ?? 0;
         const activity = Math.max(
           latestByProject.get(project.id) ?? 0,
-          Number.isFinite(fallback) ? fallback : 0,
+          fallback,
         );
         return {
           project,
@@ -107,10 +109,11 @@ export function ProjectLibraryDialog({
     if (minutes < 60) return t("projectLibrary.minutesAgo", { n: minutes });
     const hours = Math.floor(minutes / 60);
     if (hours < 24) return t("projectLibrary.hoursAgo", { n: hours });
-    const days = Math.floor(hours / 24);
+    const date = new Date(ms), today = new Date(now);
+    const days = calendarDay(today) - calendarDay(date);
     if (days === 1) return t("projectLibrary.yesterday");
     if (days < 7) return t("projectLibrary.daysAgo", { n: days });
-    return new Date(ms).toLocaleDateString(locale, { month: "numeric", day: "numeric" });
+    return compactDate(date, today, locale);
   };
 
   const focusRow = (offset: number | "first" | "last") => {

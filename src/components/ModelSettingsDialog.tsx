@@ -7,7 +7,6 @@ import {
   bridgeAddKey,
   bridgeDeleteEntry,
   bridgeListEntries,
-  bridgeListModels,
   bridgeScan,
   engineFamilyModels,
   engineQuota,
@@ -22,7 +21,7 @@ import {
   type EngineQuotaWindow,
   type EngineStatus,
 } from "../lib/api";
-import { BRIDGE_PRESETS, invalidateBridgeModels } from "../lib/bridge";
+import { BRIDGE_PRESETS, getBridgeModels, invalidateBridgeModels } from "../lib/bridge";
 import { agentInkStyle } from "../lib/agentInk";
 import { cachedCapabilitiesFor } from "../lib/capabilityCache";
 import {
@@ -54,7 +53,6 @@ import type { AgentConfig } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CustomSourceDialog, type CustomSourceDraft } from "./CustomSourceDialog";
 import { useSoftStyle } from "./soft/softIcons";
-import { previewScene } from "../lib/mockScene";
 import { modelSettingsPreview } from "../lib/scene/modelSettingsScene";
 
 type RowFilter = "all" | "on" | "off";
@@ -80,7 +78,7 @@ const FAMILY_AGENT_ID = {
  * 「模型与来源」与「API 与登录凭证」两个入口）。左列选、右侧配；共享开关即时生效，
  * 显示/排序仍走底部保存。
  */
-export function ModelSettingsBody({ agents, onClose, embedded = false }: { agents: AgentConfig[]; onClose: () => void; embedded?: boolean }) {
+export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded = false }: { agents: AgentConfig[]; onClose: () => void; onUnsavedChange?: (dirty: boolean) => void; embedded?: boolean }) {
   const { preferences, sources, warnings, paths, aliases, accounts, signedIn, familyAccounts, error: loadError } = useModelLibrary(false);
   const [draft, setDraft] = useState(preferences);
   const [catalog, setCatalog] = useState<BridgeModelsResult | null>(null);
@@ -131,8 +129,11 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
     try {
       await refreshModelSources();
       invalidateBridgeModels();
-      setCatalog(await bridgeListModels("grok-build"));
-      const [report, list] = await Promise.all([bridgeScan(), bridgeListEntries()]);
+      const [report, list, catalog] = await Promise.all([
+        bridgeScan(), bridgeListEntries(), getBridgeModels("grok-build").catch(() => null),
+      ]);
+      setCatalog(catalog);
+      if (!catalog) setError(t("composer.catalogFailed"));
       setScanSources(report?.sources ?? []);
       const merged = [...list, ...(report?.entries ?? []).filter(e => !list.some(own => own.id === e.id))];
       setEntries(merged);
@@ -262,7 +263,8 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
     try {
       // subscriptionShares 走专用命令即时落盘，保存时以最新权威值为准。
       await saveModelPreferences({ ...expandHiddenProviders(draft, groups), subscriptionShares: preferences.subscriptionShares });
-      onClose();
+      setDirty(false);
+      if (!embedded) onClose();
     }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
@@ -397,6 +399,11 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
     const orderChanged = JSON.stringify(draft.providerOrder) !== JSON.stringify(preferences.providerOrder) || JSON.stringify(draft.modelOrder) !== JSON.stringify(preferences.modelOrder);
     return { shared, total, changes: flips + (orderChanged ? 1 : 0) };
   }, [groups, draft, preferences]);
+
+  const unsaved = dirty && (totals.changes > 0 ||
+    JSON.stringify(draft.hiddenModels) !== JSON.stringify(expandHiddenProviders(preferences, groups).hiddenModels) ||
+    JSON.stringify(draft.hiddenProviders) !== JSON.stringify(expandHiddenProviders(preferences, groups).hiddenProviders));
+  useEffect(() => { onUnsavedChange?.(unsaved); }, [unsaved, onUnsavedChange]);
 
   const rowsInView = currentDisplay ? currentDisplay.rows.filter(ref => {
     const on = isShown(ref.group, ref.row, draft);
@@ -574,11 +581,11 @@ export function ModelSettingsBody({ agents, onClose, embedded = false }: { agent
       {catalog?.note && <p className="model-library-dialog__note">{catalog.note}</p>}
       <div className="model-library-dialog__footer">
         <span className="model-library-dialog__sum">{t("models.shared")} <b>{totals.shared}</b> / {totals.total}</span>
-        {totals.changes > 0 && <span className="model-library-dialog__unsaved">· {t("models.unsavedCount", { count: totals.changes })}</span>}
+        {unsaved && <span className="model-library-dialog__unsaved">· {t("models.unsavedCount", { count: Math.max(1, totals.changes) })}</span>}
         <span className="model-library-dialog__spacer" />
         <button type="button" className="model-library-dialog__btn model-library-dialog__btn--ghost" disabled={busy} title={t("models.resetAll")} onClick={() => change(DEFAULT_MODEL_PREFERENCES)}>{t("models.resetShort")}</button>
         {!embedded && <button type="button" className="model-library-dialog__btn" onClick={onClose}>{t("common.cancel")}</button>}
-        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={busy} onClick={() => void save()}>{t("common.save")}</button>
+        <button type="button" className="model-library-dialog__btn model-library-dialog__btn--primary" disabled={busy || shareBusy || !unsaved} onClick={() => void save()}>{t("workbench.saveSelection")}</button>
       </div>
   </>;
   const overlays = <>
@@ -668,8 +675,6 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
 }) {
   const t = useT();
   const soft = useSoftStyle();
-  const preview = soft && previewScene() === "ref";
-  const [enabled, setEnabled] = useState<Record<string, boolean>>({});
   const modelList = Array.isArray(models) ? models : null;
   const defaultAccount = accounts.find(account => account.isDefault) ?? accounts[0];
   const plan = planLabel(defaultAccount?.plan);
@@ -685,7 +690,7 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
           <span className="model-library-dialog__detail-sub" title={loginSource || undefined}>{planSubtitle}</span>
         </div>
         <span className="model-library-dialog__spacer" />
-        <span className={soft ? "model-settings__share-label" : "model-library-dialog__faint"}>{soft ? t("models.softShareLabel") : t("models.shareSource")}</span>
+        <span className={soft ? "model-settings__share-label" : "model-library-dialog__faint"}>{soft ? t("models.softShareLabel") : t("models.shareSource")}<small className="model-share-timing">{t(shareBusy ? "workbench.updating" : "workbench.appliesNow")}</small></span>
         <button type="button" role="switch" className="model-library-dialog__switch" aria-checked={shared} aria-label={t("models.shareSource")} disabled={shareBusy} onClick={onToggleShare}><i /></button>
       </div>
       {soft ? <div className="model-settings__quota-block">
@@ -723,7 +728,7 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
     {soft ? <div className="model-library-dialog__models-head model-settings__models-head">
       <b>{t("models.softModels")}</b>
       <span className="model-library-dialog__spacer" />
-      <span className="model-settings__count">{modelList ? modelList.length : null}</span>
+      <span className="model-settings__count">{t("workbench.readOnlyList")}{modelList ? " · " + modelList.length : null}</span>
     </div> : <div className="model-library-dialog__models-head">
       <span title={t("models.familyModelsNote")}>{t("models.familyModelsTitle")}{modelList ? <b title={t("models.modelsCountHint")}>{modelList.length}</b> : null}</span>
       <button type="button" className="model-library-dialog__text-btn" onClick={onReload}>{t("models.familyModelsRefresh")}</button>
@@ -740,14 +745,12 @@ function FamilyDetail({ family, signedIn, shared, accounts, models, note, quotas
         ].filter(Boolean).join(" · ");
         if (soft) {
           const label = model.displayName || (model.id.includes("/") ? model.id.slice(model.id.lastIndexOf("/") + 1) : model.id);
-          const on = enabled[model.id] ?? (preview ? !/haiku/i.test(model.id) : true);
-          return <div className={`model-library-dialog__model model-settings__model${on ? " is-on" : ""}`} key={model.id} title={meta || undefined} aria-label={meta || undefined}>
+          return <div className="model-library-dialog__model model-settings__model is-on" key={model.id} title={meta || undefined} aria-label={meta || undefined}>
             <span className="model-settings__model-name" title={model.id}>{label}</span>
             <span className="model-settings__model-meta">
               {model.contextWindow > 0 && <span className="model-settings__model-size">{fmtTokens(model.contextWindow)}</span>}
               {model.images && <ImageIcon className="model-settings__vision" size={12} strokeWidth={1.4} aria-label={t("models.familyModelVision")} />}
             </span>
-            <button type="button" role="switch" className="model-settings__tg" aria-checked={on} aria-label={label} onClick={() => setEnabled(previous => ({ ...previous, [model.id]: !on }))}><i /></button>
           </div>;
         }
         return <div className="model-library-dialog__model is-on" key={model.id} title={meta || undefined} aria-label={meta || undefined}>

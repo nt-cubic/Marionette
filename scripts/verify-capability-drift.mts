@@ -91,6 +91,13 @@ console.log("plain model ids keep the old wipe behavior");
   ok("account mode pref rides along untouched", drift?.clearedPrefs.preferredMode === undefined);
 }
 
+{
+  const selected = prefs({ preferredModel: "opencode-go/deepseek" });
+  ok("Codex accepts a matching process-bound engine model outside the native catalog",
+    detectCapabilityDrift(selected, caps(), "codex", { modelId:"opencode-go/deepseek" }) === null);
+  ok("a different binding cannot validate the old route",
+    detectCapabilityDrift(selected, caps(), "codex", { modelId:"other/deepseek" })?.issues[0]?.field === "model");
+}
 console.log("mode drift unchanged");
 {
   const drift = detectCapabilityDrift(prefs({ preferredMode: "full-auto" }), caps());
@@ -193,6 +200,19 @@ console.log("effort ids are clamped to the model's live menu");
     "empty menu keeps the value (Claude/Codex validate it themselves)",
     clampEffortIdToLiveMenu("max", caps({ effortConfigId: "effort", effortOptions: [] })) === "max",
   );
+
+  const separated = caps({ modeConfigId: "agent", permissionConfigId: "mode" });
+  const modes = expandAcpConfigAttempts("deepseek", { mode: "minimal" }, separated);
+  ok("a preset never retries through the sandbox wire id",
+    modes.length === 1 && modes[0]?.configId === "agent" && modes[0]?.value === "minimal");
+  const permission = expandAcpConfigAttempts("deepseek", { permission: "read-only" }, separated);
+  ok("a sandbox change uses the advertised id even when called mode",
+    permission.length === 1 && permission[0]?.configId === "mode" && permission[0]?.value === "read-only");
+  const legacy = expandAcpConfigAttempts("deepseek", { mode: "plan" }, caps({
+    modeConfigId: null, permissionConfigId: "mode", modes: [{ id: "plan", label: "Plan" }],
+  }));
+  ok("legacy collaboration changes are distinct from a permission option named mode",
+    legacy.length === 1 && legacy[0]?.mode === "plan" && !legacy[0]?.configId);
 
   // The transport boundary: what actually goes on the wire.
   const attempts = expandAcpConfigAttempts("opencode", { effortId: "max" }, withMenu());

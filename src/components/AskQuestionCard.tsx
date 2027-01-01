@@ -1,13 +1,11 @@
-import { HelpCircle, Paperclip, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Paperclip, X } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { createPromptDraft } from "./usePromptDraft";
 import { useT } from "../lib/i18n";
 import {
   buildQuestionAttachmentFollowUp,
-  clearQuestionAttachmentDrafts,
   pickQuestionAttachments,
   questionAcceptsAttachments,
-  readQuestionAttachmentDrafts,
-  writeQuestionAttachmentDrafts,
   type QuestionAttachment,
   type QuestionAttachmentFollowUp,
 } from "../lib/questionAttachments";
@@ -58,6 +56,11 @@ export type AskQuestionAnswer = {
   /** 「补充」：附加在答案旁边的一句说明。 */
   note?: string;
 };
+
+const usePicks = createPromptDraft<string[][]>();
+const useOther = createPromptDraft<string[]>();
+const useNotes = createPromptDraft<string[]>();
+const useFiles = createPromptDraft<QuestionAttachment[][]>();
 
 type AskQuestionCardProps = {
   prompt: AskQuestionPrompt;
@@ -119,49 +122,12 @@ export function AskQuestionCard({
 }: AskQuestionCardProps) {
   const questions = prompt.questions;
   const total = questions.length;
-  const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []));
-  const [otherText, setOtherText] = useState<string[]>(() => questions.map(() => ""));
-  const [noteText, setNoteText] = useState<string[]>(() => questions.map(() => ""));
-  /**
-   * Per-question attachment drafts. Paths only: nothing is copied, so leaving
-   * the form can never delete a user file. The registry survives remounts of
-   * this card while the same request is pending.
-   */
-  const [attachmentDrafts, setAttachmentDrafts] = useState<QuestionAttachment[][]>(() =>
-    readQuestionAttachmentDrafts(prompt, questions.length),
-  );
-  /** Index of the question whose file picker is open, or null. */
+  const [picks, setPicks] = usePicks(prompt, () => questions.map(() => []));
+  const [otherText, setOtherText] = useOther(prompt, () => questions.map(() => ""));
+  const [noteText, setNoteText] = useNotes(prompt, () => questions.map(() => ""));
+  const [attachmentDrafts, setAttachmentDrafts] = useFiles(prompt, () => questions.map(() => []));
   const [attaching, setAttaching] = useState<number | null>(null);
   const t = useT();
-
-  const questionsRef = useRef(questions);
-  questionsRef.current = questions;
-
-  const draftKey = `${prompt.sessionId}\u0000${prompt.requestId}`;
-  const draftKeyRef = useRef(draftKey);
-
-  useEffect(() => {
-    const current = questionsRef.current;
-    setPicks(current.map(() => []));
-    setOtherText(current.map(() => ""));
-    setNoteText(current.map(() => ""));
-    setAttachmentDrafts(readQuestionAttachmentDrafts(prompt, current.length));
-    setAttaching(null);
-  }, [draftKey]); // only reset on new request
-
-  // Persist drafts as they change. The first pass after a request swap must not
-  // write the previous request's rows under the new key; the reset effect above
-  // repopulates state and the next pass stores the right rows.
-  useEffect(() => {
-    if (draftKeyRef.current !== draftKey) {
-      draftKeyRef.current = draftKey;
-      return;
-    }
-    writeQuestionAttachmentDrafts(
-      { sessionId: prompt.sessionId, requestId: prompt.requestId },
-      attachmentDrafts,
-    );
-  }, [attachmentDrafts, draftKey, prompt.requestId, prompt.sessionId]);
 
   const allReady = useMemo(() => {
     if (total === 0) return false;
@@ -189,7 +155,7 @@ export function AskQuestionCard({
       next[qi] = "";
       return next;
     });
-  }, []);
+  }, [setOtherText, setPicks]);
 
   const changeOther = useCallback((qi: number, value: string) => {
     setOtherText((prev) => {
@@ -206,7 +172,7 @@ export function AskQuestionCard({
         return next;
       });
     }
-  }, []);
+  }, [setOtherText, setPicks]);
 
   const changeNote = useCallback((qi: number, value: string) => {
     setNoteText((prev) => {
@@ -214,7 +180,7 @@ export function AskQuestionCard({
       next[qi] = value;
       return next;
     });
-  }, []);
+  }, [setNoteText]);
 
   const addAttachments = useCallback(
     async (qi: number) => {
@@ -229,7 +195,7 @@ export function AskQuestionCard({
         setAttaching(null);
       }
     },
-    [attachmentDrafts, attaching, busy],
+    [attachmentDrafts, attaching, busy, setAttachmentDrafts],
   );
 
   const removeAttachment = useCallback((qi: number, id: string) => {
@@ -238,7 +204,7 @@ export function AskQuestionCard({
         index === qi ? row.filter((attachment) => attachment.id !== id) : row,
       ),
     );
-  }, []);
+  }, [setAttachmentDrafts]);
 
   const buildAnswers = useCallback((): AskQuestionAnswer[] => {
     return questions.map((q, i) => {
@@ -259,8 +225,6 @@ export function AskQuestionCard({
     // Paths never enter `selected`/`typed`: the answer body stays schema-valid,
     // and the files ride in one explicit follow-up message built here.
     const followUp = buildQuestionAttachmentFollowUp(questions, attachmentDrafts) ?? undefined;
-    clearQuestionAttachmentDrafts(prompt);
-    setAttachmentDrafts(questions.map(() => []));
     onSubmit(buildAnswers(), followUp);
   }, [
     allReady,
@@ -269,30 +233,13 @@ export function AskQuestionCard({
     buildAnswers,
     busy,
     onSubmit,
-    prompt,
     questions,
   ]);
 
   const decline = useCallback(() => {
     if (busy) return;
-    clearQuestionAttachmentDrafts(prompt);
-    setAttachmentDrafts(questions.map(() => []));
     onDecline();
-  }, [busy, onDecline, prompt, questions]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
-      if (tag === "textarea") return;
-      if (tag === "input") return;
-      if (!allReady || busy || attaching !== null) return;
-      e.preventDefault();
-      submit();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [allReady, attaching, busy, submit]);
+  }, [busy, onDecline]);
 
   if (total === 0) return null;
 
@@ -301,20 +248,13 @@ export function AskQuestionCard({
       className="ask-card ask-card--in-stream"
       role="region"
       aria-label={t("ask.needed")}
-      aria-labelledby="ask-card-title"
+      onKeyDown={(e) => {
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.key !== "Enter" ||
+            !(e.ctrlKey || e.metaKey) || !allReady || busy || attaching !== null) return;
+        e.preventDefault();
+        submit();
+      }}
     >
-      <div className="ask-card__header">
-        <HelpCircle size={14} aria-hidden />
-        <div>
-          <strong id="ask-card-title">{t("ask.needed")}</strong>
-          <span>
-            {prompt.mode ? t("ask.modeLabel", { mode: prompt.mode }) : t("ask.multipleChoice")}
-            {total > 1 ? t("ask.questionCount", { count: total }) : ""}
-            {t("ask.replyOnCard")}
-          </span>
-        </div>
-      </div>
-
       <div className="ask-card__body custom-scrollbar scrollbar-autohide">
         {questions.map((q, qi) => {
           const multi = Boolean(q.multiSelect);
@@ -344,7 +284,7 @@ export function AskQuestionCard({
               </div>
 
               {hasOptions(q) ? (
-                <ul className="ask-card__options" role={multi ? "group" : "radiogroup"}>
+                <ul className="ask-card__options" role={multi ? "group" : "radiogroup"} aria-label={q.question}>
                   {q.options.map((opt) => {
                     const { text, recommended } = splitRecommended(opt.label);
                     const on = selected.includes(opt.label);
@@ -430,7 +370,7 @@ export function AskQuestionCard({
               {acceptsAttachments ? (
                 <div className="ask-card__attach">
                   <div className="ask-card__attach-head">
-                    <span>{t("ask.attachments")}</span>
+                    {attachments.length > 0 && <span>{t("ask.attachments")}</span>}
                     <button
                       type="button"
                       className="ask-card__attach-add"
@@ -464,7 +404,7 @@ export function AskQuestionCard({
                       ))}
                     </ul>
                   ) : null}
-                  <span className="ask-card__attach-hint">{t("ask.attachmentsHint")}</span>
+                  {attachments.length > 0 && <span className="ask-card__attach-hint">{t("ask.attachmentDelivery")}</span>}
                 </div>
               ) : null}
             </section>

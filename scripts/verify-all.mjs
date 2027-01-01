@@ -28,6 +28,8 @@ const EXCLUDE = new Set([
   "verify-durability-e2e.mjs",
   "shoot-readme.mjs",
   "patch-zcode-acp-personal-models.mjs",
+  // This maintenance command clones or fetches a sibling repository.
+  "upstream-watch.mts",
   "verify-all.mjs",
 ]);
 

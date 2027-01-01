@@ -1,3 +1,4 @@
+import { eventTimeMs } from "./sessionOrder";
 /**
  * Chief durable event tee 的回放辅助（docs/research/telegram-chief/）。
  *
@@ -62,7 +63,7 @@ export function transcriptMaxCreatedAtMs(
 ): number {
   let max = 0;
   for (const event of events) {
-    const ms = event?.createdAt ? Date.parse(event.createdAt) : Number.NaN;
+    const ms = event?.createdAt ? eventTimeMs(event.createdAt) : Number.NaN;
     if (Number.isFinite(ms) && ms > max) max = ms;
   }
   return max;

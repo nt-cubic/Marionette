@@ -6,9 +6,10 @@ import {
   type BackgroundTaskRow,
 } from "../lib/backgroundTasks";
 import { useT } from "../lib/i18n";
-import { agentInkStyle } from "../lib/agentInk";
+import { agentDisplayName, agentInkStyle } from "../lib/agentInk";
 import { shortAge } from "../lib/shortAge";
-import { useSoftStyle } from "./soft/softIcons";
+import { RailHeading, useRailDetails } from "./RailHeading";
+import { WorkerBudget } from "./WorkerBudget";
 
 type AgentsSectionProps = {
   tasks?: BackgroundTaskRow[];
@@ -31,26 +32,34 @@ export const AgentsSection = memo(function AgentsSection({
   onStopTask,
 }: AgentsSectionProps) {
   const t = useT();
-  const soft = useSoftStyle();
+  const details = useRailDetails("agents", tasks.find(row => row.state === "attention" || row.state === "failed")?.key);
+  const { soft } = details;
   if (tasks.length === 0) return null;
   const summary = summarizeBackgroundTasks(tasks);
 
   return (
     <section className="rail-sec" id="context-agents" aria-label={t("agents.title")}>
       <div className="rail-sh">
-        <span>{t("agents.title")}</span>
-        {summary && <span className="rail-sh__meta">{summary}</span>}
+        <RailHeading
+          details={details}
+          label={t("agents.title")}
+          meta={summary || (soft ? t("railDetails.count", { count: tasks.length }) : null)}
+        />
       </div>
-      <ul className="rail-list rail-agents custom-scrollbar scrollbar-autohide">
+      {details.open && <ul className="rail-list rail-agents custom-scrollbar scrollbar-autohide">
         {tasks.map((row) => {
           const label = stateLabel(row, t);
           const canStop =
             row.state === "running" ||
             row.state === "queued" ||
             row.state === "attention";
+          const agent = row.agentId && agentDisplayName(row.agentId);
+          const detail = !row.lifecycle || !agent ? row.detail : canStop && row.detail
+            ? row.detail.toLocaleLowerCase().startsWith(agent.toLocaleLowerCase()) ? row.detail : agent + " · " + row.detail
+            : agent;
           const tip = [row.title, row.detail].filter(Boolean).join("\n");
           return (
-            <li key={row.key} className={`rail-ln rail-agent-row is-${row.state}`}>
+            <li key={row.key} className={`rail-ln rail-agent-row is-${row.state}${row.budget && row.budget.state !== "running" ? " with-budget" : ""}`}>
               <button
                 type="button"
                 className="rail-agent__main"
@@ -62,16 +71,16 @@ export const AgentsSection = memo(function AgentsSection({
                   <span className="rail-agent__card" style={agentInkStyle(row.agentId)}>
                     <span className="rail-agent__head">
                       <span className="rail-agent__title">{row.goal}</span>
-                      <span className="rail-agent__age">{shortAge(Date.now() - row.startedAtMs)}</span>
+                      <span className="rail-agent__age">{label || shortAge(Date.now() - row.startedAtMs)}</span>
                     </span>
-                    {row.detail && <span className="rail-agent__detail">{row.detail}</span>}
+                    {detail && <span className="rail-agent__detail">{detail}</span>}
                   </span>
                 ) : (
                   <>
                     <Bot className="rail-agent__icon" size={13} strokeWidth={1.5} aria-hidden />
                     <span className="rail-agent__copy">
                       <span className="rail-agent__title">{row.title}</span>
-                      {row.detail && <span className="rail-agent__detail">{row.detail}</span>}
+                      {detail && <span className="rail-agent__detail">{detail}</span>}
                     </span>
                     <span className="rail-agent__state">{label}</span>
                   </>
@@ -88,10 +97,12 @@ export const AgentsSection = memo(function AgentsSection({
                   <X size={11} strokeWidth={1.5} />
                 </button>
               )}
+              {row.budget && row.budget.state !== "running" &&
+                <WorkerBudget taskId={row.key.slice("agent-delegate:".length)} budget={row.budget} summary={row.handoff} />}
             </li>
           );
         })}
-      </ul>
+      </ul>}
     </section>
   );
 });

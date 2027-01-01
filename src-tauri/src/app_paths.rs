@@ -88,10 +88,17 @@ fn try_acquire_migrate_lock(lock_path: &Path) -> Result<fs::File, ()> {
 
 /// Ensure project data subdirs exist (sessions / transcripts / handoff).
 pub fn ensure_project_layout(project_root: &Path) -> Result<PathBuf, String> {
+    // Only create descendants. A project can move between checking
+    // its path and the first write, including when resuming a laptop.
     let root = project_dir(project_root);
+    let ensure_dir = |path: &Path| match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Err(e) => Err(format!("Cannot create {}: {e}", path.display())),
+    };
+    ensure_dir(&root)?;
     for sub in ["sessions", "transcripts", "handoff"] {
-        fs::create_dir_all(root.join(sub))
-            .map_err(|e| format!("Create {DIR_NAME}/{sub} failed: {e}"))?;
+        ensure_dir(&root.join(sub))?;
     }
     Ok(root)
 }

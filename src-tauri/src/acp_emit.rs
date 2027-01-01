@@ -42,9 +42,8 @@ pub(crate) fn unregister_emitter(session_id: &str) {
     if let Ok(mut interests) = stream_interests().lock() {
         interests.remove(session_id);
     }
-    if let Ok(mut detached) = detached_visible().lock() {
-        detached.remove(session_id);
-    }
+    // stop() also runs before a cold start or an Agent restart. The detached
+    // window still owns this conversation until it releases it or is destroyed.
     crate::tools_mcp::revoke_session_tokens(session_id);
     crate::acp_journal::unregister(session_id);
 }
@@ -157,7 +156,6 @@ pub fn unregister_parent_session(child_id: &str) {
     }
 }
 
-#[cfg(test)]
 pub fn session_id_from_detached_label(label: &str) -> Option<&str> {
     label.strip_prefix("detached-").filter(|id| !id.is_empty())
 }
@@ -206,6 +204,13 @@ pub(crate) fn emit_acp_event(app: &AppHandle, mut payload: AcpEvent) {
         payload.method.as_deref(),
         &payload.data,
     );
+    deliver_acp_event(app, payload);
+}
+
+// The pre-spawn progress hint is live-only. It predates journal registration,
+// has no transcript effects and can contain launch arguments. Giving it a
+// delivery number would leave a permanent hole before the first journal row.
+pub(super) fn deliver_acp_event(app: &AppHandle, payload: AcpEvent) {
     let target = acp_ui_target(&payload.session_id);
     let delegate_child = parent_of()
         .lock()
@@ -415,24 +420,27 @@ fn ring_events(
 /// reloading, killed or frozen for longer than the ring's 2048 events — or
 /// when the ring has nothing for the session at all. (A suspended webview is
 /// not that case: it queues what it is handed and takes it on resume.)
-/// Whatever neither holds is gone, and the log line says how much.
+/// A writer may still have the earlier rows. Never report a permanent gap
+/// or advance the caller past these rows while they are queued.
 pub fn replay_events(
     session_id: &str,
     since_seq: u64,
     target: &str,
     limit: usize,
-) -> Vec<AcpEvent> {
+) -> Result<Vec<AcpEvent>, &'static str> {
     let (mut events, ring_len, oldest, routed_here) =
         ring_events(session_id, since_seq, target, limit);
     if !routed_here {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let limit = limit.max(1);
     let ring_reaches_back = oldest.map_or(true, |oldest| oldest <= since_seq.saturating_add(1));
     let journal_ahead = oldest.is_none()
         && crate::acp_journal::highest_seq(session_id).is_some_and(|last| last > since_seq);
     let mut from_journal = 0usize;
-    if !ring_reaches_back || journal_ahead {
+    let read_journal = !ring_reaches_back || journal_ahead;
+    let pending = read_journal && crate::acp_journal::pending(session_id);
+    if read_journal {
         // The ring supplies everything from its oldest row on; the journal is
         // only asked for what lies between the cursor and that row.
         let want = oldest
@@ -441,6 +449,13 @@ pub fn replay_events(
             })
             .min(limit as u64) as usize;
         let mut head: Vec<AcpEvent> = crate::acp_journal::replay(session_id, since_seq, want)
+            .map_err(|e| {
+                crate::debug_log::append(
+                    "acp", "info", session_id,
+                    &format!("journal pending, read unavailable: kind={:?}", e.kind()), None,
+                );
+                "ACP_JOURNAL_PENDING"
+            })?
             .into_iter()
             .map(|row| AcpEvent {
                 session_id: session_id.to_string(),
@@ -458,13 +473,18 @@ pub fn replay_events(
     events.dedup_by_key(|event| event.seq);
     events.truncate(limit);
 
+    // Count holes up to the last returned seq, even on a full page.
+    // No inference about the (possibly paginated) tail beyond that row.
+    let last = events.last().map_or(since_seq, |event| event.seq);
+    let gap = last.saturating_sub(since_seq).saturating_sub(events.len() as u64);
+    let partial_tail = journal_ahead && events.len() < limit
+        && crate::acp_journal::highest_seq(session_id).is_some_and(|seq| seq > last);
+    if pending && (gap > 0 || partial_tail) {
+        crate::debug_log::append("acp", "info", session_id, "journal pending, retry replay", None);
+        return Err("ACP_JOURNAL_PENDING");
+    }
+
     if !events.is_empty() {
-        // Missing seqs between the cursor and the last row returned. Only
-        // meaningful when the answer was not cut short by the limit.
-        let last = events.last().map_or(since_seq, |event| event.seq);
-        let gap = (events.len() < limit)
-            .then(|| last.saturating_sub(since_seq).saturating_sub(events.len() as u64))
-            .unwrap_or(0);
         crate::debug_log::append(
             "acp",
             if gap > 0 { "warn" } else { "info" },
@@ -478,7 +498,7 @@ pub fn replay_events(
             None,
         );
     }
-    events
+    Ok(events)
 }
 
 pub(crate) fn queue_event(session_id: &str, event: UiEvent) -> Result<(), UiEvent> {
@@ -519,16 +539,6 @@ pub(crate) fn emit_ui_event(
     data: Value,
 ) {
     emit_event(app, session_id, kind, method, data)
-}
-
-/// `0` means idle. Atomically take the in-flight prompt id if any.
-pub(crate) fn take_in_flight_prompt_id(slot: &AtomicU64) -> Option<u64> {
-    let id = slot.swap(0, Ordering::SeqCst);
-    if id == 0 {
-        None
-    } else {
-        Some(id)
-    }
 }
 
 /// Pull ACP `stopReason` from a `session/prompt` result object.

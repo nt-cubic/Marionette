@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, CornerDownRight, Search } from "lucide-react";
-import { t as baseT, useLocale, useT } from "../lib/i18n";
+import { ChevronDown, ChevronRight, CornerDownRight, Folder, Plus, Search, Settings2, UserRound } from "lucide-react";
+import { useLocale, useT } from "../lib/i18n";
+import { sessionRecency } from "../lib/sessionOrder";
+import { shortRecency } from "../lib/shortRecency";
 import type { TranscriptSearchHit } from "../lib/api";
+import { matchSpans, type BodyProgress, type SearchRun } from "../lib/transcriptSearch";
 import { previewScene } from "../lib/mockScene";
 import type { Project, Session } from "../lib/types";
+import { useModalFocus } from "./DialogShell";
 import { useSlidingIndicator } from "../lib/useSlidingIndicator";
 
 export type PaletteAction = {
@@ -46,12 +50,13 @@ type CommandPaletteProps = {
   onSelectProject: (projectId: string) => void;
   onClose: () => void;
   /** S10: debounced transcript body search (Rust sidecar index). */
-  bodySearch?: (query: string) => Promise<TranscriptSearchHit[]>;
+  bodySearch?: (query: string, run: SearchRun) => Promise<TranscriptSearchHit[]>;
   onOpenBodyHit?: (hit: TranscriptSearchHit) => void;
   sessionLabelById?: (id: string) => string;
 };
 
-const RECENT_SHOWN = 6;
+const NO_HITS: TranscriptSearchHit[] = [];
+const RECENT_SHOWN = 4;
 const SESSIONS_SHOWN = 12;
 const PROJECTS_SHOWN = 5;
 const ACTION_GROUP_ORDER = ["create", "workspace", "settings", "staff", "system"] as const;
@@ -95,19 +100,14 @@ function PreviewGlyph({ icon }: { icon: PreviewIcon }) {
 
 /** Bold the parts of `text` that the query matched, as the canvas does. */
 function highlightText(text: string, query: string): ReactNode {
-  const needle = query.trim();
-  if (!needle) return text;
-  const hay = text.toLowerCase();
-  const q = needle.toLowerCase();
+  const spans = matchSpans(text, query);
+  if (!spans.length) return text;
   const parts: ReactNode[] = [];
   let from = 0;
-  let at = hay.indexOf(q, from);
-  let n = 0;
-  while (at !== -1) {
-    if (at > from) parts.push(text.slice(from, at));
-    parts.push(<b key={`h${n++}`}>{text.slice(at, at + q.length)}</b>);
-    from = at + q.length;
-    at = hay.indexOf(q, from);
+  for (const [start, end] of spans) {
+    if (start > from) parts.push(text.slice(from, start));
+    parts.push(<b key={start}>{text.slice(start, end)}</b>);
+    from = end;
   }
   if (from < text.length) parts.push(text.slice(from));
   return parts.length > 0 ? <>{parts}</> : text;
@@ -135,24 +135,6 @@ function matchScore(text: string, query: string): number {
   return words.length > 1 && words.every((w) => hay.includes(w)) ? 1 : 0;
 }
 
-function recencyMs(session: Session): number {
-  const ms = Date.parse(session.lastActiveAt);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function shortRecency(iso: string, nowMs: number): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return "";
-  const min = Math.floor((nowMs - ms) / 60_000);
-  if (min < 1) return baseT("v2chrome.recencyNow");
-  if (min < 60) return `${min}m`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h`;
-  const day = Math.floor(hr / 24);
-  if (day < 7) return `${day}d`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 /**
  * Ctrl+K: one keyboard surface for every dialog, project and shell action.
  * Empty query lists the most recent dialogs, then the actions; typing ranks
@@ -177,7 +159,12 @@ export function CommandPalette({
   const [query, setQuery] = useState(() => readPreviewQuery() ?? "");
   const [active, setActive] = useState(0);
   const [showAllActions, setShowAllActions] = useState(false);
-  const [bodyHits, setBodyHits] = useState<TranscriptSearchHit[]>([]);
+  const [result, setResult] = useState<{
+    query: string; hits: TranscriptSearchHit[]; failed?: boolean; progress?: BodyProgress;
+  } | null>(null);
+  const [retry, setRetry] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, onClose);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const now = useMemo(() => Date.now(), []);
@@ -191,30 +178,41 @@ export function CommandPalette({
     inputRef.current?.focus();
   }, []);
 
-  // S10: debounce the body search so typing stays snappy; a query under two
-  // chars never reaches the index. The latest call wins.
+  // Keep the provider fresh without restarting the debounce on each stream
+  // tick. Only render hits for the exact query that produced them.
   const bodySearchRef = useRef(bodySearch);
   bodySearchRef.current = bodySearch;
-  const queryRef = useRef(query);
-  queryRef.current = query;
+  const search = query.trim();
+  const bodyQuery = bodySearch && !showPreview && search.length >= 2 ? search : "";
+  const resolved = bodyQuery && result?.query === bodyQuery ? result : null;
+  const bodyHits = resolved?.hits ?? NO_HITS;
+  const pending = !!bodyQuery && (!resolved || !!resolved.progress);
+  const staffQuery = search.startsWith("@") ? search.slice(1).trim() : null;
+  const hasStaff = actions.some(action => action.group === "staff");
+
   useEffect(() => {
-    if (!bodySearchRef.current) return;
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setBodyHits([]);
-      return;
-    }
-    let alive = true;
-    const timer = window.setTimeout(() => {
-      void bodySearchRef.current?.(trimmed).then((hits) => {
-        if (alive && queryRef.current.trim() === trimmed) setBodyHits(hits);
-      }).catch(() => undefined);
+    if (!bodyQuery) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      let partial = NO_HITS;
+      const progress = (page: BodyProgress) => {
+        if (signal.aborted) return;
+        partial = page.hits;
+        setResult({ query: bodyQuery, hits: page.hits, progress: page });
+      };
+      try {
+        const hits = await bodySearchRef.current?.(bodyQuery, { signal, progress }) ?? [];
+        if (!signal.aborted) setResult({ query: bodyQuery, hits });
+      } catch {
+        if (!signal.aborted) setResult({ query: bodyQuery, hits: partial, failed: true });
+      }
     }, 220);
     return () => {
-      alive = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [query, bodySearch]);
+  }, [bodyQuery, retry]);
 
   const projectName = useMemo(() => {
     const names = new Map(projects.map((p) => [p.id, p.name]));
@@ -228,6 +226,7 @@ export function CommandPalette({
       ...chatSessions.map((session) => ({ session, chat: true })),
     ];
     const ranked = all
+      .filter(({session}) => !session.id.startsWith("session-empty-") && (q || session.presentation?.state !== "archived"))
       .map((entry) => ({
         ...entry,
         score: Math.max(
@@ -236,7 +235,7 @@ export function CommandPalette({
         ),
       }))
       .filter((entry) => entry.score > 0 && (q || entry.session.id !== currentSessionId))
-      .sort((a, b) => b.score - a.score || recencyMs(b.session) - recencyMs(a.session))
+      .sort((a, b) => b.score - a.score || sessionRecency(b.session) - sessionRecency(a.session))
       .slice(0, q ? SESSIONS_SHOWN : RECENT_SHOWN);
     const sessionRows: PaletteRow[] = ranked.map(({ session, chat }) => ({
       kind: "session",
@@ -259,9 +258,12 @@ export function CommandPalette({
         title: actionGroupTitle(group, translate),
         rows: actionRows(list.filter((action) => (action.group ?? "workspace") === group)),
       })).filter((group) => group.rows.length > 0);
-    const matchingActions = actions.filter((action) =>
-      matchScore(`${action.label} ${action.hint ?? ""}`, q) > 0,
-    );
+    const matchingActions = actions.filter((action) => {
+      if (action.group === "staff" && staffQuery != null) {
+        return matchScore(action.label, staffQuery.toLowerCase()) > 0;
+      }
+      return matchScore(`${action.label} ${action.hint ?? ""} ${action.id === "agent-management" ? translate("palette.agentWords") : ""}`, q) > 0;
+    });
     const hiddenActionCount = actions.filter((action) => !action.primary).length;
     let actionGroups: { title: string; rows: PaletteRow[] }[] = [];
     let quickGroup: { title: string; rows: PaletteRow[] } | null = null;
@@ -299,16 +301,19 @@ export function CommandPalette({
           }))
         : [];
     return [
-      ...(quickGroup ? [quickGroup] : []),
+      ...(q ? actionGroups : []),
       { title: q ? translate("palette.groupConversations") : translate("palette.groupRecent"), rows: sessionRows },
+      ...(quickGroup ? [quickGroup] : []),
+      // Async hits append after all synchronous matches. Arrow-key selection
+      // must not move to a different destination as the transcript arrives.
+      { title: translate("palette.groupProjects"), rows: projectRows },
       ...(bodyRows.length > 0
         ? [{ title: translate("palette.groupBody"), rows: bodyRows }]
         : []),
-      { title: translate("palette.groupProjects"), rows: projectRows },
-      ...actionGroups,
+      ...(!q ? actionGroups : []),
     ].filter((group) => group.rows.length > 0);
     // `locale` is a dep because translated group titles live in this memo.
-  }, [query, showAllActions, sessions, chatSessions, projects, actions, currentSessionId, projectName, translate, locale, bodyHits, bodySearch, sessionLabelById]);
+  }, [query, staffQuery, showAllActions, sessions, chatSessions, projects, actions, currentSessionId, projectName, translate, locale, bodyHits, bodySearch, sessionLabelById]);
 
   // The design canvas pins the palette to a fixed "token" query result set.
   // Reproduce that copy in the ref preview so screenshots match the source.
@@ -329,48 +334,40 @@ export function CommandPalette({
     });
     return [
       {
-        title: "动作",
+        title: translate("sample.actions"),
         rows: [
-          row("pv:usage", "bars", "Token 用量分析"),
-          row("pv:export", "list", "导出诊断报告（含 token 统计）"),
+          row("pv:usage", "bars", translate("sample.usage")),
+          row("pv:export", "list", translate("sample.export")),
         ],
       },
       {
-        title: "对话",
+        title: translate("palette.groupConversations"),
         rows: [
-          row("pv:battle", "circle", "把 BattleStage 的相机抖动换成曲线配置", {
+          row("pv:battle", "circle", translate("sample.camera"), {
             meta: "Claude Code · Seaside",
             recency: "2h",
           }),
-          row("pv:token", "circle", "token 估算改成 chars ÷ 4", {
+          row("pv:token", "circle", translate("sample.tokens"), {
             meta: "Codex · Marionette",
             recency: "3d",
           }),
         ],
       },
       {
-        title: "常用",
+        title: translate("sample.common"),
         rows: [
-          row("pv:guide", "star", "开始使用（引导）"),
-          row("pv:model", "settings", "模型设置"),
-          row("pv:new", "plus", "新建对话", { kbd: "Ctrl N" }),
+          row("pv:guide", "star", translate("sample.guide")),
+          row("pv:model", "settings", translate("sample.settings")),
+          row("pv:new", "plus", translate("sample.new"), { kbd: "Ctrl N" }),
         ],
       },
     ];
-  }, [showPreview, previewQuery]);
+  }, [showPreview, previewQuery, translate]);
 
   const groups = previewGroups ?? computedGroups;
   const flat = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const activeIndex = flat.length === 0 ? -1 : Math.min(active, flat.length - 1);
   useSlidingIndicator(listRef, activeIndex >= 0 ? flat[activeIndex]?.key : null);
-
-  useEffect(() => {
-    setActive(0);
-  }, [query]);
-
-  useEffect(() => {
-    setShowAllActions(false);
-  }, [query]);
 
   useEffect(() => {
     if (activeIndex < 0) return;
@@ -410,7 +407,7 @@ export function CommandPalette({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="command-palette" role="dialog" aria-modal="true" aria-label={translate("palette.dialogAria")}>
+      <div ref={dialogRef} tabIndex={-1} className="command-palette" role="dialog" aria-modal="true" aria-label={translate("palette.dialogAria")}>
         <label className="command-palette__search">
           <Search size={14} aria-hidden />
           <input
@@ -419,9 +416,19 @@ export function CommandPalette({
             value={query}
             placeholder={translate("palette.searchPlaceholder")}
             aria-label={translate("palette.searchAria")}
+            role="combobox"
+            aria-controls="palette-results"
+            aria-expanded="true"
+            aria-autocomplete="list"
             aria-activedescendant={activeIndex >= 0 ? `palette-row-${activeIndex}` : undefined}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setActive(0);
+              setShowAllActions(false);
+              if (event.target.value.trim() !== search) setResult(null);
+              setQuery(event.target.value);
+            }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape") {
                 // Keep the app's double-Esc interrupt from seeing this one.
                 event.preventDefault();
@@ -441,9 +448,12 @@ export function CommandPalette({
           />
           <span className="command-palette__kbd">Esc</span>
         </label>
-        <div ref={listRef} className="command-palette__list custom-scrollbar scrollbar-autohide" role="listbox">
+        <div ref={listRef} id="palette-results" className="command-palette__list custom-scrollbar scrollbar-autohide"
+          role="listbox" aria-label={translate("palette.searchAria")} aria-busy={pending}>
           <span className="command-palette__indicator" aria-hidden />
-          {flat.length === 0 && <div className="command-palette__empty">{translate("palette.noMatches")}</div>}
+          {flat.length === 0 && !resolved?.failed && <div className="command-palette__empty" role="status">
+            {translate(pending ? "palette.searchingBody" : "palette.noMatches")}
+          </div>}
           {groups.map((group) => (
             <div key={group.title} className="command-palette__group">
               <div className="command-palette__label">{group.title}</div>
@@ -459,6 +469,7 @@ export function CommandPalette({
                     data-key={row.key}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={isActive}
                     className={`command-palette__row${isActive ? " is-active" : ""}`}
                     onMouseMove={() => {
@@ -478,20 +489,20 @@ export function CommandPalette({
                           }
                           aria-hidden
                         />
-                        <span className="command-palette__title">{row.session.label}</span>
+                        <span className="command-palette__title">{highlightText(row.session.label, search)}</span>
                         <span className="command-palette__meta">
                           {[row.chat ? translate("common.chat") : projectName(row.session.projectId), agentLabel(row.session.agentId)]
                             .filter(Boolean)
                             .join(" · ")}
                         </span>
-                        <span className="command-palette__hint">{shortRecency(row.session.lastActiveAt, now)}</span>
+                        <span className="command-palette__hint">{shortRecency(sessionRecency(row.session), now)}</span>
                       </>
                     ) : row.kind === "project" ? (
                       <>
                         <span className="command-palette__glyph" aria-hidden>
-                          <ChevronRight size={12} strokeWidth={1.5} />
+                          <Folder size={13} strokeWidth={1.6} />
                         </span>
-                        <span className="command-palette__title">{row.project.name}</span>
+                        <span className="command-palette__title">{highlightText(row.project.name, search)}</span>
                         <span className="command-palette__meta">{row.project.rootPath}</span>
                       </>
                     ) : row.kind === "body" ? (
@@ -500,7 +511,7 @@ export function CommandPalette({
                           <Search size={12} strokeWidth={1.5} />
                         </span>
                         <span className="command-palette__title">{row.label}</span>
-                        <span className="command-palette__meta">{row.hit.snippet}</span>
+                        <span className="command-palette__meta">{highlightText(row.hit.snippet, search)}</span>
                       </>
                     ) : row.kind === "preview" ? (
                       <>
@@ -533,9 +544,14 @@ export function CommandPalette({
                     ) : (
                       <>
                         <span className="command-palette__glyph" aria-hidden>
-                          <CornerDownRight size={12} strokeWidth={1.5} />
+                          {row.action.group === "staff" ? <UserRound size={14} />
+                            : row.action.group === "settings" ? <Settings2 size={14} />
+                            : row.action.group === "create" ? <Plus size={14} />
+                            : <CornerDownRight size={14} />}
                         </span>
-                        <span className="command-palette__title">{row.action.label}</span>
+                        <span className="command-palette__title">
+                          {highlightText(row.action.label, row.action.group === "staff" ? staffQuery ?? search : search)}
+                        </span>
                         {row.action.hint && <span className="command-palette__hint">{row.action.hint}</span>}
                       </>
                     )}
@@ -545,6 +561,17 @@ export function CommandPalette({
             </div>
           ))}
         </div>
+        {resolved?.progress && <div className="command-palette__progress" role="status">
+          {translate("palette.searchProgress", { checked: resolved.progress.checked, total: resolved.progress.total })}
+        </div>}
+        {resolved?.failed && <div className="command-palette__error" role="alert">
+          {translate(bodyHits.length ? "palette.bodyPartial" : "palette.bodyFailed")}
+          <button type="button" onClick={() => {
+            setResult(null);
+            setRetry(n => n + 1);
+            inputRef.current?.focus();
+          }}>{translate("common.retry")}</button>
+        </div>}
         <div className="command-palette__foot">
           <span>
             <b>↑↓</b> {translate("palette.footSelect")}
@@ -554,8 +581,10 @@ export function CommandPalette({
           </span>
           {showPreview ? (
             <span>
-              <b>Tab</b> 只看对话
+              <b>Tab</b> {translate("palette.chatsOnly")}
             </span>
+          ) : hasStaff ? (
+            <span><b>@</b> {translate("palette.findStaff")}</span>
           ) : (
             <span>
               <b>Ctrl K</b> {translate("palette.footSummon")}

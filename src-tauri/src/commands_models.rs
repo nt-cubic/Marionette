@@ -258,11 +258,11 @@ pub fn bridge_bind(
             .storage
             .lock()
             .map_err(|_| "Storage lock poisoned".to_string())?;
-        storage
-            .find_session(&session_id)
-            .ok()
-            .flatten()
-            .map(|session| session.agent_id)
+        let session = storage.find_session(&session_id)?;
+        if selection.is_some() && session.is_none() {
+            return Err(crate::ts!("对话已不存在", "Conversation no longer exists"));
+        }
+        session.map(|session| session.agent_id)
     };
     crate::model_bridge::bind_session(&session_id, agent_id.as_deref(), selection)
 }
@@ -270,7 +270,7 @@ pub fn bridge_bind(
 /// Current cross-use binding for a session (frontend restores the picker
 /// display state after suspend/restart; spawn applies it independently).
 #[tauri::command(async)]
-pub fn bridge_get_binding(session_id: String) -> Option<crate::model_bridge::BridgeSelection> {
+pub fn bridge_get_binding(session_id: String) -> Result<Option<crate::model_bridge::BridgeSelection>, String> {
     let _trace = crate::debug_log::CmdTrace::new("bridge_get_binding");
     crate::model_bridge::binding_for(&session_id)
 }
@@ -291,21 +291,11 @@ pub fn engine_enable() -> Result<crate::engine::EngineStatus, String> {
     crate::engine::enable()
 }
 
-/// 订阅配额（网关 `/v1/magpie/quotas`，失败再 `magpie quota --json`）。
-/// `force=true` 跳过短缓存、现场问供应商；引擎没跑返回空表。
-/// `stale=true`：两侧都失败，entries 是上一次成功取回的快照（UI 必须标注，
-/// 别让静止的数字冒充实时额度——2026-11-13 全量审计批）。
-#[derive(serde::Serialize)]
-pub struct EngineQuotaResponse {
-    pub entries: Vec<crate::engine::EngineQuotaEntry>,
-    pub stale: bool,
-}
-
+/// 订阅配额。返回最近成功时间和本次查询结果，失败时保留快照。
 #[tauri::command(async)]
-pub fn engine_quota(force: Option<bool>) -> EngineQuotaResponse {
+pub fn engine_quota(force: Option<bool>) -> crate::engine::EngineQuotaResponse {
     let _trace = crate::debug_log::CmdTrace::new("engine_quota");
-    let (entries, stale) = crate::engine::quota(force.unwrap_or(false));
-    EngineQuotaResponse { entries, stale }
+    crate::engine::quota(force.unwrap_or(false))
 }
 
 /// 手动停止网关（浮层「停止网关」）：仅自拉实例；复用实例跳过并留痕。

@@ -31,6 +31,20 @@ Windows 本地 **多 Agent CLI 图形壳**（Tauri + React）。不替代 OpenCo
 | **跨用（模型/key/订阅互通）** | 见下节 |
 | **圆桌会议（Council）** | 侧栏「圆桌」/ Ctrl+K「打开圆桌会议」进入（标签行出「圆桌」伪标签，与收纳盒同语义）：多个模型独立提案 → 交叉质询 → 修订 → 主席综合，产出经评审的结构化实施计划（Plan Gate 等待用户裁决）。召集页可套阵容模板（标准圆桌 / 身份局 / 垂帘听政 / 科研研讨）或 AI 组队（画像 → 可选探针 → 审阅后填席位）；人卡分主导/协办，协办产出须主导背书才进综合。模型来自共享引擎目录（同模型可配多个成员，角色独立）；独立提案阶段互相不可见（编排器构造输入时强制隔离，非提示词约定）；分歧不靠投票，裁决不了进「遗留不确定性」并附消解实验。run 可暂停/取消/崩溃恢复（已完成的阶段不重调模型）；请求数/token/墙钟三层预算，触顶即停；全部消息与状态转移 append-only 落盘（`~/.marionette/council/runs/`），可审计。M1 为「仅审议」全流程：计划批准即交付完成，自动执行（agent 落码）在后续版本接入——不伪造 Executing 状态。设计文档见 [`council/`](./council/)，架构定稿 [`council/architecture.md`](./council/architecture.md) |
 
+## 重新连接与后台检查
+
+- Agent 拒绝共享 MCP 参数时可不带这些服务再试一次。对话可继续时，输入框提示本次未接入的服务，能展开名称、查看原因和手动重连。任务进行中不能重连。
+- 重连后首条消息携带最近的本地对话，最多 40 轮，长内容会截短。点输入框旁的会话信息可以看恢复策略。上限只影响发送给 Agent 的内容，保存在本地的问答不会跟着删减。
+- 后台检查更新时，临时联网失败不在对话里弹窗。发现可用更新或上次更新安装失败仍会提示。手动检查可查看连接问题，和正在进行的启动检查共用一次请求。
+
+## 命令和模型选择
+
+输入斜线时标出命令来源。优先展示当前进程提供的命令，进程退出时清除旧清单。暂无可用清单时用当前 Agent 的本地建议。精确命中和前缀匹配排在说明匹配前面，选择命令后仍由用户决定何时发送。
+
+对话的共享模型绑定与目录分别读取。目录和来源扫描各自有 8 秒的读取时限。刷新失败时显示上次成功时间，可以搜索记录和重试，暂时禁用其中的共享选项。原生模型仍按当前 Agent 的能力展示。修改账号或凭据后失效的清单不会被用作回退。成功返回空清单会清除上次结果。目录中的模型名无法证明服务商在线。
+
+`marionette_models_list` 先按检索词匹配，再限制每组最多 300 条。原生或回退结果、共享目录、路由分别报告匹配总数及是否截断。共享引擎离线与路由读取失败另有标识。
+
 ## 桌面提醒（2026-11-17）
 
 ACP 的回复完成、回合错误、权限、提问和计划审批由 Rust 事件调度器直接播放原生 WAV 并点亮任务栏，**不依赖前端定时器或 WebView2 是否已恢复**；最小化、后台常驻和普通失焦都立即提醒。前端仍负责通知开关与纯前端信号（卡顿、发送失败、浏览器 handoff 等）；探测回合、静默回合、Council 执行和 Chief 探针会显式抑制后端提醒，避免内部回合误响。实现见 `src-tauri/src/desktop_notify.rs`。
@@ -64,7 +78,7 @@ DeepSeek 正文按网页语义转成 Markdown，保留标题、强调、嵌套�
 - **公式（KaTeX）**：消息里出现围栏外的 `$$` 或 LaTeX `\[ … \]` 才加载 remark-math + rehype-katex。单 `$` 永远是字面文本（`$HOME`、`$9.99` 不误判）；`\[ … \]` 自动改写成 `$$`；整行只有一对 `$$ … $$` 的自动转成块级公式（micromark 的 flow math 要求 `$$` 独占行，单行写法原本只会渲染成行内大小）。围栏内的 `$$`（如 bash 的进程号）原样不动。
 - **代码高亮（Shiki）**：带语言标注的围栏代码块在文字安静 200ms 后原地换成高亮（双主题，深/浅主题切换只换 CSS 变量）；流式期间保持纯文本外观，虚拟列表滚动重挂载不重新高亮（缓存 120 块）。原有语言标签、行数、复制、长块折叠全部保留。
 - **流程图（Mermaid）**：` ```mermaid ` 围栏出图。流式期间先 `parse` 再渲染——语法不完整时安静地显示源码等它写完，不闪语法错误；改写源码时旧图保留到新图就绪。深/浅主题跟随切换，`securityLevel: strict`。
-- **生成式卡片（` ```spec ` 围栏，research-codeg.md B4）**：agent 在回复里写一段 JSON 围栏，聊天里直接出交互卡片——`card`（字段清单）/ `table`（支持单元格着色 ok/warn/err/dim）/ `steps`（done/active/todo/error 步骤）/ `chart`（bar/line/pie，零依赖手绘 SVG/CSS）。`actions` 按钮把预置 prompt 填进输入框（只预填，绝不自动发送）。三道解析防护（JSON 容错、原型污染/深度上限、逐字段形状校验 + 尺寸上限）加 React 错误边界，坏围栏只降级成「等待数据完整」的安静卡片，绝不下翻整个对话流。表格类型去掉外层卡片，使用与 Markdown 同级的 1px 网格、表头底色和斑马行。**内置全局技能 `spec-cards` 教 agent 写它**：`src-tauri/bundled-skills/marionette-spec-cards/SKILL.md` 写明适用场景、完整字段形状与上限（原始 JSON ≤131072 字符、各类条数/长度上限照 `specSchema.ts`）和 3 个可复制示例；启动时由 `bundled_skills.rs` 幂等种到 `~/.marionette/plugins/skills/marionette-spec-cards/`（已种过的 id 记在 `plugins/bundled-skills.json`，之后用户删除或 `.disabled` 停用都不会被下次启动复活；已有同名用户技能不覆盖）。回归：`npx tsx scripts/verify-spec-skill.mjs` + `cargo test --bin marionette bundled_skills`。
+- **生成式卡片（` ```spec ` 围栏，research-codeg.md B4）**：agent 在回复里写一段 JSON 围栏，聊天里直接出交互卡片——`card`（字段清单）/ `table`（支持单元格着色 ok/warn/err/dim）/ `steps`（done/active/todo/error 步骤）/ `chart`（bar/line/pie，零依赖手绘 SVG/CSS）/ `canvas`（分组、筛选、多选与引用预览）。画布引用由用户确认后追加到所属对话的草稿，滚动离开后返回可恢复当前消息上的选择和筛选。`actions` 按钮把预置 prompt 填进输入框（只预填，绝不自动发送）。三道解析防护（JSON 容错、原型污染/深度上限、逐字段形状校验 + 尺寸上限）加 React 错误边界，流式围栏闭合后才启用交互，未完成或无效的卡片可以查看原文。表格类型去掉外层卡片，使用与 Markdown 同级的 1px 网格、表头底色和斑马行。**内置全局技能 `spec-cards` 教 agent 写它**：`src-tauri/bundled-skills/marionette-spec-cards/SKILL.md` 写明适用场景、完整字段形状与上限（原始 JSON ≤131072 字符、各类条数/长度上限照 `specSchema.ts`）和 4 个可复制示例；启动时由 `bundled_skills.rs` 幂等种到 `~/.marionette/plugins/skills/marionette-spec-cards/`（已种过的 id 记在 `plugins/bundled-skills.json`，之后用户删除或 `.disabled` 停用都不会被下次启动复活；已有同名用户技能不覆盖）。回归：`npx tsx scripts/verify-spec-skill.mjs` + `cargo test --bin marionette bundled_skills`。
 - **GFM alerts（2026-12-21）**：`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`（大小写不敏感、可多行）经 `remarkAlerts.ts` 变成带色左条提示块（`md-alert--kind`），首行标记不显示字面量；流式半截标记保持普通引用不闪坏。回归：`npx tsx scripts/verify-markdown-alerts.mts`。
 
 全部引擎懒加载（mermaid ~686KB / katex ~262KB / 各语言 grammar 独立 chunk，命中才拉）。任何一步失败都退回纯 Markdown 管线。回归：`npx tsx scripts/verify-rich-markdown.mts`。
@@ -515,8 +529,10 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
   Agent 默认模型，不需要先做配置；点击前不发送 bootstrap、不启动模型回合。seed 只执行一次，
   用户主动删光员工后不会被重启加回。右栏
   不再渲染旧的「远程助理」配置卡；旧 `config` 只保留后端迁移与 Telegram 兼容。额外添加员工
-  时首屏只要求名字，模型、persona、项目细权、Telegram 与预算收进「更多设置」；员工档案里的
-  技术资料默认折叠。
+  时先填名字与职责、选择 Agent。新员工职责留空沿用通用说明，也可填入默认说明再修改。
+  项目权限独立显示，当前可用项目默认只读，从普通聊天或受禁项目新建时默认不关联。
+  高级设置收纳模型、Telegram 和预算。临时进入 Agent 管理保留表单，关闭有改动的表单前先确认。
+  表单草稿只存在当前窗口内存里。
 - **注册表与身份**：`~/.marionette/chief/staff.json` 保存员工、逐项目权限、预算、通知策略和
   注册表级持久暂停；旧 `config.chiefSessionId` 只做一次迁移。迁移屏障完成后删掉最后一名员工，
   旧 config session 不再获得控制工具。坏档保留原文件并 fail-closed，不会被 legacy 配置覆盖。
@@ -530,26 +546,31 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
   「等你确认 / 已开工 / 已交付 / 失败 / 已中断 / 已取消」。卡是**账本的渲染期投影，不写进转录**：
   位置与内容是「聊天事件 + 该员工账本行」的纯函数（`src/lib/staffWorkbench.ts`），按任务创建时间
   并入单元列表（与交付卡同一机制），每个任务一个固定 key，重放只出一张、重启无需复建。卡上
-  「去确认 / 继续 / 停止 / 打开交付物 / 查看任务」直达同一条任务。用户发出第一句之前，首屏留着
+  提问的「去回答」、审批的「去确认」以及继续、停止、查看任务都指向原任务。用户发出第一句之前，首屏留着
   示例「请帮我看这个项目最近改了什么」（填进输入框、不自动发送）和这位员工的项目权限说明。
 - **名册行**：顺序按注册表、不随进度变；右侧尾部回答「谁需要我」——需要人处理时显示
   「等你 · N」（审批 / 提问 / 失败 / 中断 / 卡死，不受 5 分钟终态保留期约束），否则是未读交付数
   或最近活动时间。名册上方的「待我处理 N」只收窄员工行，与普通会话的状态过滤互不影响。
 - **右栏工作区**：待你处理 / 进行中 / 最近交付三组都是账本投影（`selectStaffWorkbench`，
   「需要人」走 `projectAttention`）。选中一条展开时间线（`chief_task_events` 读账本）、工作位置、
-  等待或失败原因，以及停止 / 继续 / 打开 worker / 打开交付物 / 给 worker 追加指令。档案、记忆、
+  等待或失败原因。空分组隐藏，详情紧跟选中的任务，Esc 或关闭按钮可回到原行。工作区仍挂载时，
+  补充说明按任务保留。发送失败在输入处提示，成功回执只清除发送时的原稿。档案、记忆、
   承诺收在下面的折叠区，展开时才读。
 - **界面命令与事件**：`chief_task_cancel / resume / send` 与员工 agent 的 MCP 工具走同一个 broker
   函数、同一套策略闸门，归属由任务行的 `staffId` 反查（`chief/commands.rs`）；AI 派活的任务仍走
   `delegation_*`。员工任务的状态变化经 `marionette-staff-task-event` 通知前端，它只当「账本变了」
   的脏信号（150ms 合并后重读账本），载荷不带任务体。`marionette-delegate-event` 仍只发给
-  `staff_id=None` 的任务。
+  `staff_id=None` 的任务。任务已有员工 ID 时，状态、控制、重启补发均以它为准。员工已移除或档案
+  不可读时不向旧会话补发，只有没有员工 ID 的记录才按会话关联。
 - **控制面**：16 个 `marionette_*` 工具只在员工会话的 `tools/list` 出现，dispatch 双保险；没有
   hire / approve 工具。`task_start` 的 requestId、并发预留和 Proposed 插入在同一任务账本锁内；
   Proposed 也计入并发和急停/辞退。`task_send` 成功后才提交 commandId，resume 只接受
   `Interrupted → Starting` 的精确 CAS。
 - **任务与权限**：逐项目可配置只读 / 审批写 / 预授权写、Computer Use、自我修改，并被全局策略
-  二次裁剪。read_only 通过 permission/mode 硬落地；worker session id 在 ACP 启动前写进 task，
+  二次裁剪。派发、恢复、追加指令和电脑操作都要核对当前项目配置与员工档案，交集无效或读失败
+  就拒绝。对新工作，启动 Agent 后按最新权限和启动前授权中更严格的一方执行。切为只读需要 Agent
+  接受 permission/mode 才会发送。正在执行的外部操作无法靠修改配置撤回。
+  worker session id 在 ACP 启动前写进 task，
   策略映射失败就不启动；Computer Use schema 与 dispatch 都按项目 `allowComputerUse` 拒绝。
   **审批写与预授权写在后端目前没有区别**：worker 都起在 agent 默认档，写文件是否弹卡取决于
   agent；首屏的权限说明如实照此写（2026-11-30 核实，区分两者属于放权，需单独定案）。
@@ -565,7 +586,9 @@ Chief 已从「Telegram 远程助理配置」升级为 people-first 员工模式
 - **记忆与承诺**：每位员工有 pinned/state/history/journal/index/proposals，tombstone 防复活；
   task 终态自动追加真实 journal，proposal 可在右栏 accept 到 pinned/state 或 reject。
   commitments 与 task 分离，到期/`task:<id>:completed|failed` 条件可唤醒；暂停、manual、禁后台
-  时不消费 due，恢复后补唤醒。员工行显示 due 数量但不改 running/waiting 状态。
+  时不消费 due，恢复后补唤醒。任务结束仅把所属员工匹配的承诺标成到期，验收单独记录。
+  进程内并发完成的任务串行追加到当日日志，保留最近 32 项来源。原文件读取失败时拒绝追加。
+  员工行显示 due 数量但不改 running/waiting 状态。
 - **通知**：普通通知的冷却和每小时额度持久写员工档案，写盘失败不发；waiting_user、失败、中断、
   权限/提问/plan、承诺到期可绕过勿扰和普通频率预算，但永久暂停永远优先。`allowTelegram` 只控制
   Telegram 渠道，不误伤桌面通知；task.started 不占完成汇报额度。

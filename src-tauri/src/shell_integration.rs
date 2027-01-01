@@ -35,39 +35,36 @@ static INSTANCE_LOCK: OnceLock<std::fs::File> = OnceLock::new();
 /// - `--open-path <dir>` / `--open-here <dir>` / `-p <dir>`
 /// - `--open-path=<dir>`
 /// - a single bare path argument that is an existing directory (or a file → parent)
-pub fn parse_open_path_from_args() -> Option<String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
-        return None;
-    }
+pub fn parse_open_path_from_args() -> Result<Option<String>, String> {
+    parse_open_path(&std::env::args().skip(1).collect::<Vec<_>>())
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        if a == "--open-path" || a == "--open-here" || a == "-p" {
-            if let Some(next) = args.get(i + 1) {
-                return normalize_open_path(next);
-            }
-            return None;
+fn parse_open_path(args: &[String]) -> Result<Option<String>, String> {
+    let resolve = |raw: &str| {
+        normalize_open_path(raw).map(Some).ok_or_else(|| {
+            crate::ts!(
+                "无法打开指定的文件或目录，请检查路径。",
+                "Cannot open the supplied file or folder. Check the path."
+            )
+        })
+    };
+    for (i, arg) in args.iter().enumerate() {
+        if matches!(arg.as_str(), "--open-path" | "--open-here" | "-p") {
+            return resolve(args.get(i + 1).map(String::as_str).unwrap_or(""));
         }
-        if let Some(rest) = a
+        if let Some(value) = arg
             .strip_prefix("--open-path=")
-            .or_else(|| a.strip_prefix("--open-here="))
+            .or_else(|| arg.strip_prefix("--open-here="))
         {
-            return normalize_open_path(rest);
+            return resolve(value);
         }
-        i += 1;
     }
-
-    // Single non-flag argument that looks like a path (Explorer "%V" / drag-drop).
-    if args.len() == 1 {
-        let only = args[0].as_str();
+    if let [only] = args {
         if !only.starts_with('-') {
-            return normalize_open_path(only);
+            return resolve(only);
         }
     }
-
-    None
+    Ok(None)
 }
 
 /// Resolve to a real directory path string suitable for the open-here flow.
@@ -128,27 +125,69 @@ fn instance_lock_file() -> Option<PathBuf> {
         .map(|d| d.join(INSTANCE_LOCK_NAME))
 }
 
-pub fn write_pending_open_path(path: &str) -> Result<(), String> {
-    let file = pending_path_file().ok_or_else(|| "No global data dir".to_string())?;
-    if let Some(parent) = file.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create data dir failed: {e}"))?;
+// Keep the existing file format for interoperability with installed versions.
+// A second caller must never truncate an unread request. On Windows, exclusive
+// creation also prevents the watcher from seeing a partial UTF-8 string.
+fn publish_at(file: &Path, path: &str, timeout: Duration) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
     }
-    fs::write(&file, path).map_err(|e| format!("Write pending open path failed: {e}"))
+    let started = std::time::Instant::now();
+    loop {
+        match options.open(file) {
+            Ok(mut output) => {
+                let result = output
+                    .write_all(path.as_bytes())
+                    .and_then(|_| output.flush());
+                drop(output);
+                if result.is_err() {
+                    let _ = fs::remove_file(file);
+                }
+                return result;
+            }
+            Err(error)
+                if (error.kind() == ErrorKind::AlreadyExists || holds_another_instance(&error))
+                    && started.elapsed() < timeout =>
+            {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
-pub fn take_pending_open_path() -> Option<String> {
-    let file = pending_path_file()?;
-    if !file.exists() {
-        return None;
+fn consume_at(file: &Path) -> std::io::Result<Option<String>> {
+    let raw = match fs::read_to_string(file) {
+        Ok(raw) => raw,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound || holds_another_instance(&error) =>
+        {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
+    fs::remove_file(file)?;
+    Ok(Some(raw.trim().to_owned()))
+}
+
+// The main page consumes only after its startup restore is complete. The
+// listener may be absent temporarily while a suspended webview recovers.
+#[tauri::command(async)]
+pub fn take_pending_open_path(window: tauri::Window) -> Result<Option<String>, String> {
+    if window.label() != "main" || INSTANCE_LOCK.get().is_none() {
+        return Ok(None);
     }
-    let raw = fs::read_to_string(&file).ok()?;
-    let _ = fs::remove_file(&file);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        // Sentinel: second instance started without a path (just focus).
-        return Some(String::new());
-    }
-    normalize_open_path(trimmed).or_else(|| Some(trimmed.to_string()))
+    static READING: Mutex<()> = Mutex::new(());
+    let _guard = READING
+        .lock()
+        .map_err(|_| "Pending path lock failed".to_string())?;
+    let file = pending_path_file().ok_or_else(|| "No global data dir".to_string())?;
+    consume_at(&file).map_err(|e| format!("Read pending open path failed: {e}"))
 }
 
 /// Current process image path (for registry command / icon).
@@ -162,17 +201,17 @@ pub fn current_exe_string() -> Result<String, String> {
 
 /// Returns `true` if this process should continue as the primary UI.
 /// Returns `false` after handing off to an already-running instance (caller should exit).
-pub fn acquire_single_instance_or_handoff(open_path: Option<&str>) -> bool {
+pub fn acquire_single_instance_or_handoff(open_path: Option<&str>) -> Result<bool, String> {
     // A dev build exists to run next to the installed app: both read the same
     // global dir, so the lock would hand the dev window off to the release
     // process and the dev build would exit without a window. Debug-only, so a
     // second release start still focuses the running one.
     if cfg!(debug_assertions) && std::env::var("MARIONETTE_DEV_INSTANCE").is_ok() {
-        return true;
+        return Ok(true);
     }
 
     let Some(lock_path) = instance_lock_file() else {
-        return true;
+        return Ok(true);
     };
     if let Some(parent) = lock_path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -181,17 +220,14 @@ pub fn acquire_single_instance_or_handoff(open_path: Option<&str>) -> bool {
     match try_acquire_instance_lock(&lock_path) {
         Ok(file) => {
             let _ = INSTANCE_LOCK.set(file);
-            true
+            Ok(true)
         }
         Err(err) if holds_another_instance(&err) => {
             // Another Marionette holds the lock — hand off and exit.
-            if let Some(path) = open_path {
-                let _ = write_pending_open_path(path);
-            } else {
-                let _ = write_pending_open_path("");
-            }
-            focus_main_window();
-            false
+            let file = pending_path_file().ok_or_else(|| "No global data dir".to_string())?;
+            publish_at(&file, open_path.unwrap_or(""), Duration::from_secs(8))
+                .map_err(|e| format!("Write pending open path failed: {e}"))?;
+            Ok(false)
         }
         Err(err) => {
             // Not "someone else has it": this process could not open the lock at
@@ -205,7 +241,7 @@ pub fn acquire_single_instance_or_handoff(open_path: Option<&str>) -> bool {
                 "instance lock could not be opened — starting anyway",
                 Some(&format!("{}: {err}", lock_path.display())),
             );
-            true
+            Ok(true)
         }
     }
 }
@@ -244,31 +280,15 @@ fn try_acquire_instance_lock(path: &Path) -> Result<std::fs::File, std::io::Erro
     }
 }
 
-fn focus_main_window() {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
-        };
-
-        let title: Vec<u16> = "Marionette\0".encode_utf16().collect();
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if hwnd.is_null() {
-                return;
-            }
-            if IsIconic(hwnd) != 0 {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(hwnd);
-        }
-    }
-}
-
 // ── Explorer context menu (HKCU) ───────────────────────────────────────────
 
 /// Install / refresh the Explorer right-click entries with the current exe path.
 pub fn register_context_menu() -> Result<(), String> {
+    // HKCU is shared even if the developer or test runner redirected HOME,
+    // USERPROFILE and the app data directory to a disposable profile.
+    if cfg!(debug_assertions) || std::env::var_os("MARIONETTE_SKIP_SHELL_REGISTRATION").is_some() {
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         return windows_register_context_menu();
@@ -359,43 +379,35 @@ pub(crate) fn reg_set_string(
     Ok(())
 }
 
-/// Poll pending open-path file and emit to the frontend (second-instance handoff).
+/// Wake the main view only. Do not consume requests before the receiving
+/// page has mounted, and never focus another profile by its window title.
 pub fn spawn_pending_open_watcher(app: AppHandle) {
+    if INSTANCE_LOCK.get().is_none() {
+        return;
+    }
+    let Some(file) = pending_path_file() else {
+        return;
+    };
     std::thread::spawn(move || {
+        let mut waking = false;
         loop {
             std::thread::sleep(Duration::from_millis(450));
-            // Empty string means "just focus" from a second start without path.
-            let Some(raw) = take_pending_open_path() else {
+            if !file.is_file() {
+                waking = false;
+                continue;
+            }
+            let Some(win) = app.get_webview_window("main") else {
                 continue;
             };
-            if raw.is_empty() {
-                focus_main_window();
-                if let Some(win) = app.get_webview_window("main") {
-                    // Lift webview suspension (background-mode hidden main
-                    // window) before anything else — a shown window with a
-                    // suspended webview renders blank.
-                    let _ = win.as_ref().show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                    let _ = win.show();
-                }
-                continue;
-            }
-            crate::debug_log::append(
-                "shell",
-                "info",
-                "",
-                "open-here handoff from second instance",
-                Some(&raw),
-            );
-            let _ = app.emit(OPEN_PATH_EVENT, raw);
-            if let Some(win) = app.get_webview_window("main") {
+            if !waking {
+                // Lift webview suspension before restoring the native window.
                 let _ = win.as_ref().show();
                 let _ = win.unminimize();
-                let _ = win.set_focus();
                 let _ = win.show();
+                let _ = win.set_focus();
+                waking = true;
             }
-            focus_main_window();
+            let _ = win.emit_to("main", OPEN_PATH_EVENT, ());
         }
     });
 }
@@ -403,6 +415,65 @@ pub fn spawn_pending_open_watcher(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sandbox(name: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "marionette 测试 {name}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn open_path_arguments_resolve_files_and_preserve_spaces() {
+        let dir = sandbox("path");
+        let file = dir.join("示例 文件.md");
+        fs::write(&file, "keep").unwrap();
+        let file = file.to_string_lossy().into_owned();
+        let folder = dir.to_string_lossy().into_owned();
+        let expected = Some(strip_extended_prefix(fs::canonicalize(&dir).unwrap()));
+        for args in [
+            vec![file.clone()],
+            vec!["--open-path".into(), folder.clone()],
+            vec!["--open-here".into(), file.clone()],
+            vec![format!("--open-path=\"{folder}\"")],
+            vec![format!("--open-here={file}")],
+            vec!["-p".into(), file],
+        ] {
+            assert_eq!(parse_open_path(&args).unwrap(), expected);
+        }
+        assert_eq!(parse_open_path(&[]).unwrap(), None);
+        assert_eq!(parse_open_path(&["--other".into()]).unwrap(), None);
+        assert!(parse_open_path(&["--open-path".into()]).is_err());
+        assert!(parse_open_path(&[format!("{folder}/missing")]).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unread_path_is_never_overwritten_or_returned_twice() {
+        let dir = sandbox("pending");
+        let pending = dir.join(PENDING_FILE_NAME);
+        let first = "先打开 文件";
+        let second = "再打开 文件";
+        publish_at(&pending, first, Duration::ZERO).unwrap();
+        assert!(publish_at(&pending, "", Duration::ZERO).is_err());
+        assert_eq!(fs::read_to_string(&pending).unwrap(), first);
+        let next = pending.clone();
+        let writer = std::thread::spawn(move || publish_at(&next, second, Duration::from_secs(3)));
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(consume_at(&pending).unwrap().as_deref(), Some(first));
+        writer.join().unwrap().unwrap();
+        assert_eq!(consume_at(&pending).unwrap().as_deref(), Some(second));
+        assert_eq!(consume_at(&pending).unwrap(), None);
+        publish_at(&pending, "", Duration::ZERO).unwrap();
+        assert_eq!(consume_at(&pending).unwrap().as_deref(), Some(""));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn empty_normalize_is_none() {

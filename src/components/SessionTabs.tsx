@@ -6,8 +6,8 @@
  * 绝不写回；折叠清单的写入只有用户点组头和溢出策略两个来源；菜单行计划在 lib/tabMenu.ts。
  * 回归：verify-tab-groups.mts、verify-tab-menu.mts、verify-memo-box.mts。
  */
-import { BarChart3, ChevronDown, ChevronUp, CircleX, Columns2, ExternalLink, Eye, FileText, Folder, FolderX, Globe, Inbox, Merge, Pin, Plus, Rows2, SquareArrowOutUpRight, UsersRound, X, FileDiff } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { BarChart3, Check, MessageSquare, Search, ChevronDown, ChevronUp, CircleX, Columns2, ExternalLink, Eye, FileText, Folder, FolderX, Globe, Inbox, Merge, Pin, Plus, Rows2, SquareArrowOutUpRight, UsersRound, X, FileDiff } from "lucide-react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { agentInkStyle } from "../lib/agentInk";
 import { isCursorOverWindow, setMergeHighlight } from "../lib/detachedWindow";
@@ -19,6 +19,8 @@ import type { Project, Session } from "../lib/types";
 import { documentSurfaceTabId } from "../lib/workspaceSurface";
 import { MEMO_TAB_ID } from "../lib/splitWorkspace";
 import { closeOthersIds, groupMenuRows, tabMenuRows } from "../lib/tabMenu";
+import { projectMenuOptions, projectMenuPath, projectOwnerHints, projectSessionToRestore, projectTabGroups } from "../lib/projectTabFilter";
+import "../styles/project-tab-filter.css";
 import {
   groupForTab,
   groupTabs,
@@ -115,6 +117,8 @@ export function SessionTabs({
   onSurfaceTabDragEnd,
   onSurfaceTabPopOut,
   projects,
+  projectFilterId,
+  onProjectFilterChange,
   collapsedGroups,
   onCollapsedGroupsChange,
 }: {
@@ -231,6 +235,10 @@ export function SessionTabs({
   onSurfaceTabPopOut?: (tabId: string) => void | Promise<void>;
   /** Projects used to group tabs by owner (PL4). Absent = no grouping. */
   projects?: Project[];
+  /** Current topbar project scope; only its tabs are shown. */
+  projectFilterId?: string | null;
+  /** Select a project which has no open tab in this pane. */
+  onProjectFilterChange?: (id: string) => void;
   /** Folded project-group keys for this pane (persisted on the pane). */
   collapsedGroups?: string[];
   onCollapsedGroupsChange?: (keys: string[]) => void;
@@ -238,6 +246,53 @@ export function SessionTabs({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const t = useT();
   const softTabs = useSoftStyle();
+  const selectedProjectId = projectFilterId ?? session.projectId;
+  const chatLabel = t("tabs.chatProject");
+  const projectHints = useMemo(() => projectOwnerHints(projects ?? [], chatLabel), [projects, chatLabel]);
+  const ownerHint = projectHints.get(selectedProjectId);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [projectMenuQuery, setProjectMenuQuery] = useState("");
+  const projectListId = useId();
+  const projectMenuRef = useRef<HTMLDivElement>(null);
+  const projectMenuPopupRef = useRef<HTMLDivElement>(null);
+  const projectTriggerRef = useRef<HTMLButtonElement>(null);
+  const [projectMenuPosition, setProjectMenuPosition] = useState<CSSProperties>({ left: 8, top: 44 });
+  const lastSessionByProjectRef = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (session.projectId && !session.id.startsWith("session-empty-")) {
+      lastSessionByProjectRef.current.set(session.projectId, session.id);
+    }
+  }, [session.id, session.projectId]);
+  useEffect(() => {
+    if (!projectMenuOpen) return;
+    const dismissOutside = (event: Event) => {
+      if (
+        event.target instanceof Node &&
+        !projectMenuRef.current?.contains(event.target) &&
+        !projectMenuPopupRef.current?.contains(event.target)
+      ) {
+        setProjectMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) {
+        event.preventDefault();
+        setProjectMenuOpen(false);
+        requestAnimationFrame(() => projectTriggerRef.current?.focus());
+      }
+    };
+    const resize = () => setProjectMenuOpen(false);
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", resize);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", resize);
+    };
+  }, [projectMenuOpen]);
   const [renameDraft, setRenameDraft] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
   const tablistRef = useRef<HTMLDivElement>(null);
@@ -385,7 +440,7 @@ export function SessionTabs({
       setRenamingId(null);
       return;
     }
-    onRenameSession(renamingId, renameDraft.trim() || "New session");
+    onRenameSession(renamingId, renameDraft.trim() || t("tabs.newConversation"));
     setRenamingId(null);
   };
 
@@ -792,6 +847,10 @@ export function SessionTabs({
         groupProjects: (projects?.length ?? 0) > 0,
       })
     : [];
+  const projectFilteringEnabled = projectFilterId !== undefined && !detachedMode && (projects?.length ?? 0) > 0;
+  const shownGroups = projectFilteringEnabled
+    ? projectTabGroups(groups, selectedProjectId, activeStripTabId)
+    : groups;
   /**
    * Fold set that is actually drawn: the active tab's group is always open.
    *
@@ -802,15 +861,15 @@ export function SessionTabs({
    * simply pops shut again once the active tab leaves it.
    */
   const effectiveCollapsed = groupingEnabled
-    ? withoutActiveGroup(localCollapsed, groups, activeStripTabId)
+    ? withoutActiveGroup(localCollapsed, shownGroups, activeStripTabId)
     : localCollapsed;
   const collapsedSet = new Set(effectiveCollapsed);
   const lastTabByGroupRef = useRef(new Map<string, string>());
   useEffect(() => {
     if (!activeStripTabId) return;
-    const activeGroup = groupForTab(groups, activeStripTabId);
+    const activeGroup = groupForTab(shownGroups, activeStripTabId);
     if (activeGroup) lastTabByGroupRef.current.set(activeGroup.key, activeStripTabId);
-  }, [activeStripTabId, groups]);
+  }, [activeStripTabId, shownGroups]);
 
   // Keep the selected tab reachable after switching surfaces or folding a
   // group. Overflow stays on the strip; groups themselves never overlap.
@@ -827,8 +886,15 @@ export function SessionTabs({
       const targetRect = target.getBoundingClientRect();
       // Clear of the 20px edge fade.
       const padding = 22;
-      const leftEdge = listRect.left + padding;
-      const rightEdge = listRect.right - padding;
+      // A sticky picker starts after the strip padding, which differs in a
+      // split pane. Its actual trailing edge is the first clear pixel.
+      const picker = projectMenuRef.current;
+      const leftEdge = picker && list.contains(picker)
+        ? picker.getBoundingClientRect().right + 2
+        : listRect.left + padding;
+      // Leave the pinned + button clear of the active tab's close target.
+      const reserve = list.querySelector<HTMLElement>(".editor-tab__new")?.offsetWidth ?? 0;
+      const rightEdge = listRect.right - Math.max(padding, reserve + 10);
       if (targetRect.left < leftEdge) {
         list.scrollLeft -= leftEdge - targetRect.left;
       } else if (targetRect.right > rightEdge) {
@@ -852,12 +918,13 @@ export function SessionTabs({
     const observer = new ResizeObserver(sync);
     observer.observe(list);
     observer.observe(target);
+    if (projectMenuRef.current && list.contains(projectMenuRef.current)) observer.observe(projectMenuRef.current);
     list.addEventListener("scroll", markEdges, { passive: true });
     return () => {
       observer.disconnect();
       list.removeEventListener("scroll", markEdges);
     };
-  }, [activeStripTabId, collapsedKey, stripTabIds.length]);
+  }, [activeStripTabId, collapsedKey, stripTabIds.length, softTabs, projectFilteringEnabled, selectedProjectId]);
 
   const updateCollapsed = (next: string[]) => {
     setLocalCollapsed(next);
@@ -916,7 +983,7 @@ export function SessionTabs({
     // a row over its width is real overflow; Classic squeezes on, so it
     // estimates.
     let estimate = 0;
-    for (const group of groups) {
+    for (const group of shownGroups) {
       const headless = group.kind === "surface" || group.kind === "flat";
       if (!headless) estimate += 92;
       if (headless || !collapsedSet.has(group.key)) {
@@ -927,10 +994,10 @@ export function SessionTabs({
       ? listEl.scrollWidth > listEl.clientWidth + 1
       : estimate > listEl.clientWidth;
     if (!overflowing) return;
-    const key = nextAutoCollapseKey(groups, activeStripTabId, collapsedSet);
+    const key = nextAutoCollapseKey(shownGroups, activeStripTabId, collapsedSet);
     if (!key) return;
     updateCollapsed([...localCollapsed, key]);
-  }, [groupingEnabled, groups, activeStripTabId, localCollapsed, softTabs, collapsedKey, foldPass]);
+  }, [groupingEnabled, shownGroups, activeStripTabId, localCollapsed, softTabs, collapsedKey, foldPass]);
 
   const selectStripTab = (tabId: string) => {
     const sessionTab = sessionById.get(tabId);
@@ -1029,7 +1096,10 @@ export function SessionTabs({
   /** Close strip tabs through the parent (it routes sessions / documents /
    *  browser pages and keeps the Ctrl+Shift+T history). */
   const closeMany = (tabIds: readonly string[]) => {
-    const ids = tabIds.filter(Boolean);
+    const visibleIds = projectFilteringEnabled
+      ? new Set(shownGroups.flatMap((group) => group.tabIds))
+      : null;
+    const ids = tabIds.filter((id) => Boolean(id) && (!visibleIds || visibleIds.has(id)));
     if (ids.length === 0) return;
     if (onCloseTabs) {
       onCloseTabs(ids);
@@ -1204,6 +1274,12 @@ export function SessionTabs({
     setStripMenu({ x: event.clientX, y: event.clientY, items });
   };
 
+  // Drag-enabled buttons select on pointerup. Keyboard and accessibility
+  // activation dispatch a click with zero detail and no pointer sequence.
+  const surfaceClick = (select: () => void) =>
+    !onSurfaceTabDragEnd || detachedMode ? select : (event: ReactMouseEvent) => {
+      if (event.detail === 0) select();
+    };
   const renderSessionTab = (openSession: Session) => {
     const busy = openSession.status === "running" || openSession.status === "starting";
     const isRenaming = renamingId === openSession.id;
@@ -1215,7 +1291,7 @@ export function SessionTabs({
         className={tabClassById.get(openSession.id)}
         role="tab"
         style={agentInkStyle(openSession.agentId)}
-        aria-selected={openSession.id === session.id && !memoTab?.active && !councilTab?.active}
+        aria-selected={activeStripTabId === openSession.id}
         data-tauri-drag-region="false"
         onContextMenu={(e) => {
           if (detachedMode) return;
@@ -1259,7 +1335,7 @@ export function SessionTabs({
             ref={renameInputRef}
             className="editor-tab__rename"
             value={renameDraft}
-            aria-label="Rename tab"
+            aria-label={t("workbench.tabRename")}
             onChange={(e) => setRenameDraft(e.target.value)}
             onBlur={() => commitRename()}
             onKeyDown={(e) => {
@@ -1281,11 +1357,15 @@ export function SessionTabs({
               doneUnread
                 ? `${openSession.label} · ${t("session.taskDone")}`
                 : onTabPopOut && !detachedMode
-                  ? `${openSession.label} · drag out to tear off · double-click to rename`
+                  ? `${openSession.label} · ${t("tabs.popOutHint")}`
                   : onTabMergeBack
-                    ? `${openSession.label} · drag out to merge back · double-click to rename`
-                    : `${openSession.cwd} · double-click to rename`
+                    ? `${openSession.label} · ${t("tabs.mergeHint")}`
+                    : `${openSession.cwd} · ${t("tabs.renameHint")}`
             }
+            onClick={(event) => {
+              const draggable = detachedMode ? onTabMergeBack : onTabPopOut || onTabDragEnd;
+              if (!draggable || event.detail === 0) onTabSelect(openSession);
+            }}
             onPointerDown={(e) => onTabPointerDown(openSession, e)}
             onPointerMove={onTabPointerMove}
             onPointerUp={onTabPointerUp}
@@ -1315,8 +1395,8 @@ export function SessionTabs({
           <button
             className="pill-action pill-action--icon pill-action--sm editor-tab__mergeback"
             type="button"
-            title="Merge back to main window"
-            aria-label="Merge back to main window"
+            title={t("session.mergeBack")}
+            aria-label={t("session.mergeBack")}
             onClick={(e) => {
               e.stopPropagation();
               onTabMergeBack(openSession, false);
@@ -1329,8 +1409,8 @@ export function SessionTabs({
           <button
             className="pill-action pill-action--icon pill-action--sm editor-tab__close"
             type="button"
-            title={`Close ${openSession.label}`}
-            aria-label={`Close ${openSession.label}`}
+            title={t("tab.closeNamed", { label: openSession.label })}
+            aria-label={t("tab.closeNamed", { label: openSession.label })}
             data-tauri-drag-region="false"
             onClick={() => onTabClose(openSession.id)}
           >
@@ -1363,7 +1443,7 @@ export function SessionTabs({
         className="editor-tab__select"
         type="button"
         title={tab.titleHint ?? tab.title}
-        onClick={onSurfaceTabDragEnd ? undefined : tab.onSelect}
+        onClick={surfaceClick(tab.onSelect)}
         onPointerDown={(e) => onSurfaceTabPointerDown(`document:${tab.path}`, tab.title, tab.onSelect, e)}
         onPointerMove={onSurfaceTabPointerMove}
         onPointerUp={onSurfaceTabPointerUp}
@@ -1409,7 +1489,7 @@ export function SessionTabs({
           className="editor-tab__select"
           type="button"
           title={t("session.memoBox")}
-          onClick={onSurfaceTabDragEnd ? undefined : memoTab.onSelect}
+          onClick={surfaceClick(memoTab.onSelect)}
           onPointerDown={(e) => onSurfaceTabPointerDown("memo", t("session.memoBox"), memoTab.onSelect, e)}
           onPointerMove={onSurfaceTabPointerMove}
           onPointerUp={onSurfaceTabPointerUp}
@@ -1437,8 +1517,8 @@ export function SessionTabs({
         <button
           className="pill-action pill-action--icon pill-action--sm editor-tab__close"
           type="button"
-          title={`Close ${t("session.memoBox")}`}
-          aria-label={`Close ${t("session.memoBox")}`}
+          title={t("tab.closeNamed", { label: t("session.memoBox") })}
+          aria-label={t("tab.closeNamed", { label: t("session.memoBox") })}
           data-tauri-drag-region="false"
           onClick={(e) => {
             e.stopPropagation();
@@ -1585,7 +1665,7 @@ export function SessionTabs({
         className="editor-tab__select"
         type="button"
         title={tab.titleHint ?? tab.title}
-        onClick={onSurfaceTabDragEnd ? undefined : tab.onSelect}
+        onClick={surfaceClick(tab.onSelect)}
         onPointerDown={(e) => onSurfaceTabPointerDown(tab.tabId, tab.title, tab.onSelect, e)}
         onPointerMove={onSurfaceTabPointerMove}
         onPointerUp={onSurfaceTabPointerUp}
@@ -1643,9 +1723,22 @@ export function SessionTabs({
     return null;
   };
 
+  const currentGroup = projectFilteringEnabled ? shownGroups.find((group) =>
+    (group.kind === "project" && group.projectId === selectedProjectId)
+    || (group.kind === "chat" && selectedProjectId === "project-chat")
+  ) : undefined;
+  const joinedProjectStrip = softTabs && projectFilteringEnabled;
+  const tabTrack = (id: string) => id === activeStripTabId
+    ? "minmax(168px, max-content)"
+    : "minmax(108px, max-content)";
+
   const renderGroupedTabs = (): ReactNode => {
     if (!groupingEnabled) return stripTabIds.map(renderStripTab);
-    return groups.map((group) => {
+    return shownGroups.map((group) => {
+      if (group === currentGroup) {
+        if (joinedProjectStrip) return null;
+        return <Fragment key={group.key}>{group.tabIds.map(renderStripTab)}</Fragment>;
+      }
       if (group.kind === "surface" || group.kind === "flat") {
         return group.tabIds.map(renderStripTab);
       }
@@ -1661,14 +1754,8 @@ export function SessionTabs({
               // Grid tracks, because a track's floor is what the group may
               // shrink to: long titles give way first, short ones stay whole.
               "--tab-cols": [
-                "minmax(58px, max-content)",
-                ...(collapsed
-                  ? []
-                  : group.tabIds.map((id) =>
-                      id === activeStripTabId
-                        ? "minmax(120px, max-content)"
-                        : "minmax(80px, max-content)",
-                    )),
+                group.kind === "chat" ? "minmax(76px, max-content)" : collapsed ? "minmax(112px, max-content)" : "minmax(94px, max-content)",
+                ...(collapsed ? [] : group.tabIds.map(tabTrack)),
               ].join(" "),
               ...(dragging ? { transform: `translateX(${groupDrag.dx}px)` } : null),
             } as CSSProperties
@@ -1698,12 +1785,194 @@ export function SessionTabs({
     });
   };
 
+  const selectedProject = projects?.find((item) => item.id === selectedProjectId);
+  const selectedProjectName = selectedProject?.name ?? chatLabel;
+  const selectProject = (projectId: string) => {
+    setProjectMenuOpen(false);
+    setProjectMenuQuery("");
+    if (projectId === selectedProjectId && activeStripTabId === session.id) {
+      projectTriggerRef.current?.focus();
+      return;
+    }
+
+    const projectSessions = openSessions
+      .filter((item) => item.projectId === projectId)
+      .sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt));
+    const restoreId = projectSessionToRestore(
+      projectId,
+      projectSessions.map((item) => item.id),
+      lastSessionByProjectRef.current,
+    );
+    const restoreSession = restoreId ? sessionById.get(restoreId) : undefined;
+    if (restoreSession) {
+      onTabSelect(restoreSession);
+      return;
+    }
+
+    const projectGroup = groups.find((group) => group.projectId === projectId
+      || (projectId === "project-chat" && group.kind === "chat"));
+    const restoreDocument = projectGroup?.tabIds
+      .map((tabId) => docByTabId.get(tabId))
+      .find((tab): tab is NonNullable<typeof tab> => Boolean(tab));
+    if (restoreDocument) {
+      restoreDocument.onSelect();
+      return;
+    }
+    onProjectFilterChange?.(projectId);
+  };
+  const visibleProjectOptions = projectMenuOpen
+    ? projectMenuOptions(projects ?? [], chatLabel, projectMenuQuery)
+    : [];
+  const toggleProjectMenu = () => {
+    if (!projectMenuOpen) {
+      setProjectMenuQuery("");
+      const rect = projectTriggerRef.current?.getBoundingClientRect();
+      if (rect) {
+        const width = Math.min(260, window.innerWidth - 20);
+        const below = window.innerHeight - rect.bottom - 13;
+        const above = rect.top - 13;
+        const openUp = below < 260 && above > below;
+        setProjectMenuPosition({
+          left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+          ...(openUp ? { bottom: window.innerHeight - rect.top + 5 } : { top: rect.bottom + 5 }),
+          maxHeight: Math.min(380, Math.max(0, openUp ? above : below)),
+        });
+      }
+    }
+    setProjectMenuOpen((open) => !open);
+  };
+
+  const projectTrigger = projectFilteringEnabled && (
+    <div className="project-tab-filter" ref={projectMenuRef}>
+      <button
+        ref={projectTriggerRef}
+        type="button"
+        className="project-tab-filter__trigger"
+        aria-label={t("workbench.projectFilter")}
+        aria-describedby={projectListId + "-scope"}
+        aria-haspopup="dialog"
+        aria-expanded={projectMenuOpen}
+        title={selectedProject?.rootPath || selectedProjectName}
+        data-tauri-drag-region="false"
+        onClick={toggleProjectMenu}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" && !projectMenuOpen && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            toggleProjectMenu();
+          }
+        }}
+      >
+        {selectedProjectId === "project-chat" ? <MessageSquare size={14} aria-hidden /> : <Folder size={14} aria-hidden />}
+        <span id={projectListId + "-scope"} className="project-tab-filter__scope">
+          <span className="project-tab-filter__name">{selectedProjectName}</span>
+          {ownerHint && <bdi className="project-owner-hint">{ownerHint}</bdi>}
+        </span>
+        <ChevronDown size={12} aria-hidden />
+      </button>
+    </div>
+  );
+
   return (
     <>
+    {!joinedProjectStrip && projectTrigger}
+    {projectMenuOpen && createPortal(
+          <div
+            ref={projectMenuPopupRef}
+            className="project-tab-filter__menu"
+            role="dialog"
+            aria-label={t("workbench.projectFilter")}
+            style={projectMenuPosition}
+          >
+            <div className="project-tab-filter__bar">
+              <Search size={14} aria-hidden />
+              <input
+                className="project-tab-filter__search"
+                role="combobox"
+                aria-expanded
+                aria-controls={projectListId}
+                aria-autocomplete="list"
+                type="search"
+                autoFocus
+                value={projectMenuQuery}
+                placeholder={t("workbench.projectSearch")}
+                aria-label={t("workbench.projectSearch")}
+                onChange={(event) => setProjectMenuQuery(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setProjectMenuOpen(false);
+                    requestAnimationFrame(() => projectTriggerRef.current?.focus());
+                  } else if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    projectMenuPopupRef.current?.querySelector<HTMLButtonElement>("[role=option]")?.focus();
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    const options = projectMenuPopupRef.current?.querySelectorAll<HTMLButtonElement>("[role=option]");
+                    options?.item(options.length - 1)?.focus();
+                  } else if (event.key === "Enter") {
+                    event.preventDefault();
+                    const first = visibleProjectOptions[0];
+                    if (!first) return;
+                    // Blank or ambiguous input should not switch directories on its own.
+                    const ambiguous = visibleProjectOptions.some((row) => row.id !== first.id && row.key === first.key);
+                    if (!projectMenuQuery.trim() || ambiguous) {
+                      const target = projectMenuQuery.trim() ? "[role=option]" : '[role=option][aria-selected="true"]';
+                      projectMenuPopupRef.current?.querySelector<HTMLButtonElement>(target)?.focus();
+                    } else {
+                      selectProject(first.id);
+                    }
+                  }
+                }}
+              />
+            </div>
+            <div id={projectListId} className="project-tab-filter__list custom-scrollbar" role="listbox" aria-label={t("workbench.projectFilter")}>
+              {visibleProjectOptions.length === 0 ? (
+                <div className="project-tab-filter__empty" role="status">{t("workbench.projectNoMatch")}</div>
+              ) : visibleProjectOptions.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={item.id === selectedProjectId}
+                  className="project-tab-filter__option"
+                  aria-label={item.pathHint ? item.name + " " + item.pathHint : undefined}
+                  title={item.rootPath || item.name}
+                  data-tauri-drag-region="false"
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                    event.preventDefault();
+                    const options = Array.from(
+                      projectMenuPopupRef.current?.querySelectorAll<HTMLButtonElement>("[role=option]") ?? [],
+                    );
+                    const index = options.indexOf(event.currentTarget);
+                    const next = event.key === "ArrowDown" ? index + 1 : index - 1;
+                    if (next >= 0 && next < options.length) options[next]?.focus();
+                    else if (event.key === "ArrowUp" && index === 0) {
+                      projectMenuPopupRef.current?.querySelector<HTMLInputElement>(".project-tab-filter__search")?.focus();
+                    }
+                  }}
+                  onClick={() => selectProject(item.id)}
+                >
+                  {item.id === "project-chat" ? <MessageSquare size={14} aria-hidden /> : <Folder size={14} aria-hidden />}
+                  <span className="project-tab-filter__label">
+                    <span className="project-tab-filter__name">{item.name}</span>
+                    {item.pathHint && (
+                      <span className="project-tab-filter__path" dir="auto">
+                        {projectMenuPath(item.pathHint, projectHints.get(item.id))}
+                      </span>
+                    )}
+                  </span>
+                  {item.id === selectedProjectId && <Check size={14} aria-hidden />}
+                </button>
+              ))}
+            </div>
+          </div>
+        , document.body)}
     <div
       className={`editor-tabs__tablist${mergeDropActive ? " is-merge-target" : ""}${frozenTabWidth != null ? " is-closing-burst" : ""}`}
       role="tablist"
-      aria-label="Session tabs"
+      aria-label={t("workbench.tablist")}
       ref={tablistRef}
       onPointerLeave={() => {
         releaseCloseFreeze();
@@ -1726,6 +1995,13 @@ export function SessionTabs({
     >
       {titlebarDragRegion && (
         <div className="titlebar-drag-layer" data-tauri-drag-region aria-hidden />
+      )}
+      {joinedProjectStrip && (
+        <div className="editor-tab-group is-project-scope"
+          style={{ "--tab-cols": ["max-content", ...(currentGroup?.tabIds.map(tabTrack) ?? [])].join(" ") } as CSSProperties}>
+          {projectTrigger}
+          {currentGroup?.tabIds.map(renderStripTab)}
+        </div>
       )}
       {renderGroupedTabs()}
       {!detachedMode && (

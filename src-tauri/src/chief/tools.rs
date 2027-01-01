@@ -102,6 +102,7 @@ pub fn chief_tool_schemas() -> Value {
                 "title": { "type": "string", "maxLength": 120 },
                 "goal": { "type": "string", "maxLength": 20000, "description": "The full natural-language goal for the worker. Be complete — the worker sees THIS text, not the chat." },
                 "projectId": { "type": "string", "description": "From marionette_projects_list." },
+                "spaceId": { "type": "string", "description": "Optional project group from marionette_projects_list. Use only when requested or relevant. Applies its instructions and memory under the existing worker policy." },
                 "agentId": { "type": "string", "description": "Optional; project default or Host priority when omitted." },
                 "model": { "type": "string", "description": "Optional; defaults to the project's configured default model." },
                 "maxRuntimeMinutes": { "type": "integer", "minimum": 1, "maximum": 480 },
@@ -420,8 +421,7 @@ pub fn dispatch(
             let tasks = super::store::load_tasks()
                 .into_iter()
                 .filter(|task| {
-                    task.chief_session_id == session_id
-                        || task.staff_id.as_deref() == Some(profile.staff_id.as_str())
+                    super::policy::task_owned_by(task, session_id, Some(&profile.staff_id))
                 })
                 .collect::<Vec<_>>();
             let status = super::staff_status::project_status(

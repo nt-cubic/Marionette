@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
 import { TriangleAlert } from "lucide-react";
 import { DialogShell, useDialogRequestClose } from "./DialogShell";
 import { useT } from "../lib/i18n";
@@ -9,7 +9,8 @@ type ConfirmDialogProps = {
   /** Highlighted target name shown under the title */
   itemName?: string;
   /** Explanation text, e.g. irreversibility notice */
-  description?: string;
+  description?: ReactNode;
+  confirmDisabled?: boolean;
   confirmLabel?: string;
   cancelLabel?: string;
   /** Danger (red) vs normal (accent) confirm button. Defaults to danger. */
@@ -27,6 +28,7 @@ export function ConfirmDialog({
   title,
   itemName,
   description,
+  confirmDisabled,
   confirmLabel,
   cancelLabel,
   danger = true,
@@ -37,33 +39,21 @@ export function ConfirmDialog({
   const confirmText = confirmLabel ?? t("common.delete");
   const cancelText = cancelLabel ?? t("common.cancel");
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const details = [itemName && id + "-name", description && id + "-desc"].filter(Boolean).join(" ");
 
   // Focus "取消" by default so Enter doesn't accidentally delete.
   useEffect(() => {
     cancelRef.current?.focus();
   }, []);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Enter" && event.target instanceof HTMLElement) {
-        // Let buttons handle Enter natively; plain text focus confirms.
-        const tag = event.target.tagName;
-        if (tag !== "BUTTON" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
-          event.preventDefault();
-          onConfirm();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onConfirm]);
-
   return (
     <DialogShell
       className="project-dialog-backdrop confirm-dialog-backdrop"
-      dialogClassName="project-dialog confirm-dialog"
+      dialogClassName={"project-dialog confirm-dialog" + (danger ? " is-danger" : "")}
       role="alertdialog"
-      label={title}
+      labelledBy={id}
+      describedBy={details || undefined}
       onClose={onCancel}
     >
         <div className="project-dialog__header confirm-dialog__header">
@@ -71,15 +61,15 @@ export function ConfirmDialog({
             <TriangleAlert size={16} />
           </span>
           <div>
-            <strong>{title}</strong>
+            <strong id={id}>{title}</strong>
             {itemName && (
-              <span className="confirm-dialog__item" title={itemName}>
+              <span id={id + "-name"} className="confirm-dialog__item" title={itemName} dir="auto">
                 “{itemName}”
               </span>
             )}
           </div>
         </div>
-        {description && <p className="confirm-dialog__desc">{description}</p>}
+        {description && <p id={id + "-desc"} className="confirm-dialog__desc">{description}</p>}
         <div className="project-dialog__actions">
           <ConfirmCancelButton buttonRef={cancelRef} label={cancelText} onCancel={onCancel} />
           <button
@@ -89,6 +79,7 @@ export function ConfirmDialog({
                 ? "project-dialog__submit project-dialog__submit--danger"
                 : "project-dialog__submit"
             }
+            disabled={confirmDisabled}
             onClick={onConfirm}
           >
             {confirmText}

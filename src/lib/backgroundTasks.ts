@@ -1,3 +1,4 @@
+import type { TaskBudget } from "./api";
 import { t, type DictKey } from "./i18n";
 import { isExitAnswer, readCommandExit, signalOfExitCode } from "./exitMeaning";
 import { projectAttention, type Attention } from "./fleetAttention";
@@ -39,13 +40,22 @@ export type DelegatedTaskState =
 
 export type BackgroundTaskState = "running" | "queued" | "attention" | "done" | "failed" | "stopped";
 
+export const RECENT_WORKER_MS = 10 * 60_000;
+
 export type BackgroundTaskRow = {
+  /** Explicit ownership for split panes. sessionId can be the navigation target. */
+  parentId?: string;
+  workerId?: string;
+  taskId?: string;
+  updatedAtMs?: number;
   /** Stable React key: delegate/terminal use their own id; queued/attention use sessionId. */
   key: string;
   kind: BackgroundTaskKind;
   state: BackgroundTaskState;
   /** Six-state delegated-worker lifecycle; only agent-delegate rows carry it (row.state stays attention-priority). */
   lifecycle?: DelegatedTaskState;
+  budget?: TaskBudget;
+  handoff?: string;
   /** 点击行时打开的目标会话。 */
   sessionId: string;
   /** 主标题：子代理标签 / 命令行 / 会话名。 */
@@ -71,6 +81,7 @@ export type DelegateMetaSnapshot = {
 };
 
 export type DelegateQueueSnapshot = {
+  ticket?: string;
   agentId: string;
   agentLabel: string;
   modelId?: string;
@@ -141,6 +152,7 @@ export type ScheduledSendSnapshot = {
 
 /** AI 自主派活的任务快照（chiefTasksListAll 里 staffId 为空的行）。 */
 export type AgentDelegateSnapshot = {
+  budget?: TaskBudget | null;
   taskId: string;
   parentSessionId: string;
   workerSessionId: string | null;
@@ -270,6 +282,7 @@ export type BuildBackgroundTasksInput = {
   /** AI 自主派活的任务（staffId=null；终态只保留最近 10 分钟的行）。 */
   agentDelegates?: AgentDelegateSnapshot[];
   currentSessionId: string | null;
+  pendingPrompts?: readonly { sessionId: string; kind: "permission" | "ask" | "plan"; title?: string }[];
   permissionSessionId?: string | null;
   permissionTitle?: string | null;
   askSessionId?: string | null;
@@ -287,6 +300,8 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
     if (meta.finished) continue;
     rows.push({
       key: `delegate:${childId}`,
+      parentId: meta.parentId,
+      workerId: childId,
       kind: "delegate",
       state: "running",
       sessionId: meta.parentId,
@@ -299,6 +314,7 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
   for (const child of input.liveSubagents ?? []) {
     rows.push({
       key: `subagent:${child.sessionId}:${child.key}`,
+      parentId: child.sessionId,
       kind: "subagent",
       state: "running",
       sessionId: child.sessionId,
@@ -316,7 +332,7 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
   // The delegated-worker UI renders projectDelegatedTask's six-state lifecycle.
   for (const task of input.agentDelegates ?? []) {
     const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
-    if (terminal && Date.now() - task.updatedAtMs > 10 * 60_000) continue;
+    if (terminal && now - task.updatedAtMs > RECENT_WORKER_MS) continue;
     const projection = projectDelegatedTask({
       status: task.status,
       waitingReason: task.waitingReason,
@@ -325,8 +341,10 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
       now,
     });
     const attention = projection.attention;
+    const budget = !terminal && (task.status === "running" || task.waitingReason === "budget")
+      ? task.budget ?? undefined : undefined;
     const state: BackgroundTaskState =
-      attention.category === "approval" || attention.category === "input" || attention.category === "stalled"
+      (budget && budget.state !== "running") || attention.category === "approval" || attention.category === "input" || attention.category === "stalled"
         ? "attention"
         : attention.category === "failure"
           ? "failed"
@@ -347,9 +365,14 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
         : null;
     rows.push({
       key: `agent-delegate:${task.taskId}`,
+      parentId: task.parentSessionId,
+      workerId: task.workerSessionId ?? undefined,
+      taskId: task.taskId,
+      updatedAtMs: task.updatedAtMs,
       kind: "agent-delegate",
       state,
       lifecycle: projection.state,
+      ...(budget && { budget, handoff: budget.state === "paused" ? task.summary ?? undefined : undefined }),
       // 点击优先开 worker 会话（看它干活）；还没建 worker 时回父会话。
       sessionId: task.workerSessionId || task.parentSessionId,
       title: t("tasks.agentDelegateTitle", { agent: task.agentId, title: clip(task.title, 48) }),
@@ -372,7 +395,9 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
     for (let i = 0; i < jobs.length; i++) {
       const job = jobs[i]!;
       rows.push({
-        key: `delegate-queued:${parentId}:${i}:${job.prompt.slice(0, 24)}`,
+        key: job.ticket ? `delegate-queued:${job.ticket}` : `delegate-queued:${parentId}:${i}:${job.prompt.slice(0, 24)}`,
+        parentId,
+        workerId: job.ticket,
         kind: "delegate_queued",
         state: "queued",
         sessionId: parentId,
@@ -459,10 +484,19 @@ export function buildBackgroundTaskRows(input: BuildBackgroundTasksInput): Backg
     { sessionId: input.askSessionId, title: t("tasks.askTitle"), detail: "" },
     { sessionId: input.planSessionId, title: t("tasks.planApprovalTitle"), detail: "" },
   ];
+  for (const prompt of input.pendingPrompts ?? []) {
+    const title = prompt.kind === "permission" ? t("tasks.permissionApprovalTitle")
+      : prompt.kind === "ask" ? t("tasks.askTitle") : t("tasks.planApprovalTitle");
+    attention.push({ sessionId: prompt.sessionId, title, detail: clip(prompt.title ?? "", 64) });
+  }
+  const seenAttention = new Set<string>();
   for (const item of attention) {
     if (!item.sessionId) continue;
+    const key = `attention:${item.sessionId}:${item.title}`;
+    if (seenAttention.has(key)) continue;
+    seenAttention.add(key);
     rows.push({
-      key: `attention:${item.sessionId}:${item.title}`,
+      key,
       kind: "attention",
       state: "attention",
       sessionId: item.sessionId,

@@ -5,6 +5,7 @@
  */
 
 import type { SessionEvent } from "./types";
+import type { SessionUsageState } from "./usage";
 import {
   averageTtftMs,
   cacheHitPercent,
@@ -20,6 +21,7 @@ import {
 /** What the popover reads besides the context window itself. */
 export type SessionInfoData = {
   stats: SessionStats;
+  recovery?: "local" | "handoff";
   /** Git line counts summed over the session's turns; null when no turn had any. */
   changeAdd: number | null;
   changeDel: number | null;
@@ -35,8 +37,26 @@ export function contextPercent(
   used: number | null | undefined,
   size: number | null | undefined,
 ): number | null {
-  if (used == null || size == null || !(size > 0) || !(used >= 0)) return null;
+  if (used == null || size == null || !Number.isSafeInteger(used) || !Number.isSafeInteger(size)
+    || size <= 0 || used < 0) return null;
   return Math.min(100, Math.round((used / size) * 1000) / 10);
+}
+
+export type ContextUsage = Pick<SessionUsageState,
+  "contextUsed" | "contextUsedSource" | "contextSize" | "contextSizeSource"
+>;
+
+export function contextReading(usage?: ContextUsage) {
+  const value = usage?.contextUsed;
+  const limit = usage?.contextSize;
+  const used = value != null && value >= 0 && Number.isSafeInteger(value)
+    && usage?.contextUsedSource !== "turn" ? value : null;
+  const size = limit != null && limit > 0 && Number.isSafeInteger(limit) ? limit : null;
+  return {
+    used, size, pct: contextPercent(used, size),
+    promptOnly: used != null && usage?.contextUsedSource === "prompt",
+    modelLimit: size != null && usage?.contextSizeSource === "model",
+  };
 }
 
 export function ringTone(pct: number | null): RingTone {

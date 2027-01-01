@@ -16,7 +16,16 @@ import {
   loadTranscriptPageStrict,
 } from "./api";
 import { findLinkTargets } from "./linkTargets";
-import { buildSessionReference, type SessionReferenceSnapshot } from "./sessionReference";
+import { buildSessionReference } from "./sessionReference";
+import { completePage } from "./transcriptPaging";
+import {
+  cleanId, cleanOptional, normalizeSessionReferenceTarget,
+  type SessionReferenceTarget, type SessionReferenceChipError, type SessionReferenceChipState,
+} from "./referenceDraft";
+export {
+  normalizeSessionReferenceTarget, SESSION_REFERENCE_MAX_CHIPS, type SessionReferenceTarget,
+  type SessionReferenceChipError, type SessionReferenceChipState,
+} from "./referenceDraft";
 import { parseTranscriptEvents } from "./transcript";
 import type { Session } from "./types";
 
@@ -28,8 +37,6 @@ export const SESSION_REFERENCE_DRAG_TYPE = "application/x-marionette-session-ref
 /** Window event for future sidebar/inspector "add to composer" buttons. */
 export const SESSION_REFERENCE_EVENT = "marionette:add-session-reference";
 
-/** Hard cap of chips per composer; keeps the send payload bounded in number too. */
-export const SESSION_REFERENCE_MAX_CHIPS = 8;
 
 /**
  * Only the tail of the source transcript is loaded. `buildSessionReference`
@@ -38,41 +45,6 @@ export const SESSION_REFERENCE_MAX_CHIPS = 8;
  */
 export const SESSION_REFERENCE_TAIL_EVENTS = 2000;
 
-export type SessionReferenceTarget = {
-  sessionId: string;
-  projectId?: string | null;
-  agentId?: string | null;
-  label?: string | null;
-};
-
-export type SessionReferenceChipError =
-  | "desktop_required"
-  | "not_found"
-  | "read_failed";
-
-export type SessionReferenceChipState = {
-  target: SessionReferenceTarget;
-  status: "loading" | "ready" | "error";
-  snapshot: SessionReferenceSnapshot | null;
-  error: SessionReferenceChipError | null;
-  errorDetail: string | null;
-};
-
-// --- Link / drag / event parsing -------------------------------------------
-
-const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
-
-function cleanId(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return SESSION_ID_RE.test(trimmed) ? trimmed : null;
-}
-
-function cleanOptional(value: unknown, max = 200): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed.slice(0, max) : null;
-}
 
 function safeDecode(value: string): string {
   try {
@@ -82,19 +54,6 @@ function safeDecode(value: string): string {
   }
 }
 
-/** Validate/normalize a paste, drop or event payload. */
-export function normalizeSessionReferenceTarget(input: unknown): SessionReferenceTarget | null {
-  if (!input || typeof input !== "object") return null;
-  const record = input as Record<string, unknown>;
-  const sessionId = cleanId(record.sessionId ?? record.id);
-  if (!sessionId) return null;
-  return {
-    sessionId,
-    projectId: cleanId(record.projectId),
-    agentId: cleanOptional(record.agentId, 120),
-    label: cleanOptional(record.label, 160),
-  };
-}
 
 const SESSION_LINK_RE =
   /^marionette:(?:\/\/)?(?:session|sessions)\/([^?#\s]+)(?:\?([^\s#]*))?$/i;
@@ -148,43 +107,6 @@ export function readSessionReferenceDrag(dataTransfer: DataTransfer): SessionRef
     }
   }
   return parseSessionReferenceText(dataTransfer.getData("text/plain"));
-}
-
-// --- Per-dialog chip cache (mirrors the draft cache lifecycle) -------------
-
-const MAX_SESSION_REF_CACHE = 64;
-const chipsByComposerSession = new Map<string, SessionReferenceChipState[]>();
-
-export function readSessionReferenceCache(sessionId: string): SessionReferenceChipState[] {
-  if (!sessionId) return [];
-  const cached = chipsByComposerSession.get(sessionId);
-  if (!cached) return [];
-  chipsByComposerSession.delete(sessionId);
-  chipsByComposerSession.set(sessionId, cached);
-  // A remount must not resurrect an in-flight read; it is not sendable and
-  // would stay "loading" forever because its promise belonged to the old tree.
-  return cached.filter((chip) => chip.status !== "loading");
-}
-
-export function writeSessionReferenceCache(
-  sessionId: string,
-  chips: SessionReferenceChipState[],
-): void {
-  if (!sessionId) return;
-  chipsByComposerSession.delete(sessionId);
-  if (chips.length > 0) {
-    while (chipsByComposerSession.size >= MAX_SESSION_REF_CACHE) {
-      const oldest = chipsByComposerSession.keys().next().value;
-      if (oldest === undefined) break;
-      chipsByComposerSession.delete(oldest);
-    }
-    chipsByComposerSession.set(sessionId, chips);
-  }
-}
-
-export function clearSessionReferenceCache(sessionId: string): void {
-  if (!sessionId) return;
-  chipsByComposerSession.delete(sessionId);
 }
 
 // --- Snapshot loading ------------------------------------------------------
@@ -247,11 +169,18 @@ export async function loadSessionReferenceChip(
 
     const page = await loadTranscriptPageStrict(session.id, SESSION_REFERENCE_TAIL_EVENTS);
     const events = parseTranscriptEvents(page.events);
+    const first = Math.max(0, page.totalLines - SESSION_REFERENCE_TAIL_EVENTS);
+    if (!completePage(page, events, first, page.totalLines - first, session.id)) {
+      return errorChip(target, "read_failed", null);
+    }
     const snapshot = buildSessionReference({
       session,
       events,
       sourceHeadTruncated: page.firstLine > 0,
     });
+    if (!snapshot.firstUserRequest && !snapshot.turns.length && !snapshot.toolOutcomes.length) {
+      return errorChip(target, "empty", null);
+    }
     return { target, status: "ready", snapshot, error: null, errorDetail: null };
   } catch (err) {
     return errorChip(target, "read_failed", errorDetail(err));

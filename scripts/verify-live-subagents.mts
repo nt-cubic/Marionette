@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import type { SessionEvent } from "../src/lib/types.ts";
 import {
   isLiveSubagentEvent,
+  noteWorkerHistory,
   listLiveSubagents,
   sessionHasLiveSubagents,
   sessionProcessAlive,
@@ -48,6 +49,39 @@ check("Grok background stub is live even when the tool card completed", () => {
   });
   assert.equal(isLiveSubagentEvent(event), true);
   assert.equal(isLiveSubagentEvent(event, { processAlive: false }), false);
+});
+check("restoring a transcript does not turn yesterday's announcement into a new child", () => {
+  const launch = tool({toolName:"spawn_subagent",toolCallId:"worker-a",status:"completed",
+    detail:"Subagent started in background\nsubagent_id: a\ndescription: 核对结果"});
+  const other = {...launch, sessionId:"other"};
+  const rows = [launch,other];
+  const raw = JSON.stringify(rows);
+  assert.equal(listLiveSubagents(rows,"s").length,1);
+  noteWorkerHistory(rows,"s",true);
+  assert.equal(listLiveSubagents(rows,"s").length,0);
+  assert.equal(sessionHasLiveSubagents(rows,"s"),true,"an unconfirmed restored worker still protects a surviving process");
+  noteWorkerHistory(rows,"s",false);
+  assert.equal(sessionHasLiveSubagents(rows,"s"),false,"a known exit releases the guard");
+  assert.equal(listLiveSubagents(rows,"other").length,1);
+  assert.equal(JSON.stringify(rows),raw,"history is unchanged");
+  const next = {...launch};
+  assert.equal(listLiveSubagents([...rows,next],"s").length,1,"a fresh signal for the same id is live");
+});
+check("terminal tool status outranks launch text even without a process restart", () => {
+  for (const status of ["cancelled","failed","error","rejected","denied","timeout","aborted","stopped"]) {
+    const row = tool({toolName:"spawn_subagent",status,detail:"Subagent started in background\nsubagent_id: abc123"});
+    assert.equal(isLiveSubagentEvent(row),false,status);
+  }
+});
+check("an in-flight restored Task stays active until its process exits", () => {
+  const running = tool({toolName:"task",title:"Task (general)",status:"in_progress"});
+  noteWorkerHistory([running],"s",true);
+  assert.equal(sessionHasLiveSubagents([running],"s"),true);
+  assert.equal(listLiveSubagents([running],"s").length,1);
+  noteWorkerHistory([running],"s",false);
+  assert.equal(listLiveSubagents([running],"s").length,0);
+  assert.equal(sessionHasLiveSubagents([running],"s"),false);
+  assert.equal(listLiveSubagents([{...running}],"s").length,1);
 });
 check("finished spawn is not live", () => {
   const event = tool({

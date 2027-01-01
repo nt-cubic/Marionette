@@ -1,5 +1,13 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { projectOwnerHints } from "../lib/projectTabFilter";
+import type { ProjectSpaces } from "../app/useProjectSpaces";
 import { createPortal } from "react-dom";
+import { ChartNoAxesColumn, Layers, SquarePen } from "lucide-react";
+import { shelfActivity, type ShelfActivity } from "../lib/shelfActivity";
+import { spaceKey, spaceSlices, type Space } from "../lib/projectSpaces";
+import { SpaceSection, useSpaceShelf } from "./shelf/SpaceShelf";
+import { readSection, rememberSection } from "../lib/sectionVisibility";
+import type { ShelfRecovery } from "../app/useShelfRecovery";
 import { listen } from "@tauri-apps/api/event";
 import { AlarmClock, Archive, Bell, BellOff, Check, ChevronRight, CloudMoon, Copy, Download, Eye, FolderOpen, GripVertical, Library, Mail, MailOpen, MoreHorizontal, Network, Pause, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Send, Settings, SlidersHorizontal, SunMedium, Trash2, UsersRound, X } from "lucide-react";
 // Refresh on a project row folds CLI history into the normal session list.
@@ -8,7 +16,8 @@ import { t, useLocale, useT, type DictKey } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
 import { type ThemeMode } from "../lib/theme";
 import type { Scheme, Style } from "../lib/appearance";
-import { pinStamp, sortSessionsNewestFirst } from "../lib/sessionOrder";
+import { pinStamp, sessionRecency, sortSessionsNewestFirst } from "../lib/sessionOrder";
+import { shortRecency } from "../lib/shortRecency";
 import { loadFamilyFolds, saveFamilyFolds, shelfRows, workerTitle, type ShelfFamily, type ShelfRow } from "../lib/shelfFamily";
 import { useLinks } from "../lib/links";
 import { FamilyFold, FamilySummary, LinkMark } from "./shelf/ShelfFamily";
@@ -23,11 +32,13 @@ import {
 } from "../lib/sessionGroups";
 import { suspendControl } from "../lib/sessionSuspend";
 import { sessionIsMuted } from "../lib/sessionMarks";
+import { sessionTime } from "../lib/localDates";
 import { copyText } from "../lib/clipboard";
 import { showToast } from "../lib/toast";
 import { loadCollapsedProjectIds, saveCollapsedProjectIds } from "../lib/uiRestore";
 import {
   CHAT_PROJECT_ID,
+  isTauriRuntime,
   setProjectShelf,
   engineCheckUpdate,
   engineEnable,
@@ -45,11 +56,12 @@ import {
   type TelegramStatus,
 } from "../lib/api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { SplitBesideMenu, type OpenBesideEdge } from "./SplitBesideMenu";
+import { ProjectRemovalDialog } from "./ProjectRemovalDialog";
+import { FloatingMenu, SplitBesideMenu, TabMenu, type TabMenuItem, type OpenBesideEdge } from "./SplitBesideMenu";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { StaffRoster, type StaffRosterItem } from "./StaffRoster";
 import { ProjectLibraryDialog } from "./ProjectLibraryDialog";
-import { SoftBell, SoftBellOff, SoftCouncil, SoftLibrary, SoftMemo, SoftMoon, SoftNetwork, SoftSearch, SoftSend, SoftSettings, SoftSun, useSoftStyle } from "./soft/softIcons";
+import { SoftBell, SoftBellOff, SoftCouncil, SoftMemo, SoftMoon, SoftNetwork, SoftSearch, SoftSend, SoftSettings, SoftSun, useSoftStyle } from "./soft/softIcons";
 import type { DropEdge } from "../lib/splitWorkspace";
 import { OPEN_ENGINE_EVENT, requestOpenSettings } from "../lib/shellActions";
 
@@ -117,60 +129,6 @@ function PinnedMark({ className }: { className: string }) {
   );
 }
 
-/** Right-click menu on a project row: the same "move back to library" as the ×. */
-function ProjectContextMenu({
-  x,
-  y,
-  onMove,
-  onClose,
-}: {
-  x: number;
-  y: number;
-  onMove: () => void;
-  onClose: () => void;
-}) {
-  const t = useT();
-  useEffect(() => {
-    const onDown = () => onClose();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    const timer = window.setTimeout(() => {
-      document.addEventListener("mousedown", onDown);
-      document.addEventListener("keydown", onKey);
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [onClose]);
-
-  const left = Math.max(8, Math.min(x, window.innerWidth - 188));
-  const top = Math.max(8, Math.min(y, window.innerHeight - 48));
-  return createPortal(
-    <div
-      className="split-beside-menu project-context-menu"
-      style={{ left, top }}
-      role="menu"
-      onMouseDown={(event) => event.stopPropagation()}
-    >
-      <button
-        type="button"
-        role="menuitem"
-        onClick={() => {
-          onMove();
-          onClose();
-        }}
-      >
-        <Library size={13} aria-hidden />
-        {t("shelf.moveToLibrary")}
-      </button>
-    </div>,
-    document.body,
-  );
-}
-
 const TEMPORARY_REASON_KEY: Record<TemporaryProjectReason, DictKey> = {
   running: "shelf.temporaryRunning",
   waiting: "shelf.temporaryWaiting",
@@ -179,6 +137,7 @@ const TEMPORARY_REASON_KEY: Record<TemporaryProjectReason, DictKey> = {
 
 /** Overflow menu for a session row: pin, rename, export. Park and delete stay on the row. */
 function SessionMoreMenu({
+  trigger,
   x,
   y,
   pinned,
@@ -197,11 +156,13 @@ function SessionMoreMenu({
   onToggleMute,
   onToggleUnread,
   onOpenInBackground,
+  spaceItems,
   onCopyId,
   onClose,
 }: {
   x: number;
   y: number;
+  trigger: HTMLElement;
   pinned: boolean;
   muted?: boolean;
   unread?: boolean;
@@ -219,28 +180,10 @@ function SessionMoreMenu({
   onToggleUnread?: () => void;
   onOpenInBackground?: () => void;
   onCopyId?: () => void;
+  spaceItems: TabMenuItem[];
   onClose: () => void;
 }) {
   const t = useT();
-  useEffect(() => {
-    const onDown = () => onClose();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    const timer = window.setTimeout(() => {
-      document.addEventListener("mousedown", onDown);
-      document.addEventListener("keydown", onKey);
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [onClose]);
-
-  const left = Math.max(8, Math.min(x - 176, window.innerWidth - 188));
-  const top = Math.max(8, Math.min(y, window.innerHeight - 520));
-
   // Three groups: keep / put away / edit. A hairline only between groups that both show.
   const groupKeep =
     Boolean(onPin || onToggleMute || onToggleUnread || onOpenInBackground) ||
@@ -255,13 +198,9 @@ function SessionMoreMenu({
   const groupEdit = Boolean(onRename || onExport || onCopyId);
   const sep = <div className="split-beside-menu__sep" role="separator" />;
 
-  return createPortal(
-    <div
-      className="split-beside-menu"
-      style={{ left, top }}
-      role="menu"
-      onMouseDown={(event) => event.stopPropagation()}
-    >
+  return (
+    <FloatingMenu x={x} y={y} trigger={trigger} align="end" label={t("shelf.more")}
+      className="session-context-menu" onClose={onClose}>
       {onPin && (
         <button
           type="button"
@@ -399,7 +338,10 @@ function SessionMoreMenu({
           {t("shelf.archive")}
         </button>
       )}
-      {(groupKeep || groupAway) && groupEdit && sep}
+      {spaceItems.length > 0 && sep}
+      {spaceItems.map(item => <button key={item.key} type="button" role="menuitem" data-action={item.key}
+        onClick={() => { onClose(); item.run(); }}>{item.icon}{item.label}</button>)}
+      {(groupKeep || groupAway || spaceItems.length > 0) && groupEdit && sep}
       {onRename && (
         <button
           type="button"
@@ -439,12 +381,12 @@ function SessionMoreMenu({
           {t("shelf.copyId")}
         </button>
       )}
-    </div>,
-    document.body,
+    </FloatingMenu>
   );
 }
 
 type ProjectShelfProps = {
+  recovery?: ShelfRecovery | null;
   agents: AgentConfig[];
   projects: Project[];
   sessions: Session[];
@@ -458,6 +400,11 @@ type ProjectShelfProps = {
    */
   pinnedProjectId?: string | null;
   collapsed: boolean;
+  dockHost: HTMLElement | null;
+  dockPage: "home" | "memo" | "council" | "usage" | "settings";
+  leaveSettings: (action: () => void) => void;
+  onHome: () => void;
+  onUsage: () => void;
   theme: ThemeMode;
   onCollapse: () => void;
   onExpand: () => void;
@@ -474,6 +421,8 @@ type ProjectShelfProps = {
   desktopNotifyEnabled?: boolean;
   onToggleDesktopNotify?: () => void;
   onAddProject: () => void;
+  spaces: ProjectSpaces;
+  onNewSpaceSession: (space: Space) => void;
   onNewSession: (projectId: string) => void;
   onProjectSelect: (projectId: string) => void;
   onSessionSelect: (session: Session) => void;
@@ -506,7 +455,7 @@ type ProjectShelfProps = {
   ) => void;
   /** Quiet period before App may auto-settle; defaults to 15 minutes. */
   presentationQuietMs?: number;
-  onDeleteProject: (projectId: string) => void;
+  onDeleteProject: (projectId: string, ticket: number) => Promise<void>;
   /** Apply the project returned by `setProjectShelf` to the parent's list. */
   onProjectShelfChanged?: (project: Project) => void;
   /** Manual rename — always persists (like first-message auto-title). */
@@ -534,18 +483,18 @@ type ProjectShelfProps = {
   onChatSessionSelect?: (session: Session) => void;
   /** Create a new chat session. */
   onNewChat?: () => void;
-  /** Open the memo page from the entry above the Chat section. */
+  /** Open the memo page from the sidebar tools. */
   onOpenMemo?: () => void;
   /** How many items are in the memo box — always shown on the entry, like the tab badge. */
   memoCount?: number;
   /** Council Mode(多模型审议)整页入口。 */
   onOpenCouncil?: () => void;
-  /** Open the Ctrl+K command palette (footer settings button). */
-  onOpenPalette?: () => void;
+  onOpenCommands?: () => void;
+  onOpenSettings?: () => void;
   /** Export this dialog as Markdown (row ⋯ menu). */
   onExportSession?: (session: Session) => void;
   /** Scan this project's agent CLI stores into the normal session list. */
-  externalScanning?: boolean;
+  externalScanning?: string | null;
   onRefreshExternal?: (projectId: string) => void;
   /** People-first staff rows above projects; never mixed into session counts. */
   staffRoster?: StaffRosterItem[];
@@ -557,51 +506,11 @@ type ProjectShelfProps = {
 
 type DropHint = { targetId: string; place: "before" | "after" };
 
-/** Shelf recency: `now`, `5m`, `3h`, `2d`, then `Oct 18` — fits the row's tail. */
-function shelfRecency(iso: string | undefined, nowMs: number): string {
-  const ms = iso ? Date.parse(iso) : NaN;
-  if (!Number.isFinite(ms)) return "";
-  const min = Math.floor((nowMs - ms) / 60_000);
-  if (min < 1) return "now";
-  if (min < 60) return `${min}m`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h`;
-  const day = Math.floor(hr / 24);
-  if (day < 7) return `${day}d`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function sessionIsBusy(status: Session["status"]): boolean {
-  return status === "running" || status === "starting";
-}
-
-/**
- * Row status as a shape (WP17): running is a thin breathing ring around the agent
- * dot; waiting / error / unread-done are a tail dot. Words live only in the tooltip.
- */
-type RowStatusTone = "running" | "waiting" | "error" | "done";
-
-function sessionStatusShape(
-  session: Session,
-  doneUnread: boolean,
-): { tone: RowStatusTone; labelKey: DictKey } | null {
-  if (sessionIsBusy(session.status)) return { tone: "running", labelKey: "shelf.running" };
-  if (session.status === "error") return { tone: "error", labelKey: "shelf.errorDot" };
-  if (doneUnread) return { tone: "done", labelKey: "shelf.done" };
-  if (session.status === "waiting") return { tone: "waiting", labelKey: "shelf.waitingDot" };
-  return null;
-}
-
-const SESSION_STATUS_WORD: Record<string, DictKey> = {
-  starting: "shelf.starting",
-  running: "shelf.running",
-  waiting: "shelf.waiting",
-  exited: "shelf.idle",
-  error: "shelf.error",
+const activityWord: Record<ShelfActivity, DictKey> = {
+  waiting: "shelf.waitingDot", running: "shelf.running", error: "shelf.errorDot", done: "shelf.done",
 };
 
-/** Shelf-top filter: which dialogs need a look right now. */
-type ShelfStatusFilter = "running" | "waiting" | "done" | "error";
+type ShelfStatusFilter = ShelfActivity;
 
 const SHELF_STATUS_ORDER: { id: ShelfStatusFilter; label: DictKey }[] = [
   { id: "running", label: "shelf.running" },
@@ -610,24 +519,13 @@ const SHELF_STATUS_ORDER: { id: ShelfStatusFilter; label: DictKey }[] = [
   { id: "error", label: "shelf.error" },
 ];
 
-function sessionMatchesStatus(
-  session: Session,
-  filter: ShelfStatusFilter,
-  doneUnread: ReadonlySet<string>,
-): boolean {
-  switch (filter) {
-    case "running":
-      return sessionIsBusy(session.status);
-    case "waiting":
-      return session.status === "waiting";
-    case "done":
-      return doneUnread.has(session.id) && !sessionIsBusy(session.status);
-    case "error":
-      return session.status === "error";
-  }
-}
-
 export function ProjectShelf({
+  dockHost,
+  dockPage,
+  leaveSettings,
+  onHome,
+  onUsage,
+  recovery,
   agents,
   projects,
   sessions,
@@ -640,6 +538,8 @@ export function ProjectShelf({
   onOpenBeside,
   onAddProject,
   onNewSession,
+  spaces,
+  onNewSpaceSession,
   theme,
   appearanceOpen,
   onAppearanceOpenChange,
@@ -675,9 +575,10 @@ export function ProjectShelf({
   onOpenMemo,
   memoCount = 0,
   onOpenCouncil,
-  onOpenPalette,
+  onOpenCommands,
+  onOpenSettings,
   onExportSession,
-  externalScanning = false,
+  externalScanning = null,
   onRefreshExternal,
   staffRoster,
   staffPaused,
@@ -746,6 +647,9 @@ export function ProjectShelf({
     () => new Map(temporaryProjects.map((entry) => [entry.project.id, entry])),
     [temporaryProjects],
   );
+  const chatLabel = t("tabs.chatProject");
+  const ownerHints = useMemo(() => projectOwnerHints(projects, chatLabel), [projects, chatLabel]);
+
   /** Loaded rows plus the library projects that must temporarily surface. */
   const shelfProjects = useMemo(
     () => [
@@ -831,6 +735,16 @@ export function ProjectShelf({
     }, reduced ? 0 : 120);
   };
 
+  const spaceTools = useSpaceShelf(spaces, shelfProjects, currentSessionId ?? "", agents, onNewSpaceSession, id => {
+    setCollapsedProjects(current => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      saveCollapsedProjectIds(next);
+      return next;
+    });
+  });
+
   /** Dialog "open": load it, then make sure the project is expanded in the shelf. */
   const openProjectFromLibrary = (projectId: string) => {
     setCollapsedProjects((current) => {
@@ -844,6 +758,7 @@ export function ProjectShelf({
 
   const [query, setQuery] = useState("");
   const [chatsExpanded, setChatsExpanded] = useState(false);
+  const [chatsFolded, setChatsFolded] = useState(() => !readSection("chats", true));
   const footerRef = useRef<HTMLDivElement | null>(null);
   const [besideMenu, setBesideMenu] = useState<{
     session: Session;
@@ -852,11 +767,14 @@ export function ProjectShelf({
   } | null>(null);
   const [moreMenu, setMoreMenu] = useState<{
     session: Session;
+    trigger: HTMLElement;
     x: number;
     y: number;
   } | null>(null);
   const [projectMenu, setProjectMenu] = useState<{
     project: Project;
+    temporary: boolean;
+    trigger?: HTMLElement;
     x: number;
     y: number;
   } | null>(null);
@@ -928,6 +846,7 @@ export function ProjectShelf({
   // 后台拉起完成后 UI 停在「启动中」，要手动点一下才刷（2026-10-31 用户
   // 实锤）。下载进度是独立事件，合并进 downloading 态。
   useEffect(() => {
+    if (!isTauriRuntime()) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
     const keep = (fn: () => void) => {
@@ -1068,6 +987,8 @@ export function ProjectShelf({
   /** Hover preview: which row, anchored where. Opens after a short dwell. */
   const [hoverCard, setHoverCard] = useState<{ session: Session; top: number; left: number } | null>(null);
   const hoverTimerRef = useRef<number | undefined>(undefined);
+  const started = hoverCard ? sessionTime(hoverCard.session.startedAt, locale) : "";
+  const recent = hoverCard ? sessionTime(hoverCard.session.lastActiveAt, locale) : "";
   useEffect(() => () => window.clearTimeout(hoverTimerRef.current), []);
   const hoverRow = (session: Session, el: HTMLElement | null) => {
     window.clearTimeout(hoverTimerRef.current);
@@ -1076,6 +997,7 @@ export function ProjectShelf({
       return;
     }
     hoverTimerRef.current = window.setTimeout(() => {
+      if (!el.isConnected || !el.matches(":hover")) return;
       const rect = el.getBoundingClientRect();
       setHoverCard({ session, top: rect.top, left: rect.right + 8 });
     }, 350);
@@ -1126,7 +1048,7 @@ export function ProjectShelf({
       setRenamingId(null);
       return;
     }
-    const next = renameDraft.trim() || "New session";
+    const next = renameDraft.trim() || t("app.newConversation");
     onRenameSession(renamingId, next);
     setRenamingId(null);
   };
@@ -1134,6 +1056,10 @@ export function ProjectShelf({
   const agentLabel = (agentId: string) =>
     agents.find((a) => a.id === agentId)?.label ?? agentId;
 
+  const needsYou = useMemo(() => new Set(needsYouIds ?? []), [needsYouIds]);
+  const activityOf = useCallback((session: Session) =>
+    shelfActivity(session, needsYou.has(session.id), unreadDone.has(session.id)), [needsYou, unreadDone]);
+  const peekActivity = hoverCard ? activityOf(hoverCard.session) : null;
   const [statusFilter, setStatusFilter] = useState<ShelfStatusFilter | null>(null);
   /** 「待我处理」是独立于会话状态过滤的一维：只收窄员工行，不碰项目过滤。 */
   const [staffAttentionOnly, setStaffAttentionOnly] = useState(false);
@@ -1145,12 +1071,11 @@ export function ProjectShelf({
       if (isSessionHiddenFromShelf(session, sessionPresentationSignals?.(session.id), presentationPolicy, presentationNow)) {
         continue;
       }
-      for (const { id } of SHELF_STATUS_ORDER) {
-        if (sessionMatchesStatus(session, id, unreadDone)) counts[id] += 1;
-      }
+      const status = activityOf(session);
+      if (status) counts[status] += 1;
     }
     return counts;
-  }, [presentationSessions, sessionPresentationSignals, presentationPolicy, presentationNow, unreadDone]);
+  }, [presentationSessions, sessionPresentationSignals, presentationPolicy, presentationNow, activityOf]);
   // A filter whose count drops to zero (the run finished) lets go by itself.
   const activeStatusFilter = statusFilter && statusCounts[statusFilter] > 0 ? statusFilter : null;
   // 归零不只是显示上放手——状态本身也要清掉。旧实现把 statusFilter 留在
@@ -1171,7 +1096,7 @@ export function ProjectShelf({
     if (!q && activeStatusFilter) {
       const sessionsByProject = new Map<string, Session[]>();
       for (const session of shelfSessions) {
-        if (sessionMatchesStatus(session, activeStatusFilter, unreadDone)) {
+        if (activityOf(session) === activeStatusFilter) {
           const list = sessionsByProject.get(session.projectId) ?? [];
           list.push(session);
           sessionsByProject.set(session.projectId, list);
@@ -1183,7 +1108,7 @@ export function ProjectShelf({
       return { projects: shelfProjects, sessionsByProject: null as Map<string, Session[]> | null };
     }
     const statusOk = (session: Session) =>
-      !activeStatusFilter || sessionMatchesStatus(session, activeStatusFilter, unreadDone);
+      !activeStatusFilter || activityOf(session) === activeStatusFilter;
     const sessionsByProject = new Map<string, Session[]>();
     const projectIds = new Set<string>();
 
@@ -1213,7 +1138,7 @@ export function ProjectShelf({
       projects: shelfProjects.filter((p) => projectIds.has(p.id)),
       sessionsByProject,
     };
-  }, [shelfProjects, query, shelfSessions, activeStatusFilter, unreadDone]);
+  }, [shelfProjects, query, shelfSessions, activeStatusFilter, activityOf]);
 
   const toggleProject = (projectId: string) => {
     setCollapsedProjects((current) => {
@@ -1362,7 +1287,6 @@ export function ProjectShelf({
       type="button"
       title={desktopNotifyEnabled ? t("v2shelf.notifyOn") : t("v2shelf.notifyOff")}
       aria-label={t("palette.openNotify")}
-      aria-haspopup="dialog"
       onClick={() => requestOpenSettings("notify")}
     >
       {soft ? (desktopNotifyEnabled ? <SoftBell /> : <SoftBellOff />) : desktopNotifyEnabled ? <Bell size={13} /> : <BellOff size={13} />}
@@ -1444,22 +1368,13 @@ export function ProjectShelf({
       aria-label={t("shelf.modelShareStatus", { state: engineHeadline })}
       aria-haspopup="dialog"
       aria-expanded={engineOpen}
-      title={engineEntryHint || undefined}
+      title={t("shelf.modelShare") + (engineRunning || engineBusyTransient ? " · " + engineEntryHint : "")}
       onClick={() => {
         const rect = engineBtnRef.current?.getBoundingClientRect();
         setEngineAnchor(rect ? { left: rect.left, top: rect.top } : null);
         setEngineOpen((open) => !open);
-        // 一键启动：不在运行（且不在下载/启动中）时，点击即拉起网关；
-        // 弹层只负责展示状态，凭据管理退到弹层底部入口。
-        if (!engineRunning && !engineBusyTransient) {
-          void engineEnable().then((snapshot) => {
-            if (snapshot) setEngineState(snapshot);
-            // The popover may be gone by now; say how the start went.
-            if (snapshot?.state === "running") showToast({ text: t("shelf.modelShareStarted"), tone: "ok" });
-            else if (snapshot === null || snapshot.state === "failed")
-              showToast({ text: t("shelf.modelShareFailed"), detail: t("shelf.modelShareFailedDetail"), tone: "error" });
-          });
-        }
+        // Navigation is read-only. Starting the local gateway is an explicit
+        // action inside the panel, including on a first visit.
       }}
     >
       {soft ? <SoftNetwork className="engine-entry__icon" /> : <Network size={14} aria-hidden className="engine-entry__icon" />}
@@ -1493,33 +1408,54 @@ export function ProjectShelf({
     </button>
   );
 
-  const shelfFooter = (
-    <div className="sidebar-bottom">
-      {gatewayRow}
-      <div className="sidebar-footer" ref={footerRef}>
-        {onOpenPalette && (
+  const dock = dockHost && createPortal(
+    <>
+      <div className="app-dock__brand" data-tauri-drag-region>
+        <img src="/swallow.svg" alt="Marionette" draggable={false} />
+      </div>
+      <button type="button" aria-pressed={dockPage === "home" && !libraryOpen}
+        aria-label={t("workspace.sidebar")} title={t("workspace.sidebar")} onClick={() => leaveSettings(onHome)}>
+        <Layers size={17} />
+      </button>
+      <button type="button" aria-label={t("shelf.projectLibrary")} title={t("shelf.projectLibrary")}
+        aria-haspopup="dialog" aria-expanded={libraryOpen} onClick={() => leaveSettings(() => setLibraryOpen(true))}>
+        <Library size={17} />
+      </button>
+      <hr />
+      {onOpenMemo && <button className="shelf-memo-entry" type="button" onClick={() => leaveSettings(onOpenMemo)}
+        aria-pressed={dockPage === "memo"} title={t("shelf.memoBox")} aria-label={`${t("shelf.memoBox")} ${memoCount}`}>
+        {soft ? <SoftMemo /> : <Archive size={17} aria-hidden />}
+      </button>}
+      {onOpenCouncil && <button className="shelf-memo-entry" type="button" onClick={() => leaveSettings(onOpenCouncil)}
+        aria-pressed={dockPage === "council"} title={t("council.shelfEntryTitle")} aria-label={t("council.shelfEntry")}>
+        {soft ? <SoftCouncil /> : <UsersRound size={17} aria-hidden />}
+      </button>}
+      <div className="app-dock__bottom" ref={footerRef}>
+        <button type="button" onClick={() => leaveSettings(onUsage)} aria-pressed={dockPage === "usage"}
+          aria-label={t("usageLedger.analysisTitle")} title={t("usageLedger.analysisTitle")}>
+          <ChartNoAxesColumn size={17} />
+        </button>
+        {gatewayRow}
+        {notifyButton}
+        {onOpenSettings && (
           <button
-            className="pill-action pill-action--icon pill-action--sm sidebar-footer__button"
+            className="pill-action pill-action--icon pill-action--sm sidebar-footer__button app-dock__settings"
             type="button"
             title={t("palette.openSettingsHint")}
             aria-label={t("palette.openSettings")}
-            aria-haspopup="dialog"
-            onClick={onOpenPalette}
+            aria-pressed={dockPage === "settings"}
+            onClick={onOpenSettings}
           >
             {soft ? <SoftSettings /> : <Settings size={13} />}
           </button>
         )}
-        {themeButton}
-        {notifyButton}
-        {telegramButton}
       </div>
-    </div>
+    </>, dockHost
   );
 
   const searching = Boolean(query.trim()) || activeStatusFilter != null;
 
   // Workers under the dialog that sent them: lib/shelfFamily.ts.
-  const needsYou = useMemo(() => new Set(needsYouIds ?? []), [needsYouIds]);
   const [familyFolds, setFamilyFolds] = useState<ReadonlyMap<string, boolean>>(loadFamilyFolds);
   const [openedFamilies, setOpenedFamilies] = useState<ReadonlySet<string>>(() => new Set());
   const toggleFamily = (id: string, folded: boolean) => {
@@ -1536,10 +1472,10 @@ export function ProjectShelf({
     }
     return byProject;
   }, [workerSessions]);
-  const rowsFor = (projectId: string, sorted: readonly Session[], preview: number) =>
+  const rowsFor = (projectId: string, sorted: readonly Session[], preview: number, workers = shelfWorkers.get(projectId) ?? []) =>
     shelfRows({
       sessions: sorted,
-      workers: shelfWorkers.get(projectId) ?? [],
+      workers,
       preview: searching ? Infinity : preview,
       unread: unreadDone,
       needsYou,
@@ -1581,10 +1517,10 @@ export function ProjectShelf({
     return visible.filter(
       (session) =>
         (!q || session.label.toLowerCase().includes(q)) &&
-        (!activeStatusFilter || sessionMatchesStatus(session, activeStatusFilter, unreadDone)),
+        (!activeStatusFilter || activityOf(session) === activeStatusFilter),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatSessions, query, searching, activeStatusFilter, unreadDone, sessionPresentationSignals, presentationPolicy, presentationNow]);
+  }, [chatSessions, query, searching, activeStatusFilter, activityOf, sessionPresentationSignals, presentationPolicy, presentationNow]);
   const sortedChatSessions = useMemo(
     () => sortSessionsNewestFirst(visibleChatSessions),
     [visibleChatSessions],
@@ -1595,6 +1531,12 @@ export function ProjectShelf({
     topCount: chatTopCount,
     hiddenTop: hiddenChatCount,
   } = rowsFor(CHAT_PROJECT_ID, sortedChatSessions, chatsExpanded ? Infinity : chatPreviewCount);
+  const canFoldChats = soft && !searching && !activeStatusFilter && chatRows.length > 0 && !recovery?.chats;
+  const hideChatRows = canFoldChats && chatsFolded;
+  // Landing in a chat from a tab, keyboard shortcut or search must reveal it.
+  useEffect(() => {
+    if (currentSessionId && currentProjectId === CHAT_PROJECT_ID) setChatsFolded(false);
+  }, [currentSessionId, currentProjectId]);
   const visibleMemoSessions = useMemo(() => {
     const visible = memoSessions.filter((session) => !isHiddenByPresentation(session));
     if (!searching) return visible;
@@ -1602,29 +1544,28 @@ export function ProjectShelf({
     return visible.filter(
       (session) =>
         (!q || session.label.toLowerCase().includes(q)) &&
-        (!activeStatusFilter || sessionMatchesStatus(session, activeStatusFilter, unreadDone)),
+        (!activeStatusFilter || activityOf(session) === activeStatusFilter),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memoSessions, query, searching, activeStatusFilter, unreadDone, sessionPresentationSignals, presentationPolicy, presentationNow]);
+  }, [memoSessions, query, searching, activeStatusFilter, activityOf, sessionPresentationSignals, presentationPolicy, presentationNow]);
   const staffQuery = query.trim().toLowerCase();
-  const staffPendingTotal = useMemo(
-    () => (staffRoster ?? []).reduce((sum, member) => sum + Math.max(0, member.pendingCount ?? 0), 0),
-    [staffRoster],
-  );
-  const visibleStaff = useMemo(() => {
-    let staff = staffRoster ?? [];
-    if (staffAttentionOnly) staff = staff.filter((member) => (member.pendingCount ?? 0) > 0);
+  const matchingStaff = useMemo(() => {
+    const staff = staffRoster ?? [];
     if (!staffQuery) return staff;
     return staff.filter((member) =>
       [member.name, member.title, member.primaryTaskTitle ?? ""].some((value) =>
         value.toLowerCase().includes(staffQuery),
       ),
     );
-  }, [staffRoster, staffQuery, staffAttentionOnly]);
-  // 等待中的事项清零后过滤自动解除（与状态过滤自清同口径），不留一个空名单。
+  }, [staffRoster, staffQuery]);
+  const pendingStaff = useMemo(() =>
+    matchingStaff.filter(member => (member.pendingCount ?? 0) > 0), [matchingStaff]);
+  const staffPendingTotal = pendingStaff.reduce((sum, member) => sum + (member.pendingCount ?? 0), 0);
+  const filterStaff = !soft && pendingStaff.length > 0 && pendingStaff.length < matchingStaff.length;
+  const visibleStaff = filterStaff && staffAttentionOnly ? pendingStaff : matchingStaff;
   useEffect(() => {
-    if (staffAttentionOnly && staffPendingTotal === 0) setStaffAttentionOnly(false);
-  }, [staffAttentionOnly, staffPendingTotal]);
+    if (staffAttentionOnly && !filterStaff) setStaffAttentionOnly(false);
+  }, [staffAttentionOnly, filterStaff]);
   const hasStaffPath = Boolean(onStaffSelect || onHireStaff || onToggleStaffPause);
   // StaffRoster owns its empty state. Only expose it while hiring is possible,
   // and never turn "no search hit" into the misleading "hire your first".
@@ -1636,7 +1577,7 @@ export function ProjectShelf({
     const rect = button.getBoundingClientRect();
     setBesideMenu(null);
     setConfirmDeleteId(null);
-    setMoreMenu({ session, x: rect.right, y: rect.bottom + 4 });
+    setMoreMenu({ session, trigger: button, x: rect.right, y: rect.bottom + 4 });
   };
 
   /** Park + delete stay on the row; pin / rename / export live in ⋯. */
@@ -1706,18 +1647,17 @@ export function ProjectShelf({
 
   /** One chat-row, shared by the 聊天 section and the 收纳盒 dialog group. */
   const renderChatRow = (session: Session, nested = false, family: ShelfFamily | null = null) => {
-    const busy = sessionIsBusy(session.status);
+    const activity = activityOf(session);
     const isActive = session.id === currentSessionId;
     const isRenaming = renamingId === session.id;
     const pinned = pinStamp(session) != null;
-    const doneUnread = unreadDone.has(session.id);
+    const busy = activity === "running";
     const presentationState = presentationStateFor(session);
     const beginRename = () => {
       if (!onRenameSession) return;
       setRenamingId(session.id);
       setRenameDraft(session.label);
     };
-    const chatStatus = sessionStatusShape(session, doneUnread);
     const chatDot = (
       <span
         className={`chat-row__dot${busy ? " is-busy" : ""}`}
@@ -1734,10 +1674,8 @@ export function ProjectShelf({
           nested ? "is-nested" : "",
           family ? "has-family" : "",
           isActive ? "is-active" : "",
-          busy ? "is-running" : "",
-          `is-${session.status}`,
+          `is-${activity ?? "idle"}`,
           pinned ? "is-pinned" : "",
-          doneUnread ? "is-done" : "",
           moreMenu?.session.id === session.id ? "is-more-open" : "",
         ].filter(Boolean).join(" ")}
         key={session.id}
@@ -1781,6 +1719,7 @@ export function ProjectShelf({
           <button
             className="chat-row__select"
             type="button"
+            aria-current={isActive ? "page" : undefined}
             onClick={() => {
               setStatusFilter(null);
               onChatSessionSelect?.(session);
@@ -1813,15 +1752,15 @@ export function ProjectShelf({
             {presentationState === "archived" && (
               <span className="shelf-origin-chip">{t("shelf.archived")}</span>
             )}
-            {chatStatus && chatStatus.tone !== "running" && (
+            {activity && !busy && (
               <span
-                className={`shelf-row-status is-${chatStatus.tone}`}
+                className={`shelf-row-status is-${activity}`}
                 role="img"
-                aria-label={t(chatStatus.labelKey)}
-                title={t(chatStatus.labelKey)}
+                aria-label={t(activityWord[activity])}
+                title={t(activityWord[activity])}
               />
             )}
-            <span className="chat-row__recency">{shelfRecency(session.lastActiveAt, Date.now())}</span>
+            {!activity && <span className="chat-row__recency">{shortRecency(sessionRecency(session), Date.now())}</span>}
           </button>
         )}
         {renderRowActions(session, "chat-row")}
@@ -1851,14 +1790,52 @@ export function ProjectShelf({
     visibleMemoSessions.length === 0 &&
     !(staffQuery && showStaffRoster && visibleStaff.length > 0);
 
+  const projectMenuItems: TabMenuItem[] = [];
+  if (projectMenu) {
+    const { project, temporary } = projectMenu;
+    projectMenuItems.push({
+      key: "new", label: t("v2shelf.newSession"), icon: <Plus size={14} aria-hidden />,
+      run: () => onNewSession(project.id),
+    });
+    if (!temporary && !recovery?.groups.some(p => p.id === project.id)) projectMenuItems.push(...spaceTools.projectItems(project));
+    if (onRevealProject) projectMenuItems.push({
+      key: "folder", label: t("shelfMenu.folder"), icon: <FolderOpen size={14} aria-hidden />,
+      hint: project.rootPath, run: () => onRevealProject(project),
+    });
+    if (onRefreshExternal) projectMenuItems.push({
+      key: "refresh", label: t(externalScanning === project.id ? "project.syncRunning" : "shelfMenu.import"),
+      icon: <RefreshCw size={14} aria-hidden />, disabled: !!externalScanning, hint: t("shelf.refreshExternal"), run: () => onRefreshExternal(project.id),
+    });
+    if (!temporary) projectMenuItems.push({
+      key: "library", label: t("shelf.moveToLibrary"), icon: <Library size={14} aria-hidden />,
+      separatorBefore: true, disabled: leavingProjectIds.has(project.id), run: () => moveProjectToLibrary(project.id),
+    });
+    projectMenuItems.push({
+      key: "remove", label: t("shelf.removeProject"), icon: <Trash2 size={14} aria-hidden />,
+      danger: true, separatorBefore: temporary, hint: t("shelf.removeProjectDesc"),
+      run: () => setPendingDelete({ kind: "project", id: project.id, label: project.name }),
+    });
+  }
+
+  const readIssues = recovery ? [
+    ...(recovery.projects ? [t("shelfRead.projects")] : []),
+    ...(recovery.chats ? [t("shelfRead.chats")] : []),
+    ...recovery.groups.map(project => project.name),
+  ] : [];
+
   return (
     <>
+    {spaceTools.overlay}
+    {dock}
     <section className="project-tree">
       {/* Same height as center tabs / right Information — flush to window top like Zed. */}
       <div className="sidebar-title titlebar-row">
-        {/* Full-bleed drag layer behind the field; input sits above so typing still works. */}
+        {/* The whole brand row is draggable. Search has a separate, interactive row. */}
         <div className="titlebar-drag-layer" data-tauri-drag-region />
-        <label className="sidebar-search sidebar-search--input sidebar-search--titlebar">
+        <span className="shelf-brand" data-tauri-drag-region>Marionette</span>
+      </div>
+      <div className="shelf-quick">
+        <div className="sidebar-search sidebar-search--input sidebar-search--titlebar">
           {soft ? <SoftSearch /> : <Search size={14} aria-hidden />}
           <input
             type="search"
@@ -1867,14 +1844,34 @@ export function ProjectShelf({
             aria-label={t("v2shelf.searchAria")}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <span className="shelf-search__hint" aria-hidden>{t("v2shelf.searchHint")}</span>
-        </label>
+          {onOpenCommands && !query && (
+            <button className="shelf-search__hint" type="button"
+              aria-label={t("shelf.commands")} title={t("shelf.commands")}
+              aria-haspopup="dialog" aria-keyshortcuts="Control+k" onClick={onOpenCommands}>
+              <span>{t("v2shelf.searchHint")}</span>
+              {soft ? <SoftSearch /> : <Search size={14} aria-hidden />}
+            </button>
+          )}
+        </div>
+        {onNewChat && <button className="shelf-quick__new" type="button" title={t("v2shelf.newChatAria")}
+          aria-label={t("v2shelf.newChatAria")} onClick={onNewChat}><SquarePen size={15} /></button>}
       </div>
 
       <div
-        className={`project-tree__body custom-scrollbar scrollbar-autohide${chatsExpanded ? " has-expanded-chats" : ""}`}
+        className={`project-tree__body custom-scrollbar scrollbar-autohide${chatsExpanded && !hideChatRows ? " has-expanded-chats" : ""}`}
       >
-      {staffPendingTotal > 0 && (
+      {recovery && (
+        <div className="shelf-recovery" role="status" aria-busy={recovery.busy}>
+          <div>
+            <strong>{t("shelfRead.partial")}</strong>
+            <span title={readIssues.join(" · ")}>{readIssues.join(" · ")}</span>
+          </div>
+          <button type="button" disabled={recovery.busy} onClick={recovery.retry}>
+            <RefreshCw size={12} aria-hidden />{t(recovery.busy ? "shelfRead.retrying" : "common.retry")}
+          </button>
+        </div>
+      )}
+      {showStaffRoster && filterStaff && (
         <div className="shelf-status shelf-status--staff" role="toolbar" aria-label={t("staff.needsYou")}>
           <button
             type="button"
@@ -1939,26 +1936,17 @@ export function ProjectShelf({
       <div className="shelf-group">
         <span className="shelf-group__label">{t("v2shelf.projects")}</span>
         <span className="shelf-group__actions">
-          <button
-            className="shelf-group__library"
-            type="button"
-            title={t("shelf.projectLibrary")}
-            aria-label={t("shelf.projectLibrary")}
-            aria-haspopup="dialog"
-            aria-expanded={libraryOpen}
-            onClick={() => setLibraryOpen(true)}
-          >
-            <Library size={13} />
-          </button>
-          <button
-            className="shelf-group__add"
-            type="button"
-            title={t("v2shelf.addProject")}
-            aria-label={t("v2shelf.addProject")}
-            onClick={onAddProject}
-          >
-            <Plus size={12} />
-          </button>
+          {(allVisibleProjects.length > 0 || searching) && (
+            <button
+              className="shelf-group__add shelf-group__add-project"
+              type="button"
+              title={t("v2shelf.addProject")}
+              aria-label={t("v2shelf.addProject")}
+              onClick={onAddProject}
+            >
+              <Plus size={12} />
+            </button>
+          )}
         </span>
       </div>
 
@@ -1993,8 +1981,8 @@ export function ProjectShelf({
             </button>
           </div>
         )}
-        {allVisibleProjects.length === 0 && !searching && (
-          <div className="project-list__empty">{t("v2shelf.noProjects")}</div>
+        {allVisibleProjects.length === 0 && !searching && !recovery?.projects && (
+          <button className="shelf-start" type="button" onClick={onAddProject}><Plus size={14} aria-hidden />{t("v2shelf.addProject")}</button>
         )}
         {noShelfMatch && (
           <div className="project-list__empty">
@@ -2006,7 +1994,7 @@ export function ProjectShelf({
           const temporarySessions = temporary
             ? activeStatusFilter
               ? temporary.sessions.filter((session) =>
-                  sessionMatchesStatus(session, activeStatusFilter, unreadDone),
+                  activityOf(session) === activeStatusFilter,
                 )
               : temporary.sessions
             : [];
@@ -2031,7 +2019,19 @@ export function ProjectShelf({
               return { projectSessions, ...rowsFor(project.id, projectSessions, preview) };
             },
           );
-          const { projectSessions, rows: shownRows, topCount, hiddenTop: hiddenSessionCount } = derivedShelf;
+          const { projectSessions } = derivedShelf;
+          const book = spaces.books.get(project.id);
+          const transient = Boolean(temporary || searching || activeStatusFilter);
+          const grouped = book?.spaces.some(s => !s.archived) && !spaces.issues.has(project.id);
+          const sections = book && grouped ? spaceSlices(
+            book, projectSessions, shelfWorkers.get(project.id) ?? [], needsYou, unreadDone, transient,
+          ).map(slice => {
+            const sectionKey = slice.space ? spaceKey(slice.space) : project.id;
+            const preview = transient || sessionsExpandedByProject.has(sectionKey) ? Infinity : SESSION_LIST_PREVIEW;
+            const active = [...slice.sessions, ...slice.workers].some(row => row.id === currentSessionId);
+            const closed = Boolean(slice.space && !transient && spaceTools.closed(slice.space, active));
+            return { ...rowsFor(project.id, slice.sessions, preview, slice.workers), space: slice.space, status: slice.status, sectionKey, closed };
+          }) : [{ ...derivedShelf, space: null, status: null, sectionKey: project.id, closed: false }];
           const projectExpanded = temporary ? true : isProjectExpanded(project.id);
           const filteredOutByStatus = activeStatusFilter != null && projectSessions.length === 0;
           const isLeaving = leavingProjectIds.has(project.id);
@@ -2052,6 +2052,7 @@ export function ProjectShelf({
           const rowClass = [
             "project-row",
             project.id === currentProjectId ? "is-active" : "",
+            projectMenu?.project.id === project.id || externalScanning === project.id ? "is-more-open" : "",
             draggingProjectId === project.id ? "is-dragging" : "",
             isPinnedHere ? "is-open-here" : "",
             hasDoneUnread ? "is-done" : "",
@@ -2076,10 +2077,11 @@ export function ProjectShelf({
               )}
               <div
                 className={rowClass}
+                data-space-drop={grouped ? "" : undefined}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
-                  setProjectMenu({ project, x: event.clientX, y: event.clientY });
+                  setProjectMenu({ project, temporary: Boolean(temporary), x: event.clientX, y: event.clientY });
                 }}
               >
                 {onReorderProjects && !searching ? (
@@ -2121,6 +2123,7 @@ export function ProjectShelf({
                 >
                   <span className="project-row__content">
                     <strong>{project.name}</strong>
+                    {ownerHints.has(project.id) && <bdi className="project-owner-hint">{ownerHints.get(project.id)}</bdi>}
                     {temporary && (
                       <em className="project-row__temp-badge">
                         {t("shelf.temporary")}
@@ -2139,64 +2142,29 @@ export function ProjectShelf({
                   </span>
                 </button>
                 <span className="project-row__actions">
-                  {!temporary && (
-                    <button
-                      className="project-row__action project-row__action--move"
-                      type="button"
-                      title={t("shelf.moveToLibrary")}
-                      aria-label={t("shelf.moveToLibrary")}
-                      disabled={isLeaving}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        moveProjectToLibrary(project.id);
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                  <button className="project-row__action" type="button" title={t("v2shelf.newSession")} aria-label={t("v2shelf.newSession")} onClick={() => onNewSession(project.id)}>
-                    <Plus size={13} />
-                  </button>
-                  {onRefreshExternal && (
-                    <button
-                      className="project-row__action"
-                      type="button"
-                      title={t("shelf.refreshExternal")}
-                      aria-label={t("v2shelf.refreshConversations", { name: project.name })}
-                      disabled={externalScanning}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRefreshExternal(project.id);
-                      }}
-                    >
-                      <RefreshCw size={12} className={externalScanning && project.id === currentProjectId ? "is-spinning" : undefined} />
-                    </button>
-                  )}
                   <button
-                    className="project-row__action project-row__action--danger"
-                    type="button"
-                    title={t("v2shelf.removeProject", { name: project.name })}
-                    aria-label={t("v2shelf.removeProject", { name: project.name })}
-                    onClick={() => {
-                      setPendingDelete({ kind: "project", id: project.id, label: project.name });
+                    className="project-row__action" type="button"
+                    title={t("v2shelf.newSession")} aria-label={t("shelfMenu.new", { name: project.name })}
+                    onClick={() => onNewSession(project.id)}
+                  >
+                    <Plus size={14} aria-hidden />
+                  </button>
+                  <button
+                    className="project-row__action project-row__more" type="button"
+                    title={t("shelf.more")} aria-label={t("shelfMenu.more", { name: project.name })}
+                    aria-expanded={projectMenu?.project.id === project.id} aria-haspopup="menu"
+                    onClick={event => {
+                      const trigger = event.currentTarget;
+                      const rect = trigger.getBoundingClientRect();
+                      setProjectMenu(projectMenu?.project.id === project.id ? null : {
+                        project, temporary: Boolean(temporary), trigger, x: rect.right, y: rect.bottom + 4,
+                      });
                     }}
                   >
-                    <Trash2 size={13} />
+                    {externalScanning === project.id
+                      ? <RefreshCw className="is-spinning" size={13} aria-label={t("project.syncRunning")} />
+                      : <MoreHorizontal size={14} aria-hidden />}
                   </button>
-                  {onRevealProject && (
-                    <button
-                      className="project-row__action"
-                      type="button"
-                      title={t("v2shelf.revealProject", { name: project.name })}
-                      aria-label={t("v2shelf.revealProject", { name: project.name })}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRevealProject(project);
-                      }}
-                    >
-                      <FolderOpen size={13} />
-                    </button>
-                  )}
                 </span>
               </div>
               {showLineAfter && (
@@ -2208,16 +2176,21 @@ export function ProjectShelf({
 
               {projectExpanded && (
                 <div className="project-sessions">
-                  {projectSessions.length === 0 && !activeStatusFilter && (
-                    <div className="session-row session-row--empty">{t("v2shelf.noSessions")}</div>
+                  {spaces.issues.has(project.id) && <button type="button" className="space-read-error" title={spaces.issues.get(project.id)}
+                    onClick={() => void spaces.refresh(project.id)}>{t("space.retry")}</button>}
+                  {!grouped && projectSessions.length === 0 && !activeStatusFilter && (
+                    <div className="session-row session-row--empty">{t(recovery?.groups.some(p => p.id === project.id)
+                      ? "shelfRead.unavailable" : "v2shelf.noSessions")}</div>
                   )}
-                  {shownRows.map((row) => {
+                  {sections.map(({ space, status, sectionKey, rows: shownRows, hiddenTop: hiddenSessionCount, topCount, closed }) => (
+                  <SpaceSection space={space} key={sectionKey} status={status} closed={closed} empty={!shownRows.length} tools={spaceTools} transient={transient}>
+                  {!closed && shownRows.map((row) => {
                     if (row.kind === "more") return renderMoreRow(row);
                     const { session, nested, family } = row;
-                    const busy = sessionIsBusy(session.status);
+                    const activity = activityOf(session);
                     const isRenaming = renamingId === session.id;
                     const pinned = pinStamp(session) != null;
-                    const doneUnread = unreadDone.has(session.id);
+                    const busy = activity === "running";
                     const presentationState = presentationStateFor(session);
                     const beginRename = () => {
                       if (!onRenameSession) return;
@@ -2234,9 +2207,8 @@ export function ProjectShelf({
                         title={busy ? t("shelf.running") : undefined}
                       />
                     );
-                    const statusShape = sessionStatusShape(session, doneUnread);
-                    const recency = shelfRecency(session.lastActiveAt, Date.now());
-                    const rowAria = [agentLabel(session.agentId), session.label, statusShape ? t(statusShape.labelKey) : "", recency]
+                    const recency = shortRecency(sessionRecency(session), Date.now());
+                    const rowAria = [agentLabel(session.agentId), session.label, activity ? t(activityWord[activity]) : "", recency]
                       .filter(Boolean)
                       .join(" · ");
                     return (
@@ -2247,9 +2219,8 @@ export function ProjectShelf({
                           nested ? "is-nested" : "",
                           family ? "has-family" : "",
                           session.id === currentSessionId ? "is-active" : "",
-                          `is-${session.status}`,
+                          `is-${activity ?? "idle"}`,
                           pinned ? "is-pinned" : "",
-                          doneUnread ? "is-done" : "",
                           moreMenu?.session.id === session.id ? "is-more-open" : "",
                         ]
                           .filter(Boolean)
@@ -2300,8 +2271,10 @@ export function ProjectShelf({
                         ) : (
                           <button
                             className="session-row__select"
+                            onPointerDown={grouped && !nested ? event => spaceTools.startDrag(event, session) : undefined}
                             type="button"
                             aria-label={rowAria}
+                            aria-current={session.id === currentSessionId ? "page" : undefined}
                             onClick={() => {
                               setStatusFilter(null);
                               if (temporary) void applyShelfMove(project.id, "loaded").catch(() => undefined);
@@ -2336,15 +2309,14 @@ export function ProjectShelf({
                               {presentationState === "archived" && (
                                 <span className="shelf-origin-chip">{t("shelf.archived")}</span>
                               )}
-                              {statusShape && statusShape.tone !== "running" && (
+                              {activity && !busy && (
                                 <span
-                                  className={`shelf-row-status is-${statusShape.tone}`}
+                                  className={`shelf-row-status is-${activity}`}
                                   role="img"
-                                  aria-label={t(statusShape.labelKey)}
-                                  title={t(statusShape.labelKey)}
+                                  aria-label={t(activityWord[activity])}
+                                  title={t(activityWord[activity])}
                                 />
                               )}
-                              <span className="session-row__recency">{recency}</span>
                             </span>
                           </button>
                         )}
@@ -2365,7 +2337,7 @@ export function ProjectShelf({
                         onClick={() => {
                           setSessionsExpandedByProject((current) => {
                             const next = new Set(current);
-                            next.add(project.id);
+                            next.add(sectionKey);
                             return next;
                           });
                         }}
@@ -2375,7 +2347,7 @@ export function ProjectShelf({
                     </div>
                   )}
                   {!searching &&
-                    sessionsExpandedByProject.has(project.id) &&
+                    sessionsExpandedByProject.has(sectionKey) &&
                     topCount > SESSION_LIST_PREVIEW && (
                       <div className="shelf-clip shelf-clip--sessions shelf-clip--expanded">
                         <button
@@ -2386,7 +2358,7 @@ export function ProjectShelf({
                           onClick={() => {
                             setSessionsExpandedByProject((current) => {
                               const next = new Set(current);
-                              next.delete(project.id);
+                              next.delete(sectionKey);
                               return next;
                             });
                           }}
@@ -2395,42 +2367,14 @@ export function ProjectShelf({
                         </button>
                       </div>
                     )}
+                  </SpaceSection>
+                  ))}
                 </div>
               )}
             </div>
           );
         })}
       </div>
-
-      <button
-        className="shelf-library-entry"
-        type="button"
-        title={t("shelf.projectLibrary")}
-        aria-haspopup="dialog"
-        aria-expanded={libraryOpen}
-        onClick={() => setLibraryOpen(true)}
-      >
-        {soft ? <SoftLibrary size={13} /> : <Library size={13} aria-hidden />}
-        <span>{t("shelf.projectLibrary")}</span>
-      </button>
-
-      {onOpenMemo && (
-        <button
-          className="shelf-memo-entry"
-          type="button"
-          onClick={onOpenMemo}
-          aria-label={`${t("shelf.memoBox")} ${memoCount}`}
-        >
-          {soft ? <SoftMemo /> : <Archive size={13} aria-hidden />}
-          <span className="shelf-memo-entry__label">{t("shelf.memoBox")}</span>
-        </button>
-      )}
-      {onOpenCouncil && (
-        <button className="shelf-memo-entry" type="button" onClick={onOpenCouncil} title={t("council.shelfEntryTitle")}>
-          {soft ? <SoftCouncil /> : <UsersRound size={13} aria-hidden />}
-          {t("council.shelfEntry")}
-        </button>
-      )}
 
       {/* ── Chat section ── */}
       {onChatSessionSelect && (
@@ -2439,11 +2383,21 @@ export function ProjectShelf({
             className="chat-section__header"
             title={defaultFolderPath ? t("shelf.chatWorkdir", { path: defaultFolderPath }) : t("shelf.chatWorkdirDefault")}
           >
-            <span className="chat-section__title">
-              <ChevronRight size={11} className="chat-section__chev" aria-hidden />
-              {t("v2shelf.chats")}
-            </span>
-            {onNewChat && (
+            {canFoldChats ? (
+              <button
+                type="button"
+                className="chat-section__title"
+                aria-expanded={!hideChatRows}
+                onClick={() => {
+                  rememberSection("chats", chatsFolded);
+                  setChatsFolded(!chatsFolded);
+                }}
+              >
+                {t("v2shelf.chats")}
+                <ChevronRight className="chat-section__chev" size={12} aria-hidden />
+              </button>
+            ) : <span className="chat-section__title">{t("v2shelf.chats")}</span>}
+            {onNewChat && (searching || chatRows.length > 0) && (
               <button
                 className="pill-action pill-action--icon pill-action--sm chat-section__new"
                 type="button"
@@ -2455,11 +2409,20 @@ export function ProjectShelf({
               </button>
             )}
           </div>
+          {!hideChatRows && <>
           <div
             className={`chat-list custom-scrollbar scrollbar-autohide${chatsExpanded ? " is-expanded" : ""}`}
             aria-label={t("v2shelf.chatListAria")}
             style={{ ["--chat-list-preview" as string]: String(searching ? chatPreviewCount : Math.max(chatPreviewCount, chatRows.length)) }}
           >
+            {recovery?.chats && !chatRows.length && (
+              <div className="session-row session-row--empty">{t("shelfRead.unavailable")}</div>
+            )}
+            {!searching && !chatRows.length && onNewChat && !recovery?.chats && (
+              <button className="shelf-start" type="button" onClick={onNewChat}>
+                <Plus size={14} aria-hidden />{t("shelf.newChat")}
+              </button>
+            )}
             {chatRows.map((row) =>
               row.kind === "more" ? renderMoreRow(row) : renderChatRow(row.session, row.nested, row.family),
             )}
@@ -2485,6 +2448,7 @@ export function ProjectShelf({
               {t("v2shelf.showLess")}
             </button>
           )}
+          </>}
         </section>
       )}
 
@@ -2546,15 +2510,18 @@ export function ProjectShelf({
         onAddFolder={onAddProject}
       />
       {projectMenu && (
-        <ProjectContextMenu
+        <TabMenu
           x={projectMenu.x}
           y={projectMenu.y}
-          onMove={() => moveProjectToLibrary(projectMenu.project.id)}
+          items={projectMenuItems}
+          label={projectMenu.project.name}
+          trigger={projectMenu.trigger}
+          align={projectMenu.trigger ? "end" : "start"}
+          className="project-context-menu"
           onClose={() => setProjectMenu(null)}
         />
       )}
-      {shelfFooter}
-      {engineOpen && engineAnchor && (
+      {engineOpen && engineAnchor && createPortal(
         <div
           ref={enginePopRef}
           className="proxy-popover engine-panel"
@@ -2780,44 +2747,35 @@ export function ProjectShelf({
               {magpieCredit(engineState?.state === "running" ? engineState.version : undefined)}
             </p>
           )}
-        </div>
+        </div>, document.body
       )}
       </div>
+      <div className="shelf-secondary">{themeButton}{telegramButton}</div>
     </section>
-    {pendingDelete && (
+    {pendingDelete?.kind === "project" ? (
+      <ProjectRemovalDialog
+        key={pendingDelete.id}
+        project={shelfProjects.find(p => p.id === pendingDelete.id)}
+        name={pendingDelete.label}
+        sessions={sessions}
+        onClose={() => setPendingDelete(null)}
+        onRemove={onDeleteProject}
+      />
+    ) : pendingDelete && (
       <ConfirmDialog
-        title={
-          pendingDelete.kind === "project"
-            ? t("shelf.removeProject")
-            : pendingDelete.kind === "chat"
-              ? t("shelf.deleteConversation")
-              : "Delete session"
-        }
+        title={t("shelf.deleteConversation")}
         itemName={pendingDelete.label}
-        description={
-          pendingDelete.kind === "project"
-            ? t("shelf.removeProjectDesc")
-            : pendingDelete.kind === "chat"
-              ? t("shelf.deleteConversationDesc")
-              : "This removes its local transcript and cannot be undone."
-        }
-        confirmLabel={
-          pendingDelete.kind === "project"
-            ? t("common.remove")
-            : pendingDelete.kind === "session"
-              ? "Delete"
-              : t("common.delete")
-        }
+        description={t("shelf.deleteConversationDesc")}
+        confirmLabel={t("common.delete")}
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           const target = pendingDelete;
           setPendingDelete(null);
-          if (target.kind === "project") onDeleteProject(target.id);
-          else onDeleteSession(target.id);
+          onDeleteSession(target.id);
         }}
       />
     )}
-    {hoverCard && !besideMenu && (
+    {hoverCard && !besideMenu && !moreMenu && !projectMenu && (
         <div
           className="shelf-peek"
           role="tooltip"
@@ -2825,16 +2783,9 @@ export function ProjectShelf({
         >
           <div className="shelf-peek__title">{hoverCard.session.label}</div>
           <div className="shelf-peek__row">
-            <span
-              className={`shelf-peek__status is-${hoverCard.session.status}${
-                unreadDone.has(hoverCard.session.id) && !sessionIsBusy(hoverCard.session.status) ? " is-done" : ""
-              }`}
-            >
-              {unreadDone.has(hoverCard.session.id) && !sessionIsBusy(hoverCard.session.status)
-                ? t("shelf.done")
-                : SESSION_STATUS_WORD[hoverCard.session.status]
-                  ? t(SESSION_STATUS_WORD[hoverCard.session.status]!)
-                  : hoverCard.session.status}
+            <span className={`shelf-peek__status is-${peekActivity ?? "idle"}`}>
+              {peekActivity ? t(hoverCard.session.status === "starting" && peekActivity === "running"
+                ? "shelf.starting" : activityWord[peekActivity]) : t("shelf.idle")}
             </span>
             <span>{agentLabel(hoverCard.session.agentId)}</span>
           </div>
@@ -2848,22 +2799,14 @@ export function ProjectShelf({
               (hoverCard.session.origin === "memo" ? t("shelf.memoBox") : t("common.chat"))}
             {hoverCard.session.origin === "import" ? t("shelf.importedSuffix") : ""}
           </div>
-          <div className="shelf-peek__meta">
-            {t("shelf.started")}{" "}
-            {new Date(hoverCard.session.startedAt).toLocaleString(undefined, {
-              month: "numeric",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-            {" · "}{t("shelf.recent")}{" "}
-            {new Date(hoverCard.session.lastActiveAt).toLocaleString(undefined, {
-              month: "numeric",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-          </div>
+          {(started || recent) && (
+            <div className="shelf-peek__meta">
+              {[
+                started && started !== recent && t("shelf.started") + " " + started,
+                recent && t("shelf.recent") + " " + recent,
+              ].filter(Boolean).join(" · ")}
+            </div>
+          )}
           <div className="shelf-peek__meta shelf-peek__hint">{t("shelf.peekHint")}</div>
         </div>
       )}
@@ -2882,6 +2825,7 @@ export function ProjectShelf({
       <SplitBesideMenu
         x={besideMenu.x}
         y={besideMenu.y}
+        extraItems={spaceTools.sessionItems(besideMenu.session)}
         onPick={(edge: OpenBesideEdge) => onOpenBeside(besideMenu.session, edge)}
         onClose={() => setBesideMenu(null)}
       />
@@ -2889,6 +2833,8 @@ export function ProjectShelf({
     {moreMenu && (
       <SessionMoreMenu
         key={moreMenu.session.id}
+        spaceItems={spaceTools.sessionItems(moreMenu.session)}
+        trigger={moreMenu.trigger}
         x={moreMenu.x}
         y={moreMenu.y}
         pinned={pinStamp(moreMenu.session) != null}

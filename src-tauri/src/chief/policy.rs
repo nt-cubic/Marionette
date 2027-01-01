@@ -111,17 +111,26 @@ pub fn validate_task_access(
     validate_task_access_for_staff(task, chief_session_id, None, action)
 }
 
-/// Same ownership check, with the stable staff id as a fallback when an
-/// employee session had to be recreated.
+/// The stable employee id survives session recreation. Only rows without one
+/// (legacy tasks and regular delegation) may fall back to the session id.
+pub fn task_owned_by(
+    task: &super::types::Task,
+    chief_session_id: &str,
+    staff_id: Option<&str>,
+) -> bool {
+    match task.staff_id.as_deref() {
+        Some(owner) => !owner.trim().is_empty() && Some(owner) == staff_id,
+        None => !chief_session_id.is_empty() && task.chief_session_id == chief_session_id,
+    }
+}
+
 pub fn validate_task_access_for_staff(
     task: &super::types::Task,
     chief_session_id: &str,
     staff_id: Option<&str>,
     action: &str,
 ) -> Result<(), (&'static str, String)> {
-    let owns = task.chief_session_id == chief_session_id
-        || staff_id.is_some_and(|staff_id| task.staff_id.as_deref() == Some(staff_id));
-    if !owns {
+    if !task_owned_by(task, chief_session_id, staff_id) {
         return Err((
             "task_not_owned",
             format!("任务 {} 不属于这个 Chief。", task.task_id),
@@ -260,6 +269,29 @@ mod tests {
             }
             _ => panic!("must grant"),
         }
+    }
+
+    #[test]
+    fn explicit_employee_takes_precedence_over_reused_session() {
+        let mut task = crate::chief::types::Task {
+            chief_session_id: "old".into(),
+            staff_id: Some("a".into()),
+            status: TaskStatus::Running,
+            ..Default::default()
+        };
+        for action in ["send", "cancel", "resume", "status", "collect"] {
+            let access = |session: &str, staff: Option<&str>| {
+                validate_task_access_for_staff(&task, session, staff, action)
+            };
+            assert!(access("new", Some("a")).is_ok());
+            assert_eq!(access("old", Some("b")).unwrap_err().0, "task_not_owned");
+            assert_eq!(access("old", None).unwrap_err().0, "task_not_owned");
+        }
+        task.staff_id = Some(String::new());
+        assert!(!task_owned_by(&task, "old", Some("")));
+        task.staff_id = None;
+        assert!(task_owned_by(&task, "old", None));
+        assert!(!task_owned_by(&task, "new", Some("a")));
     }
 
     #[test]

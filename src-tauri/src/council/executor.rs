@@ -220,7 +220,7 @@ pub fn execute_ready_batch(
                         // 不悄悄退回共享 cwd(那才是静默覆盖的温床)。
                         results.lock().unwrap().push((
                             step.id.clone(),
-                            Err(format!("创建隔离 worktree 失败:{e}")),
+                            Err(format!("创建隔离 worktree 失败:{e}；目标路径: {}", path.display())),
                             None,
                             None,
                         ));
@@ -295,17 +295,17 @@ pub fn execute_ready_batch(
                 prog.status = TaskStatus::Failed {
                     reason: reason.clone(),
                 };
-                prog.error = Some(reason);
-                if let (Some(w), Some(_b)) = (worktree.as_deref(), branch.as_deref()) {
-                    let _ = crate::git_service::remove_worktree(&ctx.project_root, Path::new(w));
-                }
+                prog.error = Some(match worktree.as_deref() {
+                    Some(path) => format!("{reason}；工作区已保留: {path}"),
+                    None => reason,
+                });
             }
             Err(e) => {
                 prog.status = TaskStatus::Failed { reason: e.clone() };
-                prog.error = Some(e);
-                if let (Some(w), Some(_b)) = (worktree.as_deref(), branch.as_deref()) {
-                    let _ = crate::git_service::remove_worktree(&ctx.project_root, Path::new(w));
-                }
+                prog.error = Some(match worktree.as_deref() {
+                    Some(path) => format!("{e}；工作区已保留: {path}"),
+                    None => e,
+                });
             }
         }
         on_task_update(prog);
@@ -358,18 +358,14 @@ pub fn merge_staged(
                 prog.status = TaskStatus::Failed {
                     reason: format!("合并冲突:{}", files.join(", ")),
                 };
-                prog.error = Some(format!("合并冲突:{}", files.join(", ")));
-                let _ =
-                    crate::git_service::remove_worktree(&ctx.project_root, Path::new(&worktree));
+                prog.error = Some(format!("合并冲突:{}；工作区已保留: {worktree}", files.join(", ")));
                 conflicts += 1;
             }
             Err(e) => {
                 prog.status = TaskStatus::Failed {
                     reason: format!("合并失败:{e}"),
                 };
-                prog.error = Some(format!("合并失败:{e}"));
-                let _ =
-                    crate::git_service::remove_worktree(&ctx.project_root, Path::new(&worktree));
+                prog.error = Some(format!("合并失败:{e}；工作区已保留: {worktree}"));
                 conflicts += 1;
             }
         }
@@ -522,6 +518,46 @@ mod tests {
             "内容应是单一来源:{content}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_parallel_worker_keeps_uncommitted_worktree() {
+        struct FailingWriter;
+        impl TaskHarness for FailingWriter {
+            fn name(&self) -> &'static str { "failing-writer" }
+            fn run_step(&self, ctx: &StepContext) -> Result<StepOutcome, String> {
+                std::fs::write(Path::new(&ctx.cwd).join("unfinished.txt"), "unique work").unwrap();
+                Err("worker failed".into())
+            }
+        }
+        let run_id = crate::council::types::new_run_id();
+        let sandbox = std::env::temp_dir().join(format!("council-preserve-{run_id}"));
+        let root = sandbox.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "Test"]);
+        std::fs::write(root.join("base.txt"), "base").unwrap();
+        git(&["add", "base.txt"]);
+        git(&["commit", "-q", "-m", "initial"]);
+        let plan = doc(vec![step("a", "one", vec![]), step("b", "two", vec![])]);
+        let mut tasks = crate::council::tasks::build_task_progress(&plan).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let ctx = ExecuteContext {
+            run_id: &run_id, project_root: root, plan: &plan, harness: &FailingWriter,
+            max_concurrent: 2, step_timeout_secs: 30, use_worktrees: true, cancel: &cancel,
+        };
+        execute_ready_batch(&ctx, &mut tasks, &mut |_| {});
+        for task in &tasks {
+            assert!(matches!(task.status, TaskStatus::Failed { .. }));
+            let worktree = task.worktree.as_deref().expect("worktree recorded");
+            assert_eq!(std::fs::read_to_string(Path::new(worktree).join("unfinished.txt")).unwrap(), "unique work");
+            assert!(task.error.as_deref().unwrap().contains(worktree));
+        }
+        std::fs::remove_dir_all(sandbox).unwrap();
     }
 
     /// 端到端链路:两个不同文件的并行任务 → 全部合并;串行依赖解锁顺序。

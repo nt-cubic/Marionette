@@ -80,21 +80,31 @@ export type JumpItem = {
   text: string;
   /** 提示词时间（ISO）。 */
   createdAt: string;
+  timeLabel?: string;
 };
 
-/** 空白压成一行、去掉常见标记，超过 `max` 截断在字符边界。 */
+/** Collapse whitespace and stop at a Unicode code point boundary. Large
+ * pastes must not allocate a character array for the entire message. */
 export function promptSummary(text: string, max = 96): string {
-  const one = text.replace(/\s+/g, " ").trim();
-  const chars = [...one];
-  if (chars.length <= max) return one;
-  return `${chars.slice(0, max - 1).join("")}…`;
+  if (max < 1) return "";
+  if (text.length <= max) return text.replace(/\s+/g, " ").trim();
+  const chars: string[] = [];
+  for (const [word] of text.matchAll(/\S+/gu)) {
+    if (chars.length) chars.push(" ");
+    for (const char of word) {
+      if (chars.length >= max) return chars.slice(0, max - 1).join("") + "…";
+      chars.push(char);
+    }
+  }
+  return chars.join("");
 }
 
 /** 大小写不敏感的子串过滤；空查询给全部。 */
 export function filterJumpItems(items: readonly JumpItem[], query: string): JumpItem[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [...items];
-  return items.filter((item) => item.text.toLowerCase().includes(needle));
+  return items.filter((item) => item.text.toLowerCase().includes(needle) ||
+    item.timeLabel?.toLowerCase().includes(needle));
 }
 
 /** 列表的键盘游标：上下循环，Home / End 到首尾；过滤后越界就落回 0。 */

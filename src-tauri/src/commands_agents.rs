@@ -515,6 +515,8 @@ pub struct SessionRedirect {
 pub struct ExternalRefreshResult {
     pub added: u32,
     pub updated: u32,
+    pub updated_ids: Vec<String>,
+    pub preserved: u32,
     pub skipped: u32,
     pub failed: u32,
     pub removed: u32,

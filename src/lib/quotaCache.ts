@@ -1,4 +1,4 @@
-import type { EngineQuotaEntry } from "./api";
+import type { EngineQuotaEntry, EngineQuotaResult } from "./api";
 
 /**
  * Offline cache of engine subscription quotas (右栏额度卡的引擎行).
@@ -33,7 +33,7 @@ export function cachedEngineQuota(): CachedEngineQuota | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CacheEntry;
     if (!parsed || parsed.version !== VERSION || !Array.isArray(parsed.entries)) return null;
-    if (!Number.isFinite(parsed.savedAt) || Date.now() - parsed.savedAt > MAX_AGE_MS) {
+    if (!validTime(parsed.savedAt, Date.now()) || !validRows(parsed.entries)) {
       window.localStorage.removeItem(KEY);
       return null;
     }
@@ -43,13 +43,64 @@ export function cachedEngineQuota(): CachedEngineQuota | null {
   }
 }
 
-/** Store a fresh snapshot (empty rows are not worth remembering). */
-export function cacheEngineQuota(entries: EngineQuotaEntry[]): void {
-  if (!entries.length) return;
-  const entry: CacheEntry = { version: VERSION, savedAt: Date.now(), entries };
-  try {
-    window.localStorage.setItem(KEY, JSON.stringify(entry));
-  } catch {
-    // Quota / private mode: the UI just falls back to live-only quotas.
+function validTime(time: unknown, now: number): time is number {
+  return typeof time === "number" && time > 0 && time <= now && now - time <= MAX_AGE_MS;
+}
+
+function validRows(rows: EngineQuotaEntry[]): boolean {
+  return rows.every(row => row && typeof row.name === "string" &&
+    typeof row.provider === "string" && Array.isArray(row.windows) &&
+    (row.user == null || typeof row.user === "string") &&
+    (row.aliases == null || (Array.isArray(row.aliases) && row.aliases.every(alias => typeof alias === "string"))) &&
+    row.windows.every(w => w && typeof w.name === "string" &&
+      (w.used == null || Number.isFinite(w.used)) &&
+      (w.remaining == null || Number.isFinite(w.remaining)) &&
+      (w.resetsAt == null || typeof w.resetsAt === "string")) &&
+    (row.balance == null || typeof row.balance === "string"));
+}
+
+export type QuotaSnapshot = {
+  entries: EngineQuotaEntry[];
+  savedAt: number | null;
+  stale: boolean;
+  issue?: EngineQuotaResult["issue"];
+};
+
+export function initialQuotaSnapshot(): QuotaSnapshot {
+  const cached = cachedEngineQuota();
+  return cached ? { ...cached, stale: true, issue: "offline" } :
+    { entries: [], savedAt: null, stale: false };
+}
+
+/** The rail and Usage must agree on when the values were actually measured. */
+export function receiveEngineQuota(
+  result: EngineQuotaResult,
+  previous: QuotaSnapshot,
+  now = Date.now(),
+): QuotaSnapshot {
+  const savedAt = result.fetchedAt;
+  const dated = validTime(savedAt, now);
+  const valid = validRows(result.entries) && (savedAt == null || dated);
+  const retain = previous.savedAt == null || validTime(previous.savedAt, now);
+  if (result.stale || result.issue || !valid) {
+    const issue = result.issue ?? "failed";
+    if (valid && result.entries.length && (!retain || !previous.entries.length ||
+        (dated && savedAt >= (previous.savedAt ?? 0)))) {
+      return { entries: result.entries, savedAt: dated ? savedAt : null, stale: true, issue };
+    }
+    return { entries: retain ? previous.entries : [], savedAt: retain ? previous.savedAt : null,
+      stale: true, issue };
   }
+  if (dated && retain && previous.savedAt != null && savedAt < previous.savedAt) return previous;
+  const entry: CacheEntry = { version: VERSION, savedAt: savedAt ?? now, entries: result.entries };
+  try {
+    const latest = cachedEngineQuota();
+    if (!latest || latest.savedAt <= entry.savedAt) {
+      if (entry.entries.length) window.localStorage.setItem(KEY, JSON.stringify(entry));
+      else window.localStorage.removeItem(KEY);
+    }
+  } catch {
+    // Private mode can still use the live data.
+  }
+  return { entries: entry.entries, savedAt: entry.savedAt, stale: false };
 }

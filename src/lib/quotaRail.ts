@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { isBridgeNativeModelId } from "./errors";
-import type { UsageWindow } from "./types";
+import type { UsageSnapshot, UsageWindow } from "./types";
 
 /**
  * Right-rail quota model (docs/guides/ui-language.md v2「右栏 · 额度」).
@@ -328,6 +328,36 @@ export function buildQuotaView(args: {
 
   const others = groups.filter((g) => g !== primary?.group);
   return { primary, others };
+}
+
+/** Some sources return only the remaining percentage, including a real zero. */
+export function usedPct(window: import("./api").EngineQuotaWindow): number | null {
+  if (typeof window.used === "number" && Number.isFinite(window.used)) {
+    return Math.min(100, Math.max(0, window.used));
+  }
+  if (typeof window.remaining === "number" && Number.isFinite(window.remaining)) {
+    return Math.min(100, Math.max(0, 100 - window.remaining));
+  }
+  return null;
+}
+
+/** A failed probe is not proof that the account is empty or exhausted. */
+export function quotaRailNotice(usage: UsageSnapshot): string | null {
+  const issue = usage.engineQuotaIssue;
+  const hasRows = usage.windows.some(w => w.id.startsWith("engine:") && isMeaningfulWindow(w));
+  const stamp = usage.engineQuotaFetchedAt;
+  const when = stamp && Number.isFinite(new Date(stamp).getTime()) ? new Date(stamp).toLocaleString() : null;
+  if (issue === "rateLimited") {
+    const label = t("rail.quotaThrottled");
+    if (!hasRows) return label;
+    return label + " · " + (when
+      ? t("usageV2.limits.quota.stale", { when }) : t("usageV2.limits.quota.staleNoWhen"));
+  }
+  if (!hasRows) return issue === "failed" ? t("rail.quotaFailed") : null;
+  if (!usage.engineQuotaStale && usage.engineOnline !== false) return null;
+  if (!when) return t("usageV2.limits.quota.staleNoWhen");
+  return issue === "offline" || (!issue && usage.engineOnline === false)
+    ? t("rail.quotaEngineOffline", { when }) : t("rail.quotaEngineStale", { when });
 }
 
 /** The tightest window: highest used %, the shorter window winning a tie. */

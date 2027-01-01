@@ -1,16 +1,22 @@
 import type { Session } from "./types";
 import {
+  addTabToPane,
+  collectLeaves,
   deserialize,
   emptyWorkspace,
+  findPane,
   focusedSessionId,
   migrateFromFlat,
   openSessionIds as tabIdsFromTree,
   openTabIds,
+  paneOfSession,
+  type SplitNode,
   type SplitLayoutV1,
   type SplitWorkspaceState,
 } from "./splitWorkspace";
 
-const STORAGE_KEY = "marionette-ui-restore";
+import { checkpoint, UI_SNAPSHOT_KEY as STORAGE_KEY } from "./workbenchRecovery";
+
 const SHELF_COLLAPSE_KEY = "marionette-project-shelf-collapsed";
 
 /** Last focused dialog + open tabs — restored on cold start. */
@@ -148,109 +154,15 @@ export function saveUiRestore(snap: {
     if (snap.splitLayout?.version === 1) payload.splitLayout = snap.splitLayout;
     const surface = sanitizeSurface(snap.surface);
     if (surface) payload.surface = surface;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    const raw = JSON.stringify(payload);
+    window.localStorage.setItem(STORAGE_KEY, raw);
+    checkpoint(STORAGE_KEY, raw);
   } catch {
     // localStorage might be disabled or full
   }
 }
 
-const QUEUED_SENDS_KEY = "marionette-queued-sends";
 const CLOSED_TABS_KEY = "marionette-closed-tabs";
-
-export type QueuedSendSnap = {
-  composed: string;
-  imageAttachments: unknown[];
-  /** S1: queued without barging into the live turn. */
-  waitForTurn?: boolean;
-  /** Alt+Shift+Enter / Shift+click: stay at the reader's scroll position. */
-  keepScroll?: boolean;
-  composerSnap?: {
-    modeId?: string | null;
-    modeLabel?: string | null;
-    modelId?: string | null;
-    modelLabel?: string | null;
-    effortId?: string | null;
-    effort?: number | null;
-    effortLabel?: string | null;
-  };
-};
-
-export function saveQueuedSends(map: Record<string, QueuedSendSnap[]>): void {
-  try {
-    const trimmed: Record<string, QueuedSendSnap[]> = {};
-    for (const [id, items] of Object.entries(map)) {
-      if (items.length > 0) trimmed[id] = items;
-    }
-    window.localStorage.setItem(QUEUED_SENDS_KEY, JSON.stringify(trimmed));
-  } catch {
-    /* ignore */
-  }
-}
-
-export type ScheduledSendSnap = QueuedSendSnap & {
-  id: string;
-  atMs: number;
-};
-
-const SCHEDULED_SENDS_KEY = "marionette-scheduled-sends";
-
-export function saveScheduledSends(map: Record<string, ScheduledSendSnap[]>): void {
-  try {
-    const trimmed: Record<string, ScheduledSendSnap[]> = {};
-    for (const [id, items] of Object.entries(map)) {
-      if (items.length > 0) trimmed[id] = items;
-    }
-    window.localStorage.setItem(SCHEDULED_SENDS_KEY, JSON.stringify(trimmed));
-  } catch {
-    /* ignore */
-  }
-}
-
-export function loadScheduledSends(): Record<string, ScheduledSendSnap[]> {
-  try {
-    const raw = window.localStorage.getItem(SCHEDULED_SENDS_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: Record<string, ScheduledSendSnap[]> = {};
-    for (const [id, items] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!Array.isArray(items)) continue;
-      out[id] = items.filter((item): item is ScheduledSendSnap => {
-        if (!item || typeof item !== "object") return false;
-        const row = item as ScheduledSendSnap;
-        return (
-          typeof row.composed === "string" &&
-          typeof row.id === "string" &&
-          typeof row.atMs === "number" &&
-          Number.isFinite(row.atMs)
-        );
-      });
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function loadQueuedSends(): Record<string, QueuedSendSnap[]> {
-  try {
-    const raw = window.localStorage.getItem(QUEUED_SENDS_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: Record<string, QueuedSendSnap[]> = {};
-    for (const [id, items] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!Array.isArray(items)) continue;
-      out[id] = items.filter(
-        (item): item is QueuedSendSnap =>
-          Boolean(item) && typeof item === "object" && typeof (item as QueuedSendSnap).composed === "string",
-      );
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
 
 export function saveClosedTabs(ids: string[]): void {
   try {
@@ -324,8 +236,8 @@ export function restoreSplitFromSnapshot(
   },
 ): SplitWorkspaceState {
   const detachedId = opts?.detachedSessionId?.trim();
-  if (detachedId && knownSessionIds.has(detachedId)) {
-    return migrateFromFlat([detachedId], detachedId);
+  if (detachedId) {
+    return knownSessionIds.has(detachedId) ? migrateFromFlat([detachedId], detachedId) : emptyWorkspace();
   }
   if (!saved) return emptyWorkspace();
   const exclude = opts?.excludeSessionIds ?? new Set<string>();
@@ -371,13 +283,12 @@ export function pickRestoredSession(
   const detachedId = opts?.detachedSessionId?.trim();
   if (detachedId) {
     const det = byId.get(detachedId);
-    if (det) {
-      return {
-        session: det,
-        openSessionIds: [det.id],
-        splitState: migrateFromFlat([det.id], det.id),
-      };
-    }
+    if (!det) return null;
+    return {
+      session: det,
+      openSessionIds: [det.id],
+      splitState: migrateFromFlat([det.id], det.id),
+    };
   }
 
   const saved =
@@ -391,4 +302,68 @@ export function pickRestoredSession(
   const session = byId.get(focusId!) ?? byId.get(ids[0]!);
   if (!session) return null;
   return { session, openSessionIds: ids, splitState: tree };
+}
+
+/** Leaf ids and history are normalized after mounting a flat tab strip.
+ * Compare what the user actually saw: pane order, sizes, tabs and focus. */
+export function workspaceView(state: SplitWorkspaceState): string {
+  function view(node: SplitNode): unknown {
+    if (node.type === "leaf") {
+      return [node.id === state.focusedPaneId, node.tabIds, node.activeTabId];
+    }
+    return [node.axis, node.ratio, view(node.a), view(node.b)];
+  }
+  return JSON.stringify(view(state.root));
+}
+
+/** Once a user has edited or rearranged the available workspace, only bring
+ * back tabs that just became available. Preserve closed tabs, all active
+ * panes, document/browser tabs and the existing split ratios. */
+export function recoverBackgroundTabs(
+  current: SplitWorkspaceState,
+  previous: SplitWorkspaceState,
+  recovered: ReadonlySet<string>,
+): SplitWorkspaceState {
+  let result = current;
+  const open = new Set(openTabIds(current));
+  for (const leaf of collectLeaves(previous.root)) {
+    let last: string | null = null;
+    for (const id of leaf.tabIds) {
+      if (open.has(id)) { last = id; continue; }
+      if (!recovered.has(id)) continue;
+      const before = last ? paneOfSession(result, last) : null;
+      const next = before ? undefined : leaf.tabIds.find(other => open.has(other));
+      const after = next ? paneOfSession(result, next) : null;
+      const target = before ?? after ?? findPane(result, leaf.id);
+      const index = last && before ? before.tabIds.indexOf(last) + 1 :
+        next && after ? after.tabIds.indexOf(next) : undefined;
+      result = addTabToPane(result, target?.id ?? result.focusedPaneId, id, index, { activate: false });
+      open.add(id);
+      last = id;
+    }
+  }
+  return result;
+}
+
+/** Preserve a temporarily unreadable project's tabs in checkpoints without
+ * drawing them or reviving any tabs the user can still open and close. The
+ * list only shrinks over the lifetime of a partial startup. */
+export function pendingWorkspaceTabs(
+  snapshot: UiRestoreSnapshot | null,
+  loaded: readonly Session[],
+  options: Parameters<typeof restoreSplitFromSnapshot>[2] = {},
+) {
+  const ids = new Set(snapshot ? [...snapshot.openSessionIds, snapshot.sessionId] : []);
+  const original = restoreSplitFromSnapshot(snapshot, ids, options);
+  const offline = new Set(tabIdsFromTree(original));
+  for (const row of loaded) offline.delete(row.id);
+  return {
+    available(rows: readonly Session[]) {
+      for (const row of rows) offline.delete(row.id);
+    },
+    checkpoint(current: SplitWorkspaceState, detached: ReadonlySet<string>) {
+      for (const id of detached) offline.delete(id);
+      return offline.size ? recoverBackgroundTabs(current, original, offline) : current;
+    },
+  };
 }

@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Archive,
+  ArrowLeft,
   Bell,
   Boxes,
   Brain,
@@ -18,10 +19,10 @@ import {
   Type,
   UsersRound,
   Workflow,
-  X,
   type LucideIcon,
 } from "lucide-react";
-import { DialogShell, useDialogRequestClose } from "./DialogShell";
+import { AgentManagementPage } from "./AgentManagementPage";
+import type { AgentMaintenance } from "../lib/agentEnvironment";
 import { applyLocale, LOCALE_LABELS, LOCALES, useLocale, useT, type DictKey } from "../lib/i18n";
 import {
   getDesktopNotifyState,
@@ -52,6 +53,8 @@ import {
   schemeLabel,
   styleLabel,
 } from "./AppearanceMenu";
+import { getRecentErrors, clearRecentErrors, subscribeToasts } from "../lib/toast";
+import { ViewBoundary } from "./ViewBoundary";
 import { ModelSettingsBody } from "./ModelSettingsDialog";
 import { DelegationRoutingBody } from "./DelegationRoutingDialog";
 import { CheapTextSettingsPanel } from "./CheapTextSettingsDialog";
@@ -68,6 +71,9 @@ import {
   writeSendOnEnterPref,
 } from "../lib/composerPrefs";
 import { setSuggestionsEnabled, suggestionsEnabled } from "../lib/suggestions";
+import { searchSettingTargets, settingNames, settingsTerms, type SettingTarget } from "../lib/settingsSearch";
+import { KeepAwakeStatus } from "./KeepAwakeStatus";
+import { SettingsSearchFocus } from "./SettingsWorkspace";
 
 /**
  * 设置: the one place every preference lives (2026-12-05). The gear opens it
@@ -101,8 +107,10 @@ export type GeneralProps = {
 };
 
 type Props = ProxyProps & {
+  maintenance: AgentMaintenance;
   section: SettingsSection;
-  onSectionChange: (section: SettingsSection) => void;
+  onSectionChange: (section: SettingsSection, after?: () => void) => void;
+  onUnsavedChange: (dirty: boolean) => void;
   onClose: () => void;
   agents: AgentConfig[];
   general: GeneralProps;
@@ -146,7 +154,7 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
       },
       {
         key: "notify", label: "prefs.navNotify", sub: "prefs.subNotify", icon: Bell,
-        find: ["prefs.sound", "prefs.taskbar", "prefs.groupDone", "prefs.groupFailure"],
+        find: ["prefs.sound", "prefs.taskbar", "prefs.groupDone", "prefs.groupFailure", "workbench.errorSearch"],
         extra: "notification sound",
       },
       {
@@ -172,6 +180,10 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
   {
     title: "prefs.groupAgents",
     items: [
+      {
+        key: "agent-management", label: "agents.manage", sub: "agents.subtitle", icon: Server,
+        find: ["agents.keywords", "agents.manageHint", "agents.custom"], extra: "agent cli npm path install",
+      },
       {
         key: "agents", label: "prefs.navAgents", sub: "prefs.subAgents", icon: Workflow,
         find: ["prefs.delegation"], extra: "delegate subagent routing",
@@ -241,11 +253,13 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
 ];
 
 /** Pages whose content brings its own two-column layout and scrolls itself. */
-const EMBED_PAGES = new Set<SettingsSection>(["models", "computer"]);
+const EMBED_PAGES = new Set<SettingsSection>(["models"]);
 
 export function SettingsDialog({
+  maintenance,
   section,
-  onSectionChange,
+  onSectionChange: navigate,
+  onUnsavedChange,
   onClose,
   agents,
   general,
@@ -263,24 +277,78 @@ export function SettingsDialog({
   // `t` is a stable reference: without the locale the nav kept the language it
   // first rendered in after a switch (the page beside it updated).
   const navLocale = useLocale();
-  const titleId = useId();
   const [query, setQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const searchFocus = useContext(SettingsSearchFocus);
+  const [target, setTarget] = useState<(SettingTarget & { sequence: number }) | null>(null);
+  const targetSequence = useRef(0);
+  const clearHighlight = useRef<(() => void) | undefined>();
+  useEffect(() => () => clearHighlight.current?.(), [section]);
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const resultsId = useId();
   const groups = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const terms = settingsTerms(query);
     return NAV.map((group) => ({
       title: t(group.title),
       items: group.items
-        .map((item) => ({ ...item, label: t(item.label) }))
         .filter((item) => {
-          if (!needle) return true;
-          const words = [item.label, ...item.find.map((key) => t(key)), item.extra].join(" ").toLowerCase();
-          return words.includes(needle);
-        }),
+          if (!terms.length) return true;
+          const names = item.key === "agent-management" ? agents.map(a => a.label + " " + a.id).join(" ") : "";
+          const words = settingNames([item.label, ...item.find], item.extra + " " + names);
+          return terms.every(term => words.includes(term));
+        })
+        .map((item) => ({ ...item, label: t(item.label) })),
     })).filter((group) => group.items.length > 0);
-  }, [query, t, navLocale]);
+  }, [agents, query, t, navLocale]);
+  const searchResults = useMemo(() => {
+    const hits = searchSettingTargets(query);
+    // A known page name takes precedence over a guess about a row title.
+    return groups.length && hits[0]?.approximate ? [] : hits;
+  }, [groups, query]);
+  useEffect(() => {
+    if (searchResults.length) document.getElementById(resultsId + "-" + searchIndex)?.scrollIntoView({ block: "nearest" });
+  }, [searchIndex, searchResults, resultsId]);
+  useEffect(() => {
+    if (!target || target.section !== section) return;
+    const frame = requestAnimationFrame(() => {
+      const title = t(target.key);
+      const node = [...(pageRef.current?.querySelectorAll<HTMLElement>(".prefs-row__title, .prefs-sec__title") ?? [])]
+        .find(element => element.textContent?.trim() === title);
+      const row = node?.closest<HTMLElement>(".prefs-row") ?? node;
+      setTarget(null);
+      if (!row) return;
+      clearHighlight.current?.();
+      row.scrollIntoView({ block: "center", behavior: "auto" });
+      row.classList.add("prefs-search-target");
+      const control = row.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled)");
+      if (!control) row.tabIndex = -1;
+      (control ?? row).focus({ preventScroll: true });
+      const timer = window.setTimeout(() => clearHighlight.current?.(), 2500);
+      clearHighlight.current = () => {
+        window.clearTimeout(timer);
+        row.classList.remove("prefs-search-target");
+        clearHighlight.current = undefined;
+      };
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [section, target, t, navLocale]);
+  function openSearchResult(result: SettingTarget) {
+    navigate(result.section, () => setTarget({ ...result, sequence: ++targetSequence.current }));
+  }
   const current = NAV.flatMap((group) => group.items).find((item) => item.key === section);
   const navRef = useRef<HTMLElement | null>(null);
   const navGlide = useSlidingIndicator(navRef, '[aria-current="page"]', [section, groups]);
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const row = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !row || query.trim()) return;
+    // Clearing a filter puts the selected page back in its original group.
+    // Only move this list, keeping the search field and content stationary.
+    if (row.offsetTop < nav.scrollTop) nav.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > nav.scrollTop + nav.clientHeight) {
+      nav.scrollTop = row.offsetTop + row.offsetHeight - nav.clientHeight;
+    }
+  }, [section, query, navLocale]);
   let page: ReactNode;
   switch (section) {
     case "general":
@@ -290,7 +358,10 @@ export function SettingsDialog({
       page = <NotifyPage />;
       break;
     case "models":
-      page = <ModelSettingsBody agents={agents} onClose={onClose} embedded />;
+      page = <ModelSettingsBody agents={agents} onClose={onClose} onUnsavedChange={onUnsavedChange} embedded />;
+      break;
+    case "agent-management":
+      page = <AgentManagementPage agents={agents} owner={maintenance} />;
       break;
     case "agents":
       page = (
@@ -353,30 +424,56 @@ export function SettingsDialog({
       break;
   }
   return (
-    <DialogShell
-      className="project-dialog-backdrop"
-      dialogClassName="project-dialog prefs-dialog"
-      labelledBy={titleId}
-      onClose={onClose}
-    >
-      <PrefsHeader titleId={titleId} onClose={onClose} />
       <div className="prefs-dialog__body">
-        <nav ref={navRef} className="prefs-dialog__nav" aria-label={t("prefs.title")}>
-          {navGlide ? <span className="prefs-nav-glide" style={navGlide} aria-hidden /> : null}
+        <div className="prefs-nav-column">
           <label className="prefs-search">
             <Search size={13} aria-hidden />
             <input
+              ref={searchFocus}
               type="search"
               value={query}
               placeholder={t("prefs.search")}
               aria-label={t("prefs.search")}
-              onChange={(event) => setQuery(event.target.value)}
+              role="combobox"
+              aria-expanded={searchResults.length > 0}
+              aria-controls={resultsId}
+              aria-activedescendant={searchResults.length ? `${resultsId}-${Math.min(searchIndex, searchResults.length - 1)}` : undefined}
+              onChange={(event) => { setTarget(null); setQuery(event.target.value); setSearchIndex(0); }}
               onKeyDown={(event) => {
-                const first = groups[0]?.items[0];
-                if (event.key === "Enter" && first) onSectionChange(first.key);
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Escape" && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setQuery(""); setSearchIndex(0);
+                } else if (event.key === "ArrowDown" && searchResults.length) {
+                  event.preventDefault(); setSearchIndex(i => Math.min(i + 1, searchResults.length - 1));
+                } else if (event.key === "ArrowUp" && searchResults.length) {
+                  event.preventDefault(); setSearchIndex(i => Math.max(i - 1, 0));
+                } else if (event.key === "Enter" && query.trim()) {
+                  event.preventDefault();
+                  if (event.repeat) return;
+                  const result = searchResults[Math.min(searchIndex, searchResults.length - 1)];
+                  if (result) openSearchResult(result);
+                  else if (groups[0]?.items[0]) navigate(groups[0].items[0].key);
+                }
               }}
             />
           </label>
+        <nav ref={navRef} className="prefs-dialog__nav" aria-label={t("prefs.title")}>
+          {navGlide ? <span className="prefs-nav-glide" style={navGlide} aria-hidden /> : null}
+          {searchResults.length > 0 && <div id={resultsId} role="listbox" className="prefs-search-results" aria-label={t("prefs.searchResults")}>
+            <div className="prefs-nav-group__title">{t(searchResults[0]?.approximate ? "prefs.searchNearby" : "prefs.searchResults")}</div>
+            {searchResults.map((result, index) => (
+              <button key={`${result.section}:${result.key}`} type="button" role="option"
+                id={`${resultsId}-${index}`} aria-selected={index === searchIndex}
+                className="prefs-dialog__nav-item prefs-search-result"
+                data-active={index === searchIndex || undefined}
+                onClick={() => openSearchResult(result)}>
+                <span>{t(result.key)}</span>
+                <small>{t(NAV.flatMap(group => group.items).find(item => item.key === result.section)!.label)}</small>
+              </button>
+            ))}
+          </div>}
           {groups.map((group) => (
             <div key={group.title} className="prefs-nav-group">
               <div className="prefs-nav-group__title">{group.title}</div>
@@ -388,7 +485,7 @@ export function SettingsDialog({
                     type="button"
                     className="prefs-dialog__nav-item"
                     aria-current={section === item.key ? "page" : undefined}
-                    onClick={() => onSectionChange(item.key)}
+                    onClick={() => navigate(item.key)}
                   >
                     <Icon size={14} aria-hidden />
                     {item.label}
@@ -397,10 +494,15 @@ export function SettingsDialog({
               })}
             </div>
           ))}
-          {groups.length === 0 ? <p className="prefs-nav-empty">{t("prefs.searchEmpty")}</p> : null}
+          {groups.length === 0 && searchResults.length === 0 ? <p className="prefs-nav-empty">{t("prefs.searchEmpty")}</p> : null}
         </nav>
+        <button type="button" className="prefs-return" onClick={onClose}>
+          <ArrowLeft size={15} aria-hidden />{t("prefs.returnToWorkspace")}
+        </button>
+        </div>
         <div
           key={section}
+          ref={pageRef}
           className={EMBED_PAGES.has(section) ? "prefs-dialog__page is-embed" : "prefs-dialog__page"}
           data-section={section}
         >
@@ -410,10 +512,9 @@ export function SettingsDialog({
               <p>{t(current.sub)}</p>
             </header>
           ) : null}
-          {page}
+          <ViewBoundary area="settings" owner={section}>{page}</ViewBoundary>
         </div>
       </div>
-    </DialogShell>
   );
 }
 
@@ -535,6 +636,7 @@ function GeneralPage({
           <Switch on={autoHideOnClose} label={t("prefs.closeToTray")} onChange={() => onToggleAutoHideClose()} />
         </Row>
       </section>
+      <KeepAwakeStatus />
       <section className="prefs-sec">
         <div className="prefs-sec__title">{t("prefs.updateTitle")}</div>
         <Row
@@ -681,23 +783,21 @@ function AgentsPage({
   );
 }
 
-function PrefsHeader({ titleId, onClose }: { titleId: string; onClose: () => void }) {
+function RecentErrors() {
   const t = useT();
-  const requestClose = useDialogRequestClose();
+  const errors = useSyncExternalStore(subscribeToasts, getRecentErrors);
+  if (!errors.length) return null;
   return (
-    <div className="prefs-dialog__header">
-      <span id={titleId} className="prefs-dialog__title">
-        {t("prefs.title")}
-      </span>
-      <button
-        type="button"
-        className="prefs-dialog__close"
-        aria-label={t("common.close")}
-        onClick={() => (requestClose ?? onClose)()}
-      >
-        <X size={14} />
-      </button>
-    </div>
+    <details className="prefs-errors">
+      <summary>{t("workbench.recentErrors")} · {errors.length}</summary>
+      {errors.map(entry => (
+        <div key={entry.id}>
+          <time dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString()}</time>
+          <span>{entry.text}{entry.detail && <small>{entry.detail}</small>}</span>
+        </div>
+      ))}
+      <button type="button" onClick={clearRecentErrors}>{t("workbench.clearErrors")}</button>
+    </details>
   );
 }
 
@@ -714,6 +814,7 @@ function NotifyPage() {
   ];
   return (
     <>
+      <RecentErrors />
       <div className="prefs-master">
         <Row title={t("prefs.notifyMaster")} hint={t("prefs.notifyMasterHint")}>
           <Switch on={enabled} label={t("prefs.notifyMaster")} onChange={setDesktopNotifyEnabled} />

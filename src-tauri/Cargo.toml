@@ -70,6 +70,8 @@ ruzstd = "0.7"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
+# Windows directory events only. Rescan reports let the shelf recover a lost batch.
+notify = { version = "9.0.1", default-features = false }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Globalization",

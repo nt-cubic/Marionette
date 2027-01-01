@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { RailHeading, useRailDetails } from "../RailHeading";
 import { useT } from "../../lib/i18n";
 import { previewScene } from "../../lib/mockScene";
 import {
@@ -11,6 +12,7 @@ export type SessionInfoRailProps = {
   environment?: SessionInfoEnvironment | null;
   onOpenProject?: () => void;
   onOpenChanges?: () => void;
+  onOpenDevServer?: (server: SessionInfoDevServer) => void;
   onStopDevServer?: (server: SessionInfoDevServer) => void;
 };
 
@@ -68,8 +70,10 @@ export function SessionInfoRail({
   onOpenProject,
   onOpenChanges,
   onStopDevServer,
+  onOpenDevServer,
 }: SessionInfoRailProps) {
   const t = useT();
+  const details = useRailDetails("environment");
   const preview = previewScene() === "ref";
 
   const env = environment === undefined ? (preview ? sessionInfoScene.environment : null) : environment;
@@ -82,9 +86,15 @@ export function SessionInfoRail({
 
   return (
     <section className="rail-sec si-sec" aria-label={t("rail.info.environment")}>
-          <div className="rail-sh">
-            <span>{t("rail.info.environment")}</span>
-          </div>
+      <div className="rail-sh">
+        <RailHeading
+          details={details}
+          label={t("rail.info.environment")}
+          title={env.path ?? env.projectName ?? undefined}
+          meta={details.open ? null : env.branch || env.projectName}
+        />
+      </div>
+      {details.open && (<>
           <button
             type="button"
             className="si-row si-env__project"
@@ -120,11 +130,23 @@ export function SessionInfoRail({
           ) : null}
           {env.devServers.map((server) => (
             <div className="si-row si-env__dev" key={`${server.label}:${server.port}`}>
-              <PlayIcon />
-              <span className="si-dev__label">
-                {server.label} · :{server.port}
-              </span>
-              {onStopDevServer ? (
+              {server.unavailable ? (
+                <RowIcon><circle cx="8" cy="8" r="5.5" /><path d="M5 8h6" /></RowIcon>
+              ) : <PlayIcon />}
+              {server.unavailable ? (
+                <>
+                  <span className="si-env__path" title={server.label}>
+                    <span className="si-env__dir">{server.origin ? new URL(server.origin).hostname : server.label}</span>
+                    <span className="si-env__base">:{server.port}</span>
+                  </span>
+                  <span className="si-env__meta">{server.unavailable === "unknown"
+                    ? t("browser.serviceUnknown") : t("browser.serviceUnavailable")}</span>
+                </>
+              ) : server.origin && onOpenDevServer ? (
+                <button type="button" className="si-dev__label" title={t("browser.serviceOpen")}
+                  onClick={() => onOpenDevServer(server)}>{server.label}</button>
+              ) : <span className="si-dev__label">{server.label} · :{server.port}</span>}
+              {!server.unavailable && onStopDevServer ? (
                 <button
                   type="button"
                   className="si-dev__stop"
@@ -137,6 +159,7 @@ export function SessionInfoRail({
               ) : null}
             </div>
           ))}
+      </>)}
     </section>
   );
 }

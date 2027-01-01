@@ -3,7 +3,7 @@ import type { EngineQuotaEntry } from "./api";
 import type { SessionEvent, TurnStats, UsageSnapshot, UsageWindow } from "./types";
 import { getLocale, t } from "./i18n";
 import type { GlobalQuotaState } from "./globalQuota";
-import { ENGINE_OWN_FAMILY, quotaSlotKey, usagePeriod } from "./quotaRail";
+import { ENGINE_OWN_FAMILY, quotaSlotKey, usagePeriod, usedPct } from "./quotaRail";
 
 function formatQuotaReset(iso: string): string {
   const t = new Date(iso);
@@ -110,7 +110,7 @@ function engineQuotaRows(
       rows.push({
         id: rowId(entry, w.name),
         label: `${entry.name || entry.provider} · ${w.name}`,
-        percentage: w.used != null ? Math.max(0, Math.min(100, w.used)) : null,
+        percentage: usedPct(w),
         detail: parts.join(" · ") || null,
         kind: "provider",
         sourceAliases: entry.aliases,
@@ -124,6 +124,9 @@ function engineQuotaRows(
 /** Per-session usage state accumulated from ACP (and opportunistic text). */
 export type SessionUsageState = {
   contextUsed: number | null;
+  /** A prompt result may seed internal state before the first real reading.
+   * Never present a turn total as the amount currently in the window. */
+  contextUsedSource?: "usage" | "prompt" | "turn";
   contextSize: number | null;
   /**
    * Where `contextSize` came from. A live `usage_update` owns the number;
@@ -400,6 +403,7 @@ export function applyGrokLiveContext(
     ...base,
     turnTokens: tokens,
     contextUsed: used ?? base.contextUsed,
+    contextUsedSource: used != null ? "prompt" : base.contextUsedSource,
     refreshedAt: now.toISOString(),
     source: setSource(base.source, "grok per-call usage"),
   };
@@ -965,8 +969,10 @@ export function extractUsageFromAcpData(data: unknown): {
   const kind = getSessionUpdateKind(update);
   if (kind !== "usage_update" && kind !== "context_update") return null;
 
-  const contextUsed = asNumber(update.used);
-  const contextSize = asNumber(update.size);
+  const used = asNumber(update.used);
+  const size = asNumber(update.size);
+  const contextUsed = used != null && used >= 0 && Number.isSafeInteger(used) ? used : null;
+  const contextSize = size != null && size > 0 && Number.isSafeInteger(size) ? size : null;
   const costObj = asRecord(update.cost);
   const costAmount = costObj ? asNumber(costObj.amount) : null;
   const costCurrency =
@@ -1083,6 +1089,7 @@ export function mergeUsageFromAcp(
   return {
     ...base,
     contextUsed: extracted.contextUsed ?? base.contextUsed,
+    contextUsedSource: extracted.contextUsed != null ? "usage" : base.contextUsedSource,
     contextSize: extracted.contextSize ?? base.contextSize,
     contextSizeSource:
       extracted.contextSize != null ? "usage" : base.contextSizeSource,
@@ -1419,6 +1426,8 @@ export function mergeUsageFromPromptResult(
     ...base,
     turnTokens: tokens,
     contextUsed: base.contextUsed ?? tokens.total ?? tokens.input,
+    contextUsedSource: base.contextUsed == null && (tokens.total ?? tokens.input) != null
+      ? "turn" : base.contextUsedSource,
     refreshedAt: now.toISOString(),
     source: setSource(base.source, label),
   };
@@ -1436,9 +1445,13 @@ export function applyModelContextSize(
   prev: SessionUsageState | undefined,
   size: number | null | undefined
 ): SessionUsageState | null {
-  if (size == null || !Number.isFinite(size) || size <= 0) return null;
+  if (prev?.contextSizeSource === "usage") return null;
+  if (size == null || !Number.isSafeInteger(size) || size <= 0) {
+    // A selected model can be missing from an otherwise valid catalog.
+    return prev?.contextSizeSource === "model"
+      ? { ...prev, contextSize: null, contextSizeSource: null } : null;
+  }
   const base = prev ?? emptySessionUsage();
-  if (base.contextSizeSource === "usage") return null;
   if (base.contextSize === size) return null;
   return { ...base, contextSize: size, contextSizeSource: "model" };
 }
@@ -1636,6 +1649,7 @@ export function buildUsageSnapshot(args: {
   engineOnline?: boolean;
   /** 上一次 engine_quota 是退回的旧快照（两侧取数都失败）。 */
   engineQuotaStale?: boolean;
+  engineQuotaIssue?: UsageSnapshot["engineQuotaIssue"];
   /** Global account/provider quotas shared across every conversation. */
   globalQuota?: GlobalQuotaState | null;
 }): UsageSnapshot {
@@ -1896,5 +1910,6 @@ export function buildUsageSnapshot(args: {
     engineQuotaFetchedAt: args.engineQuotaFetchedAt ?? null,
     engineOnline: args.engineOnline ?? true,
     engineQuotaStale: args.engineQuotaStale ?? false,
+    engineQuotaIssue: args.engineQuotaIssue,
   };
 }

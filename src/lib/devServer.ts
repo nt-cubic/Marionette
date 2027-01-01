@@ -10,6 +10,7 @@ export type DevServerCandidate = {
   sessionId: string;
 };
 
+export const DEV_SERVER_PREFERENCE_CHANGED = "marionette:dev-server-preference-changed";
 const PREF_KEY = "marionette-dev-server-preview";
 const URL_RE = /https?:\/\/[^\s<>"'`]+/giu;
 
@@ -98,6 +99,7 @@ export function readDevServerPreference(): DevServerPreference {
 export function saveDevServerPreference(preference: DevServerPreference): void {
   try {
     localStorage.setItem(PREF_KEY, preference);
+    window.dispatchEvent(new Event(DEV_SERVER_PREFERENCE_CHANGED));
   } catch {
     // localStorage can be disabled; the in-memory selection still applies.
   }

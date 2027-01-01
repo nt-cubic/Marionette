@@ -5,28 +5,32 @@
 export function NineDotSpinner({
   label,
   compact = false,
+  orbit = false,
 }: {
   label?: string;
   /** Smaller grid for summary rows. */
   compact?: boolean;
+  /** Clockwise edge, with the surrounding control providing the accessible label. */
+  orbit?: boolean;
 }) {
   return (
-    <div
-      className={`nine-dot-spinner${compact ? " is-compact" : ""}${label ? " has-label" : ""}`}
-      role="status"
-      aria-live="polite"
-      aria-label={label ?? "Working"}
+    <span
+      className={`nine-dot-spinner${compact ? " is-compact" : ""}${orbit ? " is-orbit" : ""}${label ? " has-label" : ""}`}
+      role={orbit ? undefined : "status"}
+      aria-hidden={orbit || undefined}
+      aria-live={orbit ? undefined : "polite"}
+      aria-label={orbit ? undefined : (label ?? "Working")}
     >
-      <div className="nine-dot-spinner__grid" aria-hidden>
+      <span className="nine-dot-spinner__grid" aria-hidden>
         {Array.from({ length: 9 }, (_, i) => (
           <span
             key={i}
             className="nine-dot-spinner__dot"
-            style={{ animationDelay: `${(i % 3) * 0.12 + Math.floor(i / 3) * 0.08}s` }}
+            style={{ animationDelay: orbit ? `${([0, 1, 2, 7, 0, 3, 6, 5, 4][i]! - 8) * 150}ms` : `${(i % 3) * 0.12 + Math.floor(i / 3) * 0.08}s` }}
           />
         ))}
-      </div>
+      </span>
       {label ? <span className="nine-dot-spinner__label">{label}</span> : null}
-    </div>
+    </span>
   );
 }

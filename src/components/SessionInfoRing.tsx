@@ -2,14 +2,17 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { Check, Copy } from "lucide-react";
 import { agentInkStyle } from "../lib/agentInk";
 import { useT } from "../lib/i18n";
+import { showToast } from "../lib/toast";
 import { useSoftStyle } from "./soft/softIcons";
 import {
   buildInfoFigures,
-  contextPercent,
+  contextReading,
+  type ContextUsage,
   formatContextCount,
   ringTone,
   type SessionInfoData,
 } from "../lib/sessionInfo";
+import { HISTORY_TURN_LIMIT } from "../lib/sessionHistory";
 
 /**
  * Session-info ring: the 16px context-occupancy ring left of the send button
@@ -30,8 +33,7 @@ type Props = {
   agentLabel: string;
   /** Short model name for the header and the detail group; null when unknown. */
   modelName: string | null;
-  contextUsed: number | null;
-  contextSize: number | null;
+  usage?: ContextUsage;
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -43,8 +45,7 @@ export function SessionInfoRing({
   agentId,
   agentLabel,
   modelName,
-  contextUsed,
-  contextSize,
+  usage,
   open,
   onToggle,
   onClose,
@@ -52,7 +53,8 @@ export function SessionInfoRing({
 }: Props) {
   const t = useT();
   const anchorRef = useRef<HTMLDivElement>(null);
-  const pct = contextPercent(contextUsed, contextSize);
+  const reading = contextReading(usage);
+  const { pct } = reading;
   const tone = ringTone(pct);
   const fraction = pct == null ? 0 : pct / 100;
   const pctText = pct == null ? null : `${Math.round(pct)}%`;
@@ -114,9 +116,7 @@ export function SessionInfoRing({
         tone={tone}
         agentLabel={agentLabel}
         modelName={modelName}
-        contextUsed={contextUsed}
-        contextSize={contextSize}
-        pct={pct}
+        reading={reading}
         info={open ? (getInfo?.() ?? null) : null}
       />
     </div>
@@ -128,18 +128,14 @@ function InfoPopover({
   tone,
   agentLabel,
   modelName,
-  contextUsed,
-  contextSize,
-  pct,
+  reading,
   info,
 }: {
   open: boolean;
   tone: "ok" | "warn" | "full";
   agentLabel: string;
   modelName: string | null;
-  contextUsed: number | null;
-  contextSize: number | null;
-  pct: number | null;
+  reading: ReturnType<typeof contextReading>;
   info: SessionInfoData | null;
 }) {
   const t = useT();
@@ -204,13 +200,25 @@ function InfoPopover({
   const data = open ? info : lastInfo.current;
   const f = buildInfoFigures(data);
   const headMeta = modelName ? `${agentLabel} · ${modelName}` : agentLabel;
-  const ctxPair =
-    contextUsed != null && contextSize != null && contextSize > 0
-      ? `${formatContextCount(contextUsed)} / ${formatContextCount(contextSize)}`
-      : contextUsed != null
-        ? formatContextCount(contextUsed)
-        : "—";
-  const pctText = pct == null ? "—" : `${Math.round(pct)}%`;
+  const { used, size, pct, modelLimit, promptOnly } = reading;
+  const ctxPair = used != null && size != null
+    ? `${formatContextCount(used)} / ${formatContextCount(size)}`
+    : used != null ? t("composer.info.usedOnly", { count: formatContextCount(used) })
+    : size != null ? t("composer.info.limitOnly", { count: formatContextCount(size) })
+    : t("composer.info.unknownContext");
+  const pctText = pct == null ? "" : `${Math.round(pct)}%`;
+  const source = [
+    used == null ? (size != null ? t("composer.info.noReading") : "")
+      : promptOnly ? t("composer.info.lastInput") : t("composer.info.reported"),
+    size == null && used != null ? t("composer.info.noLimit") : modelLimit ? t("composer.info.modelLimit") : "",
+  ].filter(Boolean).join(" · ");
+  const sourceNote = <>
+    {source && <div className="session-info__source">{source}</div>}
+    {data?.recovery && <div className="session-info__source session-info__recovery">
+      {data.recovery === "handoff" ? t("composer.info.handoff")
+        : t("composer.info.localHistory", { count: HISTORY_TURN_LIMIT })}
+    </div>}
+  </>;
   const changeText =
     f.changeAdd != null && f.changeDel != null ? `${f.changeAdd} ${f.changeDel}` : "—";
   const turnsText = f.turnsSteps
@@ -269,7 +277,7 @@ function InfoPopover({
   const copy = () => {
     const lines = [
       `${t("composer.info.title")} · ${headMeta}`,
-      `${t("composer.info.context")}: ${ctxPair} ${pctText}`,
+      [t("composer.info.context"), ctxPair, pctText, source].filter(Boolean).join(" · "),
       `${t("composer.info.decode")}: ${f.decode}`,
       `${t("composer.info.prefill")}: ${f.prefill}`,
       `${t("composer.info.firstToken")}: ${f.firstToken}`,
@@ -281,10 +289,15 @@ function InfoPopover({
       `${t("composer.info.cacheRead")}: ${f.cacheRead}`,
       `${t("composer.info.cacheWrite")}: ${f.cacheWrite}`,
     ];
-    void navigator.clipboard
-      ?.writeText(lines.join("\n"))
-      .then(() => setCopied(true))
-      .catch(() => undefined);
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        setCopied(true);
+      } catch {
+        setCopied(false);
+        showToast({ text: t("composer.info.copyFailed"), detail: t("v2transcript.copyClipboardDenied"), tone: "error" });
+      }
+    })();
   };
 
   return (
@@ -314,9 +327,10 @@ function InfoPopover({
                 {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
               </button>
             </div>
-            <div className={`si-pop__bar is-${tone}`} aria-hidden>
-              <span style={{ width: `${pct ?? 0}%` }} />
-            </div>
+            {pct != null && <div className={`si-pop__bar is-${tone}`} aria-hidden>
+              <span style={{ width: `${pct}%` }} />
+            </div>}
+            {sourceNote}
           </section>
           <section className="si-pop__sec">
             <div className="si-pop__sh">
@@ -369,11 +383,12 @@ function InfoPopover({
       <div className="session-info__ctx">
         <span>{t("composer.info.context")}</span>
         <span className="session-info__ctx-pair">{ctxPair}</span>
-        <b>{pctText}</b>
+        {pctText && <b>{pctText}</b>}
       </div>
-      <div className={`session-info__bar is-${tone}`} aria-hidden>
-        <span style={{ width: `${pct ?? 0}%` }} />
-      </div>
+      {pct != null && <div className={`session-info__bar is-${tone}`} aria-hidden>
+        <span style={{ width: `${pct}%` }} />
+      </div>}
+      {sourceNote}
 
       <div className="session-info__sub">{t("composer.info.overview")}</div>
       <div className="session-info__stats">

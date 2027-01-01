@@ -15,7 +15,8 @@
 //!
 //! 设计（codeg 的 ACP-native transcript / t3code 的 event log 的最小集）：
 //! - **先记后发**：`emit_acp_event` 先 [`record`] 再 emit。队列有界、`try_send`，
-//!   满了丢弃并计数，**绝不反压事件派发线程**；磁盘 IO 在每会话一个 writer 线程。
+//!   满了丢弃并计数，**绝不反压事件派发线程**。磁盘 IO 失败时，writer 退避后从原位置重试。
+//!   重连时下一名 writer 等前一名释放文件，之前尚未写入转录的段继续保留。
 //! - 行形状 `{"s":<emit seq>,"k":<kind>,"m":<method>,"d":<data>}`。`s` 就是
 //!   `acp-event` 的 `seq`（每次应用运行从 1 重数），所以本日志**只在同一次应用
 //!   运行内有意义**：启动时整个目录清空（[`clear_previous_run`]）。
@@ -36,10 +37,10 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, TrySendError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Events the writer may have queued before `record` starts dropping. It only
@@ -62,16 +63,55 @@ fn rotate_bytes() -> u64 {
     }
 }
 
+#[derive(Default)]
+struct Progress {
+    pending: AtomicU64,
+    dropped: AtomicU64,
+}
+
+// Count events from before try_send through the last byte of the write.
+// Refused enqueues and teardown of a disconnected queue take this same path.
+struct QueuedEvent {
+    row: Value,
+    progress: Arc<Progress>,
+    written: bool,
+}
+
+impl Drop for QueuedEvent {
+    fn drop(&mut self) {
+        if !self.written {
+            self.progress.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        self.progress.pending.fetch_sub(1, Ordering::Release);
+    }
+}
+
 enum Msg {
-    Event(Value),
+    Event(QueuedEvent),
     /// The transcript on disk now contains everything up to this emit seq.
     Applied(u64),
 }
 
+type Sender = std::sync::mpsc::SyncSender<Msg>;
+
+#[derive(Default)]
 struct Handle {
-    tx: std::sync::mpsc::SyncSender<Msg>,
-    /// Events lost because the writer queue was full.
-    dropped: Arc<AtomicU64>,
+    // One open queue per session. A stopped writer can still be draining.
+    tx: Option<Arc<Sender>>,
+    // A disconnected channel signals that the preceding writer or cleanup has
+    // released the files. Only background writers wait on it.
+    done: Option<Receiver<()>>,
+    last: u64,
+    applied: u64,
+    progress: Arc<Progress>,
+}
+
+impl Handle {
+    fn busy(&self) -> bool {
+        self.done
+            .as_ref()
+            .is_some_and(|rx| matches!(rx.try_recv(), Err(TryRecvError::Empty)))
+    }
 }
 
 static ROOT_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -79,20 +119,6 @@ static ROOT_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 fn journals() -> &'static Mutex<HashMap<String, Handle>> {
     static JOURNALS: OnceLock<Mutex<HashMap<String, Handle>>> = OnceLock::new();
     JOURNALS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Emit seq up to which the transcript is known to be on disk, per session.
-fn applied_map() -> &'static Mutex<HashMap<String, u64>> {
-    static APPLIED: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-    APPLIED.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Highest emit seq ever recorded for a session in this app run. Outlives the
-/// writer: after the session stops it is what tells a late flush the journal
-/// can be released.
-fn last_seq_map() -> &'static Mutex<HashMap<String, u64>> {
-    static LAST_SEQ: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-    LAST_SEQ.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn root() -> Result<PathBuf, String> {
@@ -112,12 +138,14 @@ fn segment_path(root: &Path, session_id: &str, generation: u64) -> PathBuf {
 
 /// `(generation, path)` of a session's rotated segments, oldest first.
 fn segment_files(root: &Path, session_id: &str) -> Vec<(u64, PathBuf)> {
+    try_segment_files(root, session_id).unwrap_or_default()
+}
+
+fn try_segment_files(root: &Path, session_id: &str) -> io::Result<Vec<(u64, PathBuf)>> {
     let prefix = format!("{session_id}.");
     let mut segments = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return segments;
-    };
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let Some(stem) = name.strip_prefix(&prefix) else {
@@ -131,7 +159,7 @@ fn segment_files(root: &Path, session_id: &str) -> Vec<(u64, PathBuf)> {
         }
     }
     segments.sort();
-    segments
+    Ok(segments)
 }
 
 fn drop_files(root: &Path, session_id: &str) {
@@ -150,146 +178,155 @@ pub fn register(session_id: &str) {
         return;
     }
     let Ok(root) = root() else { return };
-    if std::fs::create_dir_all(&root).is_err() {
+    let Ok(mut map) = journals().lock() else { return };
+    let entry = map.entry(session_id.to_owned()).or_default();
+    if entry.tx.is_some() {
         return;
-    }
-    let map = journals();
-    if let Ok(guard) = map.lock() {
-        if guard.contains_key(session_id) {
-            return;
-        }
     }
     let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(QUEUE_CAP);
-    // The writer outlives this call; it exits when the last sender is dropped.
-    spawn_writer(session_id.to_string(), root, rx);
-    let mut guard = match map.lock() {
-        Ok(guard) => guard,
-        Err(_) => return,
-    };
-    if guard.contains_key(session_id) {
-        // Lost to a concurrent register: drop the sender so our writer exits.
-        drop(tx);
-        return;
+    let tx = Arc::new(tx);
+    let live = Arc::downgrade(&tx);
+    let (finished, done) = std::sync::mpsc::channel();
+    let previous = entry.done.replace(done);
+    let last = entry.last;
+    let applied = entry.applied;
+    entry.tx = Some(tx);
+    drop(map);
+
+    let id = session_id.to_owned();
+    let worker = live.clone();
+    let result = std::thread::Builder::new()
+        .name(format!("acp-journal-{id}"))
+        .spawn(move || {
+            // Never wait on the dispatch path. Immediate reconnects cannot
+            // write into, rotate or delete the previous writer's open file.
+            if let Some(prior) = previous {
+                let _ = prior.recv();
+            }
+            write_events(&id, &root, rx, worker, last, applied);
+            drop(finished);
+            release_if_covered(&id);
+        });
+    if result.is_err() {
+        if let Ok(mut map) = journals().lock() {
+            if let Some(handle) = map.get_mut(session_id) {
+                if handle
+                    .tx
+                    .as_ref()
+                    .is_some_and(|tx| live.ptr_eq(&Arc::downgrade(tx)))
+                {
+                    handle.tx = None;
+                }
+            }
+        }
+        crate::debug_log::append("acp-journal", "error", session_id, "writer unavailable", None);
     }
-    guard.insert(
-        session_id.to_string(),
-        Handle {
-            tx,
-            dropped: Arc::new(AtomicU64::new(0)),
-        },
-    );
 }
 
-/// Highest emit seq recorded for this session in this app run, if any.
+/// Highest emit seq attempted, including events refused by a full queue.
 pub fn highest_seq(session_id: &str) -> Option<u64> {
-    last_seq_map().lock().ok()?.get(session_id).copied()
+    let last = journals().lock().ok()?.get(session_id)?.last;
+    (last != 0).then_some(last)
 }
 
-/// Events this session lost because the writer could not keep up. Diagnostics
-/// only; a hole in the journal shows up as a `gap` in the replay log line.
+/// Diagnostics survive a reconnect until the transcript covers all events.
 pub fn dropped(session_id: &str) -> u64 {
     journals()
         .lock()
         .ok()
-        .and_then(|map| map.get(session_id).map(|handle| handle.dropped.load(Ordering::Relaxed)))
+        .and_then(|map| {
+            map.get(session_id)
+                .map(|handle| handle.progress.dropped.load(Ordering::Relaxed))
+        })
         .unwrap_or(0)
 }
 
-/// Queue one event for the writer. Returns false when it was dropped (queue
-/// full, session not journaled, or the journal is off) — the caller just
-/// carries on and emits.
-pub fn record(
-    session_id: &str,
-    seq: u64,
-    kind: &str,
-    method: Option<&str>,
-    data: &Value,
-) -> bool {
+/// Snapshot before a disk read. A gap while the writer is behind is not
+/// evidence of permanent loss. Includes the row being retried and old drains.
+pub fn pending(session_id: &str) -> bool {
+    journals().lock().ok().is_some_and(|map| {
+        map.get(session_id)
+            .is_some_and(|handle| handle.progress.pending.load(Ordering::Acquire) > 0)
+    })
+}
+
+/// Queue one event without waiting for IO. A successful enqueue is not a
+/// durable acknowledgement. Live delivery continues even if enqueue fails.
+pub fn record(session_id: &str, seq: u64, kind: &str, method: Option<&str>, data: &Value) -> bool {
     if !enabled() {
         return false;
     }
-    let sender = journals()
-        .lock()
-        .ok()
-        .and_then(|map| {
-            map.get(session_id)
-                .map(|handle| (handle.tx.clone(), handle.dropped.clone()))
-        });
-    let Some((tx, dropped)) = sender else {
+    let sender = journals().lock().ok().and_then(|mut map| {
+        let entry = map.get_mut(session_id)?;
+        let tx = entry.tx.clone()?;
+        entry.last = entry.last.max(seq);
+        entry.progress.pending.fetch_add(1, Ordering::Relaxed);
+        Some((tx, entry.progress.clone()))
+    });
+    let Some((tx, progress)) = sender else {
         return false;
     };
-    let event = json!({ "s": seq, "k": kind, "m": method, "d": data });
-    if let Ok(mut last) = last_seq_map().lock() {
-        let entry = last.entry(session_id.to_string()).or_insert(0);
-        if seq > *entry {
-            *entry = seq;
-        }
-    }
-    match tx.try_send(Msg::Event(event)) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-            dropped.fetch_add(1, Ordering::Relaxed);
-            false
-        }
-    }
+    let queued = QueuedEvent {
+        row: json!({ "s": seq, "k": kind, "m": method, "d": data }),
+        progress,
+        written: false,
+    };
+    tx.try_send(Msg::Event(queued)).is_ok()
 }
 
-/// The transcript of this dialog is on disk up to `seq`. Tells the writer it
-/// may release rotated segments it no longer needs; if the session has already
-/// stopped, releases the whole journal once the cursor reaches its end.
+/// Release only data already covered by a successful transcript save.
 pub fn note_applied(session_id: &str, seq: u64) {
     if !enabled() {
         return;
     }
-    let sender = journals()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(session_id).map(|handle| handle.tx.clone()));
-    if let Ok(mut applied) = applied_map().lock() {
-        let entry = applied.entry(session_id.to_string()).or_insert(0);
-        if seq > *entry {
-            *entry = seq;
-        }
-    }
-    match sender {
-        Some(tx) => {
-            // A full queue only delays the release: the next flush sends a later seq.
-            let _ = tx.try_send(Msg::Applied(seq));
-        }
-        None => release_if_covered(session_id),
+    let Ok(mut map) = journals().lock() else { return };
+    let Some(entry) = map.get_mut(session_id) else {
+        return;
+    };
+    entry.applied = entry.applied.max(seq);
+    if let Some(tx) = &entry.tx {
+        // A full queue delays segment collection until the next save or stop.
+        let _ = tx.try_send(Msg::Applied(seq));
+    } else {
+        drop(map);
+        release_if_covered(session_id);
     }
 }
 
-/// Stop journalling a dialog: the writer drains what it has and exits. Never
-/// blocks — the drain happens on the writer thread.
+/// Close just the sending end. A writer drains off-thread and lets its
+/// successor through even when the disk stays unavailable.
 pub fn unregister(session_id: &str) {
     if let Ok(mut map) = journals().lock() {
-        map.remove(session_id);
+        if let Some(handle) = map.get_mut(session_id) {
+            handle.tx = None;
+        }
     }
-}
-
-/// `(applied up to, highest recorded)` for a session that has both.
-fn covered_state(session_id: &str) -> Option<(u64, u64)> {
-    let applied = applied_map().lock().ok()?.get(session_id).copied()?;
-    let last = last_seq_map().lock().ok()?.get(session_id).copied()?;
-    Some((applied, last))
 }
 
 fn release_if_covered(session_id: &str) {
-    let Some((applied, last)) = covered_state(session_id) else {
+    let Ok(mut map) = journals().lock() else { return };
+    let Some(entry) = map.get_mut(session_id) else {
         return;
     };
-    if applied < last {
+    if entry.tx.is_some() || entry.applied < entry.last || entry.busy() {
         return;
     }
+    // Reserve the files until cleanup finishes. A concurrent register may
+    // enqueue immediately; its writer waits for this cleanup off-thread.
+    let (finished, done) = std::sync::mpsc::channel();
+    entry.done = Some(done);
+    drop(map);
     if let Ok(root) = root() {
         drop_files(&root, session_id);
     }
-    if let Ok(mut applied) = applied_map().lock() {
-        applied.remove(session_id);
-    }
-    if let Ok(mut last) = last_seq_map().lock() {
-        last.remove(session_id);
+    if let Ok(mut map) = journals().lock() {
+        drop(finished);
+        if map
+            .get(session_id)
+            .is_some_and(|h| h.tx.is_none() && !h.busy() && h.last <= h.applied)
+        {
+            map.remove(session_id);
+        }
     }
 }
 
@@ -304,32 +341,33 @@ pub struct Row {
 /// Events with `seq > since`, oldest first, at most `limit`. Reads the rotated
 /// segments in order and then the current file. A torn last line (the writer
 /// is mid-append) fails to parse and is skipped; it is still in the ring.
-pub fn replay(session_id: &str, since: u64, limit: usize) -> Vec<Row> {
-    if !enabled() || limit == 0 {
-        return Vec::new();
+pub fn replay(session_id: &str, since: u64, limit: usize) -> io::Result<Vec<Row>> {
+    if !enabled() || limit == 0 || !highest_seq(session_id).is_some_and(|last| last > since) {
+        return Ok(Vec::new());
     }
-    // Nothing was ever recorded past the cursor: no IO at all.
-    if !highest_seq(session_id).is_some_and(|last| last > since) {
-        return Vec::new();
-    }
-    let Ok(root) = root() else {
-        return Vec::new();
-    };
+    let root = root().map_err(io::Error::other)?;
     let mut rows: Vec<Row> = Vec::new();
-    let files = segment_files(&root, session_id)
+    let current = current_path(&root, session_id);
+    let files = try_segment_files(&root, session_id)?
         .into_iter()
         .map(|(_, path)| path)
-        .chain([current_path(&root, session_id)]);
+        .chain([current.clone()]);
     for path in files {
         if rows.len() >= limit {
             break;
         }
-        let Ok(file) = File::open(&path) else {
-            continue;
+        // Do not return the tail of a temporarily unreadable journal.
+        // An open current file can be absent between rotations.
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if path == current && e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         };
-        for line in BufReader::new(file).lines() {
-            let Ok(line) = line else { break };
-            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+        // Decode per row. A short write can stop partway through a UTF-8
+        // code point. Invalid data in one row must not hide later replies.
+        for line in BufReader::new(file).split(b'\n') {
+            let line = line?;
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
                 continue;
             };
             let Some(seq) = value.get("s").and_then(Value::as_u64) else {
@@ -338,10 +376,8 @@ pub fn replay(session_id: &str, since: u64, limit: usize) -> Vec<Row> {
             if seq <= since {
                 continue;
             }
-            let (Some(kind), Some(data)) = (
-                value.get("k").and_then(Value::as_str),
-                value.get("d").cloned(),
-            ) else {
+            let (Some(kind), Some(data)) = (value.get("k").and_then(Value::as_str), value.get("d").cloned())
+            else {
                 continue;
             };
             rows.push(Row {
@@ -355,7 +391,7 @@ pub fn replay(session_id: &str, since: u64, limit: usize) -> Vec<Row> {
             }
         }
     }
-    rows
+    Ok(rows)
 }
 
 /// Delete every journal from the previous app run. Their `s` values belong to
@@ -370,95 +406,176 @@ pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
 }
 
-fn spawn_writer(session_id: String, root: PathBuf, rx: Receiver<Msg>) {
-    std::thread::Builder::new()
-        .name(format!("acp-journal-{session_id}"))
-        .spawn(move || {
-            let open = |path: &Path| -> Option<(BufWriter<File>, u64)> {
-                let file = OpenOptions::new().create(true).append(true).open(path).ok()?;
-                let bytes = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-                Some((BufWriter::new(file), bytes))
-            };
-            let path = current_path(&root, &session_id);
-            let (mut writer, mut bytes) = match open(&path) {
-                Some(opened) => opened,
-                None => {
-                    crate::debug_log::append(
-                        "acp-journal",
-                        "error",
-                        &session_id,
-                        "journal file open failed; events for this session are not journaled",
-                        None,
-                    );
-                    return;
-                }
-            };
-            // `(path, highest emit seq written into it)`, oldest first.
-            let mut segments: Vec<(PathBuf, u64)> = Vec::new();
-            let mut generation: u64 = 0;
-            let mut applied: u64 = 0;
-            let mut last_written: u64 = 0;
-            for msg in rx {
-                match msg {
-                    Msg::Event(event) => {
-                        if bytes >= rotate_bytes() {
-                            let _ = writer.flush();
-                            drop(writer);
-                            let segment = segment_path(&root, &session_id, generation);
-                            if std::fs::rename(&path, &segment).is_ok() {
-                                segments.push((segment, last_written));
-                                generation += 1;
-                            }
-                            // A failed rename leaves everything in one file:
-                            // larger than intended, still complete.
-                            let (next, next_bytes) = match open(&path) {
-                                Some(opened) => opened,
-                                None => {
-                                    crate::debug_log::append(
-                                        "acp-journal",
-                                        "error",
-                                        &session_id,
-                                        "journal reopen after rotation failed",
-                                        None,
-                                    );
-                                    return;
-                                }
-                            };
-                            writer = next;
-                            bytes = next_bytes;
-                        }
-                        let Ok(line) = serde_json::to_string(&event) else {
-                            continue;
-                        };
-                        // One line per write, flushed at once: a reader sees
-                        // every row the writer has taken; what is still queued
-                        // is in the ring.
-                        if writeln!(writer, "{line}").is_ok() && writer.flush().is_ok() {
-                            bytes += line.len() as u64 + 1;
-                            last_written = last_written
-                                .max(event.get("s").and_then(Value::as_u64).unwrap_or(0));
-                        }
-                    }
-                    Msg::Applied(seq) => {
-                        applied = applied.max(seq);
-                        segments.retain(|(segment, last)| {
-                            if *last <= applied {
-                                let _ = std::fs::remove_file(segment);
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                    }
+/// Keep the exact position across short writes (including a split UTF-8
+/// character). Write directly to File: a failed BufWriter::flush otherwise
+/// leaves an ambiguous row in memory that Drop may try to write again.
+fn write_remaining(out: &mut impl Write, row: &[u8], offset: &mut usize) -> io::Result<()> {
+    while *offset < row.len() {
+        match out.write(&row[*offset..]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => *offset += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct JournalFile {
+    file: Option<File>,
+    bytes: u64,
+    generation: u64,
+    // Segments inherited on reconnect have a conservative upper bound.
+    segments: Vec<(PathBuf, u64)>,
+    last: u64,
+}
+
+impl JournalFile {
+    fn open(&mut self, path: &Path, offset: &mut usize) -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
+        let mut len = file.metadata()?.len();
+        if *offset == 0 || self.bytes + *offset as u64 != len {
+            // A previous writer may have stopped mid-line. Isolate its tail
+            // before appending. Never truncate a potentially good record.
+            *offset = 0;
+            if len != 0 {
+                file.seek(io::SeekFrom::End(-1))?;
+                let mut tail = [0u8];
+                file.read_exact(&mut tail)?;
+                if tail[0] != b'\n' {
+                    file.write_all(b"\n")?;
+                    len += 1;
                 }
             }
-            // Sender gone: drained. Leave nothing behind once it is all folded.
-            let _ = writer.flush();
-            if last_written <= applied && segments.iter().all(|(_, last)| *last <= applied) {
-                drop_files(&root, &session_id);
+            self.bytes = len;
+        }
+        self.file = Some(file);
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        root: &Path,
+        id: &str,
+        path: &Path,
+        row: &[u8],
+        offset: &mut usize,
+    ) -> io::Result<()> {
+        if self.file.is_none() {
+            std::fs::create_dir_all(root)?;
+            self.open(path, offset)?;
+        }
+        if *offset == 0 && self.bytes >= rotate_bytes() {
+            self.file.take();
+            let segment = segment_path(root, id, self.generation);
+            // Reconnecting must never overwrite an older, unapplied segment.
+            if matches!(segment.try_exists(), Ok(false)) && std::fs::rename(path, &segment).is_ok() {
+                self.segments.push((segment, self.last));
+                self.generation = self.generation.saturating_add(1);
+                self.bytes = 0;
             }
-        })
-        .expect("spawn acp journal writer");
+            // A failed rename just leaves a larger current file.
+            self.open(path, offset)?;
+        }
+        let Some(file) = self.file.as_mut() else {
+            return Err(io::ErrorKind::NotConnected.into());
+        };
+        if let Err(e) = write_remaining(file, row, offset) {
+            self.file.take();
+            return Err(e);
+        }
+        self.bytes += row.len() as u64;
+        Ok(())
+    }
+
+    fn collect(&mut self, applied: u64) {
+        self.segments
+            .retain(|(path, last)| *last > applied || std::fs::remove_file(path).is_err());
+    }
+}
+
+fn write_events(
+    id: &str,
+    root: &Path,
+    rx: Receiver<Msg>,
+    live: std::sync::Weak<Sender>,
+    last: u64,
+    applied: u64,
+) {
+    let path = current_path(root, id);
+    let mut writer = JournalFile {
+        last,
+        ..Default::default()
+    };
+    if last > 0 {
+        for (generation, segment) in segment_files(root, id) {
+            writer.generation = generation.saturating_add(1);
+            writer.segments.push((segment, last));
+        }
+        writer.collect(applied);
+    }
+    for msg in &rx {
+        let mut event = match msg {
+            Msg::Applied(seq) => {
+                writer.collect(seq);
+                continue;
+            }
+            Msg::Event(event) => event,
+        };
+        let Ok(mut line) = serde_json::to_vec(&event.row) else {
+            continue;
+        };
+        line.push(b'\n');
+        let mut offset = 0;
+        let mut delay = 40;
+        while let Err(e) = writer.append(root, id, &path, &line, &mut offset) {
+            if live.strong_count() == 0 {
+                // No more senders. Don't strand a reconnect behind a failed
+                // disk, and don't count cursor messages as lost events.
+                let lost = 1 + rx.try_iter().filter(|m| matches!(m, Msg::Event(_))).count() as u64;
+                crate::debug_log::append(
+                    "acp-journal",
+                    "error",
+                    id,
+                    &format!("journal unavailable at stop: lost={lost} kind={:?}", e.kind()),
+                    None,
+                );
+                return;
+            }
+            if delay == 40 {
+                crate::debug_log::append(
+                    "acp-journal",
+                    "warn",
+                    id,
+                    &format!("journal paused, retrying: kind={:?}", e.kind()),
+                    None,
+                );
+            }
+            // Only this session's writer waits. The original bounded queue
+            // remains the sole backlog; there is no second unbounded buffer.
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            delay = (delay * 2).min(1000);
+        }
+        event.written = true;
+        if delay != 40 {
+            let lost = event.progress.dropped.load(Ordering::Relaxed);
+            crate::debug_log::append(
+                "acp-journal",
+                "info",
+                id,
+                &format!("journal resumed: dropped={lost}"),
+                None,
+            );
+        }
+        writer.last = writer
+            .last
+            .max(event.row.get("s").and_then(Value::as_u64).unwrap_or(0));
+    }
 }
 
 #[cfg(test)]
@@ -474,7 +591,7 @@ mod tests {
     use serde_json::json;
 
     /// Registry, override and the rotation size are process-wide statics.
-    static SANDBOX_LOCK: Mutex<()> = Mutex::new(());
+    use crate::chief::store::SANDBOX_LOCK;
 
     struct Sandbox {
         _guard: std::sync::MutexGuard<'static, ()>,
@@ -483,23 +600,30 @@ mod tests {
 
     impl Drop for Sandbox {
         fn drop(&mut self) {
+            // Stop and wait for scratch writers before releasing the override.
+            let mut handles = journals()
+                .lock()
+                .map(|mut m| std::mem::take(&mut *m))
+                .unwrap_or_default();
+            for handle in handles.values_mut() {
+                handle.tx = None;
+            }
+            for handle in handles.into_values() {
+                if let Some(done) = handle.done {
+                    let _ = done.recv_timeout(std::time::Duration::from_secs(5));
+                }
+            }
             set_root_override_for_tests(None);
+            set_enabled(true);
             ROTATE_BYTES_OVERRIDE.store(0, Ordering::Relaxed);
-            if let Ok(mut map) = journals().lock() {
-                map.clear();
-            }
-            if let Ok(mut map) = applied_map().lock() {
-                map.clear();
-            }
-            if let Ok(mut map) = last_seq_map().lock() {
-                map.clear();
-            }
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 
     fn sandbox(name: &str) -> Sandbox {
-        let guard = SANDBOX_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = SANDBOX_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!(
             "acp-journal-test-{name}-{}",
             std::time::SystemTime::now()
@@ -509,15 +633,18 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         set_root_override_for_tests(Some(root.clone()));
-        Sandbox {
-            _guard: guard,
-            root,
-        }
+        Sandbox { _guard: guard, root }
     }
 
     fn record_events(session: &str, from: u64, count: u64) {
         for seq in from..from + count {
-            assert!(record(session, seq, "acp", Some("session/update"), &json!({ "n": seq })));
+            assert!(record(
+                session,
+                seq,
+                "acp",
+                Some("session/update"),
+                &json!({ "n": seq })
+            ));
         }
     }
 
@@ -525,7 +652,7 @@ mod tests {
     fn wait_rows(session: &str, since: u64, count: usize) -> Vec<Row> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let rows = replay(session, since, usize::MAX);
+            let rows = replay(session, since, usize::MAX).unwrap_or_default();
             if rows.len() >= count || std::time::Instant::now() >= deadline {
                 return rows;
             }
@@ -534,7 +661,9 @@ mod tests {
     }
 
     fn file_count(root: &Path) -> usize {
-        std::fs::read_dir(root).map(|entries| entries.count()).unwrap_or(0)
+        std::fs::read_dir(root)
+            .map(|entries| entries.count())
+            .unwrap_or(0)
     }
 
     #[test]
@@ -552,9 +681,19 @@ mod tests {
         assert_eq!(rows[2].data, json!({ "n": 3 }));
         let tail = wait_rows("session_order", 3, 2);
         assert_eq!(tail.iter().map(|row| row.seq).collect::<Vec<_>>(), vec![4, 5]);
-        assert_eq!(replay("session_order", 4, 10).len(), 1, "limit is a cap, not a page size");
-        assert!(replay("session_order", 5, 10).is_empty(), "nothing past the cursor: no rows");
-        assert!(replay("session_never", 0, 10).is_empty(), "never journaled: no rows");
+        assert_eq!(
+            replay("session_order", 4, 10).unwrap().len(),
+            1,
+            "limit is a cap, not a page size"
+        );
+        assert!(
+            replay("session_order", 5, 10).unwrap().is_empty(),
+            "nothing past the cursor: no rows"
+        );
+        assert!(
+            replay("session_never", 0, 10).unwrap().is_empty(),
+            "never journaled: no rows"
+        );
     }
 
     #[test]
@@ -565,7 +704,10 @@ mod tests {
         register("session_rotate");
         record_events("session_rotate", 1, 9);
         let rows = wait_rows("session_rotate", 0, 9);
-        assert_eq!(rows.iter().map(|row| row.seq).collect::<Vec<_>>(), (1..=9).collect::<Vec<_>>());
+        assert_eq!(
+            rows.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            (1..=9).collect::<Vec<_>>()
+        );
         let segments = segment_files(&sandbox.root, "session_rotate");
         assert!(
             segments.len() >= 2,
@@ -609,7 +751,11 @@ mod tests {
         assert_eq!(file_count(&sandbox.root), 1, "an uncovered journal is kept");
 
         note_applied("session_release", 4);
-        assert_eq!(file_count(&sandbox.root), 0, "a fully covered journal is released");
+        assert_eq!(
+            file_count(&sandbox.root),
+            0,
+            "a fully covered journal is released"
+        );
         assert!(highest_seq("session_release").is_none());
     }
 
@@ -620,9 +766,200 @@ mod tests {
         register("session_off");
         assert!(!record("session_off", 1, "acp", None, &json!(1)));
         note_applied("session_off", 1);
-        assert!(replay("session_off", 0, 10).is_empty());
-        assert_eq!(file_count(&sandbox.root), 0, "a disabled journal creates no files");
+        assert!(replay("session_off", 0, 10).unwrap().is_empty());
+        assert_eq!(
+            file_count(&sandbox.root),
+            0,
+            "a disabled journal creates no files"
+        );
         set_enabled(true);
+    }
+
+    #[test]
+    fn an_unwritable_journal_recovers_without_restarting_the_agent() {
+        let sandbox = sandbox("open");
+        let id = "session_open";
+        // A directory where the writer expects a file makes even an elevated
+        // process fail the open. No ACL changes and no real disk exhaustion.
+        let blocked = current_path(&sandbox.root, id);
+        std::fs::create_dir(&blocked).unwrap();
+        register(id);
+        record_events(id, 1, 1);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::fs::remove_dir(&blocked).unwrap();
+        record_events(id, 2, 2);
+        let rows = wait_rows(id, 0, 3);
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(dropped(id), 0);
+    }
+
+    #[test]
+    fn full_queue_counts_only_refused_events_and_recovers_in_order() {
+        let sandbox = sandbox("overflow");
+        let id = "session_overflow";
+        let blocked = current_path(&sandbox.root, id);
+        std::fs::create_dir(&blocked).unwrap();
+        register(id);
+        let count = QUEUE_CAP as u64 + 12;
+        let mut accepted = Vec::new();
+        for seq in 1..=count {
+            if record(id, seq, "acp", None, &json!(seq)) {
+                accepted.push(seq);
+            }
+        }
+        assert!((QUEUE_CAP..=QUEUE_CAP + 1).contains(&accepted.len()));
+        assert_eq!(dropped(id), count - accepted.len() as u64);
+        assert_eq!(highest_seq(id), Some(count));
+        assert!(pending(id));
+        assert!(matches!(
+            crate::acp::replay_events(id, 0, "main", 32),
+            Err("ACP_JOURNAL_PENDING")
+        ));
+        // An unrelated window cannot use the signal to infer a blocked session.
+        assert!(crate::acp::replay_events(id, 0, "detached-other", 32)
+            .unwrap()
+            .is_empty());
+        register("session_other");
+        record_events("session_other", 1, 2);
+        assert_eq!(wait_rows("session_other", 0, 2).len(), 2);
+        std::fs::remove_dir(&blocked).unwrap();
+        let rows = wait_rows(id, 0, accepted.len());
+        assert_eq!(rows.iter().map(|row| row.seq).collect::<Vec<_>>(), accepted);
+        record_events(id, count + 1, 1);
+        assert_eq!(wait_rows(id, count, 1)[0].seq, count + 1);
+    }
+
+    #[test]
+    fn a_torn_utf8_tail_does_not_swallow_the_next_reply() {
+        let sandbox = sandbox("torn");
+        let id = "session_torn";
+        std::fs::write(current_path(&sandbox.root, id), b"{\"s\":1,\"d\":\"\xe6\xb5").unwrap();
+        register(id);
+        record_events(id, 2, 2);
+        let rows = wait_rows(id, 0, 2);
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), [2, 3]);
+    }
+
+    #[test]
+    fn reopening_with_unapplied_segments_preserves_each_event_once() {
+        let _sandbox = sandbox("reenter");
+        let id = "session_reenter";
+        ROTATE_BYTES_OVERRIDE.store(1, Ordering::Relaxed);
+        register(id);
+        record_events(id, 1, 4);
+        assert_eq!(wait_rows(id, 0, 4).len(), 4);
+        unregister(id);
+        register(id);
+        record_events(id, 5, 3);
+        assert_eq!(wait_rows(id, 6, 1).len(), 1);
+        let rows = replay(id, 0, 10).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6, 7]
+        );
+    }
+
+    #[test]
+    fn full_disk_after_a_short_write_preserves_the_pending_utf8_bytes() {
+        struct FullDisk(Vec<u8>);
+        impl Write for FullDisk {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    self.0.extend_from_slice(&data[..2]);
+                    return Ok(2);
+                }
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let row = "测试完整性\n".as_bytes();
+        let mut disk = FullDisk(Vec::new());
+        let mut offset = 0;
+        assert_eq!(
+            write_remaining(&mut disk, row, &mut offset).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert_eq!(offset, 2);
+        write_remaining(&mut disk.0, row, &mut offset).unwrap();
+        assert_eq!(disk.0, row);
+    }
+
+    #[test]
+    fn stopping_during_an_outage_counts_only_events_and_allows_reconnect() {
+        let sandbox = sandbox("stop");
+        let id = "session_stop";
+        let blocked = current_path(&sandbox.root, id);
+        std::fs::create_dir(&blocked).unwrap();
+        register(id);
+        record_events(id, 1, 3);
+        note_applied(id, 1);
+        unregister(id);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while dropped(id) < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(dropped(id), 3);
+        assert!(!pending(id));
+        std::fs::remove_dir(&blocked).unwrap();
+        register(id);
+        record_events(id, 4, 1);
+        assert_eq!(wait_rows(id, 0, 1)[0].seq, 4);
+        assert_eq!(dropped(id), 3);
+    }
+
+    #[test]
+    fn rapid_reconnects_drain_in_order_and_late_saves_do_not_delete_live_rows() {
+        let _sandbox = sandbox("drain");
+        let id = "session_drain";
+        ROTATE_BYTES_OVERRIDE.store(512, Ordering::Relaxed);
+        for turn in 0..8 {
+            register(id);
+            record_events(id, 1 + turn * 50, 50);
+            unregister(id);
+        }
+        register(id);
+        record_events(id, 401, 1);
+        assert_eq!(wait_rows(id, 400, 1)[0].seq, 401);
+        let rows = replay(id, 0, 500).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            (1..=401).collect::<Vec<_>>()
+        );
+        note_applied(id, 400);
+        record_events(id, 402, 1);
+        let tail = wait_rows(id, 400, 2);
+        assert_eq!(tail.iter().map(|r| r.seq).collect::<Vec<_>>(), [401, 402]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_temporarily_locked_file_does_not_advance_the_replay_cursor() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let sandbox = sandbox("reader");
+        let id = "session_reader";
+        register(id);
+        record_events(id, 1, 3);
+        assert_eq!(wait_rows(id, 0, 3).len(), 3);
+        unregister(id);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while journals().lock().unwrap()[id].busy() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(current_path(&sandbox.root, id))
+            .unwrap();
+        assert!(!pending(id));
+        assert!(matches!(
+            crate::acp::replay_events(id, 0, "main", 32),
+            Err("ACP_JOURNAL_PENDING")
+        ));
+        drop(lock);
+        let rows = crate::acp::replay_events(id, 0, "main", 32).unwrap();
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]

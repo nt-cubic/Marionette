@@ -378,6 +378,19 @@ export function normalizeMarkdownFences(text: string): string {
   for (let index = 0; index < lines.length; index += 1) {
     let line = lines[index]!;
 
+    // A quote marker is structural. Moving the ticks to the next line turns
+    // a quoted example into a live card and leaves ">" inside its JSON.
+    if (!fence.character && /^[ \t]*>/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    // A four-tick example can legitimately contain a three-tick specimen.
+    // Never split a stand-alone fence into one prose tick and a shorter opener.
+    if (/^[ \t]*(?:`{3,}|~{3,})/.test(line)) {
+      updateFenceState(line, fence);
+      out.push(line);
+      continue;
+    }
     if (!fence.character) {
       // "prose：```json" / "prose```" → split so the fence starts its own line.
       const gluedOpen = line.match(/^(.*\S)[ \t]*(`{3,}|~{3,})([^\n`~]*)$/);

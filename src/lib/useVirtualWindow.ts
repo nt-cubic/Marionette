@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useLatestCallback } from "./useLatestCallback";
-import { flushVirtualSizes, persistSizeMap, sizeMapForKey } from "./virtualSizeCache";
+import { cacheVirtualSizes, flushVirtualSizes, persistSizeMap, shiftVirtualSizes, sizeMapForKey } from "./virtualSizeCache";
 
 const DEFAULT_ESTIMATE = 128;
 const DEFAULT_OVERSCAN = 8;
@@ -153,6 +153,8 @@ export function useVirtualWindow(
   scrollRef: RefObject<HTMLElement | null>,
   itemCount: number,
   opts?: {
+    /** Logical index of the first row. Decreases only on a history prepend. */
+    origin?: number;
     estimate?: number;
     overscan?: number;
     /** CSS flex gap between transcript units. Prefix sums must include it. */
@@ -188,21 +190,25 @@ export function useVirtualWindow(
   const scrollTopRef = useRef<number | null>(null);
   if (scrollTopRef.current == null) scrollTopRef.current = opts?.initialTop?.() ?? 0;
   const viewportRef = useRef(scrollRef.current?.clientHeight || 600);
-  const sizeMapRef = useRef<Map<number, number>>(sizeMapForKey(resetKey));
-  const appliedKeyRef = useRef(resetKey);
-  /**
-   * The rows measured in the commit that switched lists already had their
-   * real height on screen (they move from plain rows to measured ones, or the
-   * list is built from nothing): there is no estimate to correct, so none of
-   * them may move the scroll.
-   */
+  // A concurrent render can be abandoned. Don't shift the committed map
+  // (which also serves other panes) or change the scroll ref until commit.
+  const origin = opts?.origin ?? 0;
+  const committed = useRef<{ key: string; origin: number; sizes: Map<number, number> }>();
+  const previous = committed.current;
+  const sameList = previous?.key === resetKey;
+  const added = sameList ? previous.origin - origin : 0;
+  const sizes = useMemo(() => {
+    const current = committed.current;
+    if (!current || current.key !== resetKey) return sizeMapForKey(resetKey);
+    return shiftVirtualSizes(current.sizes, current.origin - origin);
+  }, [resetKey, origin]);
   const switchedRef = useRef(false);
-  if (appliedKeyRef.current !== resetKey) {
-    appliedKeyRef.current = resetKey;
-    sizeMapRef.current = sizeMapForKey(resetKey);
-    switchedRef.current = true;
-    scrollTopRef.current = opts?.initialTop?.() ?? scrollTopRef.current;
-  }
+  if (previous && (!sameList || added)) switchedRef.current = true;
+  if (previous && !sameList) scrollTopRef.current = opts?.initialTop?.() ?? scrollTopRef.current;
+  useLayoutEffect(() => {
+    committed.current = { key: resetKey, origin, sizes };
+    cacheVirtualSizes(resetKey, sizes);
+  }, [resetKey, origin, sizes]);
   /**
    * The view landed on rows that were not mounted (a jump, a dragged
    * scrollbar): nothing on screen can anchor the commit that mounts them, so
@@ -220,8 +226,8 @@ export function useVirtualWindow(
   const [rebuildTick, setRebuildTick] = useState(0);
 
   const getSize = useCallback(
-    (index: number) => sizeMapRef.current.get(index) ?? estimate,
-    [estimate]
+    (index: number) => sizes.get(index) ?? estimate,
+    [estimate, sizes]
   );
 
   // 增量前缀和：流式期间 itemCount 持续增长、measure 偶发改写个别下标，
@@ -229,7 +235,7 @@ export function useVirtualWindow(
   // 重算，缓存里 0..from 的前缀直接复用（流式尾部增长 = O(新增)）。
   const offsetsCacheRef = useRef<{ key: string; offsets: number[] } | null>(null);
   const { offsets, totalSize } = useMemo(() => {
-    const offsetsKey = `${resetKey}\u0000${gap}`;
+    const offsetsKey = `${resetKey}\u0000${gap}\u0000${origin}`;
     const prev = offsetsCacheRef.current;
     const cached = prev && prev.key === offsetsKey ? prev : null;
     const baseLen = cached ? cached.offsets.length - 1 : 0;
@@ -242,20 +248,22 @@ export function useVirtualWindow(
     }
     offsetsCacheRef.current = { key: offsetsKey, offsets };
     return { offsets, totalSize: acc };
-  }, [gap, getSize, itemCount, rebuildTick, resetKey]);
+  }, [gap, getSize, itemCount, rebuildTick, resetKey, origin]);
 
-  const windowAt = (pad: number) =>
+  const windowAt = (pad: number, top = scrollTopRef.current ?? 0) =>
     windowed
       ? computeVirtualWindow({
           itemCount,
-          scrollTop: scrollTopRef.current ?? 0,
+          scrollTop: top,
           viewportH: viewportRef.current,
           overscan: pad,
           offsets,
           totalSize,
         })
       : { start: 0, end: itemCount };
-  const { start, end } = windowAt(overscan);
+  // Mount the previous range at its new indices immediately. The pre-paint
+  // snapshot restores the exact pixel position once row heights are known.
+  const { start, end } = windowAt(overscan, scrollTopRef.current + added * virtualItemSpan(estimate, gap, true));
   const [, setRangeTick] = useState(0);
   /** Re-render only if the rows that should be mounted are no longer these. */
   const syncRange = useLatestCallback(() => {
@@ -307,13 +315,13 @@ export function useVirtualWindow(
       if (!node) return;
       const h = node.getBoundingClientRect().height;
       if (!Number.isFinite(h) || h <= 0) return;
-      const prev = sizeMapRef.current.get(index);
+      const prev = sizes.get(index);
       const own = rowHeightRef.current.get(node);
       if (own == null || Math.abs(own - h) >= 2) rowHeightRef.current.set(node, h);
       // Ignore sub-pixel noise
       if (prev != null && Math.abs(prev - h) < 2) return;
       const oldSize = own ?? prev ?? estimate;
-      sizeMapRef.current.set(index, h);
+      sizes.set(index, h);
       const el = scrollRef.current;
       const anchored = NATIVE_ANCHORING && !landedRef.current && el?.classList.contains(READING_CLASS);
       // A list that is whole on screen has no estimates to correct.
@@ -341,10 +349,11 @@ export function useVirtualWindow(
         // Heights are the expensive thing to lose: persist them (debounced)
         // so an app restart does not turn every long transcript back into a
         // cold chase for the bottom.
-        persistSizeMap(resetKey, sizeMapRef.current);
+        const current = committed.current;
+        if (current) persistSizeMap(current.key, current.sizes);
       });
     },
-    [estimate, onCompensate, resetKey, scrollRef],
+    [estimate, onCompensate, sizes, scrollRef],
   );
 
   // Cancel a pending measure frame on unmount — a fired callback on a
@@ -372,15 +381,6 @@ export function useVirtualWindow(
     setRebuildTick((tick) => tick + 1);
   }, []);
 
-  /** Rows were put in front of the list: every known height moves with its row. */
-  const shiftSizes = useCallback((added: number) => {
-    const moved = [...sizeMapRef.current].map(([index, height]) => [index + added, height] as const);
-    sizeMapRef.current.clear();
-    for (const [index, height] of moved) if (index >= 0) sizeMapRef.current.set(index, height);
-    rebuildRef.current.note(0);
-    setRebuildTick((tick) => tick + 1);
-  }, []);
-
   return {
     start,
     end,
@@ -393,6 +393,5 @@ export function useVirtualWindow(
     syncFromDom,
     /** Call after stick-to-bottom when sizes may have changed (full recompute). */
     forceRemeasure,
-    shiftSizes,
   };
 }

@@ -14,7 +14,8 @@
  *
  * 回归：`npx tsx scripts/verify-permission-plan.mts`。
  */
-import { useCallback, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useMemo } from "react";
+import { usePromptQueue } from "./usePromptQueue";
 import type { AskQuestionPrompt } from "../components/AskQuestionCard";
 import type { PermissionPrompt } from "../components/PermissionDialog";
 import type { PlanApprovalPrompt } from "../components/PlanApprovalCard";
@@ -48,20 +49,18 @@ type UpdateSessionEvents = (
 ) => SessionEvent[];
 
 export type PromptCardSetters = {
-  setPermissionPrompt: Dispatch<SetStateAction<PermissionPrompt | null>>;
-  setAskPrompt: Dispatch<SetStateAction<AskQuestionPrompt | null>>;
-  setPlanApproval: Dispatch<SetStateAction<PlanApprovalPrompt | null>>;
+  setPermissionPrompt: (prompt: PermissionPrompt) => void;
+  setAskPrompt: (prompt: AskQuestionPrompt) => void;
+  setPlanApproval: (prompt: PlanApprovalPrompt) => void;
+  dismissPrompts: (sessionId: string, requestId?: string) => void;
 };
 
 /** 会话换进程 / 进程退出：它的卡属于旧进程，收掉（不答复）。 */
 export function dropPromptCardsForSession(
-  cards: PromptCardSetters & { setPlanApprovalBusy: Dispatch<SetStateAction<boolean>> },
+  cards: PromptCardSetters,
   sessionId: string,
 ) {
-  cards.setAskPrompt((cur) => (cur?.sessionId === sessionId ? null : cur));
-  cards.setPlanApproval((cur) => (cur?.sessionId === sessionId ? null : cur));
-  cards.setPlanApprovalBusy(false);
-  cards.setPermissionPrompt((cur) => (cur?.sessionId === sessionId ? null : cur));
+  cards.dismissPrompts(sessionId);
 }
 
 /**
@@ -70,7 +69,7 @@ export function dropPromptCardsForSession(
  */
 export function applyPromptEvent(
   payload: AcpEvent,
-  { setPermissionPrompt, setAskPrompt, setPlanApproval }: PromptCardSetters,
+  { setPermissionPrompt, setAskPrompt, setPlanApproval, dismissPrompts }: PromptCardSetters,
   {
     updateSessionEvents,
     stealFocusForPrompt,
@@ -152,17 +151,8 @@ export function applyPromptEvent(
     const data = payload.data as { requestId?: string } | null;
     const requestId = data?.requestId;
     const timedOut = payload.method === "permission/timeout";
-    setPermissionPrompt((current) => {
-      if (!current) return current;
-      if (requestId && requestId === current.requestId) return null;
-      return current;
-    });
-    setPlanApproval((current) => {
-      if (!current) return current;
-      if (requestId && requestId === current.requestId) return null;
-      return current;
-    });
     if (requestId) {
+      dismissPrompts(payload.sessionId, requestId);
       updateSessionEvents(
         payload.sessionId,
         (current) =>
@@ -210,12 +200,8 @@ export function applyPromptEvent(
     const data = payload.data as { requestId?: string } | null;
     const requestId = data?.requestId;
     const timedOut = payload.method === "question/timeout";
-    setAskPrompt((current) => {
-      if (!current) return current;
-      if (requestId && requestId === current.requestId) return null;
-      return current;
-    });
     if (requestId) {
+      dismissPrompts(payload.sessionId, requestId);
       updateSessionEvents(
         payload.sessionId,
         (current) =>
@@ -272,12 +258,8 @@ export function applyPromptEvent(
     const data = payload.data as { requestId?: string } | null;
     const requestId = data?.requestId;
     const timedOut = payload.method === "plan/timeout";
-    setPlanApproval((current) => {
-      if (!current) return current;
-      if (requestId && requestId === current.requestId) return null;
-      return current;
-    });
     if (requestId) {
+      dismissPrompts(payload.sessionId, requestId);
       updateSessionEvents(
         payload.sessionId,
         (current) =>
@@ -291,19 +273,40 @@ export function applyPromptEvent(
   }
 }
 
-/** 卡的状态 + 用户答复。`deps` 每次渲染传入（与原先在 App 里同口径）。 */
 export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents: UpdateSessionEvents }) {
   const { pushDebug, updateSessionEvents } = deps;
-  const [permissionPrompt, setPermissionPrompt] = useState<PermissionPrompt | null>(null);
-  const [permissionBusy, setPermissionBusy] = useState(false);
-  const [askPrompt, setAskPrompt] = useState<AskQuestionPrompt | null>(null);
-  const [askBusy, setAskBusy] = useState(false);
-  const [planApproval, setPlanApproval] = useState<PlanApprovalPrompt | null>(null);
-  const [planApprovalBusy, setPlanApprovalBusy] = useState(false);
+  const {
+    items: permissions, show: setPermissionPrompt, dismiss: dismissPermission, prioritize: prioritizePermission,
+    begin: beginPermission, accepted: acceptedPermission, finish: finishPermission,
+  } = usePromptQueue<PermissionPrompt>();
+  const {
+    items: questions, show: setAskPrompt, dismiss: dismissAsk, prioritize: prioritizeAsk,
+    begin: beginAsk, accepted: acceptedAsk, finish: finishAsk,
+  } = usePromptQueue<AskQuestionPrompt>();
+  const {
+    items: plans, show: setPlanApproval, dismiss: dismissPlan, prioritize: prioritizePlan,
+    begin: beginPlanApproval, accepted: acceptedPlan, finish: finishPlanApproval,
+  } = usePromptQueue<PlanApprovalPrompt>();
+  const dismissPrompts = useCallback((sessionId: string, requestId?: string) => {
+    dismissPermission(sessionId, requestId);
+    dismissAsk(sessionId, requestId);
+    dismissPlan(sessionId, requestId);
+  }, [dismissPermission, dismissAsk, dismissPlan]);
 
+  const prioritizePrompt = useCallback((sessionId: string, requestId: string) => {
+    prioritizePermission(sessionId, requestId);
+    prioritizeAsk(sessionId, requestId);
+    prioritizePlan(sessionId, requestId);
+  }, [prioritizePermission, prioritizeAsk, prioritizePlan]);
+
+  const permissionPrompt = permissions[0]?.prompt ?? null;
+  const attention = useMemo(() => [
+    ...permissions.map(({ prompt }) => ({ sessionId: prompt.sessionId, kind: "permission" as const, title: prompt.title })),
+    ...questions.map(({ prompt }) => ({ sessionId: prompt.sessionId, kind: "ask" as const })),
+    ...plans.map(({ prompt }) => ({ sessionId: prompt.sessionId, kind: "plan" as const })),
+  ], [permissions, questions, plans]);
   const handlePermissionChoose = useCallback(async (optionId: string) => {
-    if (!permissionPrompt) return;
-    setPermissionBusy(true);
+    if (!permissionPrompt || !beginPermission(permissionPrompt)) return;
     const requestId = permissionPrompt.requestId;
     const sessionId = permissionPrompt.sessionId;
     try {
@@ -315,7 +318,7 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
         summary: `permission ${optionId}`,
         detail: permissionPrompt.title,
       });
-      setPermissionPrompt(null);
+      acceptedPermission(permissionPrompt);
     } catch (error) {
       pushDebug({
         sessionId,
@@ -325,17 +328,17 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
         detail: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      setPermissionBusy(false);
+      finishPermission(permissionPrompt);
     }
-  }, [permissionPrompt, pushDebug]);
+  }, [permissionPrompt, beginPermission, acceptedPermission, finishPermission, pushDebug]);
 
   const handleAskSubmit = useCallback(
     async (
+      askPrompt: AskQuestionPrompt | null,
       answers: { question: string; selected: string[] }[],
       followUp?: QuestionAttachmentFollowUp,
     ) => {
-      if (!askPrompt) return;
-      setAskBusy(true);
+      if (!askPrompt || !beginAsk(askPrompt)) return;
       const requestId = askPrompt.requestId;
       const sessionId = askPrompt.sessionId;
       try {
@@ -349,7 +352,7 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
             }),
           { publish: true },
         );
-        setAskPrompt(null);
+        acceptedAsk(askPrompt);
         pushDebug({
           sessionId,
           level: "info",
@@ -380,15 +383,14 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
           detail: error instanceof Error ? error.message : String(error),
         });
       } finally {
-        setAskBusy(false);
+        finishAsk(askPrompt);
       }
     },
-    [askPrompt, pushDebug],
+    [beginAsk, acceptedAsk, finishAsk, pushDebug, updateSessionEvents],
   );
 
-  const handleAskDecline = useCallback(async () => {
-    if (!askPrompt) return;
-    setAskBusy(true);
+  const handleAskDecline = useCallback(async (askPrompt: AskQuestionPrompt | null) => {
+    if (!askPrompt || !beginAsk(askPrompt)) return;
     const requestId = askPrompt.requestId;
     const sessionId = askPrompt.sessionId;
     try {
@@ -401,7 +403,7 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
           }),
         { publish: true },
       );
-      setAskPrompt(null);
+      acceptedAsk(askPrompt);
     } catch (error) {
       pushDebug({
         sessionId,
@@ -411,9 +413,9 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
         detail: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      setAskBusy(false);
+      finishAsk(askPrompt);
     }
-  }, [askPrompt, pushDebug]);
+  }, [beginAsk, acceptedAsk, finishAsk, pushDebug, updateSessionEvents]);
 
   /**
    * Resolve Grok exit_plan_mode. For `request_changes`, Grok keeps plan mode
@@ -421,9 +423,8 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
    * follow-up user prompt so the agent revises the plan.
    */
   const handlePlanApproval = useCallback(
-    async (decision: PlanApprovalDecision, feedback?: string) => {
-      if (!planApproval) return;
-      setPlanApprovalBusy(true);
+    async (planApproval: PlanApprovalPrompt | null, decision: PlanApprovalDecision, feedback?: string) => {
+      if (!planApproval || !beginPlanApproval(planApproval)) return;
       const requestId = planApproval.requestId;
       const sessionId = planApproval.sessionId;
       try {
@@ -450,7 +451,7 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
           summary: `plan approval: ${decision}`,
           detail: feedback?.trim() || undefined,
         });
-        setPlanApproval(null);
+        acceptedPlan(planApproval);
 
         if (decision === "request_changes" && feedback?.trim()) {
           const sid = sessionId;
@@ -487,16 +488,15 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
         });
         throw error;
       } finally {
-        setPlanApprovalBusy(false);
+        finishPlanApproval(planApproval);
       }
     },
-    [planApproval, pushDebug],
+    [beginPlanApproval, acceptedPlan, finishPlanApproval, pushDebug, updateSessionEvents],
   );
 
   const handlePlanPermissionChoose = useCallback(
-    async (optionId: string) => {
-      if (!planApproval) return;
-      setPlanApprovalBusy(true);
+    async (planApproval: PlanApprovalPrompt | null, optionId: string) => {
+      if (!planApproval || !beginPlanApproval(planApproval)) return;
       const requestId = planApproval.requestId;
       const sessionId = planApproval.sessionId;
       const option = (planApproval.permissionOptions ?? []).find((o) => o.optionId === optionId);
@@ -512,7 +512,7 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
             }),
           { publish: true },
         );
-        setPlanApproval(null);
+        acceptedPlan(planApproval);
         pushDebug({
           sessionId,
           level: "info",
@@ -529,23 +529,23 @@ export function usePromptCards(deps: { pushDebug: PushDebug; updateSessionEvents
           detail: error instanceof Error ? error.message : String(error),
         });
       } finally {
-        setPlanApprovalBusy(false);
+        finishPlanApproval(planApproval);
       }
     },
-    [planApproval, pushDebug],
+    [beginPlanApproval, acceptedPlan, finishPlanApproval, pushDebug, updateSessionEvents],
   );
 
   return {
+    permissions,
+    questions,
+    plans,
+    attention,
+    prioritizePrompt,
+    dismissPrompts,
     permissionPrompt,
-    permissionBusy,
-    askPrompt,
-    askBusy,
-    planApproval,
-    planApprovalBusy,
     setPermissionPrompt,
     setAskPrompt,
     setPlanApproval,
-    setPlanApprovalBusy,
     handlePermissionChoose,
     handleAskSubmit,
     handleAskDecline,

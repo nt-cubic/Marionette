@@ -285,3 +285,16 @@
   font-size: 11px;
   text-align: right;
 }
+:root[data-style="soft"] .context-panel button.si-dev__label {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+:root[data-style="soft"] .context-panel button.si-dev__label:hover {
+  text-decoration: underline;
+}

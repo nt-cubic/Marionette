@@ -28,6 +28,15 @@ function check(name: string, fn: () => void) {
   console.log(`  ok  ${name}`);
 }
 
+check("quoted code and four-tick examples retain their original Markdown boundaries", () => {
+  const fence = ["```spec", '{"type":"canvas"}', "```"];
+  const quote = fence.map(line => "> " + line).join("\n");
+  const sample = ["````markdown", ...fence, "````"].join("\n");
+  assert.equal(prepareMarkdownForRender(quote), quote);
+  assert.equal(prepareMarkdownForRender(sample), sample);
+  assert.equal(prepareMarkdownForRender("示例：```json\n{}```"), "示例：\n```json\n{}\n```");
+});
+
 const PLUGINS = {
   plain: { remarkPlugins: [remarkGfm, remarkBreaks], rehypePlugins: [] },
   math: {

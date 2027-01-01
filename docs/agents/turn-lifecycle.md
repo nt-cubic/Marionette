@@ -14,11 +14,12 @@
 
 - **卡是记录，条是实况。** 对话流里的子代理卡（`SubtaskCard.tsx`）照 Reply 卡的骨架：谁 + 「子代理」+ 状态、
   任务标题、完整回答、底部一行（模型 · 档位 │ 耗时 · 次数 · N 步失败）。**运行中卡高固定**，别把过程流塞回卡里；
-  「此刻在做什么」只在右栏任务区（`TasksSection` 的后台行 + `AgentsSection`）。卡的样式写在组件自己的 css，
+  「此刻在做什么」在右栏任务区及输入框边缘的折叠入口查看。卡的样式写在组件自己的 css，
   不进 `transcript.css`；组件 css 先于 app.css 加载，卡的根选择器要写 `.event-card.event-card--subtask`。
-- **输入框上方不放子代理条**（2026-12-18 去掉 `WorkerDock`：多个子代理时一排无底色的行挤在输入框上方，
-  和右栏重复）。右栏行能点开、能停：AI 派活 → `onStopAgentDelegate`，`@` 子代理 → `onStopDelegate`
+- **输入框上沿只留一个进度入口**。`SessionWorkers` 按父会话聚合任务，不逐个常驻。展开后查看进度，停止前二次确认并校验父会话、任务和子会话标识。右栏仍可单独操作。AI 派活 → `onStopAgentDelegate`，`@` 子代理 → `onStopDelegate`
   （`cancelAcpSession` + 收尾成 cancelled）；原生子代理（Task 工具）在 agent 进程里，没有单独的停止，停主回合即可。
+- **运行计数与历史回放**　`liveSubagents.ts` 按工具事件对象区分实时更新、读盘回放和已退出进程。磁盘里的后台启动回执不会单独触发运行计数。若原进程可能仍在工作，自动回收仍避开该会话。确认退出后释放保护。收到新的工具事件后，哪怕复用同一工具 ID，也独立判断。退出与回放标记只存在内存中，见桌面 S37。
+- **子代理入口的焦点**　展开时保留编辑器当前选区。停止回执只允许关闭发起确认的那一层。验证用 `node scripts/ui/session-workers.mjs` 和 `node scripts/ui/desktop-shell.mjs`。
 - **次数与失败数由 `workerResult.ts` 从后端文字里拆**（「完成，但有 N 个工具步骤失败——请核对。」「工具调用 N 次（失败 M）」）。
   改 `broker.rs::finish_completed` 的这两句 = 两边一起改。不知道次数就不写，别写 0。
 - **子代理的结果 = 它最后一次工具调用之后的完整回答**（`summarize_worker_events`，上限 4000 字，从头保留）；

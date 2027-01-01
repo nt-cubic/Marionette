@@ -1,26 +1,28 @@
 /**
  * Composer draft persistence (plan-t3code-adoption 1B).
  *
- * The in-memory cache in Composer survives dialog switches but not a reload or
- * an app restart. This module stores the same draft — text, inline @-pills and
- * image attachments — per session in localStorage so closing a tab or
- * restarting the app never loses what the user typed.
+ * ComposerBuffer owns live edits. Persist the same snapshot per conversation
+ * so a reload or restart restores all inline bindings together.
  *
  * Pure helpers + a thin storage layer; no React. Regression:
  * `npx tsx scripts/verify-prompt-draft-history.mts`.
  */
 
+import { cleanImages, promptTarget, visiblePaths } from "./promptMetadata";
+import { draftReferences } from "./referenceDraft";
+import { checkpoint, DRAFT_PREFIX } from "./workbenchRecovery";
 import type { ImageAttachment } from "./imageAttachments";
 import type { InlineSubagentPill } from "./composerEditor";
 
 export const PROMPT_DRAFT_MAX_BYTES = 64 * 1024;
-const KEY_PREFIX = "marionette-composer-draft:v1:";
 
 export type PromptDraftPayload = {
   text: string;
   pills?: InlineSubagentPill[];
   images?: ImageAttachment[];
-  /** Ready explicit session-reference chips (P1-4), restored with the draft. */
+  /** Non-image file drops and folded pastes, only while visible in the text. */
+  filePaths?: string[];
+  /** Quoted excerpts or explicit targets to retry after an interrupted read. */
   references?: unknown[];
 };
 
@@ -29,6 +31,7 @@ export type StoredPromptDraft = {
   text: string;
   pills: InlineSubagentPill[];
   images: ImageAttachment[];
+  filePaths: string[];
   references: unknown[];
   savedAt: number;
 };
@@ -42,7 +45,7 @@ function storage(): Storage | null {
 }
 
 export function promptDraftKey(sessionId: string): string {
-  return `${KEY_PREFIX}${sessionId}`;
+  return `${DRAFT_PREFIX}${sessionId}`;
 }
 
 /** Empty placeholder sessions are transferred in memory; never persist them. */
@@ -65,50 +68,8 @@ function cleanPills(raw: unknown): InlineSubagentPill[] {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
     const uid = cleanString(row.uid);
-    const alias = cleanString(row.alias);
-    const agentId = cleanString(row.agentId);
-    const agentLabel = cleanString(row.agentLabel);
-    if (!uid || !alias || !agentId || !agentLabel) continue;
-    out.push({
-      uid,
-      alias,
-      agentId,
-      agentLabel,
-      modelId: cleanString(row.modelId),
-      modelLabel: cleanString(row.modelLabel),
-      sourceLabel: cleanString(row.sourceLabel),
-    });
-  }
-  return out;
-}
-
-function cleanImages(raw: unknown): ImageAttachment[] {
-  if (!Array.isArray(raw)) return [];
-  const out: ImageAttachment[] = [];
-  for (const item of raw.slice(0, 64)) {
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-    const id = cleanString(row.id);
-    const path = cleanString(row.path);
-    const name = cleanString(row.name);
-    const mimeType = cleanString(row.mimeType);
-    if (!id || !path || !name || !mimeType) continue;
-    const marks = Array.isArray(row.marks) ? (row.marks as ImageAttachment["marks"]) : [];
-    out.push({ id, path, name, mimeType, marks });
-  }
-  return out;
-}
-
-function cleanReferences(raw: unknown): unknown[] {
-  if (!Array.isArray(raw)) return [];
-  const out: unknown[] = [];
-  for (const item of raw.slice(0, 16)) {
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-    if (row.status !== "ready") continue;
-    if (!row.target || typeof row.target !== "object") continue;
-    if (!row.snapshot || typeof row.snapshot !== "object") continue;
-    out.push(item);
+    const target = promptTarget(row);
+    if (uid && target) out.push({ uid, ...target });
   }
   return out;
 }
@@ -124,8 +85,9 @@ export function sanitizePromptDraft(raw: unknown): StoredPromptDraft | null {
     v: 1,
     text,
     pills: cleanPills(rec.pills),
-    images: cleanImages(rec.images),
-    references: cleanReferences(rec.references),
+    images: cleanImages(rec.images).slice(0, 64),
+    filePaths: visiblePaths(rec.filePaths, text),
+    references: draftReferences(rec.references),
     savedAt,
   };
 }
@@ -149,7 +111,8 @@ export function serializePromptDraft(payload: PromptDraftPayload, now = Date.now
     text: payload.text,
     pills: payload.pills ?? [],
     images: payload.images ?? [],
-    references: cleanReferences(payload.references ?? []),
+    filePaths: visiblePaths(payload.filePaths, payload.text),
+    references: draftReferences(payload.references),
     savedAt: now,
   };
   const json = JSON.stringify(stored);
@@ -159,18 +122,57 @@ export function serializePromptDraft(payload: PromptDraftPayload, now = Date.now
 
 export type WriteDraftResult = "saved" | "cleared" | "too-large" | "unavailable";
 
+// A failed disk write must not mix newer in-memory text with stale pills/images
+// on remount. Keep the complete snapshot (including a deletion) until recovery.
+const unsaved = new Map<string, PromptDraftPayload>();
+
+/** Exact local revision, never stored outside this WebView. In-memory
+ * fallbacks have distinct object identity even when text is identical. */
+export function draftRevision(sessionId: string) {
+  const pending = unsaved.get(sessionId);
+  if (pending) return pending;
+  try { return storage()?.getItem(promptDraftKey(sessionId)); }
+  catch { return undefined; }
+}
+
+export function readComposerDraft(sessionId: string): PromptDraftPayload | null {
+  return unsaved.get(sessionId) ?? readStoredDraft(sessionId);
+}
+
 export function writeStoredDraft(sessionId: string, payload: PromptDraftPayload): WriteDraftResult {
+  if (!isPersistableDraftSession(sessionId)) return "unavailable";
+  const result = writeToStorage(sessionId, payload);
+  unsaved.delete(sessionId);
+  if (result === "unavailable" || result === "too-large") {
+    unsaved.set(sessionId, payload);
+    if (unsaved.size > 64) unsaved.delete(unsaved.keys().next().value!);
+  }
+  return result;
+}
+
+/** Removing a transcript card is safe only after an empty draft has taken
+ * ownership. Never replace a newer draft saved by another view. */
+export function tryStoreReturnedDraft(sessionId: string, payload: PromptDraftPayload) {
+  return !readComposerDraft(sessionId) && writeToStorage(sessionId, payload) === "saved";
+}
+
+function writeToStorage(sessionId: string, payload: PromptDraftPayload): WriteDraftResult {
   if (!isPersistableDraftSession(sessionId)) return "unavailable";
   const store = storage();
   if (!store) return "unavailable";
   try {
+    const key = promptDraftKey(sessionId);
     if (isEmptyPromptDraft(payload)) {
-      store.removeItem(promptDraftKey(sessionId));
+      if (store.getItem(key) !== null) {
+        store.removeItem(key);
+        checkpoint(key, null);
+      }
       return "cleared";
     }
     const json = serializePromptDraft(payload);
     if (json == null) return "too-large";
-    store.setItem(promptDraftKey(sessionId), json);
+    store.setItem(key, json);
+    checkpoint(key, json);
     return "saved";
   } catch {
     return "unavailable";
@@ -191,10 +193,13 @@ export function readStoredDraft(sessionId: string): StoredPromptDraft | null {
 }
 
 export function removeStoredDraft(sessionId: string): void {
+  unsaved.delete(sessionId);
   const store = storage();
   if (!store) return;
   try {
-    store.removeItem(promptDraftKey(sessionId));
+    const key = promptDraftKey(sessionId);
+    store.removeItem(key);
+    checkpoint(key, null);
   } catch {
     /* ignore */
   }

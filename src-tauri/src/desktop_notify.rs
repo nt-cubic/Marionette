@@ -224,6 +224,7 @@ pub fn observe_acp_event(
     if gate_kind.is_some_and(|gate| {
         !crate::chief::staff_commands::notification_would_allow(session_id, gate)
     }) {
+        crate::debug_log::append("notify", "debug", session_id, "notification skipped by staff policy", gate_kind);
         clear_turn_marks(session_id);
         return;
     }
@@ -341,10 +342,7 @@ pub fn observe_acp_event(
                     &with_label(label, &detail),
                     false,
                 );
-                if !app_in_foreground(app)
-                    && ENABLED.load(Ordering::Acquire)
-                    && group_enabled(Kind::Permission)
-                {
+                if can_show_prompt(app, session_id, Kind::Permission) {
                     if let Some(request_id) = data.get("requestId").and_then(Value::as_str) {
                         let options = data.get("options").cloned().unwrap_or(Value::Null);
                         crate::attention_popup::show_permission(
@@ -373,10 +371,7 @@ pub fn observe_acp_event(
                 &with_label(label, &detail),
                 false,
             );
-            if !app_in_foreground(app)
-                && ENABLED.load(Ordering::Acquire)
-                && group_enabled(Kind::Question)
-            {
+            if can_show_prompt(app, session_id, Kind::Question) {
                 if let Some(request_id) = data.get("requestId").and_then(Value::as_str) {
                     crate::attention_popup::show_question(app, session_id, request_id, label, data);
                 }
@@ -412,11 +407,29 @@ fn app_in_foreground(app: &AppHandle) -> bool {
         .values()
         .filter(|window| window.label() != crate::attention_popup::WINDOW_LABEL)
         .any(|window| {
-            if window.is_focused().unwrap_or(false) {
-                return true;
+            let focused = window.is_focused().unwrap_or(false) || window_is_foreground(window);
+            if !focused {
+                return false;
             }
-            window_is_foreground(window)
+            // tao can retain its focused flag after minimize or hide-to-tray.
+            // A suspended owner cannot accept an answer on behalf of its popup.
+            foreground_candidate(focused, window.is_minimized().unwrap_or(false), window.is_visible().unwrap_or(true))
         })
+}
+
+fn foreground_candidate(focused: bool, minimized: bool, visible: bool) -> bool {
+    focused && visible && !minimized
+}
+
+fn can_show_prompt(app: &AppHandle, session_id: &str, kind: Kind) -> bool {
+    let enabled = ENABLED.load(Ordering::Acquire);
+    let group = group_enabled(kind);
+    let foreground = app_in_foreground(app);
+    crate::debug_log::append(
+        "notify", "debug", session_id, "popup decision",
+        Some(&format!("enabled={enabled} group={group} foreground={foreground}")),
+    );
+    enabled && group && !foreground
 }
 
 #[cfg(windows)]
@@ -521,7 +534,7 @@ fn duplicate(kind: Kind) -> bool {
 fn attention_window(app: &AppHandle, preferred_window: &str) -> Option<tauri::WebviewWindow> {
     if preferred_window != crate::attention_popup::WINDOW_LABEL {
         if let Some(window) = app.get_webview_window(preferred_window) {
-            if window.is_visible().unwrap_or(false) {
+            if window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
                 return Some(window);
             }
         }
@@ -846,6 +859,14 @@ pub fn desktop_notify_clear(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspended_or_hidden_windows_cannot_claim_foreground() {
+        assert!(!foreground_candidate(true, true, true));
+        assert!(!foreground_candidate(true, false, false));
+        assert!(!foreground_candidate(false, false, true));
+        assert!(foreground_candidate(true, false, true));
+    }
 
     #[test]
     fn compact_detail_collapses_and_caps_text() {

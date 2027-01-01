@@ -2,7 +2,7 @@
  * verify-composer-compact-toolbar — 窄格/窄窗底栏收成紧凑 hub
  *
  * 分屏把某一格 composer 压窄（<=580px）时，模式/权限/模型/Agent 芯片收进
- * hub（滑杆 + 当前模型名）；回到 >=640px 再展开（60px 滞回）。容器查询保
+ * hub（滑杆 + 当前模型名）；回到 >=600px 再展开（20px 滞回）。容器查询保
  * 分屏首帧，JS 滞回保稳定。贴边停靠 2026-12-03 已删：compact 只剩宽度
  * 一条路（`compactByWidth`），`dock.css` 不存在了——别再把它读回来。
  *
@@ -31,7 +31,7 @@ function check(name: string, ok: boolean, detail = "") {
 check(
   "enter/exit thresholds exist (hysteresis)",
   composer.includes("COMPACT_TOOLBAR_ENTER_PX = 580") &&
-    composer.includes("COMPACT_TOOLBAR_EXIT_PX = 640"),
+    composer.includes("COMPACT_TOOLBAR_EXIT_PX = 600"),
 );
 
 check(

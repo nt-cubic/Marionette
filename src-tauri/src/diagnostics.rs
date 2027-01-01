@@ -9,7 +9,8 @@ use crate::debug_log;
 use chrono::{Local, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+mod privacy;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -112,6 +113,7 @@ struct RuntimeEnvironment {
     inflight: String,
     acp: String,
     home: Option<PathBuf>,
+    machine: Option<String>,
     source_version: Option<String>,
     source_version_note: String,
 }
@@ -262,12 +264,22 @@ fn diagnostic_bundle_dir() -> Result<PathBuf, String> {
     let root = crate::app_paths::global_dir()?.join("diagnostics");
     fs::create_dir_all(&root)
         .map_err(|error| format!("Prepare diagnostic directory failed: {error}"))?;
-    // Millisecond precision plus the pid keeps two runs from sharing a folder.
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
-    let directory = root.join(format!("{stamp}-{}", std::process::id()));
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("Prepare diagnostic bundle directory failed: {error}"))?;
-    Ok(directory)
+    allocate_bundle_dir(&root)
+}
+
+// Concurrent diagnostic requests may arrive in the same millisecond.
+// Only write into a directory this request created.
+fn allocate_bundle_dir(root: &Path) -> Result<PathBuf, String> {
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    for suffix in 0..64 {
+        let directory = root.join(format!("{stamp}-{}-{suffix}", std::process::id()));
+        match fs::create_dir(&directory) {
+            Ok(()) => return Ok(directory),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Prepare diagnostic bundle directory failed: {error}")),
+        }
+    }
+    Err(crate::ts!("无法创建独立的诊断目录。", "Could not allocate a new diagnostic directory."))
 }
 
 fn write_bundle_at(directory: &Path, bundle: &RenderedBundle) -> Result<(), String> {
@@ -304,28 +316,28 @@ fn render_bundle_with(
 ) -> Result<RenderedBundle, String> {
     let mut redactions = 0usize;
 
-    let (summary, count) = sanitize_text(request.summary.trim(), runtime.home.as_deref());
+    let (summary, count) = runtime.clean(request.summary.trim());
     redactions += count;
-    let (ui_state, count) = sanitize_value(&request.ui_state, runtime.home.as_deref());
+    let (ui_state, count) = privacy::snapshot(&runtime, &request.ui_state, "");
     redactions += count;
-    let (exe_path, count) = sanitize_text(&runtime.exe_path, runtime.home.as_deref());
+    let (exe_path, count) = runtime.clean(&runtime.exe_path);
     redactions += count;
-    let (log_dir, count) = sanitize_text(&runtime.log_dir, runtime.home.as_deref());
+    let (log_dir, count) = runtime.clean(&runtime.log_dir);
     redactions += count;
-    let (inflight, count) = sanitize_text(&runtime.inflight, runtime.home.as_deref());
+    let (inflight, count) = runtime.clean(&runtime.inflight);
     redactions += count;
-    let (acp, count) = sanitize_text(&runtime.acp, runtime.home.as_deref());
+    let (acp, count) = runtime.clean(&runtime.acp);
     redactions += count;
 
     let mut clean_files = Vec::with_capacity(logs.files.len());
     for file in &logs.files {
-        let (content, count) = sanitize_text(&file.content, runtime.home.as_deref());
+        let (content, count) = runtime.clean(&file.content);
         redactions += count;
         clean_files.push((file, content));
     }
     let mut clean_issues = Vec::with_capacity(logs.issues.len());
     for issue in &logs.issues {
-        let (clean, count) = sanitize_text(issue, runtime.home.as_deref());
+        let (clean, count) = runtime.clean(issue);
         redactions += count;
         clean_issues.push(clean);
     }
@@ -428,8 +440,7 @@ fn render_bundle_with(
     if summary.is_empty() {
         report.push_str("_Not provided._\n\n");
     } else {
-        report.push_str(&summary);
-        report.push_str("\n\n");
+        push_code_block(&mut report, "text", &summary);
     }
     report.push_str("## Runtime\n\n");
     report.push_str(&format!(
@@ -456,21 +467,11 @@ fn render_bundle_with(
         report.push_str("_No warning or error lines were found._\n\n");
     } else {
         report.push_str("Newest first. Full retained logs follow below.\n\n");
-        push_code_fence(&mut report, "text");
-        for line in recent_errors {
-            report.push_str(line);
-            report.push('\n');
-        }
-        push_code_fence(&mut report, "");
-        report.push('\n');
+        push_code_block(&mut report, "text", &recent_errors.join("\n"));
     }
 
     report.push_str("## Machine-readable manifest\n\n");
-    push_code_fence(&mut report, "json");
-    report.push_str(&manifest_json);
-    report.push('\n');
-    push_code_fence(&mut report, "");
-    report.push('\n');
+    push_code_block(&mut report, "json", &manifest_json);
 
     report.push_str("## Logs\n\n");
     if !clean_issues.is_empty() {
@@ -491,12 +492,7 @@ fn render_bundle_with(
                 file.shown_bytes,
                 if file.truncated { " (tail only)" } else { "" }
             ));
-            report.push_str("~~~~text\n");
-            report.push_str(content);
-            if !content.ends_with('\n') {
-                report.push('\n');
-            }
-            report.push_str("~~~~\n\n");
+            push_code_block(&mut report, "text", content);
         }
     }
 
@@ -588,12 +584,22 @@ fn build_log_tail(chronological: &str, session_id: &str) -> (String, usize) {
     (text, selected.len())
 }
 
-fn push_code_fence(report: &mut String, info: &str) {
-    for _ in 0..3 {
-        report.push('\u{60}');
-    }
+// A pasted triple-backtick or a multiline log entry must not break out
+// of the report's literal block when previewed as Markdown.
+fn push_code_block(report: &mut String, info: &str, body: &str) {
+    let width = body.lines().map(|line| {
+        line.trim_start().bytes().take_while(|&c| c == b'\x60').count()
+    }).max().unwrap_or(0);
+    let fence = "\u{60}".repeat(width.max(2) + 1);
+    report.push_str(&fence);
     report.push_str(info);
     report.push('\n');
+    report.push_str(body);
+    if !body.ends_with('\n') {
+        report.push('\n');
+    }
+    report.push_str(&fence);
+    report.push_str("\n\n");
 }
 
 fn capture_runtime() -> RuntimeEnvironment {
@@ -627,6 +633,7 @@ fn capture_runtime() -> RuntimeEnvironment {
         inflight: debug_log::inflight_summary(),
         acp: crate::acp::pipeline_summary(),
         home: user_home(),
+        machine: env::var("COMPUTERNAME").ok(),
         source_version: embedded_source_version(),
         source_version_note: source_version_note(),
     }
@@ -723,68 +730,6 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| "dev.log".to_string())
 }
 
-fn sanitize_value(value: &Value, home: Option<&Path>) -> (Value, usize) {
-    match value {
-        Value::String(text) => {
-            let (clean, count) = sanitize_text(text, home);
-            (Value::String(clean), count)
-        }
-        Value::Array(items) => {
-            let mut redactions = 0usize;
-            let clean = items
-                .iter()
-                .map(|item| {
-                    let (value, count) = sanitize_value(item, home);
-                    redactions += count;
-                    value
-                })
-                .collect();
-            (Value::Array(clean), redactions)
-        }
-        Value::Object(object) => {
-            let mut redactions = 0usize;
-            let mut clean = Map::with_capacity(object.len());
-            for (key, value) in object {
-                if is_secret_key(key) && !value.is_null() {
-                    clean.insert(key.clone(), Value::String("<redacted>".to_string()));
-                    redactions += 1;
-                    continue;
-                }
-                let (value, count) = sanitize_value(value, home);
-                redactions += count;
-                clean.insert(key.clone(), value);
-            }
-            (Value::Object(clean), redactions)
-        }
-        other => (other.clone(), 0),
-    }
-}
-
-fn is_secret_key(key: &str) -> bool {
-    let normalized: String = key
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    matches!(
-        normalized.as_str(),
-        "token"
-            | "accesstoken"
-            | "refreshtoken"
-            | "idtoken"
-            | "authtoken"
-            | "apikey"
-            | "xapikey"
-            | "password"
-            | "secret"
-            | "clientsecret"
-            | "privatekey"
-            | "authorization"
-            | "proxyauthorization"
-            | "cookie"
-    )
-}
-
 fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
     if needle.is_empty() || haystack.len() < needle.len() {
         return (haystack.to_string(), 0);
@@ -840,13 +785,14 @@ fn sanitize_text(input: &str, home: Option<&Path>) -> (String, usize) {
     }
 
     for pattern in redaction_patterns() {
-        redactions += pattern.find_iter(&text).count();
-        let replacement = if pattern.captures_len() > 1 {
-            "$1<redacted>"
-        } else {
-            "<redacted>"
-        };
-        text = pattern.replace_all(&text, replacement).into_owned();
+        let cleaned = pattern.replace_all(&text, |parts: &regex::Captures<'_>| {
+            redactions += 1;
+            let label = parts.get(1).map_or("", |m| m.as_str());
+            format!("{label}<redacted>")
+        });
+        if let std::borrow::Cow::Owned(value) = cleaned {
+            text = value;
+        }
     }
     (text, redactions)
 }
@@ -856,6 +802,9 @@ fn redaction_patterns() -> &'static [Regex] {
     PATTERNS
         .get_or_init(|| {
             [
+                r#"(?i)((?:\bprompt|\btranscript|\buser[-_]?message|\bmessage[-_]?body|\bchat[-_]?text|\bcomputername|\bhostname)["']?\s*[:=]\s*)[^\r\n]+"#,
+                r#"(?i)(["'](?:key|api[-_]?key|token|secret|authorization|password|client[-_]?secret)["']\s*:\s*)"(?:\\.|[^"\\\r\n])*""#,
+                r#"(?i)\b(?:dpapi|plain):[a-z0-9+/=]{12,}"#,
                 r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
                 r#"(?i)((?:proxy[-_])?authorization["']?\s*[:=]\s*)(?:bearer\s+)?[^"'\s,;}\]]+"#,
                 r#"(?i)((?:set[-_])?cookie["']?\s*[:=]\s*)[^\r\n]+"#,
@@ -898,6 +847,7 @@ mod tests {
             inflight: "<none>".to_string(),
             acp: "sessions=0".to_string(),
             home: Some(PathBuf::from("C:\\Users\\alice")),
+            machine: Some("Sample-Windows-01".into()),
             source_version: None,
             source_version_note:
                 "Source revision is not embedded in this build; only the running binary version is known."
@@ -1025,6 +975,57 @@ mod tests {
         assert!(bundle.log_tail.len() <= TRIAGE_TAIL_BYTES + 128);
         assert!(bundle.report.contains("- App (installed): 9.9.9 (debug)"));
         assert!(bundle.report.contains("- Source revision: unknown ("));
+    }
+
+    #[test]
+    fn bundle_filters_ui_fields_and_scrubs_all_written_files() {
+        let root = allocate_bundle_dir(&std::env::temp_dir()).unwrap();
+        let first = allocate_bundle_dir(&root).unwrap();
+        let second = allocate_bundle_dir(&root).unwrap();
+        assert_ne!(first, second);
+        let request = DiagnosticReportRequest {
+            schema_version: 1,
+            summary: "retry\n\u{60}\u{60}\u{60}\npassword=sample-secret-a".into(),
+            ui_state: json!({
+                "activeSession": {
+                    "id": "session-27", "cwd": "internal-customer", "modelId": ["unexpected-data"],
+                    "agent": { "id": "codex", "messages": ["sample-body-a"] }
+                },
+                "transcript": "sample-body-b",
+                "client": {"locale":"zh-CN", "customField":"private-field"},
+                "agentVersions": [{"id":"codex", "note":"Sample-Windows-01", "key":"private-key-value"}]
+            }),
+        };
+        let content = concat!(
+            "[1] [warn] [acp] session=session-27 retry in D:\\internal-customer\\src\\lib.rs\n",
+            "[2] [error] [acp] sample-WINDOWS-01 timeout | prompt=sample-body-c with spaces\n",
+            "[3] [warn] [acp] {\"key\":\"sample-secret-b with spaces\"}\n",
+            "[4] [warn] [acp] dpapi:dGVzdC1zYW1wbGU=\n",
+            "[5] [error] [acp] C:\\Users\\alice\\private-name\\draft.txt\n",
+            "[6] [warn] [acp] connection refused https://service.local/?token=sample-secret-c\n"
+        );
+        let logs = LogBundle {
+            files: vec![LogFile {
+                name: "dev.log".into(), size: content.len() as u64, shown_bytes: content.len(),
+                truncated: false, content: content.into(),
+            }],
+            issues: vec!["hostname=sample-issue-host".into()],
+        };
+        let bundle = render_bundle_with(&request, fake_runtime(), logs).unwrap();
+        write_bundle_at(&first, &bundle).unwrap();
+        for name in ["report.md", "manifest.json", "log-tail.txt"] {
+            let body = fs::read_to_string(first.join(name)).unwrap().to_ascii_lowercase();
+            for sample in ["internal-customer", "sample-body", "sample-secret", "private-field",
+                "sample-windows-01", "unexpected-data", "private-key-value", "alice", "private-name",
+                "sample-issue-host", "dgvzdc1zyw1wbgu"] {
+                assert!(!body.contains(sample), "{name} exposed {sample}");
+            }
+        }
+        let manifest: Value = serde_json::from_str(&bundle.manifest_json).unwrap();
+        assert_eq!(manifest["uiState"]["activeSession"]["agent"]["id"], "codex");
+        assert!(bundle.log_tail.contains("connection refused"));
+        assert!(bundle.report.contains("\u{60}\u{60}\u{60}\u{60}text"));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

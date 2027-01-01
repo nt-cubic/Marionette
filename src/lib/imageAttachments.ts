@@ -1,6 +1,6 @@
 /** Image attachments + annotations for Composer pills and You cards. */
 
-import { t } from "./i18n";
+import { getLocale, translateFor } from "./i18n";
 
 export type ImagePointAnnotation = {
   id: string;
@@ -212,20 +212,20 @@ export function mergeImageAttachments(
 }
 
 /** Text block for session/prompt describing marks on one or more images. */
-export function formatImageMarksForSend(attachments: ImageAttachment[]): string {
+export function formatImageMarksForSend(attachments: ImageAttachment[], locale = getLocale()): string {
   const blocks: string[] = [];
   let n = 0;
   for (const att of attachments) {
-    if (att.marks.length === 0) continue;
+    if (!att.marks?.length) continue;
     for (const m of att.marks) {
       n += 1;
       if (m.kind === "point") {
         blocks.push(
-          `${n}. ${att.name} @ (${m.nx.toFixed(3)}, ${m.ny.toFixed(3)})\n${t("annotations.commentLine", { comment: m.comment.trim() })}`,
+          `${n}. ${att.name} @ (${m.nx.toFixed(3)}, ${m.ny.toFixed(3)})\n${translateFor(locale, "annotations.commentLine", { comment: m.comment.trim() })}`,
         );
       } else {
         blocks.push(
-          `${n}. ${att.name} rect (${m.nx.toFixed(3)}, ${m.ny.toFixed(3)}, ${m.nw.toFixed(3)}×${m.nh.toFixed(3)})\n${t("annotations.commentLine", { comment: m.comment.trim() })}`,
+          `${n}. ${att.name} rect (${m.nx.toFixed(3)}, ${m.ny.toFixed(3)}, ${m.nw.toFixed(3)}×${m.nh.toFixed(3)})\n${translateFor(locale, "annotations.commentLine", { comment: m.comment.trim() })}`,
         );
       }
     }

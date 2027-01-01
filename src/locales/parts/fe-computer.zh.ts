@@ -2,7 +2,11 @@
 export const zh = {
   "computer.title": "Computer Use · 共享窗口",
   "computer.hint":
-    "共享后 agent 可以看到（只读）或操作（点击/输入）对应窗口。agent 主动请求时会在对话里弹权限卡；这里是你手动发起的入口。",
+    "选择「只读」允许 Agent 查看窗口，选择「可操作」还允许点击和输入。Agent 主动请求权限时，你可以在对话里确认。",
+  "computer.desktopOnly": "请在提线木偶桌面客户端中查看和共享窗口。",
+  "computer.loading": "正在读取窗口共享状态…",
+  "computer.readFailed": "无法确认共享状态。请刷新后重试，仍可使用「全部停止」。",
+  "computer.stopFailed": "无法确认是否已停止共享。请再次点击「全部停止」，然后刷新核对。",
   "computer.installIntro": "首次使用需要下载操作引擎（约 35MB，来自开源项目 trycua/cua，SHA-256 校验后安装到 ~/.marionette/cua/）。不用这个功能就不会下载。",
   "computer.installButton": "下载并安装引擎",
   "computer.progressMb": "下载中 {done} / {total} MB",

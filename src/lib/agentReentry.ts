@@ -17,6 +17,7 @@
  * nothing here keys on them.
  */
 
+import { eventTimeMs } from "./sessionOrder";
 import type { SessionEvent } from "./types";
 import { findLastTurnContentIndexForSession } from "./acpTranscript";
 
@@ -91,7 +92,7 @@ export function sealAgentSegmentForIdle(
   if (idx < 0) return events;
   const last = events[idx]!;
   if (last.type === "assistant_message" && last.durationMs == null) {
-    const started = Date.parse(last.createdAt);
+    const started = eventTimeMs(last.createdAt);
     const durationMs =
       Number.isFinite(started) && started > 0 ? Math.max(0, endedAtMs - started) : 0;
     const next = [...events];

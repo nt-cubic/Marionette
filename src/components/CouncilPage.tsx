@@ -635,8 +635,9 @@ function CouncilSetupView(props: { prefill?: string; onBack: () => void; onCreat
     setDrafts(next);
     setRounds(tpl.rounds);
     setActiveTpl(tpl.id);
-    if (tpl.strongestSeatHint) {
-      showToast({ text: t("council.templates.strongestHint", { hint: tpl.strongestSeatHint }) });
+    const hint = tpl.builtin && tpl.strongestSeatHintKey ? t(tpl.strongestSeatHintKey) : tpl.strongestSeatHint;
+    if (hint) {
+      showToast({ text: t("council.templates.strongestHint", { hint }) });
     }
   };
 

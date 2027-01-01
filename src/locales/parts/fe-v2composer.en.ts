@@ -2,8 +2,7 @@ import type { zh } from "./fe-v2composer.zh";
 
 export const en = {
   "v2composer.placeholder": "Message {agent} · / commands · Tab cycles mode",
-  "v2composer.warming": "Agent connecting in background… keep typing",
-  "v2composer.warmingToast": "Agent connecting in background…",
+  "v2composer.warming": "Connecting to the agent… You can keep typing.",
   "v2composer.expand": "Expand input",
   "v2composer.collapse": "Collapse input",
   "v2composer.resize": "Drag to resize",

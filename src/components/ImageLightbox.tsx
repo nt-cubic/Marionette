@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import { useModalFocus } from "./DialogShell";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useT } from "../lib/i18n";
@@ -28,20 +29,14 @@ export function ImageLightbox({
   const t = useT();
   const { dragging, stageStyle, stageProps } = usePanZoom();
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  const dialog = useRef<HTMLDivElement>(null);
+  useModalFocus(dialog, onClose);
 
   return createPortal(
     <div
       className="image-lightbox"
+      ref={dialog}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={alt || caption || t("lightbox.image")}

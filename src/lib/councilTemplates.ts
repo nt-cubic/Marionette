@@ -7,6 +7,8 @@
  * 模板的名称与描述走 i18n。成员 displayName 同理(它是人设的一部分)。
  */
 
+import type { DictKey } from "./i18n";
+
 export interface TemplateMember {
   displayName: string;
   role: string;
@@ -23,6 +25,7 @@ export interface TeamTemplate {
   rounds: number;
   builtin: boolean;
   /** 建议把哪个座位配最强模型(人话提示)。 */
+  strongestSeatHintKey?: DictKey;
   strongestSeatHint?: string;
 }
 
@@ -36,7 +39,7 @@ export const BUILTIN_TEMPLATES: TeamTemplate[] = [
     name: "builtin:standard",
     builtin: true,
     rounds: 2,
-    strongestSeatHint: "批判性评审(主席)",
+    strongestSeatHintKey: "council.templates.strongest.standard",
     members: [
       {
         displayName: "系统架构师",
@@ -63,7 +66,7 @@ export const BUILTIN_TEMPLATES: TeamTemplate[] = [
     name: "builtin:sanguosha",
     builtin: true,
     rounds: 2,
-    strongestSeatHint: "主公(主席)与反贼建议配最强模型",
+    strongestSeatHintKey: "council.templates.strongest.sanguosha",
     members: [
       {
         displayName: "主公",
@@ -102,7 +105,7 @@ export const BUILTIN_TEMPLATES: TeamTemplate[] = [
     name: "builtin:regency",
     builtin: true,
     rounds: 2,
-    strongestSeatHint: "太师必须配最强模型(主席仅是名义上的)",
+    strongestSeatHintKey: "council.templates.strongest.regency",
     members: [
       {
         displayName: "幼太后",
@@ -129,7 +132,7 @@ export const BUILTIN_TEMPLATES: TeamTemplate[] = [
     name: "builtin:research",
     builtin: true,
     rounds: 2,
-    strongestSeatHint: "首席研究员(主席)与资深评审建议配最强模型",
+    strongestSeatHintKey: "council.templates.strongest.research",
     members: [
       {
         displayName: "首席研究员",

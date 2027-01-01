@@ -186,13 +186,7 @@ pub(crate) fn shape_models_list(
     if !live.is_empty() {
         let matched: Vec<_> = live
             .iter()
-            .filter(|model| {
-                terms.is_empty()
-                    || terms.iter().all(|term| {
-                        model.id.to_ascii_lowercase().contains(term)
-                            || model.label.to_ascii_lowercase().contains(term)
-                    })
-            })
+            .filter(|model| crate::delegation_routing::matches_model(&terms, &model.id, Some(&model.label)))
             .collect();
         let total = matched.len();
         let models: Vec<Value> = matched
@@ -213,36 +207,38 @@ pub(crate) fn shape_models_list(
             },
         });
     }
-    let bridge: Vec<Value> = engine
-        .iter()
-        .filter(|(id, _, _)| {
-            terms.is_empty()
-                || terms
-                    .iter()
-                    .all(|term| id.to_ascii_lowercase().contains(term))
-        })
-        .filter_map(|(id, context_window, max_output)| {
-            native_bridge_model_id_for(agent_id, id).map(|native| {
-                json!({
-                    "id": native,
-                    "engineModel": id,
-                    "contextWindow": context_window,
-                    "maxOutput": max_output,
-                })
-            })
-        })
-        .take(MODELS_LIST_CAP)
-        .collect();
-    let note = if bridge.is_empty() {
-        "No live catalog was available and this agent has no matching shared-engine models."
+    let mut bridge = Vec::new();
+    let mut total = 0;
+    for (id, context_window, max_output) in engine {
+        if !crate::delegation_routing::matches_model(&terms, id, None) {
+            continue;
+        }
+        let Some(native) = native_bridge_model_id_for(agent_id, id) else {
+            continue;
+        };
+        total += 1;
+        if bridge.len() < MODELS_LIST_CAP {
+            bridge.push(json!({
+                "id": native,
+                "engineModel": id,
+                "contextWindow": context_window,
+                "maxOutput": max_output,
+            }));
+        }
+    }
+    let note = if total > MODELS_LIST_CAP {
+        format!("Matched {total} bridge models. Showing the first {MODELS_LIST_CAP}. Add search terms to narrow the list.")
+    } else if bridge.is_empty() {
+        "No live catalog was available and this agent has no matching shared-engine models.".to_string()
     } else {
-        "No live catalog was available. bridgeModels are shared-engine models accepted by this agent."
+        "No live catalog was available. bridgeModels are shared-engine models accepted by this agent.".to_string()
     };
     json!({
         "source": "engine",
         "models": [],
         "bridgeModels": bridge,
-        "truncated": false,
+        "total": total,
+        "truncated": total > MODELS_LIST_CAP,
         "note": note,
     })
 }
@@ -259,11 +255,14 @@ pub(crate) fn models_list(app: &AppHandle, agent_id: &str, search: Option<&str>)
         .as_ref()
         .map(|caps| caps.models.as_slice())
         .unwrap_or(&empty);
-    let (catalog, _) = crate::engine::catalog_direct_or_cached_entries();
-    let engine: Vec<(String, u64, u64)> = catalog
-        .iter()
-        .map(|row| (row.id.clone(), row.context_window, row.max_output))
-        .collect();
+    let (catalog, offline) = crate::engine::catalog_direct_or_cached_entries();
+    let engine = if live_models.is_empty() {
+        catalog.iter()
+            .map(|row| (row.id.clone(), row.context_window, row.max_output))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let mut shaped = shape_models_list(agent_id, live_models, &engine, search);
     if let Some(object) = shaped.as_object_mut() {
         object.insert("ok".into(), Value::Bool(true));
@@ -273,31 +272,31 @@ pub(crate) fn models_list(app: &AppHandle, agent_id: &str, search: Option<&str>)
             .split_whitespace()
             .map(|term| term.to_ascii_lowercase())
             .collect();
-        let engine_models: Vec<_> = catalog
-            .iter()
-            .filter(|row| {
-                terms.is_empty()
-                    || terms
-                        .iter()
-                        .all(|term| row.id.to_ascii_lowercase().contains(term))
-            })
-            .take(MODELS_LIST_CAP)
+        let matching: Vec<_> = catalog.iter()
+            .filter(|row| crate::delegation_routing::matches_model(&terms, &row.id, None))
+            .collect();
+        let engine_models: Vec<_> = matching.iter().take(MODELS_LIST_CAP)
             .map(|row| {
                 json!({ "model": row.id, "contextWindow": row.context_window,
                 "maxOutput": row.max_output, "images": row.images })
             })
             .collect();
-        object.insert("engineModels".into(), json!(engine_models));
-        if let Ok(routing) = crate::delegation_routing::Routing::load() {
-            let rows = routing.model_rows(app, agent_id, &catalog);
-            object.insert(
-                "routesTruncated".into(),
-                json!(rows.len() > MODELS_LIST_CAP),
-            );
-            object.insert(
-                "routes".into(),
-                json!(rows.into_iter().take(MODELS_LIST_CAP).collect::<Vec<_>>()),
-            );
+        object.insert("engineModels".into(), Value::Array(engine_models));
+        object.insert("engineOffline".into(), json!(offline));
+        object.insert("engineTotal".into(), json!(matching.len()));
+        object.insert("engineTruncated".into(), json!(matching.len() > MODELS_LIST_CAP));
+        match crate::delegation_routing::Routing::load() {
+            Ok(routing) => {
+                let (rows, count) = routing.matching_model_rows(
+                    agent_id, live_models, &catalog, &terms, MODELS_LIST_CAP,
+                );
+                object.insert("routesTotal".into(), json!(count));
+                object.insert("routesTruncated".into(), json!(count > MODELS_LIST_CAP));
+                object.insert("routes".into(), Value::Array(rows));
+            }
+            Err(error) => {
+                object.insert("routesError".into(), json!(error.code));
+            }
         }
     }
     shaped
@@ -312,6 +311,7 @@ fn tool(name: &str, description: &str, required: &[&str], properties: Value) -> 
 }
 
 pub fn tool_schemas() -> Value {
+    let limits = crate::chief::budget::DelegationPolicy::load().unwrap_or_default().hint();
     json!([
         tool(
             AGENTS_LIST,
@@ -330,7 +330,7 @@ pub fn tool_schemas() -> Value {
         ),
         tool(
             DELEGATE_TASK,
-            "Start one delegated child with `goal`; the child never sees this conversation. Prefer this for cross-provider/cross-harness work, another model, explicit settings, worktree isolation or background work. Same-provider foreground work can use the parent harness's native subagent tool. Results arrive as coalesced host events; do not poll.",
+            &format!("Start one delegated child with `goal`; the child never sees this conversation. Prefer this for cross-provider/cross-harness work, another model, explicit settings, worktree isolation or background work. Same-provider foreground work can use the parent harness's native subagent tool. Results arrive as coalesced host events; do not poll. {limits}"),
             &["goal"],
             json!({
                 "requestId": { "type": "string", "description": "Optional idempotency key. The host generates one when omitted." },
@@ -358,12 +358,14 @@ pub fn tool_schemas() -> Value {
                 "isolation": { "type": "string", "enum": ["shared", "worktree"], "description": "Use worktree for concurrent writers. Read-only research can share the parent checkout." },
                 "mode": { "type": "string", "enum": ["async", "wait"], "description": "Default async. wait only when the current turn needs the result; a timeout does not cancel the child." },
                 "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 45000, "description": "wait-mode timeout only, at most 45 seconds." },
-                "maxRuntimeMinutes": { "type": "integer", "minimum": 1, "maximum": 480, "description": "Legacy wall-clock budget alias." },
+                "maxRuntimeMinutes": { "type": "integer", "minimum": 1, "maximum": 480 },
+                "maxToolCalls": { "type": "integer", "minimum": 1, "maximum": 500 },
                 "budget": {
                     "type": "object",
-                    "description": "Optional host-enforced budget. Omit or use zero to inherit the target agent's routing budget; unlimited only when neither layer sets a cap.",
+                    "description": "Host limits. Omitted fields inherit task policy and routing caps. Only the user can extend an active budget.",
                     "properties": {
-                        "maxModelCalls": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                        "maxToolCalls": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "maxModelCalls": { "type": "integer", "minimum": 0, "maximum": 100000 },
                         "maxRuntimeMinutes": { "type": "integer", "minimum": 0, "maximum": 480 },
                         "maxCostUsd": { "type": "number", "minimum": 0 }
                     }
@@ -442,6 +444,7 @@ struct DelegateOptions {
     mode: String,
     timeout_ms: u64,
     runtime_minutes: Option<u32>,
+    max_tool_calls: Option<u32>,
     max_model_calls: u32,
     max_cost_usd: f64,
 }
@@ -545,6 +548,13 @@ fn parse_delegate_options(args: &Value) -> Result<DelegateOptions, Value> {
         .or_else(|| args.get("maxRuntimeMinutes").and_then(Value::as_u64))
         .filter(|minutes| *minutes > 0)
         .map(|minutes| minutes.clamp(1, 480) as u32);
+    let max_tool_calls = budget
+        .and_then(|values| values.get("maxToolCalls"))
+        .or_else(|| args.get("maxToolCalls"))
+        .map(|v| v.as_u64().filter(|n| (1..=500).contains(n))
+            .map(|n| n as u32)
+            .ok_or_else(|| envelope_reject("bad_request", "maxToolCalls must be an integer from 1 to 500.")))
+        .transpose()?;
     let max_model_calls = budget
         .and_then(|budget| budget.get("maxModelCalls"))
         .and_then(Value::as_u64)
@@ -567,6 +577,7 @@ fn parse_delegate_options(args: &Value) -> Result<DelegateOptions, Value> {
         mode,
         timeout_ms,
         runtime_minutes,
+        max_tool_calls,
         max_model_calls,
         max_cost_usd,
     })
@@ -1176,6 +1187,10 @@ pub fn delegate_task(app: &AppHandle, session_id: &str, args: &Value) -> Value {
         Ok(target) => target,
         Err(error) => return envelope_reject(error.code, &error.note),
     };
+    let limits = match crate::chief::budget::DelegationPolicy::load() {
+        Ok(limits) => limits.snapshot(options.max_tool_calls, options.runtime_minutes),
+        Err(reason) => return envelope_reject("budget_unavailable", &reason),
+    };
     let (routed_model_calls, routed_cost_usd) = routing.task_budget(&target.agent_id);
     let now = crate::chief::types::now_ms();
     let routed_provider = target
@@ -1191,6 +1206,8 @@ pub fn delegate_task(app: &AppHandle, session_id: &str, args: &Value) -> Value {
         title,
         goal: role_prompt(options.role.as_deref(), &goal),
         project_id,
+        // Ordinary delegates inherit their parent's group through lineage.
+        space_id: None,
         worker_session_id: None,
         agent_id: target.agent_id,
         model: target.model,
@@ -1223,6 +1240,7 @@ pub fn delegate_task(app: &AppHandle, session_id: &str, args: &Value) -> Value {
         workspace_mode: options.workspace_mode.clone(),
         workspace_path: None,
         workspace_branch: None,
+        budget: Some(limits),
         max_model_calls: if options.max_model_calls > 0 {
             options.max_model_calls
         } else {
@@ -1312,7 +1330,7 @@ pub fn delegate_task(app: &AppHandle, session_id: &str, args: &Value) -> Value {
                 &parent_sid,
                 &spawn_task_id,
                 remote_mode,
-                options.runtime_minutes,
+                None, // The task's live budget owns time limits, including extensions.
                 false,
             );
         })
@@ -1620,6 +1638,19 @@ fn task_transcript(
     }))
 }
 
+fn ensure_controllable(task: &crate::chief::types::Task) -> Result<(), String> {
+    if task.budget.as_ref().is_some_and(|b| b.blocked()) {
+        return Err(crate::ts!(
+            "已到预算上限。只有用户能在任务卡上决定是否继续。",
+            "Budget reached. Only the user can continue this task from its card."
+        ));
+    }
+    if task.status.is_terminal() || task.status == TaskStatus::Interrupted { return Err(crate::ts!(
+        "任务已结束。", "This task has ended."
+    )); }
+    Ok(())
+}
+
 fn interrupt_task(app: &AppHandle, task_id: &str, reason: &str) -> Result<Value, String> {
     let task =
         crate::chief::store::find_task(task_id).ok_or_else(|| format!("任务不存在：{task_id}"))?;
@@ -1640,6 +1671,7 @@ fn interrupt_task(app: &AppHandle, task_id: &str, reason: &str) -> Result<Value,
         let Some(task) = tasks.iter_mut().find(|t| t.task_id == task_id) else {
             return Err("任务不存在。".to_string());
         };
+        ensure_controllable(task)?;
         task.status = TaskStatus::WaitingUser;
         task.waiting_reason = Some("user_interrupt".to_string());
         task.retry_at = None;
@@ -1699,15 +1731,17 @@ fn send_task(
         return Err("worker 进程已退出，无法发消息。".to_string());
     }
     crate::delegation_routing::check_task(&task).map_err(|error| error.note)?;
+    ensure_controllable(&task)?;
     if interrupt && !crate::chief::runner::turn_idle_now(app, &worker_sid) {
-        let _ = crate::chief::store::with_tasks(|tasks| {
+        crate::chief::store::with_tasks(|tasks| {
             if let Some(task) = tasks.iter_mut().find(|t| t.task_id == task_id) {
+                ensure_controllable(task)?;
                 task.status = TaskStatus::WaitingUser;
                 task.waiting_reason = Some("user_interrupt".to_string());
                 task.updated_at = now_unix_ms();
             }
             Ok(())
-        });
+        })?;
         crate::chief::runner::cancel_turn(app, &worker_sid);
         let _ = crate::chief::runner::wait_turn_idle_checked(app, &worker_sid, 8_000, || true);
     }
@@ -1716,6 +1750,7 @@ fn send_task(
         let Some(task) = tasks.iter_mut().find(|t| t.task_id == task_id) else {
             return Err("任务不存在。".to_string());
         };
+        ensure_controllable(task)?;
         task.status = TaskStatus::Running;
         task.waiting_reason = None;
         task.turn_count = task.turn_count.saturating_add(1);
@@ -1846,6 +1881,13 @@ pub fn delegate_send(app: &AppHandle, session_id: &str, args: &Value) -> Value {
 }
 
 /// 界面用：打断当前回合，任务保留。
+#[tauri::command(async)]
+pub fn delegation_budget_action(
+    app: AppHandle, task_id: String, revision: u32, action: String,
+) -> Result<Value, String> {
+    crate::chief::broker::guard::control(&app, &task_id, revision, &action)
+}
+
 #[tauri::command(async)]
 pub fn delegation_interrupt_task(app: AppHandle, task_id: String) -> Result<Value, String> {
     interrupt_task(&app, &task_id, "用户打断当前回合")
@@ -1995,6 +2037,16 @@ mod tests {
         assert!(text.contains("omit model"));
         // 失败带回清单 = 照清单重派一次的邀请
         assert!(text.contains("one corrected retry"));
+    }
+
+    #[test]
+    fn tool_budget_accepts_both_forms_and_rejects_mistakes() {
+        for key in [json!({"maxToolCalls":9}), json!({"budget":{"maxToolCalls":9}})] {
+            assert_eq!(parse_delegate_options(&key).unwrap().max_tool_calls, Some(9));
+        }
+        for bad in [json!(0), json!(501), json!("9"), json!(1.2)] {
+            assert!(parse_delegate_options(&json!({"maxToolCalls":bad})).is_err());
+        }
     }
 
     #[test]
@@ -2229,6 +2281,21 @@ mod tests {
         assert_eq!(clipped["models"].as_array().unwrap().len(), MODELS_LIST_CAP);
         assert_eq!(clipped["total"], MODELS_LIST_CAP + 25);
         assert_eq!(clipped["truncated"], true);
+        let cold: Vec<_> = (0..350)
+            .map(|index| (format!("opencode-go/model-{index}"), 128_000, 8_000))
+            .collect();
+        let bridge = shape_models_list("codex", &[], &cold, None);
+        assert_eq!(bridge["bridgeModels"].as_array().unwrap().len(), MODELS_LIST_CAP);
+        assert_eq!(bridge["total"], 350);
+        assert_eq!(bridge["truncated"], true);
+        assert!(bridge["note"].as_str().unwrap().contains("300"));
+        let tail = shape_models_list("codex", &[], &cold, Some("GO  model-349"));
+        assert_eq!(tail["bridgeModels"][0]["id"], "opencode-go/model-349");
+        assert_eq!(tail["total"], 1);
+        assert_eq!(tail["truncated"], false);
+        let empty = shape_models_list("codex", &[], &cold, Some("no-match"));
+        assert_eq!(empty["total"], 0);
+        assert_eq!(empty["truncated"], false);
         let searched = shape_models_list("opencode", &long, &engine, Some("model-1"));
         assert!(searched["models"].as_array().unwrap().len() <= MODELS_LIST_CAP);
         assert!(searched["models"]

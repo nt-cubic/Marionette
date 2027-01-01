@@ -182,3 +182,20 @@
 :root[data-style="soft"] .event-list .subtask-card__title {
   font-size: 13px;
 }
+
+.subtask-card__progress {
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--hairline);
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: var(--type-secondary);
+  line-height: var(--leading-secondary);
+}
+.subtask-card__reply { flex-wrap: wrap; }
+.subtask-card__reply [role="alert"] {
+  width: 100%;
+  color: var(--red);
+  font-size: var(--type-secondary);
+  overflow-wrap: anywhere;
+}

@@ -1,6 +1,9 @@
+import { cleanImages, promptTarget, visiblePaths } from "./promptMetadata";
+import { navigationPrompt } from "./promptPresentation";
 import type { RelayMeta } from "./links";
 import { cleanAssistantText, stripSectionMarkers } from "./markdownText";
 import { renderToolCompactText } from "./acpTranscript";
+import { readCompactionState, compactionTitle, compactionText } from "./compaction";
 import type { SessionEvent } from "./types";
 import { parseWebReply } from "./webReply";
 import { t } from "./i18n";
@@ -49,7 +52,18 @@ function normalizePersistableEvent(event: SessionEvent): SessionEvent {
   const cached = persistableEventCache.get(event);
   if (cached) return cached;
   let normalized: SessionEvent = event;
-  if (event.type === "assistant_message") {
+  if (event.type === "user_message" && (event.attachments?.length || event.promptTargets?.length ||
+      event.text.includes("<marionette-session-reference ") || event.text.includes("[Marionette subagent targets"))) {
+    // Persist just the visible search projection for rich prompts. Do not load
+    // this derived field into live turns or replay it to an agent. The index
+    // reads at most 8k Unicode scalars; avoid duplicating a whole long paste.
+    const display = navigationPrompt(event);
+    if (display !== event.text) {
+      const searchText = display.length <= 8000 ? display : Array.from(display.slice(0, 16000)).slice(0, 8000).join("");
+      const indexed = { ...event, searchText };
+      normalized = indexed;
+    }
+  } else if (event.type === "assistant_message") {
     const cleaned = cleanAssistantText(event.text);
     if (cleaned !== event.text) normalized = { ...event, text: cleaned };
   } else if (event.type === "thought") {
@@ -166,7 +180,13 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
           ? { turnStats: parseTurnStats(e.turnStats), webReply: parseWebReply(e.webReply) }
           : {}),
         ...(type === "user_message" && Array.isArray(e.attachments)
-          ? { attachments: e.attachments as import("./imageAttachments").ImageAttachment[] }
+          ? { attachments: cleanImages(e.attachments) }
+          : {}),
+        ...(type === "user_message" && Array.isArray(e.promptTargets)
+          ? { promptTargets: e.promptTargets.map(promptTarget).filter(target => target !== null) }
+          : {}),
+        ...(type === "user_message" && Array.isArray(e.filePaths)
+          ? { filePaths: visiblePaths(e.filePaths, text) }
           : {}),
         ...(type === "user_message" && e.forceWebSearch === true
           ? { forceWebSearch: true }
@@ -179,6 +199,7 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
       continue;
     }
     if (type === "notice") {
+      const compaction = readCompactionState(e.compaction);
       const severity =
         e.severity === "error" || e.severity === "warning" ? e.severity : "info";
       const title = typeof e.title === "string" ? e.title.trim() : "";
@@ -190,10 +211,11 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
       if (!text.trim()) continue;
       out.push({
         type: "notice",
+        ...(compaction ? { compaction } : e.localAction === "stop" && severity === "info" ? { localAction: "stop" as const } : {}),
         sessionId,
-        text,
+        text: compaction ? compactionText(compaction, description) : text,
         severity,
-        title,
+        title: compaction ? compactionTitle(compaction) : title,
         description,
         createdAt,
       });
@@ -259,6 +281,9 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
       out.push({
         type: "handoff_prepared",
         sessionId,
+        ...(typeof e.sourceAgentId === "string" ? { sourceAgentId: e.sourceAgentId } : {}),
+        ...(typeof e.sourceAgentLabel === "string" ? { sourceAgentLabel: e.sourceAgentLabel } : {}),
+        ...(typeof e.targetAgentLabel === "string" ? { targetAgentLabel: e.targetAgentLabel } : {}),
         targetAgentId: typeof e.targetAgentId === "string" ? e.targetAgentId : "",
         handoffPath: typeof e.handoffPath === "string" ? e.handoffPath : "",
         prompt: typeof e.prompt === "string" ? e.prompt : "",
@@ -366,6 +391,7 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
         planMarkdown: typeof e.planMarkdown === "string" ? e.planMarkdown : "",
         ...(options && options.length > 0 ? { options } : {}),
         status,
+        ...(status === "timeout" && e.endReason === "process_exit" ? {endReason: "process_exit" as const} : {}),
         ...(typeof e.decision === "string" ? { decision: e.decision } : {}),
         ...(typeof e.decisionLabel === "string" ? { decisionLabel: e.decisionLabel } : {}),
         ...(typeof e.feedback === "string" ? { feedback: e.feedback } : {}),
@@ -429,6 +455,7 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
         ...(typeof e.mode === "string" ? { mode: e.mode } : {}),
         questions,
         status,
+        ...(status === "timeout" && e.endReason === "process_exit" ? {endReason: "process_exit" as const} : {}),
         ...(answers && answers.length > 0 ? { answers } : {}),
         createdAt,
         ...(typeof e.answeredAt === "string" ? { answeredAt: e.answeredAt } : {}),
@@ -440,9 +467,21 @@ export function parseTranscriptEvents(raw: unknown[]): SessionEvent[] {
 
 export function titleFromUserText(text: string): string {
   const oneLine = stripInjectedPromptText(text).replace(/\s+/g, " ").trim();
-  if (!oneLine) return "New session";
+  if (!oneLine) return t("app.newConversation");
   if (oneLine.length <= 48) return oneLine;
-  return `${oneLine.slice(0, 46)}…`;
+  // Keep emoji (including joined emoji) and combining marks intact. Older
+  // WebViews without Intl.Segmenter still iterate by complete code points.
+  const Segmenter = (Intl as typeof Intl & {
+    Segmenter?: new () => { segment: (s: string) => Iterable<{ segment: string }> };
+  }).Segmenter;
+  const units = Segmenter ? new Segmenter().segment(oneLine) : oneLine;
+  let prefix = "", count = 0;
+  for (const unit of units) {
+    count++;
+    if (count <= 46) prefix += typeof unit === "string" ? unit : unit.segment;
+    if (count > 48) return prefix + "…";
+  }
+  return oneLine;
 }
 
 /**

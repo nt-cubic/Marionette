@@ -33,12 +33,12 @@ export function subscribeSendOnEnter(listener: (on: boolean) => void): () => voi
 const AUTO_ANNOTATE_STORAGE_KEY = "marionette-auto-annotate";
 const AUTO_ANNOTATE_EVENT = "marionette:auto-annotate";
 
-/** Default on: adding an image has always opened the annotator. */
+/** Inline attachment chips open the annotator on demand. Preserve explicit opt-in. */
 export function readAutoAnnotatePref(): boolean {
   try {
-    return window.localStorage.getItem(AUTO_ANNOTATE_STORAGE_KEY) !== "0";
+    return window.localStorage.getItem(AUTO_ANNOTATE_STORAGE_KEY) === "1";
   } catch {
-    return true;
+    return false;
   }
 }
 

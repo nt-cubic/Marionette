@@ -20,6 +20,7 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   text,
   live,
   messageKey,
+  literalSpecs,
   className,
 }: {
   text: string;
@@ -27,6 +28,7 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   live: boolean;
   /** Stable across remounts of the card: what was shown is remembered under it. */
   messageKey: string;
+  literalSpecs?: boolean;
   className?: string;
 }) {
   // Only replies that actually streamed during this mount need word-span
@@ -49,6 +51,7 @@ export const PacedMarkdown = memo(function PacedMarkdown({
   return (
     <MarkdownBody
       text={shown}
+      literalSpecs={literalSpecs}
       immediate={streaming}
       streaming={streaming}
       wordFade={everStreamed && !settle}

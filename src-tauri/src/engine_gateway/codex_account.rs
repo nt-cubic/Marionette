@@ -456,6 +456,10 @@ fn lock_cli_probe() -> std::sync::MutexGuard<'static, Option<CliProbe>> {
 /// CreateProcess 不认 `.cmd`；Go codexExecutable 还会看 npm/nvm/volta 等
 /// 安装位，这里只加 npm 默认前缀 `%APPDATA%\npm`，其余装位靠 PATH 覆盖）。
 fn codex_cli_candidates() -> Vec<std::path::PathBuf> {
+    // Tests use the isolated home and probe cache. Never launch a host CLI.
+    if cfg!(test) {
+        return Vec::new();
+    }
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
@@ -4236,8 +4240,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    static DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
-
     fn b64(v: &Value) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap())
     }
@@ -4441,11 +4443,7 @@ mod tests {
         reset_for_tests();
         // 测试默认走 HTTP（沿用旧默认语义）；WS 用例显式 WsEnv::on() 清掉它。
         std::env::set_var("MARIONETTE_CODEX_WS", "0");
-        let dir = std::env::temp_dir().join(format!(
-            "marionette-engine-codex-{}-{}",
-            std::process::id(),
-            DIR_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = crate::engine_gateway::fresh_test_dir("engine-codex");
         std::fs::create_dir_all(dir.join("magpie")).unwrap();
         std::fs::create_dir_all(dir.join("home")).unwrap();
         std::fs::write(dir.join("magpie").join("providers.json"), providers_json).unwrap();
@@ -4590,7 +4588,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert!(headers["user-agent"].starts_with("codex_cli_rs/"));
         assert!(mock.seen.lock().unwrap()[0]
             .path
-            .contains("client_version=0.169.1"));
+            .contains(&format!("client_version={CLIENT_VERSION}")));
 
         // 30s 缓存：第二次不再打后端
         let hits = mock.hits();
@@ -5007,12 +5005,24 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"
         assert_eq!(newer_version("0.159.0", ""), "0.159.0");
         // 内置下限必须够新：后端只把 GPT-6.2 Sol / Astra 列给 0.166.0 起的客户端，
         // 本机没有任何 Codex 缓存时也得看得到（Go codexClientVersion 2026-11-18）。
+        let (_gateway, w) = world(r#"{"providers":[]}"#, "http://127.0.0.1:9/codex");
         assert_eq!(newer_version(CLIENT_VERSION, "0.166.0"), CLIENT_VERSION);
         assert_eq!(
             client_version(),
             CLIENT_VERSION,
             "no models_cache.json in the test home → the built-in floor"
         );
+        std::fs::write(
+            w.dir.join("home").join("models_cache.json"),
+            r#"{"client_version":"9.18.0"}"#,
+        )
+        .unwrap();
+        assert_eq!(client_version(), "9.18.0");
+        *lock_cli_probe() = Some(CliProbe {
+            at: Instant::now(),
+            v: Some("9.19.1".into()),
+        });
+        assert_eq!(client_version(), "9.19.1");
     }
 
     #[test]

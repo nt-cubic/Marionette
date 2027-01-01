@@ -294,32 +294,6 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
 }
 
-.message-outline__panel-head,
-.message-outline__panel-foot {
-  padding: 6px 10px;
-  color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: normal;
-  text-transform: none;
-  background: transparent;
-}
-
-.message-outline__panel-head {
-  border-bottom: 1px solid var(--hairline);
-}
-
-.message-outline__panel-head strong {
-  color: var(--text-strong);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.message-outline__panel-foot {
-  justify-content: center;
-  border-top: 1px solid var(--hairline);
-}
-
 /* ---- Accent, v2 final (2026-11-06) ---------------------------------------------------
    The active tab wears a 2px accent line on its top edge: the app's green marks "current"
    in the tab row the same way it does in the sidebar. */

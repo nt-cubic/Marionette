@@ -27,9 +27,7 @@
 :root[data-style="soft"] .event-list .activity-group.is-live {
   border-color: var(--line);
   background: var(--sunk);
-  box-shadow:
-    var(--sh-sunk),
-    inset 0 0 0 1px color-mix(in srgb, var(--agent-ink, var(--accent)) 35%, transparent);
+  box-shadow: var(--sh-sunk);
 }
 
 :root[data-style="soft"] .activity-group > .activity-panel > .activity-panel__summary {
@@ -459,9 +457,7 @@
   line-height: 1.55;
 }
 
-/* ── Fidelity pass (2026-12-04): You / Reply cards after the canvas .card ────
-   Column inset 18px, cards 11 14 11 16 inside a 1px line, head 12px (label 600,
-   time 11 faint) 4px above a 13/1.45 body in strong ink. */
+/* Align both roles on one text column and keep the identity rail at its edge. */
 :root[data-style="soft"] .session-view .event-list.event-list {
   margin-top: -2px;
   padding-left: 6px;
@@ -470,7 +466,7 @@
 
 :root[data-style="soft"] .event-list .event-card--user_message.event-card--user_message,
 :root[data-style="soft"] .event-list .event-card--assistant_message.event-card--assistant_message {
-  padding: 11px 14px 11px 16px;
+  padding: 12px 16px;
   line-height: 1.45;
 }
 
@@ -478,9 +474,9 @@
 :root[data-style="soft"] .event-list .event-card--assistant_message .event-card__type-row {
   min-height: 0;
   height: auto;
-  margin: 0 0 4px;
-  font-size: 12px;
-  line-height: 1.45;
+  margin: 0 0 6px;
+  font-size: var(--type-ui);
+  line-height: var(--leading-ui);
 }
 
 :root[data-style="soft"] .event-list .event-card--user_message .event-card__type {
@@ -505,9 +501,9 @@
 :root[data-style="soft"] .event-list .event-card--user_message .md-body,
 :root[data-style="soft"] .event-list .event-card--assistant_message .md-body {
   margin: 0;
-  color: var(--text-strong);
-  font-size: 13px;
-  line-height: 1.45;
+  color: var(--text);
+  font-size: var(--type-body);
+  line-height: var(--leading-body);
 }
 
 :root[data-style="soft"] .event-list .event-card--user_message .md-body__p,
@@ -516,7 +512,7 @@
   color: inherit;
 }
 
-/* Inline code (canvas .ic): JetBrains Mono 11.5, sunk chip, no outline. */
+/* Inline code uses the text baseline. */
 :root[data-style="soft"] .md-body :not(pre) > code {
   padding: 1px 5px;
   border: 0;
@@ -524,12 +520,13 @@
   background: var(--sunk);
   box-shadow: none;
   color: var(--text-strong);
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 11.5px;
+  font-family: var(--font-code);
+  font-size: .92em;
 }
 
-/* Folded process strip is 32px tall including its 1px edges. */
-:root[data-style="soft"] .event-list .activity-group:not(.is-live):not(:has(> .activity-panel[open]:not(.is-shutting))) {
+/* Keep the 28px tally centred even on the first frame of opening.
+   At scrollTop 0 there is no room to compensate a disappearing 2px inset. */
+:root[data-style="soft"] .event-list .activity-group:not(.is-live) {
   min-height: 32px;
   justify-content: center;
 }
@@ -707,6 +704,7 @@
   transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
 }
 
+:root[data-style="soft"] .session-view .message-outline.is-open,
 :root[data-style="soft"] .session-view:hover .message-outline,
 :root[data-style="soft"] .session-view .message-outline:focus-within {
   opacity: 1;

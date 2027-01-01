@@ -7,6 +7,7 @@
  * `npx tsx scripts/verify-prompt-draft-history.mts`.
  */
 
+import { promptSummary } from "./promptPresentation";
 import type { SessionEvent } from "./types";
 
 export const PROMPT_HISTORY_LIMIT = 200;
@@ -100,8 +101,8 @@ export function promptTextsFromEvents(events: readonly SessionEvent[]): string[]
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const event = events[i];
     if (!event || event.type !== "user_message") continue;
-    if (event.synthetic) continue;
-    const text = event.text ?? "";
+    if (event.synthetic || event.relay || !event.text) continue;
+    const text = promptSummary(event);
     if (!text.trim()) continue;
     out.push(text);
   }

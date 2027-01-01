@@ -8,6 +8,7 @@
  * actually have to parse — not an idealised reading of the ACP spec.
  */
 import assert from "node:assert/strict";
+import { contextReading } from "../src/lib/sessionInfo.ts";
 import {
   emptySessionUsage,
   applyGrokLiveContext,
@@ -399,6 +400,19 @@ check("with no usage_update, the turn total seeds contextUsed", () => {
     result: { _meta: { totalTokens: 12759, inputTokens: 12729, outputTokens: 29 } },
   });
   assert.equal(grok?.contextUsed, 12759);
+  assert.equal(contextReading(grok!).used, null, "a seeded turn does not measure the window");
+  const limit = applyModelContextSize(grok!, 50000)!;
+  assert.equal(contextReading(limit).pct, null);
+  assert.equal(contextReading(limit).modelLimit, true);
+  const live = mergeUsageFromAcp(limit, {params:{update:{sessionUpdate:"usage_update", used:12500}}})!;
+  assert.equal(contextReading(live).pct, 25);
+  const actual = mergeUsageFromAcp(live, {params:{update:{sessionUpdate:"usage_update", used:0, size:250000}}})!;
+  assert.equal(contextReading(actual).pct, 0);
+  assert.equal(contextReading(actual).modelLimit, false);
+  for (const value of [-1, 0.5, NaN, Infinity]) {
+    assert.equal(contextReading({...actual,contextSize:value}).pct,null);
+    assert.equal(contextReading({...actual,contextUsed:value}).used,null);
+  }
 });
 
 console.log("\nGrok account weekly credits (_x.ai/billing / TUI /usage)");
@@ -487,6 +501,11 @@ check("applies a model ceiling, but a live usage_update owns the number", () => 
   assert.equal(applied?.contextSize, 500000);
   // A model switch must be able to replace a model-derived size…
   assert.equal(applyModelContextSize(applied!, 123)?.contextSize, 123);
+  assert.equal(applyModelContextSize(applied!, undefined)?.contextSize, null);
+  const ignored = mergeUsageFromAcp(applied!, {params:{update:{sessionUpdate:"usage_update",size:-1,used:-3}}})!;
+  assert.equal(ignored.contextSize, 500000);
+  assert.equal(ignored.contextSizeSource, "model");
+  assert.equal(ignored.contextUsed,null);
   assert.equal(applyModelContextSize(undefined, 0), null, "0 is not a ceiling");
   assert.equal(applyModelContextSize(undefined, null), null);
   // …but never a size the agent measured itself.

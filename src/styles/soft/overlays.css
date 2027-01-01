@@ -67,6 +67,7 @@
 :root[data-style="soft"] .split-beside-menu:not(.appearance-menu),
 :root[data-style="soft"] .link-menu,
 :root[data-style="soft"] .browser-share-menu,
+:root[data-style="soft"] .project-tab-filter__menu,
 :root[data-style="soft"] .message-outline__panel,
 :root[data-style="soft"] .find-bar {
   border-color: transparent;

@@ -537,7 +537,7 @@ fn write_file_unlocked(
         return Err(format!("memory target 已被忘记，不能静默重写: {target}"));
     }
     let path = paths.root.join(target);
-    crate::storage::write_atomic(&path, body)?;
+    crate::storage::write_private_atomic(&path, body)?;
     let meta = MemoryFileMeta {
         path: target.to_string(),
         kind: kind.to_string(),
@@ -568,7 +568,9 @@ fn ensure_paths_and_files_unlocked(staff_id: &str) -> Result<MemoryPaths, String
         ("pinned.md", MAX_PINNED_BYTES, "pinned"),
         ("state.md", MAX_STATE_BYTES, "state"),
     ] {
-        if !paths.root.join(target).exists() && !is_tombstoned(&index, target) {
+        if !is_tombstoned(&index, target)
+            && !paths.root.join(target).try_exists().map_err(|e| e.to_string())?
+        {
             crate::storage::write_atomic(&paths.root.join(target), "")?;
             set_file_meta(
                 &mut index,
@@ -583,7 +585,7 @@ fn ensure_paths_and_files_unlocked(staff_id: &str) -> Result<MemoryPaths, String
             let _ = max_bytes;
         }
     }
-    if !paths.history.exists() {
+    if !paths.history.try_exists().map_err(|e| e.to_string())? {
         crate::storage::write_atomic(&paths.history, "")?;
     }
     save_index_unlocked(staff_id, &mut index)?;
@@ -614,10 +616,39 @@ pub fn read_pinned(staff_id: &str) -> Result<String, String> {
     read_file_unlocked(staff_id, "pinned.md", MAX_PINNED_BYTES)
 }
 
+/// A manual edit must still match the note the user started editing.
+/// Compare inside the same lock as proposal resolution and background updates.
+pub fn save_edit(staff_id: &str, layer: &str, expected: &str, body: &str) -> Result<(), String> {
+    let (target, limit) = match layer {
+        "pinned" => ("pinned.md", MAX_PINNED_BYTES),
+        "state" => ("state.md", MAX_STATE_BYTES),
+        _ => return Err(crate::ts!("未知记忆类型。", "Unknown memory type.")),
+    };
+    let _guard = MEMORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_paths_and_files_unlocked(staff_id)?;
+    if is_tombstoned(&read_index_unlocked(staff_id), target) {
+        return Err(crate::ts!("这份记忆已被清除。", "This note has been cleared."));
+    }
+    let current = read_file_unlocked(staff_id, target, limit)?;
+    if current == body {
+        return Ok(());
+    }
+    if current != expected {
+        return Err(crate::ts!(
+            "记忆已在别处更新。请核对最新内容，草稿仍在。",
+            "This note changed elsewhere. Review the latest version. Your draft is still here."
+        ));
+    }
+    write_file_unlocked(staff_id, target, layer, body, limit, Vec::new())?;
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn write_pinned(staff_id: &str, body: &str) -> Result<MemoryFileMeta, String> {
     write_pinned_with_source_refs(staff_id, body, Vec::new())
 }
 
+#[cfg(test)]
 pub fn write_pinned_with_source_refs(
     staff_id: &str,
     body: &str,
@@ -637,10 +668,12 @@ pub fn write_pinned_with_source_refs(
     )
 }
 
+#[cfg(test)]
 pub fn write_state(staff_id: &str, body: &str) -> Result<MemoryFileMeta, String> {
     write_state_with_source_refs(staff_id, body, Vec::new())
 }
 
+#[cfg(test)]
 pub fn write_state_with_source_refs(
     staff_id: &str,
     body: &str,
@@ -672,6 +705,7 @@ pub fn write_journal(staff_id: &str, date: &str, body: &str) -> Result<MemoryFil
     write_journal_with_source_refs(staff_id, date, body, Vec::new())
 }
 
+#[cfg(test)]
 pub fn write_journal_with_source_refs(
     staff_id: &str,
     date: &str,
@@ -701,15 +735,34 @@ pub fn append_journal_with_source_refs(
     entry: &str,
     source_refs: Vec<MemorySourceRef>,
 ) -> Result<MemoryFileMeta, String> {
-    let existing = read_journal(staff_id, date).unwrap_or_default();
+    // Concurrent workers can finish on the same day. Keep the read, append and
+    // write under one lock, and never turn an unreadable file into a blank one.
+    let target = journal_target(date)?;
+    let _guard = MEMORY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ensure_paths_and_files_unlocked(staff_id)?;
+    let existing = read_file_unlocked(staff_id, &target, MAX_JOURNAL_BYTES)?;
     let body = if existing.trim().is_empty() {
         entry.trim().to_string()
     } else {
         format!("{}\n\n{}", existing.trim_end(), entry.trim())
     };
-    write_journal_with_source_refs(staff_id, date, &body, source_refs)
+    let mut refs = normalize_source_refs(source_refs);
+    if let Some(meta) = read_index_unlocked(staff_id).files.iter().find(|meta| meta.path == target) {
+        for source in &meta.source_refs {
+            if refs.len() >= MAX_SOURCE_REFS {
+                break;
+            }
+            if !refs.contains(source) {
+                refs.push(source.clone());
+            }
+        }
+    }
+    write_file_unlocked(staff_id, &target, "journal", &body, MAX_JOURNAL_BYTES, refs)
 }
 
+#[cfg(test)]
 pub fn read_journal(staff_id: &str, date: &str) -> Result<String, String> {
     let target = journal_target(date)?;
     let _guard = MEMORY_LOCK
@@ -722,21 +775,8 @@ pub fn list_journal_dates(staff_id: &str) -> Result<Vec<String>, String> {
     let _guard = MEMORY_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let paths = ensure_paths_and_files_unlocked(staff_id)?;
-    let mut dates = Vec::new();
-    if let Ok(entries) = fs::read_dir(&paths.journal) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(date) = name.strip_suffix(".md") {
-                if valid_journal_date(date) {
-                    dates.push(date.to_string());
-                }
-            }
-        }
-    }
-    dates.sort();
-    dates.reverse();
-    Ok(dates)
+    ensure_paths_and_files_unlocked(staff_id)?;
+    list_journal_dates_unlocked(staff_id)
 }
 
 pub fn recall(staff_id: &str, recent_days: usize) -> Result<MemorySnapshot, String> {
@@ -778,13 +818,15 @@ pub fn recall(staff_id: &str, recent_days: usize) -> Result<MemorySnapshot, Stri
 fn list_journal_dates_unlocked(staff_id: &str) -> Result<Vec<String>, String> {
     let paths = paths(staff_id)?;
     let mut dates = Vec::new();
-    if let Ok(entries) = fs::read_dir(&paths.journal) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(date) = name.strip_suffix(".md") {
-                if valid_journal_date(date) {
-                    dates.push(date.to_string());
-                }
+    let unavailable = |_| crate::ts!(
+        "无法读取员工日志，请检查文件夹后重试。",
+        "Could not read the employee journal. Check the folder and retry."
+    );
+    for entry in fs::read_dir(&paths.journal).map_err(unavailable)? {
+        let name = entry.map_err(unavailable)?.file_name();
+        if let Some(date) = name.to_str().and_then(|s| s.strip_suffix(".md")) {
+            if valid_journal_date(date) {
+                dates.push(date.to_string());
             }
         }
     }
@@ -847,7 +889,7 @@ pub fn append_proposal(
     if body.len() as u64 > MAX_PROPOSALS_BYTES {
         return Err("proposal 区超过大小上限".to_string());
     }
-    crate::storage::write_atomic(&paths(staff_id)?.proposals, &body)?;
+    crate::storage::write_private_atomic(&paths(staff_id)?.proposals, &body)?;
     append_history_unlocked(
         staff_id,
         "proposal",
@@ -927,7 +969,7 @@ pub fn resolve_proposal(
     if body.len() as u64 > MAX_PROPOSALS_BYTES {
         return Err("proposal 区超过大小上限".to_string());
     }
-    crate::storage::write_atomic(&paths(staff_id)?.proposals, &body)?;
+    crate::storage::write_private_atomic(&paths(staff_id)?.proposals, &body)?;
     append_history_unlocked(
         staff_id,
         if accept {
@@ -1004,6 +1046,14 @@ pub fn forget(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     ensure_paths_and_files_unlocked(staff_id)?;
     let mut index = read_index_unlocked(staff_id);
+    // Explicitly forgetting a note also covers the backup produced by
+    // older builds. Do not touch archives on ordinary reads or dismissal.
+    let path = paths(staff_id)?.root.join(target);
+    match fs::remove_file(path.with_extension("json.bak")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(crate::ts!("旧记忆副本未能清除，请重试。", "Could not clear the previous copy. Retry.")),
+    }
     if is_tombstoned(&index, target) {
         return Ok(());
     }
@@ -1021,7 +1071,6 @@ pub fn forget(
             .as_str(),
         source_refs.clone(),
     )?;
-    let path = paths(staff_id)?.root.join(target);
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1184,11 +1233,55 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_task_entries_keep_sources_and_leave_unreadable_days_alone() {
+        let _guard = lock();
+        let root = sandbox("journal-parallel");
+        set_root_override_for_tests(Some(root.clone()));
+        let paths = ensure_staff_memory("staff_a").unwrap();
+        let date = "2027-01-01";
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let gate = &barrier;
+                scope.spawn(move || {
+                    let task = format!("task_{n}");
+                    gate.wait();
+                    append_journal_with_source_refs(
+                        "staff_a", date, &task, vec![MemorySourceRef::task(&task)],
+                    ).unwrap();
+                });
+            }
+        });
+        let body = read_journal("staff_a", date).unwrap();
+        let journal = recall("staff_a", 7).unwrap().recent_journals.remove(0);
+        assert_eq!(journal.meta.source_refs.len(), 8);
+        for n in 0..8 {
+            let id = format!("task_{n}");
+            assert_eq!(body.lines().filter(|s| *s == id.as_str()).count(), 1);
+            assert!(journal.meta.source_refs.contains(&MemorySourceRef::task(id)));
+        }
+        let file = paths.journal.join("2027-01-01.md");
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(append_journal_with_source_refs("staff_a", date, "new", vec![]).is_err());
+        assert_eq!(fs::read(&file).unwrap(), [0xff, 0xfe]);
+        set_root_override_for_tests(None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn proposal_resolution_requires_explicit_layer_and_is_one_shot() {
         let _guard = lock();
         let root = sandbox("proposal-resolve");
         set_root_override_for_tests(Some(root.clone()));
         ensure_staff_memory("staff_a").unwrap();
+        let fixed = "Always ask before publishing.";
+        write_pinned("staff_a", fixed).unwrap();
+        let ordinary = append_proposal(
+            "staff_a", "preference", "Use short final reports.", vec![],
+        ).unwrap();
+        resolve_proposal("staff_a", &ordinary.proposal_id, true, None).unwrap();
+        assert_eq!(read_pinned("staff_a").unwrap(), fixed);
+        assert!(recall("staff_a", 1).unwrap().state.contains("Use short final reports."));
         let proposal = append_proposal(
             "staff_a",
             "preference",
@@ -1208,11 +1301,35 @@ mod tests {
     }
 
     #[test]
+    fn staff_edits_compare_the_right_layer_and_do_not_resurrect_cleared_notes() {
+        let _guard = lock();
+        let root = sandbox("edit");
+        set_root_override_for_tests(Some(root.clone()));
+        save_edit("staff_a", "state", "", "draft").unwrap();
+        save_edit("staff_a", "pinned", "", "fact").unwrap();
+        write_state("staff_a", "new").unwrap();
+        assert!(save_edit("staff_a", "state", "draft", "late").is_err());
+        save_edit("staff_a", "state", "draft", "new").unwrap();
+        assert_eq!(recall("staff_a", 1).unwrap().state, "new");
+        assert_eq!(read_pinned("staff_a").unwrap(), "fact");
+        forget_pinned("staff_a", "user requested deletion").unwrap();
+        assert!(save_edit("staff_a", "pinned", "fact", "late").is_err());
+        assert!(save_edit("staff_a", "pinned", "", "").is_err());
+        assert!(save_edit("staff_a", "other", "", "late").is_err());
+        set_root_override_for_tests(None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn forget_writes_tombstone_and_blocks_revival() {
         let _guard = lock();
         let root = sandbox("forget");
         set_root_override_for_tests(Some(root.clone()));
+        write_pinned("staff_a", "first draft").unwrap();
         write_pinned("staff_a", "remember me").unwrap();
+        let previous = paths("staff_a").unwrap().pinned.with_extension("json.bak");
+        assert!(!previous.exists());
+        fs::write(&previous, "older version").unwrap();
         forget_pinned("staff_a", "user requested deletion").unwrap();
         assert_eq!(read_pinned("staff_a").unwrap(), "");
         assert!(is_tombstoned_target("staff_a", "pinned.md"));
@@ -1220,6 +1337,7 @@ mod tests {
         // ensure 不应把目标重新写出来。
         let paths = ensure_staff_memory("staff_a").unwrap();
         assert!(!paths.pinned.exists());
+        assert!(!previous.exists());
         assert!(read_history("staff_a")
             .iter()
             .any(|entry| entry.action == "forget"));

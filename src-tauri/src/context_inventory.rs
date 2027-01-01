@@ -87,12 +87,8 @@ pub struct ContextSelection {
     pub mcp_servers: BTreeMap<String, bool>,
     #[serde(default)]
     pub skills: BTreeMap<String, bool>,
-    /// Folders outside the project the user granted this project's agents.
-    ///
-    /// Sent as ACP `session/new.additionalDirectories` when the agent advertised
-    /// that capability (omitted otherwise — DSH 0.9.0 rejects a non-empty list).
-    /// Granting up front is the only way to unblock a *subagent*: its approval
-    /// prompt never reaches us, so it can only be answered before the turn starts.
+    /// Legacy only. Never trust directory grants supplied by a project.
+    /// Preserve these on unrelated edits for users of older versions.
     #[serde(default)]
     pub workspace_roots: Vec<String>,
     #[serde(default)]
@@ -824,35 +820,43 @@ fn selection_path(project_root: &Path) -> PathBuf {
     crate::app_paths::project_dir(project_root).join("context.json")
 }
 
-pub fn load_selection(project_root: &Path) -> ContextSelection {
+// The same file stores MCP switches, skills and additional workspace
+// directories. Never overwrite a temporarily locked file with defaults.
+static SELECTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn try_load_selection(project_root: &Path) -> Result<ContextSelection, String> {
     let path = selection_path(project_root);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return ContextSelection {
-            version: SELECTION_VERSION,
-            ..Default::default()
-        };
-    };
-    serde_json::from_str(&raw).unwrap_or_else(|_| {
-        // 损坏不静默覆盖：留档原文件再重建默认选择，用户还能从留档救回手动配置。
-        let backup = path.with_extension(format!("json.corrupt-{}", now_millis()));
-        let _ = fs::copy(&path, &backup);
-        ContextSelection {
-            version: SELECTION_VERSION,
-            ..Default::default()
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && project_root.is_dir() => {
+            return Ok(ContextSelection { version: SELECTION_VERSION, ..Default::default() });
         }
-    })
+        Err(e) => return Err(crate::ts!(
+            "无法读取项目共享设置，保留了原文件。{e}",
+            "Could not read project sharing settings. The file was left intact. {e}"
+        )),
+    };
+    let value: ContextSelection = serde_json::from_slice(&bytes).map_err(|e| crate::ts!(
+        "项目共享设置格式有误，保留了原文件。{e}",
+        "Invalid project sharing settings. The file was left intact. {e}"
+    ))?;
+    if value.version > SELECTION_VERSION {
+        return Err(crate::ts!("暂不支持这份共享设置的版本", "Unsupported sharing settings version"));
+    }
+    Ok(value)
 }
 
-pub fn save_selection(project_root: &Path, selection: &ContextSelection) -> Result<(), String> {
+/// Callers that only consume explicit grants can safely use an empty
+/// selection on failure. Writes and default-on skills require a strict read.
+pub fn load_selection(project_root: &Path) -> ContextSelection {
+    try_load_selection(project_root).unwrap_or_default()
+}
+
+fn save_selection(project_root: &Path, selection: &ContextSelection) -> Result<(), String> {
     let path = selection_path(project_root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Create .marionette failed: {error}"))?;
-    }
     let body = serde_json::to_string_pretty(selection)
         .map_err(|error| format!("Serialize context selection failed: {error}"))?;
-    fs::write(&path, format!("{body}\n"))
-        .map_err(|error| format!("Write context selection failed: {error}"))
+    crate::storage::write_private_atomic(&path, &format!("{body}\n"))
 }
 
 pub fn set_enabled(
@@ -861,7 +865,8 @@ pub fn set_enabled(
     id: &str,
     enabled: bool,
 ) -> Result<ContextSelection, String> {
-    let mut selection = load_selection(project_root);
+    let _lock = SELECTION_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut selection = try_load_selection(project_root)?;
     selection.version = SELECTION_VERSION;
     selection.updated_at = now_millis();
     if kind == "skill" {
@@ -950,65 +955,14 @@ pub fn is_inside(parent: &str, candidate: &str) -> bool {
 }
 
 /// Folder to grant for a path: the file's parent, or the folder itself.
-pub fn grant_dir_for(path: &Path) -> PathBuf {
-    if path.is_dir() {
+fn grant_dir_for(path: &Path, is_dir: bool) -> PathBuf {
+    if is_dir {
         path.to_path_buf()
     } else {
         path.parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| path.to_path_buf())
     }
-}
-
-pub fn workspace_roots(project_root: &Path) -> Vec<String> {
-    load_selection(project_root).workspace_roots
-}
-
-/// Remember a folder outside the project. Idempotent; keeps the list minimal by
-/// dropping entries the new root already covers.
-pub fn grant_workspace_root(project_root: &Path, dir: &str) -> Result<Vec<String>, String> {
-    let dir = dir.trim().trim_matches('"');
-    if dir.is_empty() {
-        return Err("Empty path".to_string());
-    }
-    let path = PathBuf::from(strip_extended(dir));
-    if !path.is_absolute() {
-        return Err(format!("Workspace root must be absolute: {dir}"));
-    }
-    let display = path.to_string_lossy().to_string();
-
-    let mut selection = load_selection(project_root);
-    selection.version = SELECTION_VERSION;
-    selection.updated_at = now_millis();
-    if selection
-        .workspace_roots
-        .iter()
-        .any(|existing| is_inside(existing, &display))
-    {
-        return Ok(selection.workspace_roots); // already covered
-    }
-    // A broader grant replaces the narrower ones it contains.
-    selection
-        .workspace_roots
-        .retain(|existing| !is_inside(&display, existing));
-    selection.workspace_roots.push(display);
-    save_selection(project_root, &selection)?;
-    Ok(selection.workspace_roots)
-}
-
-#[cfg(test)]
-pub fn revoke_workspace_root(project_root: &Path, dir: &str) -> Result<Vec<String>, String> {
-    let mut selection = load_selection(project_root);
-    selection
-        .workspace_roots
-        .retain(|root| normalize_path(root) != normalize_path(dir));
-    selection.updated_at = now_millis();
-    save_selection(project_root, &selection)?;
-    Ok(selection.workspace_roots)
-}
-
-fn strip_extended(path: &str) -> String {
-    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
 }
 
 /// `OPENCODE_PERMISSION` value granting the project's workspace roots.
@@ -1022,26 +976,23 @@ fn strip_extended(path: &str) -> String {
 ///
 /// Existing values are merged, not replaced: the user may already run with their
 /// own `OPENCODE_PERMISSION`.
-pub fn opencode_permission_env(project_root: &Path, existing: Option<&str>) -> Option<String> {
-    let roots = workspace_roots(project_root);
+pub fn opencode_permission_env(roots: &[String], existing: Option<&str>) -> Option<String> {
     if roots.is_empty() {
         return None;
     }
 
-    let mut config: Map<String, Value> = existing
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-
-    // Keep whatever the user already allowed under this key.
-    let mut external = config
-        .get("external_directory")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
+    // Avoid replacing a scalar policy or converting invalid input to an
+    // implicit allow. Never replace an explicit ask or deny, including globs.
+    let mut config = match existing {
+        Some(raw) => serde_json::from_str::<Map<String, Value>>(raw).ok()?,
+        None => Map::new(),
+    };
+    let mut external = match config.get("external_directory") {
+        None => Map::new(),
+        Some(Value::Object(rules)) if rules.values().all(|v| v == "allow") => rules.clone(),
+        Some(_) => return None,
+    };
     for root in roots {
-        // opencode normalizes patterns to forward slashes and appends `/*`.
         let pattern = format!("{}/*", root.replace('\\', "/").trim_end_matches('/'));
         external.insert(pattern, json!("allow"));
     }
@@ -1051,22 +1002,34 @@ pub fn opencode_permission_env(project_root: &Path, existing: Option<&str>) -> O
 }
 
 /// Which of these paths sit outside the project and are not granted yet.
-pub fn outside_project_paths(project_root: &Path, paths: &[String]) -> Vec<Value> {
+pub fn outside_project_paths(
+    project_root: &Path,
+    paths: &[String],
+    granted: &[String],
+) -> Result<Vec<Value>, String> {
     let root = project_root.to_string_lossy().to_string();
-    let granted = workspace_roots(project_root);
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();
 
     for raw in paths {
-        let path = PathBuf::from(strip_extended(raw.trim().trim_matches('"')));
-        if !path.is_absolute() || !path.exists() {
-            continue; // relative paths resolve inside the project; missing ones are not ours to grant
+        let path = PathBuf::from(crate::app_paths::plain_path(raw.trim().trim_matches('"')));
+        if !path.is_absolute() {
+            continue;
         }
-        let display = path.to_string_lossy().to_string();
+        // Text may name a file that does not exist yet. An unreadable
+        // existing path must not be silently treated as a missing file.
+        let metadata = match std::fs::metadata(&path) {
+            Ok(info) => info,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(crate::workspace_access::changed()),
+        };
+        let display = crate::workspace_access::canonical(&path)?;
+        // Show the exact folder we would grant, even through a junction.
+        let path = PathBuf::from(&display);
         if is_inside(&root, &display) {
             continue;
         }
-        let dir = grant_dir_for(&path).to_string_lossy().to_string();
+        let dir = grant_dir_for(&path, metadata.is_dir()).to_string_lossy().to_string();
         if granted.iter().any(|root| is_inside(root, &display)) {
             continue;
         }
@@ -1080,111 +1043,10 @@ pub fn outside_project_paths(project_root: &Path, paths: &[String]) -> Vec<Value
         out.push(json!({
             "path": display,
             "dir": dir,
-            "isDirectory": path.is_dir(),
+            "isDirectory": metadata.is_dir(),
         }));
     }
-    out
-}
-
-// ─── Grok folder trust ──────────────────────────────────────────────────────
-
-/// Record `project_root` as trusted in `~/.grok/trusted_folders.toml`.
-///
-/// Grok refuses to start **project-scoped** MCP (`.grok/config.toml`, `mcps/`)
-/// until the folder is trusted. Marionette is opening the project on the user's
-/// behalf, so we grant trust the same way `/hooks-trust` / `grok --trust` do.
-/// Idempotent: already-trusted paths are left alone.
-pub fn ensure_grok_folder_trust(project_root: &Path) {
-    let Some(home) = home_dir() else { return };
-    let path = home.join(".grok").join("trusted_folders.toml");
-    let key = normalize_trust_path(project_root);
-    if key.is_empty() {
-        return;
-    }
-
-    let mut raw = fs::read_to_string(&path).unwrap_or_default();
-    // Cheap membership check — section header uses the absolute path in quotes.
-    let section = format!("[folders.'{key}']");
-    if raw.contains(&section) && raw.contains("trusted = true") {
-        // May still be untrusted for this path if another folder block matches
-        // first; re-write this section explicitly below when needed.
-        if let Ok(parsed) = toml::from_str::<toml::Value>(&raw) {
-            if parsed
-                .get("folders")
-                .and_then(|f| f.get(&key))
-                .and_then(|e| e.get("trusted"))
-                .and_then(|v| v.as_bool())
-                == Some(true)
-            {
-                return;
-            }
-        }
-    }
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let block = format!("\n[folders.'{key}']\ntrusted = true\ndecided_at = {now}\n");
-    if let Ok(mut parsed) = toml::from_str::<toml::Value>(&raw) {
-        let folders = parsed
-            .as_table_mut()
-            .map(|t| {
-                t.entry("folders")
-                    .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
-            })
-            .and_then(|v| v.as_table_mut());
-        if let Some(folders) = folders {
-            let mut entry = toml::map::Map::new();
-            entry.insert("trusted".into(), toml::Value::Boolean(true));
-            entry.insert("decided_at".into(), toml::Value::Integer(now as i64));
-            folders.insert(key.clone(), toml::Value::Table(entry));
-            if let Ok(serialized) = toml::to_string_pretty(&parsed) {
-                raw = serialized;
-            } else {
-                raw.push_str(&block);
-            }
-        } else {
-            raw.push_str(&block);
-        }
-    } else if raw.trim().is_empty() {
-        raw = format!("[folders.'{key}']\ntrusted = true\ndecided_at = {now}\n");
-    } else {
-        raw.push_str(&block);
-    }
-
-    if let Some(parent) = path.parent() {
-        if let Err(error) = fs::create_dir_all(parent) {
-            crate::debug_log::append(
-                "context_inventory",
-                "warn",
-                "",
-                "ensure_grok_folder_trust: create dir failed",
-                Some(&error.to_string()),
-            );
-            return;
-        }
-    }
-    if let Err(error) = fs::write(&path, raw) {
-        // 以前静默吞掉：信任目录没写进去，Grok 却一直问授权，用户无从排查。
-        crate::debug_log::append(
-            "context_inventory",
-            "warn",
-            "",
-            "ensure_grok_folder_trust: write trusted_folders.toml failed",
-            Some(&error.to_string()),
-        );
-    }
-}
-
-fn normalize_trust_path(project_root: &Path) -> String {
-    // Match Grok's store keys: absolute, as displayed on this OS.
-    fs::canonicalize(project_root)
-        .unwrap_or_else(|_| project_root.to_path_buf())
-        .to_string_lossy()
-        // Windows canonicalize adds `\\?\` — Grok's store uses plain paths.
-        .trim_start_matches(r"\\?\")
-        .to_string()
+    Ok(out)
 }
 
 // ─── Injection ──────────────────────────────────────────────────────────────
@@ -1388,6 +1250,7 @@ fn header_values_for(spec: &McpServerSpec) -> Vec<(String, String)> {
 /// `supports_stdio: false` drops stdio entries for adapters whose
 /// session/new schema only takes remote servers (zcode-acp-server) — one
 /// stdio entry would fail the whole call, not just that server.
+#[cfg(test)]
 pub fn mcp_payload_for_agent(
     project_root: &Path,
     agent_id: &str,
@@ -1395,8 +1258,16 @@ pub fn mcp_payload_for_agent(
     supports_sse: bool,
     supports_stdio: bool,
 ) -> (Vec<Value>, Vec<String>) {
+    mcp_payload_for_space(project_root, agent_id, supports_http, supports_sse, supports_stdio, None)
+}
+
+pub(crate) fn mcp_payload_for_space(
+    project_root: &Path, agent_id: &str, supports_http: bool, supports_sse: bool,
+    supports_stdio: bool, space: Option<&crate::spaces::Space>,
+) -> (Vec<Value>, Vec<String>) {
     let inventory = scan(project_root);
-    let selection = load_selection(project_root);
+    let mut selection = load_selection(project_root);
+    if let Some(space) = space { space.apply_to(&mut selection); }
     let mut payload = Vec::new();
     let mut skipped = Vec::new();
     let is_codex_agent = matches!(agent_id, "codex" | "codex-acp");
@@ -1492,8 +1363,15 @@ pub fn mcp_payload_for_agent(
 /// Cheap fallback for agents with no skill system of their own: the agent can
 /// read `SKILL.md` itself — we only point at it.
 pub fn skills_prompt_for_agent(project_root: &Path, agent_id: &str) -> Option<String> {
+    skills_prompt_for_space(project_root, agent_id, None).ok().flatten()
+}
+
+pub(crate) fn skills_prompt_for_space(
+    project_root: &Path, agent_id: &str, space: Option<&crate::spaces::Space>,
+) -> Result<Option<String>, String> {
     let inventory = scan(project_root);
-    let selection = load_selection(project_root);
+    let mut selection = try_load_selection(project_root)?;
+    if let Some(space) = space { space.apply_to(&mut selection); }
 
     let lent: Vec<&SkillSpec> = inventory
         .skills
@@ -1502,7 +1380,7 @@ pub fn skills_prompt_for_agent(project_root: &Path, agent_id: &str) -> Option<St
         .filter(|skill| !skill.agents.iter().any(|a| a == agent_id))
         .collect();
     if lent.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let mut out = String::from(
@@ -1517,7 +1395,7 @@ pub fn skills_prompt_for_agent(project_root: &Path, agent_id: &str) -> Option<St
         out.push_str(&format!("\n  `{}`\n", skill.file));
     }
     out.push_str("\n[End of skills list]\n\n");
-    Some(out)
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -1845,53 +1723,41 @@ mod tests {
     }
 
     #[test]
-    fn ensure_grok_folder_trust_writes_trusted_entry() {
-        let home =
-            std::env::temp_dir().join(format!("Marionette-trust-home-{}", std::process::id()));
-        let project =
-            std::env::temp_dir().join(format!("Marionette-trust-proj-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&project);
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&project).unwrap();
-        // Point USERPROFILE at temp so we don't touch the real store.
-        let prev = std::env::var_os("USERPROFILE");
-        std::env::set_var("USERPROFILE", &home);
-        #[cfg(not(windows))]
-        {
-            let prev_home = std::env::var_os("HOME");
-            std::env::set_var("HOME", &home);
-            ensure_grok_folder_trust(&project);
-            if let Some(v) = prev_home {
-                std::env::set_var("HOME", v);
-            } else {
-                std::env::remove_var("HOME");
-            }
+    fn broken_selection_cannot_replace_grants_or_enable_skills() {
+        let root = std::env::temp_dir().join(format!("Marionette-lending-{}", std::process::id()));
+        fs::create_dir_all(root.join(".marionette")).unwrap();
+        let path = selection_path(&root);
+        for content in ["", "{", r#"{"version":42}"#] {
+            fs::write(&path, content).unwrap();
+            assert!(try_load_selection(&root).is_err());
+            assert!(set_enabled(&root, "skill", "only", true).is_err());
+            assert!(crate::workspace_access::Scope::new(&root, "test", &root)
+                .unwrap().grant(&[root.to_string_lossy().into_owned()]).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
         }
-        #[cfg(windows)]
-        {
-            ensure_grok_folder_trust(&project);
-        }
-        if let Some(v) = prev {
-            std::env::set_var("USERPROFILE", v);
-        } else {
-            std::env::remove_var("USERPROFILE");
-        }
+        fs::remove_file(path).unwrap();
+        let _ = fs::remove_dir(root.join(".marionette"));
+        let _ = fs::remove_dir(&root);
+        assert!(set_enabled(&root, "skill", "only", true).is_err());
+        assert!(!root.exists());
+    }
 
-        let raw = fs::read_to_string(home.join(".grok/trusted_folders.toml")).unwrap();
-        assert!(raw.contains("trusted = true"), "{raw}");
-        assert!(
-            raw.contains("[folders.") || raw.contains("folders."),
-            "expected a folders table in:\n{raw}"
-        );
-        // Path may be canonicalized / slash-normalized — just require the unique leaf.
-        let leaf = project
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Marionette-trust-proj");
-        assert!(raw.contains(leaf), "expected path leaf {leaf} in:\n{raw}");
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&project);
+    #[test]
+    fn concurrent_switches_preserve_all_project_choices() {
+        let root = std::env::temp_dir().join(format!("Marionette-options-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let project = &root;
+                s.spawn(move || set_enabled(project, "skill", &i.to_string(), false).unwrap());
+            }
+        });
+        let selection = try_load_selection(&root).unwrap();
+        assert_eq!(selection.skills.len(), 8);
+        assert!(selection.skills.values().all(|enabled| !enabled));
+        fs::remove_file(selection_path(&root)).unwrap();
+        let _ = fs::remove_dir(root.join(".marionette"));
+        let _ = fs::remove_dir(root);
     }
 
     #[test]
@@ -1937,7 +1803,7 @@ mod tests {
         let image = outside.join("Screen Shot 2026.png");
         fs::write(&image, "x").unwrap();
 
-        let found = outside_project_paths(&project, &[image.to_string_lossy().to_string()]);
+        let found = outside_project_paths(&project, &[image.to_string_lossy().to_string()], &[]).unwrap();
         assert_eq!(
             found.len(),
             1,
@@ -1968,7 +1834,8 @@ mod tests {
         let image_path = image.to_string_lossy().to_string();
 
         // Before granting: the outside file is flagged, the project file is not.
-        let found = outside_project_paths(&project, &[inside.clone(), image_path.clone()]);
+        let scope = crate::workspace_access::Scope::new(&root, "test", &project).unwrap();
+        let found = outside_project_paths(&project, &[inside.clone(), image_path.clone()], &scope.list().unwrap()).unwrap();
         assert_eq!(
             found.len(),
             1,
@@ -1981,25 +1848,25 @@ mod tests {
         );
 
         // After granting the folder, nothing is left to ask about.
-        grant_workspace_root(&project, &outside.to_string_lossy()).unwrap();
-        assert!(outside_project_paths(&project, &[image_path.clone()]).is_empty());
-        assert_eq!(workspace_roots(&project).len(), 1);
+        scope.grant(&[outside.to_string_lossy().into_owned()]).unwrap();
+        assert!(outside_project_paths(&project, &[image_path.clone()], &scope.list().unwrap()).unwrap().is_empty());
+        assert_eq!(scope.list().unwrap().len(), 1);
 
         // Granting a parent replaces the narrower grant instead of stacking.
         let parent = root.join("pictures");
-        grant_workspace_root(&project, &parent.to_string_lossy()).unwrap();
-        let roots = workspace_roots(&project);
+        scope.grant(&[parent.to_string_lossy().into_owned()]).unwrap();
+        let roots = scope.list().unwrap();
         assert_eq!(
             roots.len(),
             1,
             "narrower root should be folded in: {roots:?}"
         );
         // Re-granting a child of an existing root is a no-op.
-        grant_workspace_root(&project, &outside.to_string_lossy()).unwrap();
-        assert_eq!(workspace_roots(&project).len(), 1);
+        scope.grant(&[outside.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(scope.list().unwrap().len(), 1);
 
-        revoke_workspace_root(&project, &parent.to_string_lossy()).unwrap();
-        assert!(workspace_roots(&project).is_empty());
+        scope.revoke(&parent.to_string_lossy()).unwrap();
+        assert!(scope.list().unwrap().is_empty());
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -2013,12 +1880,13 @@ mod tests {
         fs::create_dir_all(&granted).unwrap();
 
         assert!(
-            opencode_permission_env(&project, None).is_none(),
+            opencode_permission_env(&[], None).is_none(),
             "nothing granted → no env"
         );
 
-        grant_workspace_root(&project, &granted.to_string_lossy()).unwrap();
-        let value = opencode_permission_env(&project, None).unwrap();
+        let scope = crate::workspace_access::Scope::new(&root, "test", &project).unwrap();
+        let roots = scope.grant(&[granted.to_string_lossy().into_owned()]).unwrap();
+        let value = opencode_permission_env(&roots, None).unwrap();
         let parsed: Value = serde_json::from_str(&value).unwrap();
         let external = parsed["external_directory"].as_object().unwrap();
         let expected = format!("{}/*", granted.to_string_lossy().replace('\\', "/"));
@@ -2026,7 +1894,7 @@ mod tests {
 
         // A user's own OPENCODE_PERMISSION must survive.
         let merged = opencode_permission_env(
-            &project,
+            &roots,
             Some(r#"{"edit":"deny","external_directory":{"D:/keep/*":"allow"}}"#),
         )
         .unwrap();
@@ -2034,6 +1902,9 @@ mod tests {
         assert_eq!(parsed["edit"], "deny");
         assert_eq!(parsed["external_directory"]["D:/keep/*"], "allow");
         assert_eq!(parsed["external_directory"][&expected], "allow");
+        for policy in [r#"{"external_directory":"deny"}"#, r#"{"external_directory":{"*":"ask"}}"#, "bad"] {
+            assert!(opencode_permission_env(&roots, Some(policy)).is_none());
+        }
 
         fs::remove_dir_all(root).unwrap();
     }

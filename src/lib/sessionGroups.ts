@@ -8,6 +8,7 @@
  * organized" flow.
  */
 
+import { stampMs } from "./sessionOrder";
 import type {
   Project,
   Session,
@@ -66,14 +67,6 @@ const STORED_PRESENTATION_STATES: ReadonlySet<string> = new Set([
   "snoozed",
   "archived",
 ]);
-
-function stampMs(raw: string | null | undefined): number | null {
-  if (!raw) return null;
-  const asNumber = Number(raw);
-  if (Number.isFinite(asNumber) && (asNumber > 1e11 || asNumber === 0)) return asNumber;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : null;
-}
 
 /** Validate a persisted override; unknown or corrupt rows read as "no override". */
 export function sessionPresentationOverride(session: Pick<Session, "presentation">): {

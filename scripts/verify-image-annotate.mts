@@ -54,8 +54,8 @@ class FakeWindow extends EventTarget {
 const fakeWindow = new FakeWindow();
 (globalThis as Record<string, unknown>).window = fakeWindow;
 
-check("the switch defaults to on (adding an image keeps opening the annotator)", () => {
-  assert.equal(readAutoAnnotatePref(), true);
+check("images stay inline by default until the user asks to annotate", () => {
+  assert.equal(readAutoAnnotatePref(), false);
 });
 
 check("turning it off persists and reaches every open composer", () => {
@@ -72,15 +72,15 @@ check("turning it off persists and reaches every open composer", () => {
   assert.equal(readAutoAnnotatePref(), true);
 });
 
-check("a locked localStorage never throws: read falls back to on, write still broadcasts", () => {
+check("a locked localStorage keeps pasted images inline, write still broadcasts", () => {
   fakeWindow.localStorage.fail = true;
   const seen: boolean[] = [];
   const unsubscribe = subscribeAutoAnnotate((on) => seen.push(on));
   try {
-    assert.equal(readAutoAnnotatePref(), true);
+    assert.equal(readAutoAnnotatePref(), false);
     writeAutoAnnotatePref(false);
     assert.deepEqual(seen, [false]);
-    assert.equal(readAutoAnnotatePref(), true);
+    assert.equal(readAutoAnnotatePref(), false);
   } finally {
     unsubscribe();
     fakeWindow.localStorage.fail = false;
@@ -144,8 +144,8 @@ const composer = read("src/components/Composer.tsx");
 const annotator = read("src/components/ImageAnnotator.tsx");
 const settings = read("src/components/SettingsDialog.tsx");
 
-const insertStart = composer.indexOf("const insertDroppedPaths = useCallback((paths: string[]) => {");
-const insertEnd = composer.indexOf("}, [autoAnnotate, draft]);", insertStart);
+const insertStart = composer.indexOf("const insertDroppedPaths = useCallback((paths: string[]");
+const insertEnd = composer.indexOf("const insertDroppedText =", insertStart);
 const insert = insertStart >= 0 && insertEnd > insertStart ? composer.slice(insertStart, insertEnd) : "";
 
 check("insertDroppedPaths is the single place that auto-opens the annotator", () => {
@@ -154,17 +154,20 @@ check("insertDroppedPaths is the single place that auto-opens the annotator", ()
 });
 
 check("the auto-open is gated on the switch", () => {
-  assert.ok(insert.includes("if (firstAdded && autoAnnotate) {"));
-  assert.ok(insert.includes("requestAnimationFrame(() => setAnnotatingId(firstAdded.id));"));
+  assert.ok(insert.includes("if (added[0] && autoAnnotate) setAnnotatingId(added[0].id);"));
+  assert.ok(insert.includes("requestAnimationFrame("));
 });
 
 check("flipping the switch in 设置 reaches the composer (subscribed state, insert path rebuilt)", () => {
   assert.ok(composer.includes("useEffect(() => subscribeAutoAnnotate(setAutoAnnotate), []);"));
   assert.ok(insertEnd > insertStart);
+  const dependencies = insert.match(/}, \[([^\]]+)\]\);/)?.[1].split(",").map(value => value.trim()) ?? [];
+  for (const name of ["autoAnnotate", "buffer", "changeRange"]) assert.ok(dependencies.includes(name), name);
 });
 
 check("with the switch off the pill click still opens the annotator", () => {
-  assert.ok(composer.includes("onClick={() => setAnnotatingId(att.id)}"));
+  assert.ok(composer.includes("setAnnotatingId(image.dataset.imageId)"));
+  assert.ok(read("src/lib/composerEditor.ts").includes("chip.dataset.imageId = image.id"));
 });
 
 check("the annotator listens for Enter and presses the real 完成 button", () => {

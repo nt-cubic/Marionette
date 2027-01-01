@@ -29,7 +29,7 @@ function check(name: string, ok: boolean) {
   }
 }
 
-check("empty-query recent list is capped at six", palette.includes("const RECENT_SHOWN = 6"));
+check("four recent sessions precede the quick actions", palette.includes("const RECENT_SHOWN = 4") && palette.includes("q ? SESSIONS_SHOWN : RECENT_SHOWN"));
 check("actions can opt into the empty-query quick row", palette.includes("primary?: boolean"));
 check("secondary actions fold behind one row", palette.includes("showAllActions") && palette.includes('kind: "more"'));
 check("expanded/query results are grouped", palette.includes("ACTION_GROUP_ORDER") && palette.includes("groupedActions"));

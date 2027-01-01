@@ -21,7 +21,7 @@ export function reclaimablePrompt(events: readonly SessionEvent[]): ReclaimableP
   const last = events[events.length - 1];
   if (!last || last.type !== "user_message") return null;
   if (last.synthetic || last.relay) return null;
-  if (!last.text.trim()) return null;
+  if (!last.text.trim() && !last.attachments?.length) return null;
   return { index: events.length - 1, text: last.text, createdAt: last.createdAt };
 }
 

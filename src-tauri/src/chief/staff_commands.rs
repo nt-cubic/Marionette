@@ -14,6 +14,22 @@ use super::{broker, runner, store, tee};
 
 pub const CURRENT_BOOTSTRAP_VERSION: u32 = 1;
 
+// Serialize changes to a staff profile AND its backing conversation. No storage
+// or registry lock is held across ACP operations. Background counters still
+// merge through with_registry, so a slow switch cannot roll them back.
+static STAFF_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn edit_guard() -> std::sync::MutexGuard<'static, ()> {
+    STAFF_EDIT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stale_profile() -> String {
+    crate::ts!(
+        "员工资料已在别处更新，请重新打开后再编辑。",
+        "This profile has changed. Reopen it before editing."
+    )
+}
+
 fn with_storage<T>(
     app: &AppHandle,
     operation: impl FnOnce(&crate::storage::StorageService) -> T,
@@ -35,7 +51,7 @@ fn ensure_migrated() -> StaffRegistry {
         if registry.legacy_migration_completed_at > 0 {
             return Ok(registry.clone());
         }
-        let mut migrated = StaffRegistry::from_legacy_config(&store::load_config());
+        let mut migrated = StaffRegistry::from_legacy_config(&store::load_config_for_edit()?);
         if migrated.legacy_migration_completed_at == 0 {
             migrated.legacy_migration_completed_at = now_ms();
         }
@@ -54,6 +70,19 @@ fn ensure_migrated() -> StaffRegistry {
     })
 }
 
+fn editable_registry() -> Result<StaffRegistry, String> {
+    let registry = ensure_migrated();
+    registry.require_readable()?;
+    if registry.legacy_migration_completed_at == 0 {
+        store::load_config_for_edit()?;
+        return Err(crate::ts!(
+            "员工名册尚未就绪，请重试。",
+            "The staff list is not ready. Please retry."
+        ));
+    }
+    Ok(registry)
+}
+
 fn mark_starter_seeded() -> Result<(), String> {
     staff::with_registry(|registry| {
         registry.starter_seeded_at = now_ms();
@@ -65,49 +94,41 @@ fn mark_starter_seeded() -> Result<(), String> {
 /// Existing rosters only receive the marker; a user who later removes every
 /// assistant is not overridden by startup. Corrupt registries stay untouched.
 fn ensure_starter_staff(app: &AppHandle) -> Result<(), String> {
-    let registry = ensure_migrated();
+    let registry = editable_registry()?;
     if registry.starter_seeded_at != 0 {
         return Ok(());
-    }
-    if registry.is_corrupt() {
-        return Err(crate::ts!(
-            "员工配置损坏；为保护原文件，未自动创建示例助手",
-            "The staff registry is corrupt; the starter assistant was not created so the original file can be preserved"
-        ));
     }
     if !registry.staff.is_empty() {
         mark_starter_seeded()?;
         return Ok(());
     }
-    let agent_id = crate::custom_agents::all_agents_merged()
+    let Some(agent_id) = crate::custom_agents::all_agents_merged()
         .into_iter()
-        .find(|agent| agent.enabled)
+        .find(|agent| agent.enabled && !agent.id.starts_with("web-"))
         .map(|agent| agent.id)
-        .ok_or_else(|| {
-            crate::ts!(
-                "至少启用一个 Agent，才能创建示例助手",
-                "Enable at least one agent to create the starter assistant"
-            )
-        })?;
+    else {
+        return Ok(());
+    };
     let profile = StaffProfile::starter(&agent_id);
     save_staff_profile(
         app.clone(),
         serde_json::to_value(profile).map_err(|error| error.to_string())?,
         true,
     )?;
-    mark_starter_seeded()
+    Ok(())
 }
 
 fn ensure_profile_session(app: &AppHandle, profile: &mut StaffProfile) -> Result<bool, String> {
     if !profile.session_id.is_empty() {
-        if let Some(existing) = with_storage(app, |storage| {
-            storage.find_session(&profile.session_id).ok().flatten()
-        }) {
+        if let Some(existing) =
+            with_storage(app, |storage| storage.find_session(&profile.session_id))?
+        {
             if existing.agent_id != profile.agent_id {
-                runner::stop_session(app, &profile.session_id);
+                app.state::<crate::AppState>()
+                    .acp
+                    .stop_if_idle(&profile.session_id)?;
                 with_storage(app, |storage| {
-                    storage.update_session_agent(&profile.session_id, &profile.agent_id)?;
-                    storage.update_session_status(&profile.session_id, "exited")
+                    storage.update_session_agent(&profile.session_id, &profile.agent_id)
                 })?;
             }
             broker::register_chief_session(&profile.session_id);
@@ -222,25 +243,54 @@ fn remote_mode_rank(mode: RemoteMode) -> u8 {
     }
 }
 
+pub(super) fn stricter_mode(left: RemoteMode, right: RemoteMode) -> RemoteMode {
+    if left == RemoteMode::Blocked || right == RemoteMode::Blocked {
+        RemoteMode::Blocked
+    } else if remote_mode_rank(left) <= remote_mode_rank(right) {
+        left
+    } else {
+        right
+    }
+}
+
 fn canonicalize_project_policy(
     requested: ProjectPolicy,
     global: &ProjectPolicy,
 ) -> Result<ProjectPolicy, String> {
     if !global.enabled || global.remote_mode == RemoteMode::Blocked {
-        return Err(format!("项目 {} 在全局策略里被禁用", global.project_id));
+        return Err(format!(
+            "{} ({})",
+            crate::ts!(
+                "此项目已停用，请取消选择。",
+                "Deselect this disabled project."
+            ),
+            global.project_id
+        ));
     }
-    let remote_mode =
-        if remote_mode_rank(requested.remote_mode) <= remote_mode_rank(global.remote_mode) {
-            requested.remote_mode
-        } else {
-            global.remote_mode
-        };
+    if requested.remote_mode == RemoteMode::Blocked {
+        return Err(crate::ts!(
+            "请取消选择已停用的项目。",
+            "Deselect the blocked project."
+        ));
+    }
+    let remote_mode = stricter_mode(requested.remote_mode, global.remote_mode);
     let mut allowed_agents = requested.allowed_agents;
     if !global.allowed_agents.is_empty() {
         if allowed_agents.is_empty() {
             allowed_agents = global.allowed_agents.clone();
         } else {
             allowed_agents.retain(|agent| global.allowed_agents.contains(agent));
+            // An empty list means unrestricted access, never "no overlap".
+            if allowed_agents.is_empty() {
+                return Err(format!(
+                    "{} ({})",
+                    crate::ts!(
+                        "所选 Agent 均无权访问项目",
+                        "No selected agent can access this project"
+                    ),
+                    global.project_id
+                ));
+            }
         }
     }
     let default_agent_id = requested
@@ -251,7 +301,11 @@ fn canonicalize_project_policy(
         .is_some_and(|agent| !allowed_agents.is_empty() && !allowed_agents.contains(agent))
     {
         return Err(format!(
-            "默认 Agent 不在项目 {} 的允许列表",
+            "{} ({})",
+            crate::ts!(
+                "默认 Agent 无权访问项目",
+                "The default agent cannot access this project"
+            ),
             global.project_id
         ));
     }
@@ -273,31 +327,56 @@ fn canonicalize_project_policy(
     })
 }
 
-fn canonicalize_projects(profile: &mut StaffProfile) -> Result<(), String> {
-    let global = store::load_config();
-    let mut effective = Vec::new();
-    for requested in profile.policy.allowed_projects.drain(..) {
-        if !requested.enabled {
-            continue;
-        }
-        let fallback;
-        let global_policy = if let Some(policy) = global.policy_for(&requested.project_id) {
-            policy
-        } else {
-            // A newly hired employee may select a real local project before the
-            // global Chief card was configured. Default that ceiling to read-only;
-            // write modes still require an explicit global policy.
-            fallback = ProjectPolicy {
-                project_id: requested.project_id.clone(),
-                remote_mode: RemoteMode::ReadOnly,
-                ..Default::default()
-            };
-            &fallback
+/// One ceiling for saving, launching and continuing work. A project without
+/// an explicit global rule can only be used read-only.
+fn bounded_project(
+    requested: ProjectPolicy,
+    global: &super::types::ChiefConfig,
+) -> Result<ProjectPolicy, String> {
+    let fallback;
+    let ceiling = if let Some(policy) = global.policy_for(&requested.project_id) {
+        policy
+    } else {
+        fallback = ProjectPolicy {
+            project_id: requested.project_id.clone(),
+            remote_mode: RemoteMode::ReadOnly,
+            ..Default::default()
         };
-        effective.push(canonicalize_project_policy(requested, global_policy)?);
+        &fallback
+    };
+    canonicalize_project_policy(requested, ceiling)
+}
+
+fn canonicalize_projects(profile: &mut StaffProfile) -> Result<(), String> {
+    if profile.policy.allowed_projects.is_empty() {
+        return Ok(());
     }
-    profile.policy.allowed_projects = effective;
+    let global = store::load_config_for_edit()?;
+    profile.policy.allowed_projects = profile.policy.allowed_projects
+        .iter()
+        .filter(|requested| requested.enabled)
+        .map(|requested| bounded_project(requested.clone(), &global))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(())
+}
+
+/// Saved staff profiles can outlive project and agent grants. Never persist
+/// runtime reductions back to the user's original profile.
+pub(super) fn task_project_policy(
+    profile: &StaffProfile,
+    task: &super::types::Task,
+) -> Option<ProjectPolicy> {
+    if !super::policy::task_owned_by(task, &profile.session_id, Some(&profile.staff_id)) {
+        return None;
+    }
+    let requested = profile.policy.policy_for(&task.project_id)?;
+    if !requested.enabled {
+        return None;
+    }
+    let global = store::load_config_for_edit().ok()?;
+    let policy = bounded_project(requested.clone(), &global).ok()?;
+    (policy.allowed_agents.is_empty() || policy.allowed_agents.contains(&task.agent_id))
+        .then_some(policy)
 }
 
 pub fn queue_bootstrap(profile: &StaffProfile) {
@@ -330,9 +409,27 @@ pub fn mark_bootstrap_sent(session_id: &str) {
 }
 
 #[tauri::command(async)]
+pub fn chief_staff_project_limits() -> Result<Vec<Value>, String> {
+    Ok(store::load_config_for_edit()?
+        .allowed_projects
+        .into_iter()
+        .map(|project| {
+            json!({
+                "projectId": project.project_id,
+                "enabled": project.enabled,
+                "remoteMode": project.remote_mode,
+                "allowComputerUse": project.allow_computer_use,
+                "selfModification": project.self_modification,
+            })
+        })
+        .collect())
+}
+
+#[tauri::command(async)]
 pub fn chief_staff_list(app: AppHandle) -> Result<Value, String> {
     ensure_starter_staff(&app)?;
     let registry = staff::load();
+    registry.require_readable()?;
     let paused = registry.paused_until_user_resumes
         || (registry
             .staff
@@ -342,90 +439,137 @@ pub fn chief_staff_list(app: AppHandle) -> Result<Value, String> {
     Ok(json!({ "paused": paused, "staff": registry.staff }))
 }
 
+fn discard_new_staff_session(app: &AppHandle, session_id: &str) {
+    broker::forget_session_runtime(session_id);
+    runner::stop_session(app, session_id);
+    tee::unregister(session_id);
+    let _ = with_storage(app, |storage| {
+        storage.delete_session(crate::app_paths::CHAT_PROJECT_ID, session_id)
+    });
+}
+
+fn publish_profile(
+    registry: &mut StaffRegistry,
+    profile: &mut StaffProfile,
+    previous: Option<&StaffProfile>,
+    bootstrap: bool,
+) -> Result<(), String> {
+    if let Some(previous) = previous {
+        let current = registry.get(&previous.staff_id).ok_or_else(stale_profile)?;
+        if current.session_id != previous.session_id || current.agent_id != previous.agent_id {
+            return Err(stale_profile());
+        }
+        // These are live host fields, never supplied by the form.
+        profile.notification_window_started_at = current.notification_window_started_at;
+        profile.notifications_in_window = current.notifications_in_window;
+        profile.last_notification_at = current.last_notification_at;
+        profile.policy.paused_until_user_resumes = current.policy.paused_until_user_resumes;
+        profile.bootstrap_version = if bootstrap {
+            0
+        } else {
+            current.bootstrap_version
+        };
+        registry.update(profile.clone())
+    } else {
+        profile.policy.paused_until_user_resumes = registry.paused_until_user_resumes;
+        registry.add(profile.clone())
+    }
+}
+
 fn save_staff_profile(
     app: AppHandle,
     profile: Value,
     defer_initial_bootstrap: bool,
 ) -> Result<Value, String> {
+    let _edit = edit_guard();
     let telegram_explicit = profile.get("telegramChatId").is_some();
-    let mut incoming: StaffProfile =
-        serde_json::from_value(profile).map_err(|error| format!("员工配置格式错误：{error}"))?;
-    let mut registry = ensure_migrated();
-    let existing = registry
-        .staff
-        .iter()
-        .find(|current| {
-            (!incoming.staff_id.is_empty() && current.staff_id == incoming.staff_id)
-                || (!incoming.session_id.is_empty() && current.session_id == incoming.session_id)
-        })
-        .cloned();
-    if incoming.staff_id.trim().is_empty() {
-        incoming.staff_id = short_id("staff");
+    let mut incoming: StaffProfile = serde_json::from_value(profile).map_err(|error| {
+        crate::ts!(
+            "员工资料格式错误（{error}）",
+            "Invalid staff profile ({error})"
+        )
+    })?;
+    let mut registry = editable_registry()?;
+    if defer_initial_bootstrap && (registry.starter_seeded_at != 0 || !registry.staff.is_empty()) {
+        return Ok(Value::Null);
     }
+    if incoming.name.trim().is_empty() || incoming.agent_id.trim().is_empty() {
+        return Err(crate::ts!(
+            "请填写姓名并选择 Agent。",
+            "Enter a name and choose an agent."
+        ));
+    }
+    let existing = registry.get(&incoming.staff_id).cloned();
     if let Some(existing) = existing.as_ref() {
+        if incoming.session_id != existing.session_id
+            || (incoming.updated_at != 0 && incoming.updated_at < existing.updated_at)
+        {
+            return Err(stale_profile());
+        }
         incoming.created_at = existing.created_at;
-        incoming.session_id = existing.session_id.clone();
         incoming.memory_root = existing.memory_root.clone();
         incoming.commitment_ledger = existing.commitment_ledger.clone();
         if !telegram_explicit {
             incoming.telegram_chat_id = existing.telegram_chat_id;
         }
-        incoming.policy.paused_until_user_resumes = existing.policy.paused_until_user_resumes;
-        incoming.notification_window_started_at = existing.notification_window_started_at;
-        incoming.notifications_in_window = existing.notifications_in_window;
-        incoming.last_notification_at = existing.last_notification_at;
-    }
-    incoming.policy.paused_until_user_resumes =
-        registry.paused_until_user_resumes || incoming.policy.paused_until_user_resumes;
-    if existing.is_none() {
-        // The Host creates the persistent staff chat. A client-supplied id could
-        // otherwise turn an arbitrary existing session into a Chief session.
-        incoming.session_id.clear();
+    } else {
+        // Host-owned binding: a draft must never adopt an arbitrary chat or
+        // resurrect an employee deleted in another window.
+        if !incoming.session_id.is_empty() {
+            return Err(stale_profile());
+        }
+        incoming.staff_id = short_id("staff");
+        incoming.bootstrap_version = if defer_initial_bootstrap {
+            DEFERRED_BOOTSTRAP_VERSION
+        } else {
+            0
+        };
     }
     if let Some(chat_id) = incoming.telegram_chat_id {
-        let paired = crate::telegram_remote::paired_chat_id();
-        if paired != Some(chat_id) {
-            return Err(format!(
-                "Telegram chatId {chat_id} 不是当前已配对私聊；先在设置里配对，再从该会话绑定。"
+        if crate::telegram_remote::paired_chat_id() != Some(chat_id) {
+            return Err(crate::ts!(
+                "请先在设置中配对 Telegram，再使用已配对私聊的 ID。",
+                "Pair Telegram in settings and enter the ID of the paired private chat."
             ));
         }
     }
     canonicalize_projects(&mut incoming)?;
     incoming.updated_at = now_ms();
-    let created_session = ensure_profile_session(&app, &mut incoming)?;
-    let created_session_id = incoming.session_id.clone();
-    let result = (|| -> Result<Value, String> {
-        let mut normalized = incoming.normalized();
-        if !defer_initial_bootstrap
-            && (created_session
-                || existing
-                    .as_ref()
-                    .is_some_and(|old| old.persona != normalized.persona))
-        {
-            normalized.bootstrap_version = 0;
-        }
-        normalized.validate()?;
-        memory::ensure_staff_memory(&normalized.staff_id)?;
-        if existing.is_none() {
-            registry.add(normalized.clone())?;
-        } else {
-            registry.update(normalized.clone())?;
-        }
-        staff::save(&registry)?;
-        if !defer_initial_bootstrap && normalized.bootstrap_version < CURRENT_BOOTSTRAP_VERSION {
-            queue_bootstrap(&normalized);
-        }
-        Ok(serde_json::to_value(normalized).unwrap_or(json!({})))
-    })();
-    if result.is_err() && created_session {
-        broker::forget_session_runtime(&created_session_id);
-        runner::stop_session(&app, &created_session_id);
-        tee::unregister(&created_session_id);
-        let _ = with_storage(&app, |storage| {
-            storage.delete_session(crate::app_paths::CHAT_PROJECT_ID, &created_session_id)
-        });
+    let mut normalized = incoming.normalized();
+    // Validate the entire candidate BEFORE touching the active ACP session.
+    let mut candidate = normalized.clone();
+    if existing.is_none() {
+        candidate.session_id = format!("pending-{}", candidate.staff_id);
     }
-    result
+    publish_profile(&mut registry, &mut candidate, existing.as_ref(), false)?;
+    memory::ensure_staff_memory(&normalized.staff_id)?;
+    let created = ensure_profile_session(&app, &mut normalized)?;
+    let bootstrap = !defer_initial_bootstrap
+        && (created
+            || existing.as_ref().is_some_and(|old| {
+                old.persona != normalized.persona || old.agent_id != normalized.agent_id
+            }));
+    let result = staff::with_registry(|current| {
+        if defer_initial_bootstrap && (current.starter_seeded_at != 0 || !current.staff.is_empty())
+        {
+            return Err(stale_profile());
+        }
+        publish_profile(current, &mut normalized, existing.as_ref(), bootstrap)?;
+        if current.starter_seeded_at == 0 {
+            current.starter_seeded_at = now_ms();
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        if created {
+            discard_new_staff_session(&app, &normalized.session_id);
+        }
+        return Err(error);
+    }
+    if !defer_initial_bootstrap && normalized.bootstrap_version < CURRENT_BOOTSTRAP_VERSION {
+        queue_bootstrap(&normalized);
+    }
+    serde_json::to_value(normalized).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -440,7 +584,8 @@ pub fn chief_staff_delete(
     delete_session: bool,
     clear_memory: bool,
 ) -> Result<(), String> {
-    let removed = staff::load()
+    let _edit = edit_guard();
+    let removed = editable_registry()?
         .get(&staff_id)
         .cloned()
         .ok_or_else(|| format!("员工不存在: {staff_id}"))?;
@@ -474,48 +619,41 @@ pub fn chief_staff_delete(
         );
     }
     if clear_memory {
-        for target in ["pinned.md", "state.md", "proposals.jsonl"] {
-            let _ = memory::forget(
-                &staff_id,
-                target,
-                "staff dismissed with clearMemory",
-                Vec::new(),
-            );
-        }
-        if let Ok(dates) = memory::list_journal_dates(&staff_id) {
-            for date in dates {
-                let target = format!("journal/{date}.md");
-                let _ = memory::forget(
-                    &staff_id,
-                    &target,
-                    "staff dismissed with clearMemory",
-                    Vec::new(),
-                );
-            }
-        }
+        clear_staff_memory(&staff_id, "staff dismissed with clearMemory").map_err(|_| crate::ts!(
+            "员工已移除，但部分记忆未能清除。请检查本机员工目录。",
+            "The employee was removed, but some notes could not be cleared. Check the local staff folder."
+        ))?;
     }
     Ok(())
 }
 
 #[tauri::command(async)]
 pub fn chief_staff_ensure_session(app: AppHandle, staff_id: String) -> Result<String, String> {
-    let mut registry = ensure_migrated();
-    let mut profile = registry
-        .get(&staff_id)
-        .cloned()
-        .ok_or_else(|| format!("员工不存在: {staff_id}"))?;
+    let _edit = edit_guard();
+    let registry = editable_registry()?;
+    let mut profile = registry.get(&staff_id).cloned().ok_or_else(stale_profile)?;
+    let previous_session = profile.session_id.clone();
     let deferred_bootstrap = profile.bootstrap_version == DEFERRED_BOOTSTRAP_VERSION;
+    memory::ensure_staff_memory(&staff_id)?;
     let created = ensure_profile_session(&app, &mut profile)?;
     if created || deferred_bootstrap {
-        if deferred_bootstrap {
-            profile.bootstrap_version = 0;
+        let result = staff::with_registry(|registry| {
+            let current = registry.get_mut(&staff_id).ok_or_else(stale_profile)?;
+            if current.session_id != previous_session || current.agent_id != profile.agent_id {
+                return Err(stale_profile());
+            }
+            current.session_id = profile.session_id.clone();
+            current.bootstrap_version = 0;
+            profile = current.clone();
+            Ok(())
+        });
+        if let Err(error) = result {
+            if created {
+                discard_new_staff_session(&app, &profile.session_id);
+            }
+            return Err(error);
         }
-        registry.update(profile.clone())?;
-        staff::save(&registry)?;
-        if profile.bootstrap_version < CURRENT_BOOTSTRAP_VERSION {
-            queue_bootstrap(&profile);
-        }
-        memory::ensure_staff_memory(&staff_id)?;
+        queue_bootstrap(&profile);
     }
     Ok(profile.session_id)
 }
@@ -536,8 +674,19 @@ pub fn chief_staff_set_paused(app: AppHandle, paused: bool) -> Result<usize, Str
     Ok(count)
 }
 
+/// A dismissed profile can still have an archive. Do not let an old
+/// details window read it, recreate its files or post a delayed edit.
+fn active_memory_owner(staff_id: &str) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    let guard = edit_guard();
+    if editable_registry()?.get(staff_id).is_none() {
+        return Err(stale_profile());
+    }
+    Ok(guard)
+}
+
 #[tauri::command(async)]
 pub fn chief_staff_memory(staff_id: String) -> Result<Value, String> {
+    let _guard = active_memory_owner(&staff_id)?;
     serde_json::to_value(memory::recall(&staff_id, 7)?).map_err(|error| error.to_string())
 }
 
@@ -546,12 +695,10 @@ pub fn chief_staff_memory_write(
     staff_id: String,
     layer: String,
     text: String,
+    expected: String,
 ) -> Result<Value, String> {
-    match layer.as_str() {
-        "pinned" => memory::write_pinned(&staff_id, &text)?,
-        "state" => memory::write_state(&staff_id, &text)?,
-        _ => return Err(format!("未知记忆层: {layer}")),
-    };
+    let _guard = active_memory_owner(&staff_id)?;
+    memory::save_edit(&staff_id, &layer, &expected, &text)?;
     serde_json::to_value(memory::recall(&staff_id, 7)?).map_err(|error| error.to_string())
 }
 
@@ -562,24 +709,24 @@ pub fn chief_staff_memory_resolve_proposal(
     accept: bool,
     layer: Option<String>,
 ) -> Result<Value, String> {
+    let _guard = active_memory_owner(&staff_id)?;
     memory::resolve_proposal(&staff_id, &proposal_id, accept, layer.as_deref())?;
     serde_json::to_value(memory::recall(&staff_id, 7)?).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
 pub fn chief_staff_memory_forget(staff_id: String) -> Result<(), String> {
+    let _guard = active_memory_owner(&staff_id)?;
+    clear_staff_memory(&staff_id, "user cleared staff memory")
+}
+
+fn clear_staff_memory(staff_id: &str, reason: &str) -> Result<(), String> {
+    let dates = memory::list_journal_dates(staff_id)?;
     for target in ["pinned.md", "state.md", "proposals.jsonl"] {
-        memory::forget(&staff_id, target, "user cleared staff memory", Vec::new())?;
+        memory::forget(staff_id, target, reason, Vec::new())?;
     }
-    if let Ok(dates) = memory::list_journal_dates(&staff_id) {
-        for date in dates {
-            memory::forget(
-                &staff_id,
-                &format!("journal/{date}.md"),
-                "user cleared staff memory",
-                Vec::new(),
-            )?;
-        }
+    for date in dates {
+        memory::forget(staff_id, &format!("journal/{date}.md"), reason, Vec::new())?;
     }
     Ok(())
 }
@@ -685,7 +832,9 @@ fn profile_for_worker_session(session_id: &str) -> Option<StaffProfile> {
 /// sessions keep the legacy tool surface; only staff workers are gated by the
 /// effective project policy copied into their task.
 pub fn worker_computer_use_allowed(session_id: &str) -> bool {
-    let Some(task) = store::load_tasks()
+    // Missing evidence cannot prove this is an unrestricted user session.
+    let Ok(tasks) = store::try_load_tasks() else { return false };
+    let Some(task) = tasks
         .into_iter()
         .find(|task| task.worker_session_id.as_deref() == Some(session_id))
     else {
@@ -695,12 +844,8 @@ pub fn worker_computer_use_allowed(session_id: &str) -> bool {
         return true;
     };
     profile_for_staff_id(staff_id)
-        .and_then(|profile| {
-            profile
-                .policy
-                .policy_for(&task.project_id)
-                .map(|policy| policy.allow_computer_use)
-        })
+        .and_then(|profile| task_project_policy(&profile, &task))
+        .map(|policy| policy.allow_computer_use)
         .unwrap_or(false)
 }
 
@@ -709,7 +854,8 @@ fn profile_for_notification_session(session_id: &str) -> Option<StaffProfile> {
 }
 
 fn is_orphaned_staff_session(session_id: &str) -> bool {
-    store::load_tasks().into_iter().any(|task| {
+    let Ok(tasks) = store::try_load_tasks() else { return true };
+    tasks.into_iter().any(|task| {
         task.staff_id.is_some()
             && (task.worker_session_id.as_deref() == Some(session_id)
                 || task.chief_session_id == session_id)
@@ -829,11 +975,10 @@ pub fn telegram_notification_allowed(session_id: &str, kind: &str) -> bool {
 /// 派活) do NOT push Telegram cards in phase 1 — the parent conversation's
 /// own notifications cover the user-facing surface.
 pub fn telegram_task_notification_allowed(task: &super::types::Task, kind: &str) -> bool {
-    let profile = task
-        .staff_id
-        .as_deref()
-        .and_then(profile_for_staff_id)
-        .or_else(|| profile_for_session(&task.chief_session_id));
+    let profile = match task.staff_id.as_deref() {
+        Some(id) => profile_for_staff_id(id),
+        None => profile_for_session(&task.chief_session_id),
+    };
     let Some(profile) = profile else {
         return false;
     };
@@ -884,12 +1029,84 @@ pub fn default_staff() -> Option<StaffProfile> {
 }
 
 pub fn config_for_staff(profile: &StaffProfile) -> super::types::ChiefConfig {
-    let mut config = store::load_config();
+    let Ok(mut config) = store::load_config_for_edit() else {
+        // A damaged global policy must not expose the saved staff permissions.
+        return super::types::ChiefConfig::default();
+    };
     config.mode = super::types::RemoteWorkMode::Chief;
     config.chief_session_id = Some(profile.session_id.clone());
     config.chief_agent_id = Some(profile.agent_id.clone());
     config.chief_model = profile.model.clone();
-    config.allowed_projects = profile.policy.allowed_projects.clone();
+    config.allowed_projects = profile.policy.allowed_projects.iter().map(|project| {
+        if project.enabled {
+            if let Ok(effective) = bounded_project(project.clone(), &config) {
+                return effective;
+            }
+        }
+        ProjectPolicy {
+            project_id: project.project_id.clone(),
+            enabled: false,
+            remote_mode: RemoteMode::Blocked,
+            ..Default::default()
+        }
+    }).collect();
     config.max_concurrent_workers = profile.policy.max_active_tasks();
     config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permissions_never_grow_on_empty_intersection() {
+        let global = ProjectPolicy {
+            project_id: "demo".into(),
+            remote_mode: RemoteMode::ReadOnly,
+            allowed_agents: vec!["alpha".into(), "beta".into()],
+            ..ProjectPolicy::default()
+        };
+        let mut request = ProjectPolicy {
+            allowed_agents: vec!["gamma".into()],
+            remote_mode: RemoteMode::WritePreauthorized,
+            allow_computer_use: true,
+            self_modification: true,
+            ..ProjectPolicy::default()
+        };
+        assert!(canonicalize_project_policy(request.clone(), &global).is_err());
+        request.allowed_agents.push("beta".into());
+        let effective = canonicalize_project_policy(request.clone(), &global).unwrap();
+        assert_eq!(effective.allowed_agents, vec!["beta".to_string()]);
+        assert_eq!(effective.remote_mode, RemoteMode::ReadOnly);
+        assert!(!effective.allow_computer_use && !effective.self_modification);
+        request.allowed_agents.clear();
+        assert_eq!(
+            canonicalize_project_policy(request, &global)
+                .unwrap()
+                .allowed_agents,
+            global.allowed_agents
+        );
+    }
+
+    #[test]
+    fn profile_edit_preserves_background_writes_and_never_resurrects_staff() {
+        let mut registry = StaffRegistry::from_legacy_chief_session(Some("staff-chat"));
+        let old = registry.staff[0].clone();
+        let mut edit = old.clone();
+        edit.name = "New name".into();
+        registry.staff[0].notifications_in_window = 4;
+        registry.staff[0].bootstrap_version = CURRENT_BOOTSTRAP_VERSION;
+        registry.staff[0].policy.paused_until_user_resumes = true;
+        publish_profile(&mut registry, &mut edit, Some(&old), false).unwrap();
+        assert_eq!(registry.staff[0].notifications_in_window, 4);
+        assert!(registry.staff[0].policy.paused_until_user_resumes);
+        assert_eq!(
+            registry.staff[0].bootstrap_version,
+            CURRENT_BOOTSTRAP_VERSION
+        );
+        assert_eq!(registry.staff[0].name, "New name");
+        registry.remove(&old.staff_id);
+        assert!(publish_profile(&mut registry, &mut edit, Some(&old), false).is_err());
+        assert!(registry.staff.is_empty());
+    }
 }

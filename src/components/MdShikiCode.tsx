@@ -1,102 +1,5 @@
 import { useEffect, useState } from "react";
-import { createHighlighterCore, type HighlighterCore } from "shiki/core";
-import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
-
-/**
- * Shiki highlighting for fenced code blocks (curated fine-grained bundle).
- *
- * We ship a hand-picked grammar set instead of the full `shiki` bundle
- * (317 languages, 12.2MB of dist chunks — 70% of the old frontend payload).
- * Grammars still load lazily one by one on first use, and unknown language
- * ids fall back to plain text exactly like before ("tried, not
- * highlightable" caches as null so they don't retry).
- *
- * The JS regex engine replaces oniguruma-wasm: one less 600KB chunk, and
- * `forgiving` keeps a rare incompatible pattern from throwing. It is slower
- * than wasm oniguruma, but highlighting is debounced 200ms and cached below,
- * so streaming edits never pay per-delta cost.
- *
- * The cache matters because the transcript list virtualizes: rows unmount on
- * scroll and remount later, and a remount must neither re-highlight nor
- * flash back to plain text.
- */
-
-/** Grammar id → lazy module thunk. Ids must match shiki/langs/<id>.mjs. */
-const LANG_LOADERS: Record<string, () => Promise<unknown>> = {
-  bash: () => import("shiki/langs/bash.mjs"),
-  c: () => import("shiki/langs/c.mjs"),
-  cpp: () => import("shiki/langs/cpp.mjs"),
-  csharp: () => import("shiki/langs/csharp.mjs"),
-  css: () => import("shiki/langs/css.mjs"),
-  diff: () => import("shiki/langs/diff.mjs"),
-  dockerfile: () => import("shiki/langs/dockerfile.mjs"),
-  go: () => import("shiki/langs/go.mjs"),
-  html: () => import("shiki/langs/html.mjs"),
-  java: () => import("shiki/langs/java.mjs"),
-  javascript: () => import("shiki/langs/javascript.mjs"),
-  json: () => import("shiki/langs/json.mjs"),
-  jsonc: () => import("shiki/langs/jsonc.mjs"),
-  jsx: () => import("shiki/langs/jsx.mjs"),
-  kotlin: () => import("shiki/langs/kotlin.mjs"),
-  latex: () => import("shiki/langs/latex.mjs"),
-  lua: () => import("shiki/langs/lua.mjs"),
-  markdown: () => import("shiki/langs/markdown.mjs"),
-  "objective-c": () => import("shiki/langs/objective-c.mjs"),
-  perl: () => import("shiki/langs/perl.mjs"),
-  php: () => import("shiki/langs/php.mjs"),
-  powershell: () => import("shiki/langs/powershell.mjs"),
-  python: () => import("shiki/langs/python.mjs"),
-  ruby: () => import("shiki/langs/ruby.mjs"),
-  rust: () => import("shiki/langs/rust.mjs"),
-  scala: () => import("shiki/langs/scala.mjs"),
-  scss: () => import("shiki/langs/scss.mjs"),
-  sql: () => import("shiki/langs/sql.mjs"),
-  swift: () => import("shiki/langs/swift.mjs"),
-  toml: () => import("shiki/langs/toml.mjs"),
-  tsx: () => import("shiki/langs/tsx.mjs"),
-  typescript: () => import("shiki/langs/typescript.mjs"),
-  vb: () => import("shiki/langs/vb.mjs"),
-  xml: () => import("shiki/langs/xml.mjs"),
-  yaml: () => import("shiki/langs/yaml.mjs"),
-};
-
-/**
- * Extra aliases beyond each grammar's own metadata (shiki registers
- * grammar-declared aliases like sh/zsh/py automatically; these are ids the
- * grammars themselves don't cover).
- */
-const LANG_ALIASES: Record<string, string> = {
-  "c++": "cpp",
-  "c#": "csharp",
-  cs: "csharp",
-  golang: "go",
-  rs: "rust",
-  js: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  node: "javascript",
-  ts: "typescript",
-  yml: "yaml",
-  md: "markdown",
-  py3: "python",
-  ps1: "powershell",
-  posh: "powershell",
-  shell: "bash",
-  sh: "bash",
-  zsh: "bash",
-  htm: "html",
-  tex: "latex",
-  docker: "dockerfile",
-};
-
-/** Normalize a fence info word to a shipped grammar id (null = plain). */
-function resolveLangId(rawLang: string): string | null {
-  let id = rawLang.trim().toLowerCase();
-  if (id.startsWith("#")) id = id.slice(1);
-  if (!id) return null;
-  id = LANG_ALIASES[id] ?? id;
-  return id in LANG_LOADERS ? id : null;
-}
+import { resolveLangId, type HighlightRequest } from "../lib/codeGrammar";
 
 const cache = new Map<string, { html: string | null; bytes: number }>();
 const CACHE_LIMIT = 120;
@@ -105,9 +8,6 @@ const CACHE_CHAR_BUDGET = 3_000_000;
 /** Skip highlighting/caching huge single blocks (>64 KB) to avoid multi-MB HTML bloat and UI stalls. */
 const MAX_HIGHLIGHT_CODE_CHARS = 65_536;
 let cacheChars = 0;
-let coreLoader: Promise<HighlighterCore> | null = null;
-/** Grammar loads in flight, so parallel blocks don't double-load one lang. */
-const loading = new Map<string, Promise<void>>();
 
 function cacheGet(key: string): string | null | undefined {
   const entry = cache.get(key);
@@ -136,93 +36,110 @@ function cachePut(key: string, html: string | null): void {
   cacheChars += bytes;
 }
 
-function loadCore(): Promise<HighlighterCore> {
-  coreLoader ??= Promise.all([
-    import("shiki/themes/github-light.mjs"),
-    import("shiki/themes/github-dark-default.mjs"),
-  ]).then(([light, dark]) =>
-    createHighlighterCore({
-      themes: [light, dark],
-      langs: [],
-      engine: createJavaScriptRegexEngine({ forgiving: true }),
-    }),
-  );
-  return coreLoader;
+// A transcript may remount the same block in several panes. Share work,
+// remove offscreen requests, and bound both queued text and idle lifetime.
+type Listener = (html: string | null) => void;
+interface Job {
+  key: string;
+  input: HighlightRequest;
+  listeners: Set<Listener>;
+}
+const pending = new Map<string, Job>();
+let active: Job | undefined;
+let worker: Worker | undefined;
+let timer: number | undefined;
+
+function disposeWorker() {
+  window.clearTimeout(timer);
+  worker?.terminate();
+  worker = undefined;
+  window.removeEventListener("pagehide", disposeWorker);
+  // A broken worker must not poison the LRU or keep detached panes alive.
+  active = undefined;
+  pending.clear();
 }
 
-async function ensureLang(core: HighlighterCore, id: string): Promise<void> {
-  if (core.getLoadedLanguages().includes(id)) return;
-  let pending = loading.get(id);
-  if (!pending) {
-    const loader = LANG_LOADERS[id];
-    if (!loader) return;
-    pending = loader()
-      .then((mod) => core.loadLanguage(mod as never))
-      .finally(() => loading.delete(id));
-    loading.set(id, pending);
+function pump() {
+  if (active) return;
+  window.clearTimeout(timer);
+  const job = pending.values().next().value;
+  if (!job) {
+    timer = window.setTimeout(disposeWorker, 60_000);
+    return;
   }
-  await pending;
+  active = job;
+  try {
+    if (!worker) {
+      const instance = new Worker(new URL("../lib/codeHighlight.worker.ts", import.meta.url), {
+        type: "module",
+        name: "marionette-code",
+      });
+      worker = instance;
+      window.addEventListener("pagehide", disposeWorker);
+      instance.onmessage = (event: MessageEvent<string | null>) => {
+        const done = active;
+        if (instance !== worker || !done) return;
+        active = undefined;
+        pending.delete(done.key);
+        if (done.listeners.size) {
+          cachePut(done.key, event.data);
+          for (const notify of done.listeners) notify(event.data);
+        }
+        pump();
+      };
+      const onError = (event: Event) => {
+        event.preventDefault();
+        if (worker === instance) disposeWorker();
+      };
+      instance.onerror = onError;
+      instance.onmessageerror = onError;
+    }
+    // A pathological grammar should not keep a core busy indefinitely.
+    timer = window.setTimeout(disposeWorker, 8000);
+    worker.postMessage(job.input);
+  } catch {
+    // Workers may be unavailable. The plain, copyable code is already visible.
+    disposeWorker();
+  }
 }
 
-async function highlight(code: string, id: string): Promise<string | null> {
-  const core = await loadCore();
-  await ensureLang(core, id);
-  // Dual theme with defaultColor:false: spans carry both palettes
-  // as --shiki-light/--shiki-dark and CSS picks by app theme.
-  return core.codeToHtml(code, {
-    lang: id,
-    themes: { light: "github-light", dark: "github-dark-default" },
-    defaultColor: false,
-  });
+function subscribe(key: string, input: HighlightRequest, notify: Listener) {
+  const cached = cacheGet(key);
+  if (cached !== undefined) {
+    notify(cached);
+    return;
+  }
+  let job = pending.get(key);
+  if (!job) {
+    if (pending.size >= 80) return;
+    job = { key, input, listeners: new Set() };
+    pending.set(key, job);
+  }
+  job.listeners.add(notify);
+  pump();
+  return () => {
+    job.listeners.delete(notify);
+    if (job !== active && !job.listeners.size && pending.get(key) === job) pending.delete(key);
+  };
 }
 
-function cacheKey(lang: string, code: string): string {
-  return `${lang}\u0000${code}`;
-}
-
-/**
- * Highlighted HTML for one code block, or null while plain should render
- * (engine loading, debounce window, or the language has no grammar).
- */
+/** An old completion must never hide new streaming text, even for one frame. */
 export function useShikiHtml(lang: string, code: string): string | null {
-  const id = lang ? resolveLangId(lang) : null;
-  const eligible = id !== null && code.length <= MAX_HIGHLIGHT_CODE_CHARS;
-  const key = eligible ? cacheKey(id, code) : "";
-  const [html, setHtml] = useState<string | null>(() =>
-    key ? (cacheGet(key) ?? null) : null,
-  );
-
+  const id = lang && code && code.length <= MAX_HIGHLIGHT_CODE_CHARS ? resolveLangId(lang) : null;
+  const key = id ? id + "\u0000" + code : "";
+  const [result, setResult] = useState<{ key: string; html: string | null }>();
+  const cached = key ? cache.get(key) : undefined;
   useEffect(() => {
-    if (!key || !id) {
-      setHtml(null);
-      return;
-    }
-    const cached = cacheGet(key);
-    if (cached !== undefined) {
-      setHtml(cached);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      highlight(code, id)
-        .then((out) => {
-          if (cancelled) return;
-          cachePut(key, out);
-          setHtml(out);
-        })
-        .catch(() => {
-          // Grammar load or highlight failure → stay plain.
-          if (!cancelled) {
-            cachePut(key, null);
-            setHtml(null);
-          }
-        });
+    if (!key || !id || cacheGet(key) !== undefined) return;
+    let unsubscribe: (() => void) | undefined;
+    const debounce = window.setTimeout(() => {
+      unsubscribe = subscribe(key, { code, lang: id }, (html) => setResult({ key, html }));
     }, 200);
     return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
+      window.clearTimeout(debounce);
+      unsubscribe?.();
     };
   }, [code, id, key]);
 
-  return html;
+  return result?.key === key ? result.html : cached?.html ?? null;
 }

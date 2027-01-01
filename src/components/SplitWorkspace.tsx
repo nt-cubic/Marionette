@@ -7,7 +7,8 @@ import type {
   SplitNode,
   SplitWorkspaceState,
 } from "../lib/splitWorkspace";
-import { isLeaf } from "../lib/splitWorkspace";
+import { collectLeaves, isLeaf, splitFootprint } from "../lib/splitWorkspace";
+import { useLayoutEffect, useRef, useState } from "react";
 import { PaneSplitter } from "./PaneSplitter";
 import { SessionPane } from "./SessionPane";
 import { SplitDropOverlay } from "./SplitDropOverlay";
@@ -122,6 +123,7 @@ export function ghostHintForDrop(drop: DropKind | null, opts?: { atMax?: boolean
 
 export function SplitWorkspace({
   state,
+  paneLabel,
   dropPreview,
   dropPanes,
   geometry,
@@ -130,6 +132,7 @@ export function SplitWorkspace({
   renderLeaf,
 }: {
   state: SplitWorkspaceState;
+  paneLabel: (id: string) => string;
   dropPreview: DropKind | null;
   dropPanes: HitTestInput["panes"];
   geometry: HitTestInput["geometry"];
@@ -138,14 +141,37 @@ export function SplitWorkspace({
   /** `atTop`: the pane's strip touches the window top (it doubles as the titlebar). */
   renderLeaf: (leaf: PaneLeaf, focused: boolean, atTop: boolean) => { tabs: ReactNode; body: ReactNode };
 }) {
-  const render = (node: SplitNode, atTop = true): ReactNode => {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [stacked, setStacked] = useState(false);
+  const min = splitFootprint(state.root);
+  useLayoutEffect(() => {
+    const root = viewport.current;
+    if (!root) return;
+    const measure = () => setStacked(root.clientWidth < min.width || root.clientHeight < min.height);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [min.width, min.height]);
+
+  // Preserve the split tree and mounted editors. This is a temporary view,
+  // not a tab move, so restoring the width also restores the user's ratios.
+  const slotStyle = (node: SplitNode) => {
+    if (stacked) return collectLeaves(node).some(leaf => leaf.id === state.focusedPaneId)
+      ? { flex: "1 1 auto" } : { display: "none" };
+    const size = splitFootprint(node);
+    return { minWidth: size.width, minHeight: size.height };
+  };
+  const render = (node: SplitNode, atTop = true, atRight = true, atLeft = true): ReactNode => {
     if (isLeaf(node)) {
-      const slot = renderLeaf(node, node.id === state.focusedPaneId, atTop);
+      const slot = renderLeaf(node, node.id === state.focusedPaneId, atTop && !stacked);
       return (
         <SessionPane
           leaf={node}
           focused={node.id === state.focusedPaneId}
           onFocus={onFocusPane}
+          windowCorner={atTop && atRight && !stacked}
+          windowStart={atTop && atLeft && !stacked}
           tabs={slot.tabs}
         >
           {slot.body}
@@ -158,16 +184,24 @@ export function SplitWorkspace({
         data-split-id={node.id}
         style={{ ["--split-ratio" as string]: String(node.ratio) }}
       >
-        <div className="split-a">{render(node.a, atTop)}</div>
+        <div className="split-a" style={slotStyle(node.a)}>{render(node.a, atTop, atRight && node.axis === "horizontal", atLeft)}</div>
         <PaneSplitter axis={node.axis} splitId={node.id} onCommit={onResize} />
         {/* A vertical axis puts b beside a; a horizontal one puts it below. */}
-        <div className="split-b">{render(node.b, atTop && node.axis === "vertical")}</div>
+        <div className="split-b" style={slotStyle(node.b)}>{render(node.b, atTop && node.axis === "vertical", atRight, false)}</div>
       </div>
     );
   };
 
   return (
-    <div className="split-workspace">
+    <div ref={viewport} className={stacked ? "split-workspace is-stacked" : "split-workspace"}>
+      {stacked && <nav className="split-workspace__switch" aria-label={t("split.switchPanes")}>
+        {collectLeaves(state.root).map((leaf, i) => (
+          <button type="button" key={leaf.id} onClick={() => onFocusPane(leaf.id)}
+            title={paneLabel(leaf.activeTabId)} aria-pressed={state.focusedPaneId === leaf.id}>
+            {i + 1} · {paneLabel(leaf.activeTabId)}
+          </button>
+        ))}
+      </nav>}
       {render(state.root)}
       <SplitDropOverlay preview={dropPreview} panes={dropPanes} geometry={geometry} root={state.root} />
     </div>

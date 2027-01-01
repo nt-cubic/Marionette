@@ -1,4 +1,6 @@
 import { t } from "./i18n";
+import { nativeBridgeModelId } from "./bridgeRouting";
+import { modelRowLabel } from "./modelLabel";
 import type { LibraryGroup, LibraryRow } from "./modelLibrary";
 
 /**
@@ -54,4 +56,65 @@ export function splitModelMeta(label: string): { name: string; meta: string } {
   const match = /^(.*\S)\s*\(([^()]+)\)\s*$/.exec(label);
   if (!match) return { name: label, meta: "" };
   return { name: match[1]!, meta: match[2]!.trim() };
+}
+
+/** A model id is only unique inside a source. Two accounts can both serve
+ * "deepseek-v4". Never put a checkmark or a source label on a guess. */
+export function selectedLibraryModel(
+  groups: LibraryGroup[], agentId: string, current: string | null,
+  binding: { entryId: string; modelId: string } | null,
+) {
+  let shared: { group: LibraryGroup; row: LibraryRow } | undefined;
+  let ambiguous = false;
+  for (const group of groups) {
+    for (const row of group.rows) {
+      if (binding) {
+        if (row.bridge?.entryId === binding.entryId && row.bridge.modelId === binding.modelId) return { group, row };
+        continue;
+      }
+      if (current && row.native?.id === current) return { group, row };
+      if (row.bridge && current === nativeBridgeModelId(agentId, row.bridge.modelId)) {
+        if (shared) ambiguous = true;
+        shared = { group, row };
+      }
+    }
+  }
+  return ambiguous ? undefined : shared;
+}
+
+/** Search across visible accounts only. Deliberately exclude origin paths,
+ * opaque account keys and credentials from both matching and presentation. */
+export function matchesModel(group: MenuGroup, row: MenuRow, query: string): boolean {
+  const haystack = [group.label, row.label, row.modelId, row.hint, row.native?.id,
+    row.native?.description, row.bridge?.modelId, row.bridge?.label]
+    .filter(Boolean).join(" ").toLowerCase();
+  return query.toLowerCase().trim().split(/\s+/).every(part => haystack.includes(part));
+}
+
+/** Keep raw ids for search, title text and routing. Humanize catalogue slugs
+ * with the same spelling rules as the collapsed control. */
+export function menuModelName(row: MenuRow) {
+  if (row.native) return modelRowLabel(row.native, 160);
+  return row.label === row.modelId
+    ? modelRowLabel({ id: row.modelId, label: row.label }, 160)
+    : row.label;
+}
+
+export function sourceDisplayNames(groups: LibraryGroup[]) {
+  const counts = new Map<string, number>();
+  const indices = new Map<string, number>();
+  const names = new Map<string, string>();
+  for (const { label } of groups) counts.set(label, (counts.get(label) ?? 0) + 1);
+  for (const { key, label } of groups) {
+    const n = (indices.get(label) ?? 0) + 1;
+    indices.set(label, n);
+    names.set(key, counts.get(label) === 1 ? label : t("route.duplicate", { source: label, n }));
+  }
+  return names;
+}
+
+/** Only compare the complete key against visible rows. Never parse a record
+ * from local storage into a binding or guess the source from a model id. */
+export function sharedRecentKey(agent: string, binding: { entryId: string; modelId: string }) {
+  return JSON.stringify(["shared", agent, binding.entryId, binding.modelId]);
 }

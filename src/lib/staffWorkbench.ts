@@ -7,6 +7,7 @@
  * 业务状态，也不往转录里写事件（docs/plans/plan-staff-experience.md
  * 「施工对账与定案」1）。状态是投影，账本才是事实。
  */
+import { eventTimeMs } from "./sessionOrder";
 import type { ChiefTask } from "./api";
 import { projectAttention, type AttentionCategory } from "./fleetAttention";
 
@@ -133,7 +134,8 @@ export function tasksForStaff(
   sessionId?: string | null,
 ): ChiefTask[] {
   return tasks.filter(
-    (task) => task.staffId === staffId || (Boolean(sessionId) && task.chiefSessionId === sessionId),
+    (task) => task.staffId != null ? task.staffId === staffId
+      : Boolean(sessionId) && task.chiefSessionId === sessionId,
   );
 }
 
@@ -248,7 +250,7 @@ export function staffTaskAnchors(
   chatEvents: readonly { createdAt?: string }[],
   tasks: readonly ChiefTask[],
 ): Array<{ task: ChiefTask; index: number }> {
-  const times = chatEvents.map((event) => Date.parse(event.createdAt ?? ""));
+  const times = chatEvents.map((event) => eventTimeMs(event.createdAt ?? ""));
   const ordered = (at: number | undefined): number => (at && at > 0 ? at : Number.POSITIVE_INFINITY);
   const sorted = [...tasks].sort((left, right) => ordered(left.createdAt) - ordered(right.createdAt));
   return sorted.map((task) => {

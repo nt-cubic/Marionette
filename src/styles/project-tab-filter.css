@@ -1,0 +1,167 @@
+.project-tab-filter {
+  /* Soft's overlay deliberately passes unused title-bar space to the panes. */
+  pointer-events: auto;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+  padding-left: 8px;
+}
+
+.project-tab-filter__trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 184px;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--type-ui);
+  font-weight: 500;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.project-tab-filter__trigger:hover,
+.project-tab-filter__trigger[aria-expanded="true"] {
+  color: var(--text-strong);
+  background: var(--nav-hover);
+}
+.project-tab-filter__trigger > svg { flex: none; }
+.project-tab-filter__trigger[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+
+.project-tab-filter__scope {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+/* Same cue in the switcher and project tree, only for ambiguous names. */
+.project-owner-hint {
+  flex: none;
+  min-width: 0;
+  max-width: 56%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  font-size: var(--type-meta);
+  font-weight: 400;
+}
+
+.project-tab-filter__name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-tab-filter__menu {
+  position: fixed;
+  z-index: 10020;
+  display: flex;
+  flex-direction: column;
+  width: min(260px, calc(100vw - 20px));
+  max-height: min(380px, calc(100vh - 70px));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--panel-raised);
+  color: var(--text);
+  box-shadow: var(--sh-float, 0 8px 24px var(--shadow));
+}
+
+.project-tab-filter__bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 7px;
+  padding: 7px 13px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--text-muted);
+}
+.project-tab-filter__search {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-ui);
+}
+.project-tab-filter__search::placeholder { color: var(--text-faint); }
+.project-tab-filter__list {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+
+.project-tab-filter__option {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  width: 100%;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--type-ui);
+  text-align: left;
+}
+
+.project-tab-filter__label {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.project-tab-filter__path {
+  color: var(--text-muted);
+  font-size: var(--type-meta);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-tab-filter__option:hover { color: var(--text-strong); background: var(--nav-hover); }
+.project-tab-filter__option[aria-selected="true"] {
+  font-weight: 550;
+  background: var(--nav-active);
+  color: var(--text-strong);
+}
+
+.project-tab-filter__option svg { flex: 0 0 auto; color: var(--text-muted); }
+.project-tab-filter__option svg:last-child { margin-left: auto; color: var(--text-strong); }
+.project-tab-filter__empty { margin: 13px; color: var(--text-muted); font-size: var(--type-secondary); }
+
+@media (max-width: 620px) {
+  .project-tab-filter { padding-left: 4px; }
+  .project-tab-filter__trigger { max-width: 128px; gap: 4px; padding-inline: 6px; }
+  .project-tab-filter__trigger > svg:first-child { width: 13px; }
+}
+
+.project-tab-filter::after {
+  content: ""; width: 1px; height: 15px; background: var(--border); margin-inline: 6px 3px;
+}
+.project-tab-filter__trigger:focus-visible,
+.project-tab-filter__option:focus-visible {
+  outline: 2px solid var(--nav-focus);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .project-tab-filter__trigger { transition: none; }
+}

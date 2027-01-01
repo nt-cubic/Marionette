@@ -29,12 +29,14 @@ import { linkifyChildren, useLinkMenu } from "./LinkedText";
 import { MdMermaid } from "./MdMermaid";
 import { useShikiHtml } from "./MdShikiCode";
 import { SpecCard } from "./SpecCard";
-import { SeenImageViewer } from "./seen/SeenImageViewer";
+import { SeenImageViewer } from "./DeferredDialogs";
 import type { LinkTarget } from "../lib/linkTargets";
 import type { SeenImage } from "../lib/seenImages";
 
 type MarkdownBodyProps = {
   text: string;
+  /** User examples, quoted material and tool output are not interactive replies. */
+  literalSpecs?: boolean;
   className?: string;
   /**
    * Render the text of this render, not a deferred copy. For a paced stream
@@ -147,11 +149,23 @@ function fenceInfo(children: ReactNode): { lang: string; text: string } {
  * become their rich cards (engine chunks load lazily and only then); every
  * other fence keeps the code-card chrome above.
  */
-function MdPre({ children }: { children?: ReactNode }) {
+const SpecFence = createContext<{ source: string; streaming: boolean; block: number } | null>(null);
+
+function MdPre({ children, start, end }: { children?: ReactNode; start?: number; end?: number }) {
+  const fence = useContext(SpecFence);
   const { lang, text } = fenceInfo(children);
   const route = lang.toLowerCase();
   if (route === "mermaid") return <MdMermaid code={text} />;
-  if (route === "spec") return <SpecCard raw={text} />;
+  if (route === "spec" && fence && start !== undefined && end !== undefined) {
+    // Markdown treats EOF as a closing fence. A partial delivery must not
+    // become actionable just because a chunk happened to end after valid JSON.
+    const source = fence.source.slice(start, end).trimEnd();
+    const opener = /^(`{3,}|~{3,})/.exec(source)?.[0];
+    const lastLine = source.slice(source.lastIndexOf("\n") + 1).trim();
+    const closed = !!opener && lastLine.startsWith(opener) && /^(`+|~+)$/.test(lastLine);
+    return <SpecCard raw={text} status={closed ? "ready" : fence.streaming ? "receiving" : "unfinished"}
+      position={fence.block + ":" + start} />;
+  }
   return <MdCodeBlock>{children}</MdCodeBlock>;
 }
 
@@ -489,7 +503,7 @@ const MARKDOWN_COMPONENTS: Components = {
     if (!kind) return <aside className={className}>{children}</aside>;
     return (
       <MarkdownAlert className={className} kind={kind}>
-        {children}
+        <SpecFence.Provider value={null}>{children}</SpecFence.Provider>
       </MarkdownAlert>
     );
   },
@@ -527,7 +541,8 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   li: ({ children }) => <li className="md-body__li">{linkifyChildren(children)}</li>,
   td: ({ children }) => <td>{linkifyChildren(children)}</td>,
-  pre: ({ children }) => <MdPre>{children}</MdPre>,
+  blockquote: ({ children }) => <blockquote><SpecFence.Provider value={null}>{children}</SpecFence.Provider></blockquote>,
+  pre: ({ children, node }) => <MdPre start={node?.position?.start.offset} end={node?.position?.end.offset}>{children}</MdPre>,
   code: ({ children, className: codeClassName }) => {
     // Keep code literal: paths in inline/fenced code are examples, not
     // image references or links to activate.
@@ -568,6 +583,7 @@ const KATEX_OPTIONS = { output: "html" } as const;
  */
 const MarkdownBlock = memo(function MarkdownBlock({
   source,
+  specIndex,
   remarkPlugins,
   rehypePlugins,
   streamTail = false,
@@ -576,6 +592,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   chain,
 }: {
   source: string;
+  specIndex?: number;
   remarkPlugins: MarkdownPlugins;
   rehypePlugins: MarkdownPlugins;
   /** The stream ends in this block: render its tail as what it will become. */
@@ -630,7 +647,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
     wordLastLen.current = text.length;
   }
 
-  return useMemo(
+  const markdown = useMemo(
     () => (
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
@@ -648,6 +665,8 @@ const MarkdownBlock = memo(function MarkdownBlock({
     ),
     [plugins, rehypePlugins, remarkPlugins, text],
   );
+  if (specIndex === undefined || !/(`{3}|~{3})[\t ]*spec\b/i.test(source)) return markdown;
+  return <SpecFence.Provider value={{ source, streaming: streamTail, block: specIndex }}>{markdown}</SpecFence.Provider>;
 });
 
 /**
@@ -679,6 +698,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
  */
 export const MarkdownBody = memo(function MarkdownBody({
   text,
+  literalSpecs = false,
   className,
   immediate,
   streaming,
@@ -728,6 +748,7 @@ export const MarkdownBody = memo(function MarkdownBody({
             {index > 0 ? "\n" : null}
             <MarkdownBlock
               source={markdownBlockSource(source, range, blocks.definitions)}
+              specIndex={literalSpecs ? undefined : index}
               remarkPlugins={remarkPlugins}
               rehypePlugins={rehypePlugins}
               // Only the block the stream ends in can be half-typed.
@@ -740,7 +761,7 @@ export const MarkdownBody = memo(function MarkdownBody({
         ))}
       </div>
     ),
-    [blocks, chain, className, fadeMount, rehypePlugins, remarkPlugins, source, streaming, wordFade],
+    [blocks, chain, className, fadeMount, literalSpecs, rehypePlugins, remarkPlugins, source, streaming, wordFade],
   );
   if (!text) return null;
   return markdown;

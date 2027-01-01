@@ -287,8 +287,9 @@ export function LinkHint({ sourceLabel, onFollow, onDismiss }: LinkHintProps) {
   const t = useT();
   return (
     <div className="link-strip link-strip--hint">
-      <span className="link-strip__hint-text">{t("links.hint", { label: sourceLabel })}</span>
-      <button type="button" className="link-strip__text-btn is-accent" onClick={onFollow}>
+      <span className="link-strip__hint-text" title={sourceLabel}>{t("links.relaySend", { label: sourceLabel })}</span>
+      <button type="button" className="link-strip__text-btn is-accent" onClick={onFollow}
+        title={t("links.hint", { label: sourceLabel })}>
         {t("links.follow")}
       </button>
       <button

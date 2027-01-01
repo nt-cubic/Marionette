@@ -13,8 +13,11 @@ import { t, useT } from "../lib/i18n";
 export type StreamPromptHandlers = {
   liveAsk?: AskQuestionPrompt | null;
   livePlan?: PlanApprovalPrompt | null;
+  planDraftOwner?: PlanApprovalPrompt | null;
   askBusy?: boolean;
   planBusy?: boolean;
+  askFailed?: boolean;
+  planFailed?: boolean;
   onAskSubmit?: (
     answers: AskQuestionAnswer[],
     followUp?: QuestionAttachmentFollowUp,
@@ -41,7 +44,8 @@ export function StreamPromptCard({
   if (event.type === "plan_prompt") {
     const live =
       event.status === "pending" &&
-      handlers?.livePlan?.requestId === event.requestId
+      handlers?.livePlan?.sessionId === event.sessionId &&
+      handlers.livePlan.requestId === event.requestId
         ? handlers.livePlan
         : null;
     const pending = Boolean(live);
@@ -53,6 +57,7 @@ export function StreamPromptCard({
       >
         {pending && live ? (
           <PlanApprovalCard
+            draftOwner={handlers?.planDraftOwner ?? live}
             prompt={{
               ...live,
               planMarkdown: live.planMarkdown.trim() || event.planMarkdown,
@@ -60,9 +65,8 @@ export function StreamPromptCard({
               title: live.title || event.title,
             }}
             busy={handlers?.planBusy}
-            onAnswer={(decision, feedback) => {
-              void handlers?.onPlanAnswer?.(decision, feedback);
-            }}
+            failed={handlers?.planFailed}
+            onAnswer={(decision, feedback) => handlers?.onPlanAnswer?.(decision, feedback)}
             onPermissionChoose={handlers?.onPlanPermissionChoose}
           />
         ) : (
@@ -74,7 +78,8 @@ export function StreamPromptCard({
 
   const live =
     event.status === "pending" &&
-    handlers?.liveAsk?.requestId === event.requestId
+    handlers?.liveAsk?.sessionId === event.sessionId &&
+    handlers.liveAsk.requestId === event.requestId
       ? handlers.liveAsk
       : null;
   const pending = Boolean(live);
@@ -94,6 +99,7 @@ export function StreamPromptCard({
       ) : (
         <SettledAsk event={event} />
       )}
+      {pending && handlers?.askFailed && <p role="alert" className="prompt-submit-error">{t("stream.replyFailed")}</p>}
     </article>
   );
 }
@@ -105,10 +111,10 @@ function SettledPlan({
 }) {
   const plan = event.planMarkdown.trim();
   const t = useT();
-  const label =
-    event.decisionLabel ||
-    planDecisionLabel(event.decision, event.options) ||
-    statusChip(event.status);
+  const label = event.endReason === "process_exit" ? t("stream.interrupted")
+    : event.decisionLabel || (event.decision
+      ? planDecisionLabel(event.decision, event.options)
+      : statusChip(event.status));
   return (
     <>
       <div className="stream-prompt__head">
@@ -138,8 +144,8 @@ function SettledAsk({
   event: Extract<SessionEvent, { type: "ask_prompt" }>;
 }) {
   const t = useT();
-  const label =
-    event.status === "answered"
+  const label = event.endReason === "process_exit" ? t("stream.interrupted")
+    : event.status === "answered"
       ? t("stream.selected")
       : event.status === "declined"
         ? t("stream.skipped")

@@ -59,7 +59,7 @@ export function pickTargetLabel(info: BrowserPickInfo): string {
 /** Region list entries: the concrete elements the user boxed, quoted text. */
 export function elementShort(info: BrowserPickInfo): string {
   const text = sanitizeLine(info.text || info.placeholder || "").slice(0, 40);
-  return text ? `${pickTargetLabel(info)}「${text}」` : pickTargetLabel(info);
+  return text ? `${pickTargetLabel(info)}${t("picker.quotedText", { text })}` : pickTargetLabel(info);
 }
 
 /**
@@ -176,7 +176,7 @@ export function composePickPrompt(
       lines.push(t("picker.promptRegionElements", { elements: elements || "—" }) + capped);
     } else if (pick.info) {
       const text = sanitizeLine(pick.info.text || pick.info.placeholder || "");
-      lines.push(`${number}. ${pickTargetLabel(pick.info)}${text ? `「${text}」` : ""}`);
+      lines.push(`${number}. ${pickTargetLabel(pick.info)}${text ? t("picker.quotedText", { text }) : ""}`);
       lines.push(t("picker.promptSelector", { selector: sanitizeLine(pick.info.selector) || "—" }));
       const resolved = refs[pick.pickId];
       lines.push(
@@ -193,7 +193,7 @@ export function composePickPrompt(
 
   if (imageNumber > 0) {
     lines.push("");
-    lines.push(t("picker.promptImageNote", { mapping: mapping.join("、") }));
+    lines.push(t("picker.promptImageNote", { mapping: mapping.join(t("picker.mappingSeparator")) }));
   }
   return lines.join("\n");
 }

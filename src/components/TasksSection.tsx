@@ -1,6 +1,7 @@
-import { MoreHorizontal, Plus, X } from "lucide-react";
+import { Clock3, ListOrdered, MoreHorizontal, Plus, X } from "lucide-react";
 import { memo, useEffect, useState } from "react";
-import { useT } from "../lib/i18n";
+import { RailHeading, useRailDetails } from "./RailHeading";
+import { getLocale, useT } from "../lib/i18n";
 import type { PlanEntry } from "../lib/acpPlan";
 import type { BackgroundTaskRow } from "../lib/backgroundTasks";
 import type { TodoItem, TodoMergePreview, TodoStatus } from "../lib/todos";
@@ -22,7 +23,8 @@ type TasksSectionProps = {
   backgroundTasks?: BackgroundTaskRow[];
   sessionLabels?: Map<string, string>;
   onOpenBackgroundTask?: (row: BackgroundTaskRow) => void;
-  onKillBackgroundTerminal?: (terminalId: string) => void;
+  onKillBackgroundTerminal?: (terminalId: string, sessionId: string) => void;
+  terminalStatus?: { stale: boolean; stopping: ReadonlySet<string> };
   /** 停止一个 AI 派活任务（跑动中 / 排队 / 等你确认 / 额度午休都能停）。 */
   onStopAgentDelegate?: (taskId: string) => void;
   /** Stop an @ subagent (its own dialog). */
@@ -94,6 +96,7 @@ export const TasksSection = memo(function TasksSection({
   sessionLabels,
   onOpenBackgroundTask,
   onKillBackgroundTerminal,
+  terminalStatus,
   onStopAgentDelegate,
   onStopDelegate,
 }: TasksSectionProps) {
@@ -106,6 +109,7 @@ export const TasksSection = memo(function TasksSection({
   const [mergePreview, setMergePreview] = useState<TodoMergePreview | null>(null);
   const [mergeError, setMergeError] = useState<string | null>(null);
 
+  const details = useRailDetails("tasks", backgroundTasks.find(row => row.state === "attention" || row.state === "failed")?.key);
   const total = (planList?.length ?? 0) + todoItems.length;
   const done =
     (planList?.filter((entry) => entry.status === "completed").length ?? 0) +
@@ -176,12 +180,12 @@ export const TasksSection = memo(function TasksSection({
   return (
     <section className="rail-sec" id="context-tasks" aria-label={t("context.tasks")}>
       <div className="rail-sh">
-        <span>{t("context.tasks")}</span>
-        {total > 0 && (
-          <span className="rail-sh__meta">
-            {done} / {total}
-          </span>
-        )}
+        <RailHeading
+          details={details}
+          label={t("context.tasks")}
+          meta={total > 0 ? done + " / " + total : backgroundTasks.length && !details.open
+            ? t("railDetails.count", { count: backgroundTasks.length }) : null}
+        />
         <span className="rail-act">
           {hasActions && (
             <button
@@ -189,8 +193,11 @@ export const TasksSection = memo(function TasksSection({
               className={`rail-ib${moreOpen ? " is-on" : ""}`}
               title={t("rail.taskMore")}
               aria-label={t("rail.taskMore")}
-              aria-expanded={moreOpen}
-              onClick={() => setMoreOpen((open) => !open)}
+              aria-expanded={details.open && moreOpen}
+              onClick={() => {
+                details.setExpanded(true);
+                setMoreOpen(open => !details.open || !open);
+              }}
             >
               <MoreHorizontal size={13} strokeWidth={1.5} />
             </button>
@@ -201,7 +208,10 @@ export const TasksSection = memo(function TasksSection({
               className={`rail-ib${adding ? " is-on" : ""}`}
               title={t("rail.addTask")}
               aria-label={t("rail.addTask")}
-              onClick={() => setAdding((open) => !open)}
+              onClick={() => {
+                details.setExpanded(true);
+                setAdding(open => !details.open || !open);
+              }}
             >
               <Plus size={13} strokeWidth={1.5} />
             </button>
@@ -209,6 +219,7 @@ export const TasksSection = memo(function TasksSection({
         </span>
       </div>
 
+      {details.open && <>
       {moreOpen && hasActions && (
         <div className="rail-textbtns">
           {planList && onAbsorbPlan && (
@@ -360,7 +371,14 @@ export const TasksSection = memo(function TasksSection({
       {backgroundTasks.length > 0 && (
         <ul className="rail-list">
           {backgroundTasks.map((row) => {
-            const label = bgStateLabel(row, t);
+            const scheduled = row.kind === "scheduled", queued = row.kind === "queued";
+            const time = scheduled ? new Date(row.startedAtMs) : null;
+            const label = time ? time.toLocaleTimeString(getLocale(), {
+              hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+            }) : bgStateLabel(row, t);
+            const terminalId = row.kind === "terminal" ? row.key.slice("terminal:".length) : null;
+            const stopping = !!terminalId && terminalStatus?.stopping.has(terminalId);
+            const checking = !!terminalId && terminalStatus?.stale && row.state === "running";
             const killable =
               (row.kind === "terminal" && row.state === "running") ||
               (row.kind === "delegate" && row.state === "running") ||
@@ -368,27 +386,26 @@ export const TasksSection = memo(function TasksSection({
                 (row.state === "running" ||
                   row.state === "queued" ||
                   row.state === "attention"));
-            // 排队/定时发送在会话回合结束后自动冲走，行不可点；其余行点击切到发起会话。
-            const clickable = row.kind !== "queued" && row.kind !== "scheduled";
             const sessionLabel = sessionLabels?.get(row.sessionId);
-            const tip = [row.title, row.detail, sessionLabel].filter(Boolean).join("\n");
+            const tip = [...new Set([row.title, row.detail, sessionLabel, time?.toLocaleString(getLocale())].filter(Boolean))].join("\n");
             return (
               <li key={row.key} className={`rail-ln rail-task rail-bg is-${row.state}`}>
                 <button
                   type="button"
                   className="rail-bg__main"
                   title={tip}
-                  disabled={!clickable}
-                  onClick={clickable ? () => onOpenBackgroundTask?.(row) : undefined}
+                  disabled={!onOpenBackgroundTask}
+                  onClick={() => onOpenBackgroundTask?.(row)}
                 >
                   <span className="rail-task__mark" aria-hidden>
-                    ⋯
+                    {scheduled ? <Clock3 size={12} /> : queued ? <ListOrdered size={12} /> : "⋯"}
                   </span>
                   <span className="rail-task__text">
-                    {t("rail.background")} · {row.title}
+                    {scheduled ? row.detail || row.title : queued ? row.title : t(terminalId ? "rail.command" : "rail.background") + " · " + row.title}
                   </span>
                   <span className="rail-bg__state">
-                    {row.state === "running" ? <Elapsed since={row.startedAtMs} /> : label}
+                    {stopping ? t("rail.commandStopping") : checking ? t("rail.commandChecking") :
+                      row.state === "running" ? <Elapsed since={row.startedAtMs} /> : label}
                   </span>
                 </button>
                 {killable &&
@@ -402,12 +419,13 @@ export const TasksSection = memo(function TasksSection({
                     className="rail-ib rail-ib--sm"
                     title={t("context.killTask")}
                     aria-label={t("rail.backgroundKill", { title: row.title })}
+                    disabled={stopping}
                     onClick={() =>
                       row.kind === "agent-delegate"
                         ? onStopAgentDelegate?.(row.key.slice("agent-delegate:".length))
                         : row.kind === "delegate"
                           ? onStopDelegate?.(row.key.slice("delegate:".length))
-                          : onKillBackgroundTerminal?.(row.key.slice("terminal:".length))
+                          : terminalId && onKillBackgroundTerminal?.(terminalId, row.sessionId)
                     }
                   >
                     <X size={11} strokeWidth={1.5} />
@@ -418,7 +436,7 @@ export const TasksSection = memo(function TasksSection({
           })}
         </ul>
       )}
-
+      </>}
     </section>
   );
 });

@@ -163,15 +163,14 @@ check(
 );
 check(
   "Composer refuses a duplicate reference while staging",
-  composer.includes("findPastedTextReferenceCaret(current, saved.path)") &&
-    composer.includes("return current;"),
+  /findPastedTextReferenceCaret\(current, saved.path\);\s*if \(existing >= 0\) \{[^}]*return;/.test(composer),
 );
 check(
   "staging failure names a localized reason",
   composer.includes("t(\"composer.pasteTextFailed\", { reason })") &&
     composer.includes("composer.pasteTextNeedsDesktop"),
 );
-check("Composer keeps the dropped-path bookkeeping", composer.includes("droppedPathsRef.current.add(saved.path);"));
+check("Composer keeps the dropped-path bookkeeping", composer.includes("buffer.droppedPaths.add(saved.path);") && composer.includes("[...buffer.droppedPaths].filter"));
 
 check("API wrapper posts save_pasted_text", api.includes("save_pasted_text") && api.includes("savePastedText"));
 check("Rust command exists", commands.includes("pub fn save_pasted_text(text: String)"));

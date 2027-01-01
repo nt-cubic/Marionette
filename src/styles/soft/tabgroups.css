@@ -18,8 +18,8 @@
   padding: 0 8px 0 6px;
   border-radius: var(--radius-ctl);
   color: var(--text-muted);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: var(--type-secondary);
+  font-weight: 500;
   transition:
     color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out),
@@ -113,6 +113,9 @@
   background: var(--agent-ink, var(--text-faint));
 }
 
+:root[data-style="soft"] .editor-tab:not(.is-active) .editor-tab__dot {
+  background: color-mix(in srgb, var(--agent-ink, var(--text-faint)) 68%, var(--text-faint));
+}
 :root[data-style="soft"] .editor-tab-group > .editor-tab .editor-tab__close.editor-tab__close {
   width: 12px;
   height: 26px;
@@ -157,14 +160,51 @@
 }
 
 /* Overflow: when the row runs out of room every tab gives a little, down to a
- * readable minimum (the tracks in SessionView's --tab-cols; 80px, the active
- * tab 120px). Only a row that is still too wide folds groups or scrolls. */
+ * readable minimum (the tracks in SessionTabs' --tab-cols; 108px, the active
+ * tab 168px). Only a row that is still too wide folds groups or scrolls. */
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab-group {
   display: inline-grid;
   grid-template-columns: var(--tab-cols);
   flex: 0 1000000 auto;
   /* auto = the sum of the tracks' floors: never narrower than its tabs. */
   min-width: auto;
+}
+
+/* Keep the scope picker inside the original recessed project group. A long
+   row can scroll under it without losing the way back to another project. */
+:root[data-style="soft"] .editor-tab-group.is-project-scope .project-tab-filter {
+  position: sticky;
+  left: 2px;
+  align-self: center;
+  height: 26px;
+  padding: 0;
+  background: var(--sunk);
+  border-radius: var(--radius-ctl);
+}
+:root[data-style="soft"] .is-project-scope .project-tab-filter::after { content: none; }
+:root[data-style="soft"] .is-project-scope .project-tab-filter__trigger {
+  height: 24px;
+  max-width: clamp(90px, 15vw, 180px);
+  gap: 5px;
+  padding: 0 6px;
+  font-size: var(--type-secondary);
+  font-weight: 600;
+}
+:root[data-style="soft"] .is-project-scope .project-tab-filter__trigger:has(.project-owner-hint) {
+  max-width: clamp(128px, 15vw, 180px);
+}
+:root[data-style="soft"] .is-project-scope .project-tab-filter__trigger > svg:first-child {
+  width: 12px;
+  height: 12px;
+  opacity: .85;
+}
+:root[data-style="soft"] .is-project-scope .project-tab-filter__trigger > svg:last-child {
+  width: 11px;
+  height: 11px;
+}
+:root[data-style="soft"] .is-project-scope .project-tab-filter__trigger:is(:hover, [aria-expanded="true"]) {
+  color: var(--text);
+  background: var(--raised-flat);
 }
 
 /* Folded groups shorten their name only once the open tabs are at their floor. */
@@ -178,7 +218,7 @@
 }
 
 :root[data-style="soft"] .editor-tabs__tablist > .editor-tab.editor-tab.is-active {
-  min-width: 120px;
+  min-width: 168px;
 }
 
 :root[data-style="soft"] .editor-tab .editor-tab__select {
@@ -232,6 +272,13 @@
 
 :root[data-style="soft"] .editor-tabs__tablist[data-cut-left] {
   --cut-l: 20px;
+}
+
+:root[data-style="soft"] .editor-tabs__tablist[data-cut-left]:has(> .is-project-scope) {
+  --cut-l: 0px;
+}
+:root[data-style="soft"] .editor-tabs__tablist[data-cut-left] .is-project-scope .project-tab-filter {
+  box-shadow: -5px 0 var(--sunk), 5px 0 6px var(--sunk);
 }
 
 :root[data-style="soft"] .editor-tabs__tablist[data-cut-right] {

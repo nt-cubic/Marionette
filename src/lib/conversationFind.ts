@@ -10,12 +10,14 @@
  * 大小写不敏感子串。跳转/高亮在 SessionView(有虚拟列表的 offsetOf)。
  */
 
+import { navigationPrompt } from "./promptPresentation";
 import type { SessionEvent } from "./types";
 
 /** 参与查找的事件的可搜索文本;不参与查找的类型返回 null。 */
 export function searchableText(event: SessionEvent): string | null {
   switch (event.type) {
     case "user_message":
+      return navigationPrompt(event);
     case "assistant_message":
       return event.text;
     case "notice":

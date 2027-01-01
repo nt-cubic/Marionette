@@ -117,54 +117,20 @@ impl TerminalInstance {
     }
 
     fn refresh_exit_status(&self) -> Result<(), TerminalError> {
-        {
-            let snap = self
-                .snapshot
-                .lock()
-                .map_err(|_| TerminalError::Internal("snapshot lock poisoned".into()))?;
-            if snap.exit_code.is_some() || snap.signal.is_some() {
-                return Ok(());
-            }
-        }
-
-        let maybe_status = {
-            let mut guard = self
-                .child
-                .lock()
-                .map_err(|_| TerminalError::Internal("child lock poisoned".into()))?;
-            if let Some(child) = guard.as_mut() {
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        *guard = None;
-                        Some(status)
-                    }
-                    Ok(None) => None,
-                    Err(err) => {
-                        return Err(TerminalError::Internal(format!(
-                            "failed to query terminal exit status: {err}"
-                        )));
-                    }
-                }
-            } else {
-                None
-            }
-        };
-
-        if let Some(status) = maybe_status {
-            self.drain_readers();
-            let mut snap = self
-                .snapshot
-                .lock()
-                .map_err(|_| TerminalError::Internal("snapshot lock poisoned".into()))?;
-            snap.exit_code = status.code();
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt;
-                if status.code().is_none() {
-                    if let Some(sig) = status.signal() {
-                        snap.signal = Some(sig.to_string());
-                    }
-                }
+        let mut guard = self
+            .child
+            .lock()
+            .map_err(|_| TerminalError::Internal("child lock poisoned".into()))?;
+        if let Some(child) = guard.as_mut() {
+            let status = child.try_wait().map_err(|err| {
+                TerminalError::Internal(format!("failed to query terminal exit status: {err}"))
+            })?;
+            if let Some(status) = status {
+                // Publish before exposing an empty child slot to a concurrent
+                // wait/kill. Readers append without taking the child lock.
+                self.drain_readers();
+                self.record_exit(status);
+                *guard = None;
             }
         }
         Ok(())
@@ -182,64 +148,20 @@ impl TerminalInstance {
     }
 
     fn wait_for_exit(&self) -> Result<(Option<i32>, Option<String>), TerminalError> {
-        self.refresh_exit_status()?;
-        {
-            let snap = self
-                .snapshot
-                .lock()
-                .map_err(|_| TerminalError::Internal("snapshot lock poisoned".into()))?;
-            if snap.exit_code.is_some() || snap.signal.is_some() {
-                return Ok((snap.exit_code, snap.signal.clone()));
-            }
-        }
-
-        // Poll instead of blocking in `child.wait()` under the lock. Holding
-        // `child` across the wait deadlocked shutdown: `kill_command` (close
-        // path runs it on the main thread) needs this same lock to end the
-        // very process this wait is parked on, so any pending agent
-        // `terminal/wait_for_exit` froze the window permanently on close.
+        // Never hold the child lock while waiting for a command to exit.
+        // A concurrent Stop must be able to kill even a completely quiet command.
         loop {
-            let status = {
-                let mut guard = self
-                    .child
+            self.refresh_exit_status()?;
+            {
+                let snap = self
+                    .snapshot
                     .lock()
-                    .map_err(|_| TerminalError::Internal("child lock poisoned".into()))?;
-                match guard.as_mut() {
-                    Some(child) => match child.try_wait() {
-                        Ok(Some(status)) => {
-                            *guard = None;
-                            Some(status)
-                        }
-                        Ok(None) => None,
-                        Err(err) => {
-                            return Err(TerminalError::Internal(format!(
-                                "failed to wait for terminal: {err}"
-                            )));
-                        }
-                    },
-                    // Reaped elsewhere (kill_command / refresh_exit_status) —
-                    // the status is already recorded in the snapshot.
-                    None => {
-                        let snap = self.snapshot.lock().map_err(|_| {
-                            TerminalError::Internal("snapshot lock poisoned".into())
-                        })?;
-                        return Ok((snap.exit_code, snap.signal.clone()));
-                    }
+                    .map_err(|_| TerminalError::Internal("snapshot lock poisoned".into()))?;
+                if snap.exit_code.is_some() || snap.signal.is_some() {
+                    return Ok((snap.exit_code, snap.signal.clone()));
                 }
-            };
-
-            let Some(status) = status else {
-                thread::sleep(WAIT_EXIT_POLL);
-                continue;
-            };
-
-            self.drain_readers();
-            self.record_exit(status);
-            let snap = self
-                .snapshot
-                .lock()
-                .map_err(|_| TerminalError::Internal("snapshot lock poisoned".into()))?;
-            return Ok((snap.exit_code, snap.signal.clone()));
+            }
+            thread::sleep(WAIT_EXIT_POLL);
         }
     }
 
@@ -267,26 +189,25 @@ impl TerminalInstance {
     }
 
     fn kill_command(&self) -> Result<(), TerminalError> {
-        let status = {
-            let mut guard = self
-                .child
-                .lock()
-                .map_err(|_| TerminalError::Internal("child lock poisoned".into()))?;
-            match guard.as_mut() {
-                Some(child) => {
-                    let _ = child.kill();
-                    let reaped = child.wait().ok();
-                    *guard = None;
-                    reaped
-                }
-                None => None,
-            }
+        let mut guard = self
+            .child
+            .lock()
+            .map_err(|_| TerminalError::Internal("child lock poisoned".into()))?;
+        let Some(child) = guard.as_mut() else {
+            return Ok(());
         };
-        // Record what the kill produced: a concurrent wait_for_exit poller
-        // only sees `child == None` and returns the snapshot.
-        if let Some(status) = status {
-            self.record_exit(status);
-        }
+        let status = match child.kill() {
+            Ok(()) => child.wait().map_err(|err| {
+                TerminalError::Internal(format!("failed to wait for terminal: {err}"))
+            })?,
+            // Exiting just before Stop is a normal race. Never enter a
+            // blocking wait if the OS refused to stop a still-live command.
+            Err(err) => child.try_wait().ok().flatten().ok_or_else(|| {
+                TerminalError::Internal(format!("failed to stop terminal: {err}"))
+            })?,
+        };
+        self.record_exit(status);
+        *guard = None;
         Ok(())
     }
 
@@ -469,10 +390,8 @@ impl TerminalRuntime {
         if let Ok(mut map) = self.session_cwd.lock() {
             map.remove(marionette_session_id);
         }
-        // 杀掉该 UI 会话名下仍跑着的 PTY 并移除条目。以前这里只清 cwd 映射，
-        // 依赖 stop 路径先按 agent_session_id 调 release_all_for_agent ——
-        // 而 create 早于 process 定案时终端记的是 UI 会话 id，agent 侧对不上，
-        // 进程就成了孤儿。
+        // Agent-local session ids can repeat across processes. Retire
+        // commands by their owning Marionette conversation only.
         let removed: Vec<Arc<TerminalInstance>> = {
             let Ok(mut map) = self.terminals.lock() else {
                 return;
@@ -489,130 +408,168 @@ impl TerminalRuntime {
         }
     }
 
-    pub fn release_all_for_agent(&self, agent_session_id: &str) {
-        let removed: Vec<Arc<TerminalInstance>> = {
-            let Ok(mut map) = self.terminals.lock() else {
-                return;
-            };
-            let ids: Vec<String> = map
-                .iter()
-                .filter(|(_, t)| t.agent_session_id == agent_session_id)
-                .map(|(id, _)| id.clone())
-                .collect();
-            ids.into_iter().filter_map(|id| map.remove(&id)).collect()
-        };
-        for term in removed {
-            let _ = term.kill_command();
-        }
-    }
-
     pub fn handle(
         &self,
         method: &str,
         params: &Value,
         marionette_session_id: &str,
         fallback_agent_session_id: Option<&str>,
+        active: impl Fn() -> bool,
     ) -> Result<Value, TerminalError> {
-        match method {
-            "terminal/create" => {
-                self.create(params, marionette_session_id, fallback_agent_session_id)
+        if method == "terminal/create" {
+            if !active() {
+                return Err(TerminalError::InvalidParams(
+                    "terminal owner has stopped".into(),
+                ));
             }
-            "terminal/output" => self.output(params),
-            "terminal/wait_for_exit" => self.wait_for_exit(params),
-            "terminal/kill" => self.kill(params),
-            "terminal/release" => self.release(params),
+            return self.create(
+                params,
+                marionette_session_id,
+                fallback_agent_session_id,
+                active,
+            );
+        }
+        // Agent ids alone are not globally unique. Retain the exact
+        // instance through lookup, wait, stop and release.
+        let id = params
+            .get("terminalId")
+            .or_else(|| params.get("terminal_id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                TerminalError::InvalidParams("terminal request requires terminalId".into())
+            })?;
+        let agent_id = params
+            .get("sessionId")
+            .or_else(|| params.get("session_id"))
+            .and_then(Value::as_str);
+        let term = {
+            let map = self
+                .terminals
+                .lock()
+                .map_err(|_| TerminalError::Internal("terminals lock poisoned".into()))?;
+            map.get(id)
+                .filter(|term| {
+                    active()
+                        && term.marionette_session_id == marionette_session_id
+                        && agent_id.map_or(true, |agent| agent == term.agent_session_id)
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    TerminalError::InvalidParams(format!(
+                        "terminal {id} not found in this conversation"
+                    ))
+                })?
+        };
+        match method {
+            "terminal/output" => term.snapshot_json(),
+            "terminal/wait_for_exit" => {
+                let (code, signal) = term.wait_for_exit()?;
+                Ok(json!({ "exitStatus": exit_status_json(code, signal.as_deref()) }))
+            }
+            "terminal/kill" | "terminal/release" => {
+                term.kill_command()?;
+                if method == "terminal/release" {
+                    let mut map = self
+                        .terminals
+                        .lock()
+                        .map_err(|_| TerminalError::Internal("terminals lock poisoned".into()))?;
+                    if map
+                        .get(id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &term))
+                    {
+                        map.remove(id);
+                    }
+                }
+                Ok(json!({}))
+            }
             other => Err(TerminalError::InvalidParams(format!(
                 "unknown terminal method: {other}"
             ))),
         }
     }
 
-    /// Snapshot list for the 后台任务 panel. Running state comes from a
-    /// fresh `try_wait` reap (Windows ConPTY EOF may not surface on its own);
-    /// finished terminals keep their exit status until release/kill.
-    pub fn list_running(&self) -> Vec<Value> {
-        let Ok(map) = self.terminals.lock() else {
-            return Vec::new();
-        };
-        let mut rows: Vec<Value> = map
+    // A snapshot may wait briefly for final output. Do not keep the global
+    // registry locked while waiting on any individual command.
+    fn snapshots(
+        &self,
+        render: impl Fn(&str, &TerminalInstance, &TerminalSnapshot) -> Value,
+    ) -> Result<Vec<Value>, String> {
+        let mut entries: Vec<_> = self
+            .terminals
+            .lock()
+            .map_err(|_| "terminals lock poisoned".to_owned())?
             .iter()
-            .map(|(id, term)| {
-                let _ = term.refresh_exit_status();
-                let snap = term.snapshot.lock().ok();
-                let exited = snap
-                    .as_ref()
-                    .map(|s| s.exit_code.is_some() || s.signal.is_some())
-                    .unwrap_or(false);
-                let mut row = json!({
-                    "terminalId": id,
-                    "sessionId": term.marionette_session_id,
-                    "command": term.command,
-                    "running": !exited,
-                    "startedAtMs": term.created_at_ms,
-                });
-                if let Some(snap) = snap.as_ref() {
-                    if snap.exit_code.is_some() || snap.signal.is_some() {
-                        row["exitStatus"] =
-                            exit_status_json(snap.exit_code, snap.signal.as_deref());
-                    }
-                    row["outputTail"] = output_tail_json(&snap.output);
-                }
-                row
-            })
+            .map(|(id, term)| (id.clone(), Arc::clone(term)))
             .collect();
-        rows.sort_by_key(|row| row.get("startedAtMs").and_then(Value::as_u64).unwrap_or(0));
-        rows
-    }
-
-    /// Bounded output tails for the dev-server watcher. This is a separate
-    /// read from the background-task panel so that UI does not carry terminal
-    /// bytes it never shows.
-    pub fn output_snapshots(&self) -> Vec<Value> {
-        const TAIL_BYTES: usize = 64 * 1024;
-        let Ok(map) = self.terminals.lock() else {
-            return Vec::new();
-        };
-        map.iter()
+        entries
+            .sort_by(|(a, x), (b, y)| x.created_at_ms.cmp(&y.created_at_ms).then_with(|| a.cmp(b)));
+        entries
+            .into_iter()
             .map(|(id, term)| {
-                let _ = term.refresh_exit_status();
-                let snap = term.snapshot.lock().ok();
-                let running = snap
-                    .as_ref()
-                    .map(|s| s.exit_code.is_none() && s.signal.is_none())
-                    .unwrap_or(false);
-                let output = snap
-                    .as_ref()
-                    .map(|s| {
-                        let mut start = s.output.len().saturating_sub(TAIL_BYTES);
-                        while start < s.output.len() && !s.output.is_char_boundary(start) {
-                            start += 1;
-                        }
-                        s.output[start..].to_string()
-                    })
-                    .unwrap_or_default();
-                json!({
-                    "terminalId": id,
-                    "sessionId": term.marionette_session_id,
-                    "running": running,
-                    "output": output,
-                })
+                term.refresh_exit_status()
+                    .map_err(|e| e.message().to_owned())?;
+                let snap = term
+                    .snapshot
+                    .lock()
+                    .map_err(|_| "terminal snapshot lock poisoned".to_owned())?;
+                Ok(render(&id, &term, &snap))
             })
             .collect()
     }
 
-    /// 后台任务面板的终止入口：只 kill，不清理条目（退出码留给面板展示，
-    /// 条目随会话 stop 的 clear_session 一起回收）。
-    pub fn kill_by_id(&self, terminal_id: &str) -> Result<(), TerminalError> {
-        let term = {
-            let map = self
-                .terminals
-                .lock()
-                .map_err(|_| TerminalError::Internal("terminals lock poisoned".into()))?;
-            map.get(terminal_id).cloned().ok_or_else(|| {
-                TerminalError::InvalidParams(format!("terminal {terminal_id} not found"))
-            })?
-        };
-        term.kill_command()
+    /// A project review only needs liveness. Do not collect command lines or
+    /// output, and never wait on terminals owned by an unrelated project.
+    pub(crate) fn any_running(&self, owners: &std::collections::HashSet<&str>) -> Result<bool, String> {
+        let entries: Vec<_> = self.terminals.lock()
+            .map_err(|_| "terminals lock poisoned".to_owned())?
+            .values()
+            .filter(|t| owners.contains(t.marionette_session_id.as_str()))
+            .cloned()
+            .collect();
+        for term in entries {
+            term.refresh_exit_status().map_err(|e| e.message().to_owned())?;
+            let state = term.snapshot.lock().map_err(|_| "terminal snapshot lock poisoned".to_owned())?;
+            if state.exit_code.is_none() && state.signal.is_none() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Retain exit status through a user Stop until release or history trimming.
+    pub fn list_running(&self) -> Result<Vec<Value>, String> {
+        self.snapshots(|id, term, snap| {
+            let exited = snap.exit_code.is_some() || snap.signal.is_some();
+            let mut row = json!({
+                "terminalId": id,
+                "sessionId": term.marionette_session_id,
+                "command": term.command,
+                "running": !exited,
+                "startedAtMs": term.created_at_ms,
+                "outputTail": output_tail_json(&snap.output),
+            });
+            if exited {
+                row["exitStatus"] = exit_status_json(snap.exit_code, snap.signal.as_deref());
+            }
+            row
+        })
+    }
+
+    /// Bounded tails for the dev-server watcher, separate from the task list.
+    pub fn output_snapshots(&self) -> Result<Vec<Value>, String> {
+        const TAIL_BYTES: usize = 64 * 1024;
+        self.snapshots(|id, term, snap| {
+            let mut start = snap.output.len().saturating_sub(TAIL_BYTES);
+            while start < snap.output.len() && !snap.output.is_char_boundary(start) {
+                start += 1;
+            }
+            json!({
+                "terminalId": id,
+                "sessionId": term.marionette_session_id,
+                "running": snap.exit_code.is_none() && snap.signal.is_none(),
+                "output": &snap.output[start..],
+            })
+        })
     }
 
     fn create(
@@ -620,6 +577,7 @@ impl TerminalRuntime {
         params: &Value,
         marionette_session_id: &str,
         fallback_agent_session_id: Option<&str>,
+        active: impl Fn() -> bool,
     ) -> Result<Value, TerminalError> {
         let command = params
             .get("command")
@@ -694,23 +652,33 @@ impl TerminalRuntime {
             child,
         ));
         let readers_done = Arc::clone(&terminal.readers_done);
-        let mut reader_count = 0_u8;
+        // Initialize before spawning a reader that could finish immediately.
+        if let Ok(mut n) = readers_done.lock() {
+            *n = u8::from(stdout.is_none()) + u8::from(stderr.is_none());
+        }
         if let Some(out) = stdout {
-            reader_count += 1;
             spawn_reader(out, Arc::clone(&terminal), Arc::clone(&readers_done));
         }
         if let Some(err) = stderr {
-            reader_count += 1;
             spawn_reader(err, Arc::clone(&terminal), Arc::clone(&readers_done));
-        }
-        // If fewer than 2 streams, mark missing readers done so wait doesn't hang.
-        if let Ok(mut n) = readers_done.lock() {
-            *n = 2u8.saturating_sub(reader_count);
         }
 
         let id_num = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let terminal_id = format!("term_{id_num}");
-        if let Ok(mut map) = self.terminals.lock() {
+        let terminal_id = format!("term_{}_{id_num}", crate::acp::run_id());
+        {
+            let Ok(mut map) = self.terminals.lock() else {
+                let _ = terminal.kill_command();
+                return Err(TerminalError::Internal("terminals lock poisoned".into()));
+            };
+            // Stop marks the process before taking this same lock. A late
+            // creation must reap its own command instead of orphaning it.
+            if !active() {
+                drop(map);
+                terminal.kill_command()?;
+                return Err(TerminalError::InvalidParams(
+                    "terminal owner has stopped".into(),
+                ));
+            }
             // Prune oldest exited terminals for this session if past cap so
             // long coding sessions do not accumulate tens of MB of exited logs.
             let mut exited: Vec<(u64, String)> = map
@@ -735,88 +703,6 @@ impl TerminalRuntime {
         }
 
         Ok(json!({ "terminalId": terminal_id }))
-    }
-
-    fn find(&self, params: &Value) -> Result<Arc<TerminalInstance>, TerminalError> {
-        let terminal_id = params
-            .get("terminalId")
-            .or_else(|| params.get("terminal_id"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                TerminalError::InvalidParams("terminal request requires terminalId".into())
-            })?;
-        let map = self
-            .terminals
-            .lock()
-            .map_err(|_| TerminalError::Internal("terminals lock poisoned".into()))?;
-        let term = map.get(terminal_id).cloned().ok_or_else(|| {
-            TerminalError::InvalidParams(format!("terminal {terminal_id} not found"))
-        })?;
-        if let Some(sid) = params
-            .get("sessionId")
-            .or_else(|| params.get("session_id"))
-            .and_then(Value::as_str)
-        {
-            if term.agent_session_id != sid {
-                return Err(TerminalError::InvalidParams(format!(
-                    "terminal {terminal_id} does not belong to session {sid}"
-                )));
-            }
-        }
-        Ok(term)
-    }
-
-    fn output(&self, params: &Value) -> Result<Value, TerminalError> {
-        self.find(params)?.snapshot_json()
-    }
-
-    fn wait_for_exit(&self, params: &Value) -> Result<Value, TerminalError> {
-        let term = self.find(params)?;
-        let (code, signal) = term.wait_for_exit()?;
-        Ok(json!({
-            "exitStatus": exit_status_json(code, signal.as_deref())
-        }))
-    }
-
-    fn kill(&self, params: &Value) -> Result<Value, TerminalError> {
-        self.find(params)?.kill_command()?;
-        Ok(json!({}))
-    }
-
-    fn release(&self, params: &Value) -> Result<Value, TerminalError> {
-        let terminal_id = params
-            .get("terminalId")
-            .or_else(|| params.get("terminal_id"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                TerminalError::InvalidParams("terminal/release requires terminalId".into())
-            })?;
-        let term = {
-            let mut map = self
-                .terminals
-                .lock()
-                .map_err(|_| TerminalError::Internal("terminals lock poisoned".into()))?;
-            map.remove(terminal_id).ok_or_else(|| {
-                TerminalError::InvalidParams(format!("terminal {terminal_id} not found"))
-            })?
-        };
-        if let Some(sid) = params
-            .get("sessionId")
-            .or_else(|| params.get("session_id"))
-            .and_then(Value::as_str)
-        {
-            if term.agent_session_id != sid {
-                // Put it back if session mismatch.
-                if let Ok(mut map) = self.terminals.lock() {
-                    map.insert(terminal_id.to_string(), Arc::clone(&term));
-                }
-                return Err(TerminalError::InvalidParams(format!(
-                    "terminal {terminal_id} does not belong to session {sid}"
-                )));
-            }
-        }
-        term.kill_command()?;
-        Ok(json!({}))
     }
 }
 
@@ -939,6 +825,142 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn quiet_command(rt: &TerminalRuntime, owner: &str) -> String {
+        #[cfg(windows)]
+        let (command, args) = (
+            "powershell.exe",
+            json!([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Sleep -Seconds 12"
+            ]),
+        );
+        #[cfg(not(windows))]
+        let (command, args) = ("sleep", json!(["12"]));
+        let created = rt
+            .handle(
+                "terminal/create",
+                &json!({ "sessionId":"local-1", "command":command, "args":args }),
+                owner,
+                Some("local-1"),
+                || true,
+            )
+            .unwrap();
+        created["terminalId"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn separate_conversations_can_have_the_same_agent_local_id() {
+        let rt = TerminalRuntime::default();
+        let first = quiet_command(&rt, "a");
+        let second = quiet_command(&rt, "b");
+        assert_ne!(first, second);
+        // Same sequence as closing one conversation.
+        rt.clear_session("a");
+        let rows = rt.list_running().unwrap();
+        rt.clear_session("b");
+        assert_eq!(
+            rows.len(),
+            1,
+            "the second conversation still owns its command"
+        );
+        assert_eq!(rows[0]["terminalId"], second);
+        assert_eq!(rows[0]["running"], true);
+        assert_eq!(rows[0]["outputTail"], "");
+    }
+
+    #[test]
+    fn stopping_a_replaced_command_does_not_touch_the_new_one() {
+        let rt = TerminalRuntime::default();
+        let old = quiet_command(&rt, "a");
+        rt.clear_session("a");
+        let id = quiet_command(&rt, "a");
+        assert_ne!(old, id);
+        let current = json!({"terminalId": id});
+        let previous = json!({"terminalId": old});
+        for method in [
+            "terminal/output",
+            "terminal/wait_for_exit",
+            "terminal/kill",
+            "terminal/release",
+        ] {
+            assert!(rt.handle(method, &previous, "a", None, || true).is_err());
+            assert!(rt.handle(method, &current, "b", None, || true).is_err());
+            assert!(rt.handle(method, &current, "a", None, || false).is_err());
+        }
+        let other = json!({"terminal_id": id, "session_id": "another-agent"});
+        assert!(rt
+            .handle("terminal/release", &other, "a", None, || true)
+            .is_err());
+        let rows = rt.list_running().unwrap();
+        rt.handle("terminal/kill", &current, "a", None, || true)
+            .unwrap();
+        let stopped = rt
+            .handle("terminal/wait_for_exit", &current, "a", None, || true)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["running"], true);
+        assert!(
+            stopped["exitStatus"]["exitCode"].is_number()
+                || stopped["exitStatus"]["signal"].is_string()
+        );
+        assert_eq!(rt.list_running().unwrap()[0]["running"], false);
+        rt.clear_session("a");
+    }
+
+    #[test]
+    fn a_command_finishing_startup_after_stop_is_not_registered() {
+        use std::cell::Cell;
+        let rt = TerminalRuntime::default();
+        let active = Cell::new(true);
+        #[cfg(windows)]
+        let args = json!({"command":"cmd.exe","args":["/D","/C","echo hello"]});
+        #[cfg(not(windows))]
+        let args = json!({"command":"echo","args":["hello"]});
+        let result = rt.handle("terminal/create", &args, "late", None, || {
+            active.replace(false)
+        });
+        assert!(matches!(result, Err(TerminalError::InvalidParams(_))));
+        assert!(rt.list_running().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pruning_old_commands_preserves_a_quiet_command_and_its_owner() {
+        let rt = TerminalRuntime::default();
+        let quiet = quiet_command(&rt, "a");
+        #[cfg(windows)]
+        let command = json!({"command":"cmd.exe","args":["/D","/C","echo done"]});
+        #[cfg(not(windows))]
+        let command = json!({"command":"echo","args":["done"]});
+        for _ in 0..MAX_EXITED_TERMINALS_PER_SESSION + 3 {
+            let created = rt
+                .handle("terminal/create", &command, "a", None, || true)
+                .unwrap();
+            let result = rt
+                .handle("terminal/wait_for_exit", &created, "a", None, || true)
+                .unwrap();
+            assert_eq!(result["exitStatus"]["exitCode"], 0);
+        }
+        let rows = rt.list_running().unwrap();
+        let tails = rt.output_snapshots().unwrap();
+        assert!(rt.any_running(&["a"].into_iter().collect()).unwrap());
+        assert!(!rt.any_running(&["b"].into_iter().collect()).unwrap());
+        rt.clear_session("a");
+        assert!(!rt.any_running(&["a"].into_iter().collect()).unwrap());
+        assert_eq!(rows.len(), MAX_EXITED_TERMINALS_PER_SESSION + 1);
+        assert_eq!(rows.iter().filter(|r| r["running"] == true).count(), 1);
+        assert!(rows
+            .iter()
+            .any(|r| r["terminalId"] == quiet && r["running"] == true && r["outputTail"] == ""));
+        assert!(tails
+            .iter()
+            .any(|r| r["terminalId"] == quiet && r["running"] == true));
+        assert!(rt.list_running().unwrap().is_empty());
+    }
+
     #[test]
     fn create_echo_and_wait() {
         let rt = TerminalRuntime::default();
@@ -964,6 +986,7 @@ mod tests {
                 }),
                 sid,
                 Some("agent-1"),
+                || true,
             )
             .expect("create");
         let term_id = created["terminalId"].as_str().expect("id");
@@ -974,6 +997,7 @@ mod tests {
                 &json!({ "sessionId": "agent-1", "terminalId": term_id }),
                 sid,
                 None,
+                || true,
             )
             .expect("wait");
         assert!(waited["exitStatus"]["exitCode"].as_i64().is_some());
@@ -984,6 +1008,7 @@ mod tests {
                 &json!({ "sessionId": "agent-1", "terminalId": term_id }),
                 sid,
                 None,
+                || true,
             )
             .expect("output");
         let text = out["output"].as_str().unwrap_or("");
@@ -994,6 +1019,7 @@ mod tests {
             &json!({ "sessionId": "agent-1", "terminalId": term_id }),
             sid,
             None,
+            || true,
         );
     }
 

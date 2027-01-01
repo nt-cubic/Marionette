@@ -1,21 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CalendarClock, Check, ChevronDown, ChevronUp, Edit3, RotateCcw, Save, Trash2, X } from "lucide-react";
 import {
   chiefCommitmentAdd,
   chiefCommitmentComplete,
   chiefCommitmentsList,
-  chiefStaffMemory,
-  chiefStaffMemoryForget,
-  chiefStaffMemoryResolveProposal,
-  chiefStaffMemoryWrite,
   type ChiefTask,
   type StaffCommitment,
-  type StaffMemorySnapshot,
   type StaffProfile,
 } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { tasksForStaff } from "../lib/staffWorkbench";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useStaffNotes } from "./staff/useStaffNotes";
 import { StaffWorkbench } from "./staff/StaffWorkbench";
 
 type StaffSectionProps = {
@@ -62,12 +58,8 @@ export function StaffSection({
 }: StaffSectionProps) {
   const t = useT();
   const [profileOpen, setProfileOpen] = useState(false);
-  const [memory, setMemory] = useState<StaffMemorySnapshot | null>(null);
-  const [memoryLayer, setMemoryLayer] = useState<"pinned" | "state">("pinned");
-  const [memoryDraft, setMemoryDraft] = useState("");
-  const [memoryDirty, setMemoryDirty] = useState(false);
-  const [memorySaving, setMemorySaving] = useState(false);
-  const [proposalBusy, setProposalBusy] = useState<string | null>(null);
+  const notes = useStaffNotes(profile.staffId, profileOpen);
+  const { memory, layer: memoryLayer, resolve: resolveProposal } = notes;
   const [commitments, setCommitments] = useState<StaffCommitment[]>([]);
   const [commitmentText, setCommitmentText] = useState("");
   const [commitmentDue, setCommitmentDue] = useState("");
@@ -76,36 +68,16 @@ export function StaffSection({
   const [confirmForget, setConfirmForget] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const [nextMemory, nextCommitments] = await Promise.all([
-        chiefStaffMemory(profile.staffId),
-        chiefCommitmentsList(profile.staffId),
-      ]);
-      setMemory(nextMemory);
-      setCommitments(nextCommitments);
-      setMemoryDraft(
-        memoryLayer === "pinned"
-          ? nextMemory?.pinned ?? ""
-          : nextMemory?.state ?? "",
-      );
-      setMemoryDirty(false);
-      setError(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }, [profile.staffId, memoryLayer]);
-
-  // 记忆与承诺只在档案展开时读；折叠着的时候不为它们发请求。
+  // A failed commitment read must not disable the independent note editor.
   useEffect(() => {
     if (!profileOpen) return;
-    void load();
-  }, [load, profileOpen]);
-
-  useEffect(() => {
-    setMemoryDraft(memoryLayer === "pinned" ? memory?.pinned ?? "" : memory?.state ?? "");
-    setMemoryDirty(false);
-  }, [memoryLayer, memory?.pinned, memory?.state, profile.staffId]);
+    let live = true;
+    void chiefCommitmentsList(profile.staffId).then(
+      rows => { if (live) setCommitments(rows); },
+      cause => { if (live) setError(cause instanceof Error ? cause.message : String(cause)); },
+    );
+    return () => { live = false; };
+  }, [profile.staffId, profileOpen]);
 
   const profileTasks = useMemo(
     () => tasksForStaff(tasks, profile.staffId, profile.sessionId),
@@ -113,20 +85,6 @@ export function StaffSection({
   );
   const taskTurns = profileTasks.reduce((sum, task) => sum + (task.turnCount ?? 0), 0);
   const taskCost = profileTasks.reduce((sum, task) => sum + (task.costUsd ?? 0), 0);
-
-  const saveMemory = async () => {
-    setMemorySaving(true);
-    setError(null);
-    try {
-      const next = await chiefStaffMemoryWrite(profile.staffId, memoryLayer, memoryDraft);
-      if (next) setMemory(next);
-      setMemoryDirty(false);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setMemorySaving(false);
-    }
-  };
 
   const addCommitment = async () => {
     const text = commitmentText.trim();
@@ -149,28 +107,6 @@ export function StaffSection({
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setCommitmentBusy(false);
-    }
-  };
-
-  const resolveProposal = async (
-    proposalId: string,
-    accept: boolean,
-    layer: "pinned" | "state" = "state",
-  ) => {
-    setProposalBusy(proposalId);
-    setError(null);
-    try {
-      const next = await chiefStaffMemoryResolveProposal(
-        profile.staffId,
-        proposalId,
-        accept,
-        layer,
-      );
-      if (next) setMemory(next);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setProposalBusy(null);
     }
   };
 
@@ -216,6 +152,7 @@ export function StaffSection({
       </div>
 
       <StaffWorkbench
+        key={profile.staffId}
         profile={profile}
         tasks={tasks}
         projectName={projectName}
@@ -229,25 +166,6 @@ export function StaffSection({
 
       {profileOpen ? (
         <div className="staff-section__profile">
-          <div className="staff-section__inline-actions staff-section__profile-danger">
-            <button
-              type="button"
-              className="pill-action staff-section__danger"
-              onClick={() => setConfirmForget(true)}
-            >
-              <Trash2 size={12} />
-              {t("staff.forgetMemory")}
-            </button>
-            <button
-              type="button"
-              className="pill-action staff-section__danger"
-              onClick={() => setConfirmRemove(true)}
-            >
-              <Trash2 size={12} />
-              {t("staff.remove")}
-            </button>
-          </div>
-
           <details className="staff-section__profile-details">
             <summary>{t("staff.profileDetails")}</summary>
             <p className="staff-section__persona">{profile.persona}</p>
@@ -264,41 +182,67 @@ export function StaffSection({
           <div className="staff-section__subhead">
             <span>{t("staff.memory")}</span>
             <div className="staff-section__tabs">
-              <button
-                type="button"
-                className={memoryLayer === "pinned" ? "is-active" : ""}
-                onClick={() => setMemoryLayer("pinned")}
-              >
-                {t("staff.memoryPinned")}
-              </button>
-              <button
-                type="button"
-                className={memoryLayer === "state" ? "is-active" : ""}
-                onClick={() => setMemoryLayer("state")}
-              >
-                {t("staff.memoryState")}
-              </button>
+              {(["pinned", "state"] as const).map(key => (
+                <button
+                  key={key}
+                  type="button"
+                  className={memoryLayer === key ? "is-active" : ""}
+                  aria-pressed={memoryLayer === key}
+                  onClick={() => notes.setLayer(key)}
+                >
+                  {key === "pinned" ? t("staff.memoryPinned") : t("staff.memoryState")}
+                  {notes.drafts[key] && <span className="staff-section__dirty" role="img"
+                    title={t("staff.unsaved")} aria-label={t("staff.unsaved")} />}
+                </button>
+              ))}
             </div>
           </div>
-          <textarea
-            className="staff-section__memory"
-            value={memoryDraft}
-            rows={6}
-            placeholder={memoryLayer === "pinned" ? t("staff.memoryPinnedHint") : t("staff.memoryStateHint")}
-            onChange={(event) => {
-              setMemoryDraft(event.target.value);
-              setMemoryDirty(true);
-            }}
-          />
-          <div className="staff-section__inline-actions">
-            <button type="button" className="pill-action" disabled={!memoryDirty} onClick={() => void load()}>
-              <RotateCcw size={12} />
-              {t("common.retry")}
-            </button>
-            <button type="button" className="pill-action is-primary" disabled={!memoryDirty || memorySaving} onClick={() => void saveMemory()}>
-              <Save size={12} />
-              {memorySaving ? t("staff.saving") : t("staff.saveMemory")}
-            </button>
+          {notes.error && !notes.conflict && !notes.cleared && (
+            <p className="staff-section__error" role="alert">{notes.error}</p>
+          )}
+          {notes.conflict && (
+            <div className="staff-section__conflict">
+              <strong role="alert">{t("staff.reviewNote")}</strong>
+              <span>{t("staff.currentNote")}</span>
+              <pre tabIndex={0}>{notes.saved || t("staff.emptyNote")}</pre>
+            </div>
+          )}
+          {notes.cleared && <p className="staff-section__note" role="status">{t("staff.clearedNote")}</p>}
+          {(!notes.cleared || notes.draft) && (
+            <textarea
+              className="staff-section__memory"
+              value={notes.draft?.text ?? notes.saved}
+              aria-label={memoryLayer === "pinned" ? t("staff.memoryPinned") : t("staff.memoryState")}
+              readOnly={!memory || !!notes.pending || notes.cleared}
+              rows={6}
+              placeholder={memoryLayer === "pinned" ? t("staff.memoryPinnedHint") : t("staff.memoryStateHint")}
+              onChange={event => notes.update(event.target.value)}
+            />
+          )}
+          <div className="staff-section__inline-actions staff-section__note-actions">
+            {notes.error && !notes.conflict && !notes.cleared && (
+              <button type="button" disabled={!!notes.pending} onClick={() => void notes.reload()}>
+                <RotateCcw size={12} />{t("common.retry")}
+              </button>
+            )}
+            {notes.draft && (
+              <button type="button" className="staff-section__discard" disabled={!!notes.pending}
+                onClick={() => notes.update(notes.saved, true)}>
+                {t("staff.discardEdits")}
+              </button>
+            )}
+            {notes.conflict ? (
+              <button type="button" className="is-primary" disabled={!!notes.pending}
+                onClick={() => notes.draft && notes.update(notes.draft.text, true)}>
+                {t("staff.continueDraft")}
+              </button>
+            ) : !notes.cleared && (
+              <button type="button" className="is-primary" disabled={!notes.draft || !!notes.pending}
+                onClick={() => void notes.save()}>
+                <Save size={12} />
+                {notes.pending === "save" ? t("staff.saving") : t("staff.saveMemory")}
+              </button>
+            )}
           </div>
           {memory?.recentJournals.length ? (
             <div className="staff-section__journals">
@@ -326,16 +270,16 @@ export function StaffSection({
                     <div className="staff-proposal__actions">
                       <button
                         type="button"
-                        disabled={proposalBusy === proposal.proposalId}
+                        disabled={!!notes.pending}
                         title={t("staff.memoryAcceptPinned")}
                         onClick={() => void resolveProposal(proposal.proposalId, true, "pinned")}
                       >
-                        <X size={12} />
+                        <Save size={12} />
                         {t("staff.memoryPinned")}
                       </button>
                       <button
                         type="button"
-                        disabled={proposalBusy === proposal.proposalId}
+                        disabled={!!notes.pending}
                         title={t("staff.memoryAcceptState")}
                         onClick={() => void resolveProposal(proposal.proposalId, true, "state")}
                       >
@@ -344,7 +288,7 @@ export function StaffSection({
                       </button>
                       <button
                         type="button"
-                        disabled={proposalBusy === proposal.proposalId}
+                        disabled={!!notes.pending}
                         title={t("staff.memoryReject")}
                         onClick={() => void resolveProposal(proposal.proposalId, false)}
                       >
@@ -364,12 +308,15 @@ export function StaffSection({
           </div>
           <div className="staff-section__commitment-form">
             <input
+              aria-label={t("staff.commitments")}
+              disabled={commitmentBusy}
               value={commitmentText}
               placeholder={t("staff.commitmentPlaceholder")}
               onChange={(event) => setCommitmentText(event.target.value)}
             />
             <input
               type="datetime-local"
+              disabled={commitmentBusy}
               value={commitmentDue}
               aria-label={t("staff.commitmentDue")}
               onChange={(event) => setCommitmentDue(event.target.value)}
@@ -414,6 +361,26 @@ export function StaffSection({
               })}
             </div>
           )}
+          <div className="staff-section__inline-actions staff-section__profile-danger">
+            <button
+              type="button"
+              className="pill-action staff-section__danger"
+              disabled={!!notes.pending}
+              onClick={() => setConfirmForget(true)}
+            >
+              <Trash2 size={12} />
+              {t("staff.forgetMemory")}
+            </button>
+            <button
+              type="button"
+              className="pill-action staff-section__danger"
+              disabled={!!notes.pending}
+              onClick={() => setConfirmRemove(true)}
+            >
+              <Trash2 size={12} />
+              {t("staff.remove")}
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -441,11 +408,7 @@ export function StaffSection({
           onCancel={() => setConfirmForget(false)}
           onConfirm={() => {
             setConfirmForget(false);
-            void chiefStaffMemoryForget(profile.staffId)
-              .then(load)
-              .catch((cause) =>
-                setError(cause instanceof Error ? cause.message : String(cause)),
-              );
+            void notes.forget();
           }}
         />
       ) : null}

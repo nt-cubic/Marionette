@@ -55,6 +55,16 @@ check("without its parent only a live worker shows, and not while filtering", ()
   assert.equal(draw(run([s("a")], workers)), "w2 a");
   assert.equal(draw(run([s("a")], workers, { filtering: true })), "a");
 });
+check("old active dialogs stay in a shortened shelf without changing the saved order", () => {
+  const sessions = [s("a"), s("b"), s("c"), s("old")];
+  const selected = run(sessions, [], { preview: 2, currentId: "old" });
+  assert.equal(draw(selected), "a old");
+  assert.equal(selected.hiddenTop, 2);
+  assert.equal(draw(run(sessions, [], { preview: 2, currentId: "a" })), "a b");
+  assert.equal(draw(run(sessions, [], { preview: 1, currentId: "old", unread: new Set(["c"]) })), "c old");
+  assert.equal(draw(run(sessions, [], { preview: 2, currentId: "other" })), "a b");
+  assert.equal(draw(run(sessions, [], { currentId: "old" })), "a b c old");
+});
 check("folding never hides the dialog on screen", () => {
   assert.equal(draw(run([s("a")], [s("w1", "a"), s("w2", "a")], { folds: folded, currentId: "w2" })), "a >w2");
 });

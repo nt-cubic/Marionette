@@ -11,13 +11,11 @@
  *   2. on confirm the host sends ONE explicit follow-up user message that lists
  *      the saved paths (see `buildQuestionAttachmentFollowUp`).
  *
- * The draft registry below is module-level and keyed by `sessionId + requestId`
- * so switching questions (or remounting the card while the same request is
- * still pending) never loses what the user already attached. It is bounded and
- * cleared on submit/decline.
+ * The live card owns draft paths until the answer is accepted. This module
+ * handles only the separate follow-up that is ready to be sent.
  */
 
-import type { AskQuestionItem, AskQuestionPrompt } from "../components/AskQuestionCard";
+import type { AskQuestionItem } from "../components/AskQuestionCard";
 import { sendAcpPrompt, pickFiles } from "./api";
 import { fileNameFromPath, imagePathKey } from "./imageAttachments";
 import { t } from "./i18n";
@@ -52,70 +50,6 @@ export function questionAcceptsCustomText(q: AskQuestionItem): boolean {
 export function questionAcceptsAttachments(q: AskQuestionItem): boolean {
   if (!questionAcceptsCustomText(q)) return false;
   return q.attachmentsAllowed !== false;
-}
-
-const MAX_DRAFT_KEYS = 24;
-const DRAFT_SEPARATOR = "\u0000";
-
-type DraftPrompt = Pick<AskQuestionPrompt, "sessionId" | "requestId">;
-
-const DRAFTS = new Map<string, QuestionAttachment[][]>();
-
-function draftKey(prompt: DraftPrompt): string {
-  return `${prompt.sessionId}${DRAFT_SEPARATOR}${prompt.requestId}`;
-}
-
-function cloneRows(rows: readonly (readonly QuestionAttachment[])[]): QuestionAttachment[][] {
-  return rows.map((row) => row.map((attachment) => ({ ...attachment })));
-}
-
-/** Per-question drafts for a request, padded to `count` rows. */
-export function readQuestionAttachmentDrafts(
-  prompt: DraftPrompt,
-  count: number,
-): QuestionAttachment[][] {
-  const stored = DRAFTS.get(draftKey(prompt));
-  return Array.from({ length: Math.max(0, count) }, (_, index) =>
-    (stored?.[index] ?? []).map((attachment) => ({ ...attachment })),
-  );
-}
-
-/**
- * Persist drafts. Empty rows are not stored, so a card that was opened and left
- * alone never keeps a registry entry. Keys for older requests of the same
- * session are dropped - only the live form can still be submitted.
- */
-export function writeQuestionAttachmentDrafts(
-  prompt: DraftPrompt,
-  drafts: readonly (readonly QuestionAttachment[])[],
-): void {
-  const key = draftKey(prompt);
-  if (drafts.every((row) => row.length === 0)) {
-    DRAFTS.delete(key);
-    return;
-  }
-  const sessionPrefix = `${prompt.sessionId}${DRAFT_SEPARATOR}`;
-  for (const existing of [...DRAFTS.keys()]) {
-    if (existing !== key && existing.startsWith(sessionPrefix)) DRAFTS.delete(existing);
-  }
-  DRAFTS.set(key, cloneRows(drafts));
-  while (DRAFTS.size > MAX_DRAFT_KEYS) {
-    const oldest = DRAFTS.keys().next().value;
-    if (oldest === undefined) break;
-    DRAFTS.delete(oldest);
-  }
-}
-
-export function clearQuestionAttachmentDrafts(prompt: DraftPrompt): void {
-  DRAFTS.delete(draftKey(prompt));
-}
-
-/** Session teardown hook (wiring gap: App's delete path should call this). */
-export function forgetQuestionAttachmentDrafts(sessionId: string): void {
-  const prefix = `${sessionId}${DRAFT_SEPARATOR}`;
-  for (const key of [...DRAFTS.keys()]) {
-    if (key.startsWith(prefix)) DRAFTS.delete(key);
-  }
 }
 
 function questionAttachmentId(): string {
@@ -226,6 +160,9 @@ export async function sendQuestionAttachmentFollowUp(
 }
 
 const PENDING_FOLLOW_UPS = new Map<string, QuestionAttachmentFollowUp[]>();
+// Answer acknowledgement and turn completion may race. Serialize by queue
+// identity so a late result cannot touch a new conversation with the same ID.
+const drains = new WeakMap<QuestionAttachmentFollowUp[], Promise<number>>();
 const MAX_PENDING_PER_SESSION = 8;
 const MAX_PENDING_SESSIONS = 24;
 
@@ -253,23 +190,29 @@ export function queueQuestionAttachmentFollowUp(
  * remaining items stay queued (so a turn-boundary error is retryable) and the
  * error is rethrown for the host to log.
  */
-export async function flushQuestionAttachmentFollowUps(sessionId: string): Promise<number> {
+export function flushQuestionAttachmentFollowUps(sessionId: string): Promise<number> {
   const list = PENDING_FOLLOW_UPS.get(sessionId);
-  if (!list || list.length === 0) return 0;
-  let sent = 0;
-  while (list.length > 0) {
-    const followUp = list[0]!;
-    try {
+  if (!list?.length) return Promise.resolve(0);
+  const drain = async () => {
+    let sent = 0;
+    while (list.length && PENDING_FOLLOW_UPS.get(sessionId) === list) {
+      const followUp = list[0]!;
       await sendAcpPrompt(sessionId, followUp.text, [], false, followUp.paths);
-    } catch (error) {
-      PENDING_FOLLOW_UPS.set(sessionId, list);
-      throw error;
+      if (list[0] === followUp) list.shift();
+      sent += 1;
     }
-    list.shift();
-    sent += 1;
-  }
-  PENDING_FOLLOW_UPS.delete(sessionId);
-  return sent;
+    if (PENDING_FOLLOW_UPS.get(sessionId) === list) PENDING_FOLLOW_UPS.delete(sessionId);
+    return sent;
+  };
+  const previous = drains.get(list);
+  // A turn boundary arriving during a busy rejection is also a valid retry.
+  const task = previous ? previous.then(drain, drain) : drain();
+  drains.set(list, task);
+  const done = () => {
+    if (drains.get(list) === task) drains.delete(list);
+  };
+  void task.then(done, done);
+  return task;
 }
 
 /** Drop queued follow-ups (session delete / answers cancelled). */

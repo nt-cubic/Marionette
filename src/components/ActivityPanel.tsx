@@ -10,7 +10,6 @@ import {
   liveTraceDelayMs,
   liveAxisMs,
   oneLine,
-  tallyWord,
   toolKindVerb,
   type ActivitySummary,
   type ActivityCommunicationSpan,
@@ -21,7 +20,7 @@ import { ClippedBody } from "./ClippedBody";
 import { MarkdownBody } from "./MarkdownBody";
 import { RollingText } from "./RollingText";
 import { ToolImageThumbs } from "./ToolImageThumbs";
-import { useT } from "../lib/i18n";
+import { useLocale, useT } from "../lib/i18n";
 import { agentInkStyle } from "../lib/agentInk";
 import { prefersReducedMotion } from "../lib/reducedMotion";
 import { useDwelledValue } from "../lib/useDwelledValue";
@@ -59,16 +58,26 @@ function FoldSummary({
   cwd?: string | null;
   dwellMs?: number;
 }) {
+  const t = useT();
+  const locale = useLocale();
+  const segments = summary.segments?.map(segment => ({
+    key: segment.key,
+    text: locale === "en" ? segment.text : t(
+      segment.key === "command" ? "trace.tallyCommand" : segment.key === "agent" ? "trace.tallyTask" : "trace.tallyItem",
+      { word: t(`trace.${segment.key}`), n: segment.count },
+    ),
+  }));
+  const title = segments?.map(segment => segment.text).join(t("trace.join")) || summary.title;
   // No elapsed time on the summary (2026-12-10): a counting "7s" beside the
   // tally was one more thing moving while the turn ran, and it said little.
   return (
-    <summary className="activity-panel__summary" title={summary.title}>
+    <summary className="activity-panel__summary" title={title}>
       {/* Counts roll in place; a kind that joins the tally just appears. */}
-      {summary.segments && summary.segments.length > 0 ? (
-        <span className="activity-panel__title" title={summary.title}>
-          {summary.segments.map((segment, index) => (
+      {segments && segments.length > 0 ? (
+        <span className="activity-panel__title" title={title}>
+          {segments.map((segment, index) => (
             <Fragment key={segment.key}>
-              {index > 0 ? ", " : null}
+              {index > 0 ? t("trace.join") : null}
               <RollingText text={segment.text} dwellMs={dwellMs} />
             </Fragment>
           ))}
@@ -99,7 +108,7 @@ function FoldSummary({
           className="activity-panel__thumbs"
         />
         {summary.diff ? <DiffBadge diff={summary.diff} /> : null}
-        {summary.failed ? <span className="activity-panel__failed">{summary.failed} failed</span> : null}
+        {summary.failed ? <span className="activity-panel__failed">{t("trace.failedCount", { n: summary.failed })}</span> : null}
       </span>
     </summary>
   );
@@ -339,10 +348,21 @@ export function ActivityPanel({
 export function LiveTrace({
   children,
   firstStepMs,
+  items,
+  thinking,
+  onResize,
 }: {
   children: ReactNode;
   firstStepMs?: number;
+  items: ActivityDetailItem[];
+  thinking: boolean;
+  onResize: () => void;
 }) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(() => {
+    try { return localStorage.getItem("marionette.liveTimeline") === "1"; }
+    catch { return false; }
+  });
   const [delayMs] = useState(() => liveTraceDelayMs(firstStepMs));
   const [shown, setShown] = useState(delayMs <= 0);
   useEffect(() => {
@@ -350,7 +370,21 @@ export function LiveTrace({
     const timer = window.setTimeout(() => setShown(true), delayMs);
     return () => window.clearTimeout(timer);
   }, [delayMs]);
-  return shown ? <div className="activity-live">{children}</div> : null;
+  if (!shown) return null;
+  return (
+    <div className={expanded ? "activity-live is-expanded" : "activity-live is-brief"}>
+      <button type="button" className="activity-live__toggle" aria-expanded={expanded}
+        onClick={() => {
+          onResize();
+          setExpanded(!expanded);
+          try { localStorage.setItem("marionette.liveTimeline", expanded ? "0" : "1"); } catch { /* in-memory */ }
+        }}>
+        {expanded ? t("trace.collapseTimeline") : t("trace.expandTimeline")}
+      </button>
+      {expanded && children}
+      <LiveThoughtPreview items={items} thinking={thinking} brief={!expanded} />
+    </div>
+  );
 }
 
 /** Own the clock here: growing a live bar must not re-render the transcript. */
@@ -392,9 +426,11 @@ const THOUGHT_MAX_PX = 120;
 export function LiveThoughtPreview({
   items,
   thinking,
+  brief = false,
 }: {
   items: ActivityDetailItem[];
   thinking: boolean;
+  brief?: boolean;
 }) {
   const t = useT();
   // "Thinking now" ↔ "Recent thought" flips between every two tool calls;
@@ -414,7 +450,7 @@ export function LiveThoughtPreview({
   return (
     <div className="activity-thought" role="group" aria-label={t("trace.thoughtPreview")}>
       <div className="activity-thought__heading">{steadyThinking ? t("trace.thinkingNow") : t("trace.recentThought")}</div>
-      <ClippedBody className="activity-thought__body" maxHeight={THOUGHT_MAX_PX} stickToBottom>
+      <ClippedBody className="activity-thought__body" maxHeight={brief ? 40 : THOUGHT_MAX_PX} stickToBottom>
         {/* Not paced: thoughts arrive in big bursts with long gaps, and the
             pacer spread each burst over the gap, so a six-line window kept
             typing for seconds after the text was all there (2026-12-18). */}
@@ -522,7 +558,7 @@ export function ActivityTimeline({
         const spans = data.spans.filter((span) => span.bucket === bucket);
         return (
           <div key={bucket} className="activity-timeline__lane">
-            <span className="activity-timeline__label">{tallyWord(bucket)}</span>
+            <span className="activity-timeline__label">{t(`trace.${bucket}`)}</span>
             <span className="activity-timeline__track">
               {spans.map((span, i) => {
                 const ev = span.event;

@@ -1063,3 +1063,25 @@ export function hitTestDropZone(input: HitTestInput): DropKind {
 
   return { kind: "cancel", reason: "miss" };
 }
+
+/** Minimum footprint of a nested split. A stacked pair shares width, a
+ * side-by-side pair shares height. Include the wider of the two theme sashes. */
+export function splitFootprint(node: SplitNode): { width: number; height: number } {
+  if (isLeaf(node)) return { width: MIN_PANE_WIDTH_PX, height: MIN_PANE_HEIGHT_PX };
+  const a = splitFootprint(node.a);
+  const b = splitFootprint(node.b);
+  return node.axis === "vertical"
+    ? { width: a.width + 9 + b.width, height: Math.max(a.height, b.height) }
+    : { width: Math.max(a.width, b.width), height: a.height + 9 + b.height };
+}
+
+/** User preferences are inputs, never overwritten by a temporary lack of room.
+ * Expanding a rail explicitly gives it priority, even in a very narrow split. */
+export function fitRails(
+  viewport: number, center: number, left: number, right: number, priority?: "left" | "right",
+) {
+  if (left + right + center <= viewport) return { left: !!left, right: !!right };
+  if (priority === "right" && right) return { left: false, right: true };
+  if (left && (left + center <= viewport || priority === "left")) return { left: true, right: false };
+  return { left: false, right: !!right && right + center <= viewport };
+}

@@ -390,15 +390,9 @@ pub fn id_slug(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
 
     fn temp_path() -> PathBuf {
-        let n = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir()
-            .join(format!("marionette-store-test-{}-{n}", std::process::id()))
-            .join(PROVIDERS_FILE)
+        crate::engine_gateway::fresh_test_dir("store-test").join(PROVIDERS_FILE)
     }
 
     fn provider(id: &str, key: &str) -> Provider {

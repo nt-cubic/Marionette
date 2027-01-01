@@ -15,6 +15,7 @@ import {
   sessionHidesComposer,
   upsertPromptEvent,
 } from "../src/lib/interactionEvents.ts";
+import { isProcessStreamFailure } from "../src/lib/sessionTransition.ts";
 import { buildMessagePresentation } from "../src/lib/messagePresentation.ts";
 import {
   parseTranscriptEvents,
@@ -147,6 +148,25 @@ check("expire turns leftover pending cards into timeout", () => {
   );
   assert.equal(prompts.length, 2);
   assert.equal(prompts.every((e) => e.status === "timeout"), true);
+});
+
+check("a dead process closes both cards, preserves the reason and ignores late callbacks", () => {
+  const closed = expirePendingPrompts([plan,ask],"s1","interrupted");
+  const restored = parseTranscriptEvents(persistableEventsForSession(closed,"s1"));
+  assert.equal(restored.length,2);
+  for(const row of restored) {
+    assert(row.type==="ask_prompt" || row.type==="plan_prompt");
+    assert.equal(row.endReason,"process_exit");
+    assert.equal(row.status,"timeout");
+    assert.equal(patchPromptEvent(restored,row.requestId,{status:"answered"}),restored);
+  }
+  const current = upsertPromptEvent(restored,ask);
+  assert.equal(current.length,3);
+  assert.equal(current[2].type==="ask_prompt" && current[2].status,"pending");
+  assert.equal(isProcessStreamFailure({source:"stdout-eof",stopReason:"error"}),true);
+  assert.equal(isProcessStreamFailure({reason:"stdin-closed",stopReason:"error"}),true);
+  assert.equal(isProcessStreamFailure({message:"Agent process stream ended",stopReason:"error"}),false);
+  assert.equal(isProcessStreamFailure({source:"stdout-eof",stopReason:"cancelled"}),false);
 });
 
 console.log("\npresentation treats Plan/Ask as standalone cards");check("plan sits between reply groups, not inside Reply", () => {

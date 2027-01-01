@@ -11,6 +11,7 @@ import {
   periodLabel,
   quotaDisplaySections,
   resetHint,
+  quotaRailNotice,
   tightestWindow,
   usagePeriod,
   windowBalance,
@@ -67,7 +68,7 @@ function BalanceRow({ window: w, source, label }: { window: UsageWindow; source:
     <div className="quota-card__meter" title={w.detail ?? undefined}>
       <div className="quota-card__meter-top">
         <span className="quota-card__meter-label">{periodLabel(label ?? usagePeriod(w, source))}</span>
-        <span className="quota-card__meter-val">{centreMoney(money)}</span>
+        <span className="quota-card__meter-val">{money}</span>
       </div>
     </div>
   );
@@ -109,6 +110,11 @@ function dialTone(pct: number | null): DialTone {
 function centreMoney(balance: string): string {
   const match = /^([^\d-]*)([\d,]+)(?:\.(\d+))?/.exec(balance);
   if (!match) return balance;
+  // Keep a small positive balance distinguishable from zero.
+  if (/^0+$/.test(match[2]!) && /^0\d*[1-9]/.test(match[3] ?? "")) {
+    const fraction = match[3]!;
+    return fraction[1] !== "0" ? balance : `<${match[1]}0.01`;
+  }
   return `${match[1]}${match[2]}${match[3] ? `.${match[3][0]}` : ""}`;
 }
 
@@ -351,25 +357,10 @@ export const QuotaSection = memo(function QuotaSection({
   const t = useT();
   const view = buildQuotaView({ windows: usage.windows, agentLabel: usage.agentLabel, agentId, modelId });
   const empty = !view.primary && view.others.length === 0;
-  // 懒启动配套（2026-11-06）：引擎停着时配额行来自上次快照——标注出来，
-  // 别让静止的数字冒充实时额度。两种标注共用落点：引擎停着（快照）与
-  // 取数失败回退旧快照（2026-11-13 全量审计批——断网/引擎崩时 fetchedAt
-  // 不再被刷新，按旧时间戳如实标注）。
-  const hasEngineRows = usage.windows.some((w) => w.id.startsWith("engine:"));
-  const engineNoteWhen = usage.engineQuotaFetchedAt
-    ? new Date(usage.engineQuotaFetchedAt).toLocaleString()
-    : null;
-  const engineOfflineNote =
-    hasEngineRows && engineNoteWhen
-      ? !usage.engineOnline
-        ? t("rail.quotaEngineOffline", { when: engineNoteWhen })
-        : usage.engineQuotaStale
-          ? t("rail.quotaEngineStale", { when: engineNoteWhen })
-          : null
-      : null;
+  const statusNote = quotaRailNotice(usage);
   const refreshTitle = [
     t("rail.quotaRefresh"),
-    [usage.note, usage.refreshedAt, engineOfflineNote].filter((part, i, all): part is string => Boolean(part) && all.indexOf(part) === i).join(" · "),
+    [usage.note, usage.refreshedAt, statusNote].filter((part, i, all): part is string => Boolean(part) && all.indexOf(part) === i).join(" · "),
   ]
     .filter(Boolean)
     .join("\n");
@@ -400,7 +391,7 @@ export const QuotaSection = memo(function QuotaSection({
           </button>
         </span>
       </div>
-      {engineOfflineNote && <p className="rail-empty">{engineOfflineNote}</p>}
+      {statusNote && <p className="rail-empty" role="status">{statusNote}</p>}
       {!empty && (
         <QuotaBody
           primary={view.primary}
@@ -408,7 +399,7 @@ export const QuotaSection = memo(function QuotaSection({
           agentLabel={usage.agentLabel}
         />
       )}
-      {empty && <p className="rail-empty">{t("rail.quotaEmpty")}</p>}
+      {empty && !statusNote && <p className="rail-empty">{t("rail.quotaEmpty")}</p>}
     </section>
   );
 });

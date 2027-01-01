@@ -1,3 +1,4 @@
+import { DialogShell } from "./DialogShell";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   addCustomAgent,
@@ -183,13 +184,8 @@ export function CustomAgentDialog({
   };
 
   return (
-    <div className="project-dialog-backdrop" onClick={onClose}>
-      <div
-        className="project-dialog custom-agent-dialog"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-labelledby="custom-agent-title"
-      >
+    <DialogShell className="project-dialog-backdrop" dialogClassName="project-dialog custom-agent-dialog"
+      labelledBy="custom-agent-title" onClose={() => { if (!busyId) onClose(); }}>
         <h2 id="custom-agent-title">{t("customAgent.title")}</h2>
         <p className="custom-agent-dialog__lead">
           {t("customAgent.lead")}
@@ -316,11 +312,10 @@ export function CustomAgentDialog({
           </div>
         )}
         <div className="project-dialog__actions">
-          <button type="button" className="project-dialog__cancel" onClick={onClose}>
+          <button type="button" className="project-dialog__cancel" disabled={!!busyId} onClick={onClose}>
             {t("common.close")}
           </button>
         </div>
-      </div>
-    </div>
+    </DialogShell>
   );
 }

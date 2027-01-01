@@ -9,11 +9,12 @@ export function requestOpenEngine(): void {
   window.dispatchEvent(new Event(OPEN_ENGINE_EVENT));
 }
 
-/** Pages of the 设置 dialog (src/components/SettingsDialog.tsx). */
+/** Sections of the settings workspace (src/components/SettingsDialog.tsx). */
 export type SettingsSection =
   | "general"
   | "notify"
   | "models"
+  | "agent-management"
   | "agents"
   | "staff"
   | "text"

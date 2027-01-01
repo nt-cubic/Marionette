@@ -19,6 +19,7 @@ mod chief;
 mod commands;
 mod computer;
 mod context_inventory;
+mod workspace_access;
 mod council;
 mod credentials;
 mod custom_agents;
@@ -30,6 +31,8 @@ mod attention_popup;
 mod desktop_notify;
 mod diagnostics;
 mod window_support;
+#[cfg(target_os = "windows")]
+mod window_suspend;
 mod doctor;
 mod drag_text;
 mod dsh_bridge;
@@ -63,6 +66,7 @@ mod process_util;
 mod provider_usage;
 mod proxy;
 mod shell_integration;
+mod spaces;
 mod storage;
 mod subagent_observe;
 mod telegram_remote;
@@ -86,6 +90,7 @@ use storage::StorageService;
 pub struct AppState {
     pub storage: Mutex<StorageService>,
     pub acp: AcpService,
+    pub(crate) reviews: storage::removal::Reviews,
 }
 
 /// Longest to wait for agent kills on close before exiting anyway.
@@ -299,14 +304,24 @@ fn main() {
     }
 
     // Explorer "Open Marionette here" / CLI: resolve folder before UI starts.
-    let open_path = shell_integration::parse_open_path_from_args();
+    let open_path = shell_integration::parse_open_path_from_args().unwrap_or_else(|message| {
+        debug_log::append("shell", "error", "", "invalid launch path", Some(&message));
+        eprintln!("{message}");
+        std::process::exit(2);
+    });
     if let Some(ref p) = open_path {
         debug_log::append("shell", "info", "", "launch with --open-path", Some(p));
     }
 
     // Single instance: a second start hands the path to the running UI and exits.
-    if !shell_integration::acquire_single_instance_or_handoff(open_path.as_deref()) {
-        std::process::exit(0);
+    match shell_integration::acquire_single_instance_or_handoff(open_path.as_deref()) {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(0),
+        Err(err) => {
+            debug_log::append("shell", "error", "", "open-path handoff failed", Some(&err));
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
     shell_integration::set_launch_open_path(open_path);
 
@@ -489,12 +504,10 @@ fn main() {
                     Some(&err),
                 ),
             }
-            // 产品决定（2026-11-06）：auto/ 路由模型全面隐藏——存量 auto 绑定
-            // 清掉，受影响会话回落 agent 原生默认。随后清扫僵尸绑定（指向已
-            // 删除会话的行）——engine_binding_count 只被活会话推高，懒启动的
-            // 门与空闲回收的计数随之变准。两条都幂等、fail-open。
+            // Retired auto routes are still removed. A project off the shelf
+            // retains its routes without keeping the engine awake.
             model_bridge::drop_auto_bindings();
-            model_bridge::drop_dead_bindings();
+            model_bridge::reconcile_binding_visibility();
             // Delivery journal (2026-12-06): files from the previous app run
             // belong to a seq space that no longer exists. Startup is the only
             // moment no session is journaled yet. Escape hatch:
@@ -563,12 +576,15 @@ fn main() {
                     // 也就不需要交接看门狗。贴边与关闭解耦（专属按钮 + 拖拽吸附）。
                     let background = window_support::background_mode_enabled();
                     if (is_main || visible <= 1) && !background {
-                        shutdown_and_exit(window.app_handle());
+                        window_support::request_quit(window.app_handle(), None);
                     } else if is_main {
                         use tauri::Manager as _;
                         if let Some(main) = window.app_handle().get_webview_window("main") {
+                            #[cfg(not(target_os = "windows"))]
                             let _ = main.as_ref().hide();
                             let _ = main.hide();
+                            #[cfg(target_os = "windows")]
+                            window_suspend::defer(window.app_handle());
                         }
                         crate::debug_log::append(
                             "window",
@@ -578,6 +594,9 @@ fn main() {
                             Some("relaunch or tray handoff brings it back; quit via the palette"),
                         );
                     } else {
+                        if window_support::retry_before_hiding(window.app_handle(), &label) {
+                            return;
+                        }
                         // Webview-level hide first: arms WebView2
                         // suspension for the hidden stay (vendor/wry
                         // patch). The frontend re-show paths
@@ -612,6 +631,9 @@ fn main() {
                     if window.label() == crate::attention_popup::WINDOW_LABEL {
                         return;
                     }
+                    if let Some(id) = crate::acp::session_id_from_detached_label(window.label()) {
+                        crate::acp::set_detached_visible(id, false);
+                    }
                     let app = window.app_handle();
                     let any_visible = app
                         .webview_windows()
@@ -630,33 +652,23 @@ fn main() {
                         use std::sync::atomic::Ordering;
                         let minimized = window.is_minimized().unwrap_or(false);
                         let suspended = MINIMIZE_SUSPENDED.load(Ordering::Acquire);
-                        if minimized != suspended {
-                            if let Some(main) = window.app_handle().get_webview_window("main") {
-                                if minimized {
-                                    let _ = main.as_ref().hide();
-                                } else {
+                        if minimized {
+                            if !suspended {
+                                window_suspend::defer(window.app_handle());
+                            }
+                        } else {
+                            window_suspend::cancel();
+                            if suspended {
+                                if let Some(main) = window.app_handle().get_webview_window("main") {
                                     let _ = main.as_ref().show();
-                                    // WebView2 焦点错位兜底（2026-11-13 实锤）：
-                                    // set_visible(true) 只做 Resume 不做 MoveFocus——
-                                    // 最小化时 webview 恰好持有焦点的场合，还原后
-                                    // 键盘事件不再进页面（渲染/点击正常、别的程序
-                                    // 正常），直到焦点被别的窗口洗一遍。focus() =
-                                    // 可见 + Resume + MoveFocus（vendor/wry 补丁 #4）。
+                                    // Resume alone does not restore WebView2 keyboard focus.
                                     let _ = main.as_ref().set_focus();
                                 }
+                                MINIMIZE_SUSPENDED.store(false, Ordering::Release);
+                                crate::debug_log::append(
+                                    "window", "info", "", "main window restored: webview resumed", None,
+                                );
                             }
-                            MINIMIZE_SUSPENDED.store(minimized, Ordering::Release);
-                            crate::debug_log::append(
-                                "window",
-                                "info",
-                                "",
-                                if minimized {
-                                    "main window minimized: webview suspended (TrySuspend)"
-                                } else {
-                                    "main window restored: webview resumed"
-                                },
-                                None,
-                            );
                         }
                     }
                 }
@@ -696,6 +708,7 @@ fn main() {
                 _ => {}
             }
         })
+        .manage(storage::live_shelf::Subscriptions::default())
         .manage(AppState {
             storage: Mutex::new(StorageService::new().unwrap_or_else(|error| {
                 // panic=abort 下 expect 是「无对话框静默退出」；与 data_dir_gate
@@ -713,6 +726,7 @@ fn main() {
                 ));
             })),
             acp: AcpService::new(),
+            reviews: storage::removal::Reviews::default(),
         })
         .invoke_handler(tauri::generate_handler![
             loc::set_ui_locale,
@@ -732,13 +746,16 @@ fn main() {
             commands::navigate_webview,
             commands::add_project,
             commands::take_launch_open_path,
+            shell_integration::take_pending_open_path,
             commands::get_default_folder,
             commands::open_here,
             commands::create_chat_session,
             commands::pick_folder,
             commands::save_text_file,
             commands::pick_files,
-            commands::delete_project,
+            storage::removal::preview_project_removal,
+            storage::removal::cancel_project_removal,
+            storage::removal::delete_project,
             commands::reorder_projects,
             commands::set_project_shelf,
             commands::list_agents,
@@ -751,8 +768,16 @@ fn main() {
             commands::install_agent,
             commands::agent_versions,
             commands::list_sessions,
+            storage::live_shelf::watch_session_indexes,
+            storage::live_shelf::inspect_session_index,
             commands::refresh_external_sessions,
             commands::create_session,
+            spaces::commands::project_spaces,
+            spaces::commands::space_change,
+            spaces::commands::space_from_session,
+            spaces::commands::space_draft,
+            spaces::instructions::space_read_instructions,
+            spaces::commands::create_space_session,
             commands::create_child_session,
             commands::update_session_agent,
             commands::update_session_prefs,
@@ -763,6 +788,7 @@ fn main() {
             commands::set_session_presentation,
             commands::transcript_search,
             commands::keep_awake_set,
+            commands::keep_awake_status,
             commands::set_detached_session_owner,
             commands::delete_session,
             commands::write_transcript,
@@ -771,9 +797,13 @@ fn main() {
             commands::memory_get,
             commands::memory_add,
             commands::memory_update,
+            commands::memory_restore,
+            commands::memory_pin,
             commands::memory_delete,
             commands::memory_set_entry_enabled,
             commands::memory_import_preview,
+            commands::memory_distill_preview,
+            commands::memory_distill_routes,
             commands::memory_distill,
             commands::start_agent_login,
             commands::agent_switch_account,
@@ -828,6 +858,8 @@ fn main() {
             commands::save_todos,
             commands::check_outside_project_paths,
             commands::grant_workspace_root,
+            commands::list_workspace_roots,
+            commands::revoke_workspace_root,
             commands::save_provider_key,
             commands::delete_provider_key,
             commands::upsert_provider_meta,
@@ -882,6 +914,7 @@ fn main() {
             chief::commands::chief_tee_cursor,
             chief::commands::chief_tee_health,
             chief::commands::chief_tee_replay_segment,
+            chief::staff_commands::chief_staff_project_limits,
             chief::staff_commands::chief_staff_list,
             chief::staff_commands::chief_staff_save,
             chief::staff_commands::chief_staff_delete,
@@ -938,6 +971,7 @@ fn main() {
             delegation::delegation_rollback_task,
             delegation::delegation_cancel_task,
             delegation::delegation_interrupt_task,
+            delegation::delegation_budget_action,
             delegation::delegation_send_task,
             browser::set_session_approval,
             computer::computer_install_driver,
@@ -948,6 +982,7 @@ fn main() {
             computer::computer_revoke_all,
             window_support::set_background_mode,
             window_support::quit_app,
+            window_support::mark_transcript_unsaved,
             commands::load_transcript_window,
             commands::append_transcript_events,
             memos::memo_list,

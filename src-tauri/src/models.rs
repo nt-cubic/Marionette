@@ -19,6 +19,9 @@ pub struct Project {
 pub struct Session {
     pub id: String,
     pub project_id: String,
+    /// IPC projection only. The private membership index is authoritative.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
     pub agent_id: String,
     pub label: String,
     /// `default` / `user` / `agent` / `manual`; optional for old rows.
@@ -84,6 +87,10 @@ pub struct Session {
     /// Absent on rows written before it = not muted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted: Option<bool>,
+    /// Startup found a running index entry without a live process. This is
+    /// evidence for the view to check the last reply, never a resume request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_running: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -231,19 +238,12 @@ impl AgentConfig {
                     )],
                 ),
             ),
-            // Native ACP: `grok --trust agent stdio` (not the interactive TUI).
-            // `--trust` is required so project-scoped MCP (Unity under `.grok/` /
-            // `mcps/`) actually attaches — otherwise Grok silently loads only
-            // global servers and Marionette's lend path has nothing to talk to.
+            // Native ACP; project trust remains the user's decision.
             Self::new(
                 "grok-build",
                 "Grok Build",
                 "grok",
-                vec![
-                    "--trust".to_string(),
-                    "agent".to_string(),
-                    "stdio".to_string(),
-                ],
+                vec!["agent".to_string(), "stdio".to_string()],
                 "acp",
                 "stdin",
                 AgentInstallSpec::manual(

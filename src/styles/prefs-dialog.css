@@ -575,17 +575,20 @@
   padding: 6px 0;
 }
 
-/* 电脑控制 keeps its own list; only the frame is the page's. */
-.prefs-dialog__page.is-embed > .computer-dialog.is-embedded {
+/* Keep the stop action outside the scrolling list of desktop windows. */
+.prefs-dialog__page > .computer-dialog.is-embedded {
+  width: auto;
+  max-height: none;
   gap: 12px;
-  padding: 14px 22px 16px;
 }
-
-.prefs-dialog__page.is-embed > .computer-dialog.is-embedded .computer-dialog__list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.prefs-dialog__page .computer-dialog__foot { flex-wrap: wrap; }
+.prefs-dialog__page .computer-dialog__foot-actions { margin-left: auto; }
+.computer-dialog .computer-dialog__availability {
+  font-size: var(--type-ui);
+  line-height: var(--leading-ui);
+  color: var(--text);
 }
+.computer-dialog__error span { min-width: 0; overflow-wrap: anywhere; }
 
 /* Nav: search on top, then titled groups (应用 / 模型与 Agent / …). */
 .prefs-search {
@@ -884,7 +887,9 @@
 :root[data-style="soft"] .prefs-dialog {
   /* Upward bias by margin, not transform: a transformed ancestor would pin the
    * nested confirm / custom-source dialogs (position: fixed) inside this box. */
-  margin-bottom: 40px;
+  /* A full 40px offset on a 640px screen made the backdrop scroll another
+     24px. Keep room for both 24px scrim insets and the 680px dialog first. */
+  margin-bottom: clamp(0px, 100vh - 744px, 40px);
   background: var(--dlg-bg);
 }
 
@@ -1651,3 +1656,41 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* Keep a complete quota window and the account controls visible on laptops. */
+.prefs-dialog:focus { outline: none; }
+.model-share-timing {
+  display: block;
+  text-align: right;
+  color: var(--text-muted);
+  line-height: var(--leading-meta, 16px);
+  font-size: var(--type-meta, 11px);
+}
+.prefs-dialog .model-library-dialog__footer .model-library-dialog__btn:disabled {
+  color: var(--text-muted);
+  background: var(--panel-muted);
+  box-shadow: none;
+  cursor: default;
+}
+@media (max-width: 1100px) {
+  .prefs-dialog__body { grid-template-columns: 154px minmax(0, 1fr); }
+  .prefs-dialog__nav-item { min-height: 30px; height: auto; padding-block: 6px; line-height: var(--leading-secondary); }
+  :lang(en) .prefs-dialog__body { grid-template-columns: 184px minmax(0, 1fr); }
+  .prefs-dialog .model-library-dialog__body { grid-template-columns: 195px minmax(0, 1fr); }
+  :root[data-style="soft"] .prefs-dialog .model-settings-dialog .model-library-dialog__body {
+    grid-template-columns: clamp(165px, 20vw, 210px) minmax(0, 1fr);
+  }
+  .prefs-dialog .model-library-dialog__detail-head { padding-inline: 14px; }
+  .prefs-dialog .model-library-dialog__footer { padding-inline: 12px; gap: 6px; flex-wrap: wrap; }
+}
+@media (max-height: 700px), (max-width: 900px) {
+  .prefs-dialog .model-library-dialog__detail { overflow-y: auto; }
+  .prefs-dialog .model-library-dialog__detail > * { flex-shrink: 0; }
+  .prefs-dialog .model-library-dialog__detail .model-library-dialog__models { flex: 1 0 auto; overflow: visible; }
+  .prefs-dialog .model-library-dialog__detail-title { flex-wrap: wrap; }
+}
+.prefs-search-results { display: flex; flex-direction: column; gap: 1px; padding-top: 8px; }
+.prefs-search-result { display: flex; justify-content: space-between; gap: 6px; }
+.prefs-search-result small { color: var(--text-faint); font-size: 11px; }
+.prefs-search-result[data-active] { background: var(--sunk, var(--panel-soft)); }
+.prefs-search-target { outline: 1px solid var(--border); outline-offset: 2px; }

@@ -4,6 +4,38 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// A copied index can contain a still-valid absolute path in another
+/// project. Require the per-dialog path in the owner's own metadata tree.
+pub(crate) fn check_owner(storage_root: &Path, session_id: &str, recorded: &Path) -> Result<(), String> {
+    let mismatch = || crate::ts!(
+        "无法确认交接记录所属的对话，请检查项目路径。",
+        "Could not confirm which conversation owns these notes. Check the project path."
+    );
+    let expected = storage_root.join("transcripts").join(format!("{}.jsonl", sanitize_session_id(session_id)));
+    let plain = |p: &Path| crate::app_paths::plain_path(&p.to_string_lossy());
+    let matches = |a: &Path, b: &Path| {
+        let (a, b) = (plain(a), plain(b));
+        a == b || (cfg!(windows) && a.to_lowercase() == b.to_lowercase())
+    };
+    if !matches(&expected, recorded) { return Err(mismatch()); }
+    // Reject a redirected transcripts or handoff subdirectory. The owner
+    // itself can be a mounted or junction-backed project.
+    let parent = storage_root.parent().ok_or_else(mismatch)?;
+    let base = fs::canonicalize(parent).map_err(|_| mismatch())?;
+    for candidate in [storage_root, &storage_root.join("transcripts"), &expected, &storage_root.join("handoff")] {
+        let suffix = candidate.strip_prefix(parent).map_err(|_| mismatch())?;
+        match fs::symlink_metadata(candidate) {
+            Ok(_) => {
+                let real = fs::canonicalize(candidate).map_err(|_| mismatch())?;
+                if !matches(&base.join(suffix), &real) { return Err(mismatch()); }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && candidate != storage_root => {}
+            Err(_) => return Err(mismatch()),
+        }
+    }
+    Ok(())
+}
+
 /// Build per-dialog handoff + composer prefill from recent transcript.
 /// Writes the per-dialog handoff and the latest shortcut under the supplied
 /// metadata directory. Projects pass their `.marionette` directory; Chat
@@ -54,7 +86,7 @@ pub fn generate_handoff_with_storage(
     transcript_path: &Path,
     storage_root: &Path,
 ) -> Result<Option<HandoffResult>, String> {
-    let events = load_transcript_events(transcript_path);
+    let events = load_transcript_events(transcript_path)?;
     if !has_transcript_content(&events) {
         return Ok(None);
     }
@@ -88,11 +120,11 @@ pub fn generate_handoff_with_storage(
         &plans,
         &asks,
     );
-    fs::write(&handoff_path, &body).map_err(|e| format!("Write session handoff failed: {e}"))?;
+    crate::storage::write_private_atomic(&handoff_path, &body)?;
     // Latest pointer for humans / CLI (overwritten each switch).
-    let _ = fs::write(
+    let _ = crate::storage::write_private_atomic(
         &latest_path,
-        format!(
+        &format!(
             "<!-- latest handoff for session `{session_id}` — also at handoff/{safe_id}.md -->\n\n{body}"
         ),
     );
@@ -106,7 +138,6 @@ pub fn generate_handoff_with_storage(
         &user_msgs,
         &assistant_msgs,
         &handoff_path,
-        &latest_path,
     );
 
     Ok(Some(HandoffResult {
@@ -150,19 +181,26 @@ fn sanitize_session_id(session_id: &str) -> String {
         .collect()
 }
 
-fn load_transcript_events(path: &Path) -> Vec<Value> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+fn load_transcript_events(path: &Path) -> Result<Vec<Value>, String> {
+    use std::io::{BufRead, BufReader};
+    let unreadable = || crate::ts!(
+        "对话记录暂时无法完整读取，未覆盖上次的交接记录。",
+        "The conversation could not be read in full. The previous handoff was preserved."
+    );
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            && path.parent().is_some_and(Path::is_dir) => return Ok(Vec::new()),
+        Err(_) => return Err(unreadable()),
     };
-    raw.lines()
-        .filter_map(|line| {
-            let t = line.trim();
-            if t.is_empty() {
-                return None;
-            }
-            serde_json::from_str::<Value>(t).ok()
-        })
-        .collect()
+    let mut events = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|_| unreadable())?;
+        if !line.trim().is_empty() {
+            events.push(serde_json::from_str(&line).map_err(|_| unreadable())?);
+        }
+    }
+    Ok(events)
 }
 
 fn recent_texts(events: &[Value], event_type: &str, limit: usize) -> Vec<String> {
@@ -412,7 +450,6 @@ fn render_prefill(
     user_msgs: &[String],
     assistant_msgs: &[String],
     handoff_path: &Path,
-    latest_path: &Path,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -428,13 +465,9 @@ fn render_prefill(
         .strip_prefix(project_root)
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| handoff_path.display().to_string());
-    let latest = latest_path
-        .strip_prefix(project_root)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| latest_path.display().to_string());
-    out.push_str(&format!(
-        "Full notes: `{rel}` (latest shortcut: `{latest}`)\n\n"
-    ));
+    // The human-facing latest shortcut can point at a different
+    // conversation by the next turn. Only send the stable session path.
+    out.push_str(&format!("Full notes: `{rel}`\n\n"));
     if !user_msgs.is_empty() {
         out.push_str("Recent user asks:\n");
         let start = user_msgs.len().saturating_sub(3);
@@ -545,6 +578,34 @@ mod tests {
         let (root, transcript) = temp_project(Some(body));
         assert!(gen(&root, &transcript).expect("generate").is_none());
         assert!(!root.join(".marionette").join("handoff.md").exists());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn incomplete_or_unreadable_history_cannot_replace_existing_notes() {
+        let (root, transcript) = temp_project(Some("{\"type\":\"user_message\",\"text\":\"approved\"}\n"));
+        let result = gen(&root, &transcript).unwrap().unwrap();
+        let original = fs::read(&result.handoff_path).unwrap();
+        assert!(!result.prompt.contains("latest shortcut"));
+        fs::write(&transcript, "{\"type\":\"user_message\",\"text\":\"partial\"}\n{").unwrap();
+        assert!(gen(&root, &transcript).is_err());
+        assert_eq!(fs::read(&result.handoff_path).unwrap(), original);
+        assert!(gen(&root, &root).is_err());
+        assert_eq!(fs::read(&result.handoff_path).unwrap(), original);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn handoff_rejects_another_transcript_even_if_the_filename_matches() {
+        let (root, _) = temp_project(None);
+        let data = root.join(".marionette");
+        fs::create_dir_all(data.join("transcripts")).unwrap();
+        let path = data.join("transcripts").join("s-test.jsonl");
+        assert!(check_owner(&data, "s-test", &path).is_ok());
+        fs::write(&path, "").unwrap();
+        assert!(check_owner(&data, "s-test", &path).is_ok());
+        assert!(check_owner(&data, "other", &path).is_err());
+        assert!(check_owner(&data, "s-test", &root.join("s-test.jsonl")).is_err());
         cleanup(&root);
     }
 

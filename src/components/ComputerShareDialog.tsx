@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Eye, MousePointerClick, RefreshCw, ShieldAlert, X } from "lucide-react";
 import {
   computerInstallDriver,
@@ -10,6 +10,7 @@ import {
   type ShareableState,
 } from "../lib/computer";
 import { useT } from "../lib/i18n";
+import { isTauriRuntime } from "../lib/api";
 
 /**
  * The Computer Use share panel (Ctrl K → 共享窗口给 agent). Everything
@@ -34,31 +35,55 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = () => {
-    void computerListShareable().then(setState);
-  };
+  const desktop = isTauriRuntime();
+  const [loading, setLoading] = useState(desktop);
+  const [stopping, setStopping] = useState(false);
+  const [stopFailed, setStopFailed] = useState(false);
+  const sequence = useRef(0);
+  const mounted = useRef(false);
+  const refresh = useCallback(async () => {
+    if (!desktop || !mounted.current) return;
+    const ticket = ++sequence.current;
+    setLoading(true);
+    const snapshot = await computerListShareable().catch(() => null);
+    if (ticket !== sequence.current) return;
+    setState(snapshot);
+    setLoading(false);
+  }, [desktop]);
 
   useEffect(() => {
-    refresh();
+    if (!desktop) return;
+    mounted.current = true;
+    let live = true;
+    let timer: number | undefined;
+    void refresh();
+    // Install also returns a result. Losing the optional progress stream must
+    // not disable that path or leave a rejection behind on a quick tab switch.
     const stop = onDriverProgress((update) => {
+      if (!live) return;
       setProgress(update);
       if (update.phase === "installed" || update.phase === "failed") {
         if (update.phase === "failed") setError(t("computer.installFailed"));
-        setTimeout(refresh, 300);
+        window.clearTimeout(timer);
+        timer = window.setTimeout(refresh, 300);
       }
-    });
+    }).catch(() => undefined);
     return () => {
-      void stop.then((unlisten) => unlisten());
+      live = false;
+      mounted.current = false;
+      sequence.current++;
+      window.clearTimeout(timer);
+      void stop.then(unlisten => unlisten?.()).catch(() => undefined);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [desktop, refresh, t]);
 
   const install = () => {
     setBusy(true);
     setError(null);
     setProgress({ phase: "downloading", downloaded: 0 });
     void computerInstallDriver()
-      .then(() => {
+      .then(result => {
+        if (!result?.installed) throw Error(t("computer.installFailed"));
         // The invoke resolving is success regardless of the event race;
         // clear the progress and re-read the state (covers the
         // already-installed early return that emits late or not at all).
@@ -87,8 +112,19 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
       .catch((err) => setError(String(err)));
   };
 
-  const stopAll = () => {
-    void computerRevokeAll().then(refresh);
+  const stopAll = async () => {
+    if (stopping) return;
+    setStopping(true);
+    setError(null);
+    setStopFailed(false);
+    try {
+      await computerRevokeAll();
+      await refresh();
+    } catch {
+      setStopFailed(true);
+    } finally {
+      setStopping(false);
+    }
   };
 
   const driver = state?.driver;
@@ -97,7 +133,7 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
 
   return (
       <div
-        className={embedded ? "computer-dialog is-embedded" : "computer-dialog"}
+        className={embedded ? "computer-dialog is-embedded prefs-sec" : "computer-dialog"}
         role={embedded ? undefined : "dialog"}
         aria-modal={embedded ? undefined : true}
         onClick={(e) => e.stopPropagation()}
@@ -114,9 +150,14 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
           </button>
         </div>}
 
-        <div className="computer-dialog__hint">{t("computer.hint")}</div>
+        {desktop && <div className="computer-dialog__hint">{t("computer.hint")}</div>}
+        {!state && !stopFailed && (
+          <div className="computer-dialog__availability" role="status">
+            {t(!desktop ? "computer.desktopOnly" : loading ? "computer.loading" : "computer.readFailed")}
+          </div>
+        )}
 
-        {!installed && (
+        {driver?.installed === false && (
           <div className="computer-dialog__install">
             <div className="computer-dialog__install-text">{t("computer.installIntro")}</div>
             {downloading ? (
@@ -129,7 +170,7 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
                   : t("computer.progressIndeterminate")}
               </div>
             ) : (
-              <button type="button" className="project-dialog__submit" disabled={busy} onClick={install}>
+              <button type="button" className="project-dialog__submit" disabled={busy || loading} onClick={install}>
                 <Download size={13} />
                 {t("computer.installButton")}
               </button>
@@ -137,10 +178,10 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
           </div>
         )}
 
-        {(error || state?.helperError) && (
+        {(stopFailed || error || state?.helperError) && (
           <div className="computer-dialog__error" role="alert">
             <ShieldAlert size={13} />
-            <span>{error ?? state?.helperError}</span>
+            <span>{stopFailed ? t("computer.stopFailed") : error ?? state?.helperError}</span>
           </div>
         )}
 
@@ -164,6 +205,7 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
                     <button
                       type="button"
                       className={`computer-dialog__text-btn${window.shared === "read" ? " is-active" : ""}`}
+                      disabled={loading || stopping}
                       title={t("computer.shareReadHint")}
                       onClick={() => share(window, "read")}
                     >
@@ -173,6 +215,7 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
                     <button
                       type="button"
                       className={`computer-dialog__text-btn${window.shared === "control" ? " is-active" : ""}`}
+                      disabled={loading || stopping}
                       title={t("computer.shareControlHint")}
                       onClick={() => share(window, "control")}
                     >
@@ -182,24 +225,24 @@ export function ComputerShareBody({ onClose, embedded = false }: { onClose: () =
                   </div>
                 </div>
               ))}
-            {(state?.windows ?? []).filter((window) => window.grantable).length === 0 && (
+            {!state?.helperError && !state?.windows.some(window => window.grantable) && (
               <div className="computer-dialog__empty">{t("computer.noWindows")}</div>
             )}
           </div>
         )}
 
-        <div className="computer-dialog__foot">
+        {desktop && <div className="computer-dialog__foot">
           <span className="computer-dialog__shortcut">{t("computer.stopShortcutHint")}</span>
           <div className="computer-dialog__foot-actions">
-            <button type="button" className="computer-dialog__text-btn" onClick={refresh}>
+            <button type="button" className="computer-dialog__text-btn" disabled={loading || stopping} onClick={() => { setError(null); void refresh(); }}>
               <RefreshCw size={12} />
               {t("computer.refresh")}
             </button>
-            <button type="button" className="project-dialog__submit project-dialog__submit--danger" onClick={stopAll}>
+            <button type="button" className="project-dialog__submit project-dialog__submit--danger" disabled={stopping} onClick={stopAll}>
               {t("computer.stopAll")}
             </button>
           </div>
-        </div>
+        </div>}
       </div>
   );
 }

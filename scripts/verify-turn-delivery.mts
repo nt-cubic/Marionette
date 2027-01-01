@@ -88,6 +88,14 @@ check("empty turn copy", () => {
   assert.equal(formatDeliveryHeadline({ files: [], commandCount: 0 }), "本轮无改动");
 });
 
+check("earlier pages leave the original delivery key and undo state attached", () => {
+  const latest = [user("later"), fileChange("b.ts", "added")];
+  const first = buildTurnDeliveries(latest, "s", "", false);
+  const both = buildTurnDeliveries([user("earlier"), fileChange("a.ts", "modified"), ...latest], "s", "", false, -1);
+  assert.equal(both[1]!.key, first[0]!.key);
+  assert.notEqual(both[0]!.key, both[1]!.key);
+});
+
 check("buildTurnDeliveries unions git truth + tool edits", () => {
   const events: SessionEvent[] = [
     user("do it"),

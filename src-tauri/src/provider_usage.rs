@@ -1899,13 +1899,18 @@ mod tests {
 
     #[test]
     fn parses_glm_quota_windows() {
+        let now = super::SystemTime::now()
+            .duration_since(super::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let reset_ms = (now + 68 * 86_400) * 1_000;
         let json = json!({
             "success": true,
             "data": {
                 "level": "pro",
                 "limits": [
-                    { "type": "TOKENS_LIMIT", "unit": 3, "percentage": 0.42, "nextResetTime": 1798000000000_i64 },
-                    { "type": "TOKENS_LIMIT", "unit": 6, "percentage": 0.71, "nextResetTime": 1798000000000_i64 },
+                    { "type": "TOKENS_LIMIT", "unit": 3, "percentage": 0.42, "nextResetTime": reset_ms },
+                    { "type": "TOKENS_LIMIT", "unit": 6, "percentage": 0.71, "nextResetTime": reset_ms },
                     { "type": "TOKENS_LIMIT", "unit": 9, "percentage": 0.5 },
                     { "type": "REQUESTS_LIMIT", "unit": 3, "percentage": 0.1 }
                 ]
@@ -1934,11 +1939,10 @@ mod tests {
         assert_eq!(parsed.windows[1].id, "weekly");
         assert_eq!(parsed.windows[1].percentage, Some(71.0));
 
-        // Millisecond epochs must not be read as seconds ("resets soon").
-        // ~68 days out — the days-scale branch regardless of run time.
-        let hint = reset_hint_secs(1_798_000_000_000.0).unwrap();
-        assert!(hint.starts_with("resets in "), "hint: {hint}");
-        assert!(hint.ends_with('d'), "hint: {hint}");
+        // A fixed future epoch eventually becomes a past reset. Assert the
+        // actual day count so treating milliseconds as seconds also fails.
+        assert_eq!(parsed.windows[0].detail.as_deref(), Some("resets in 68d"));
+        assert_eq!(reset_hint_secs(now as f64).as_deref(), Some("resets soon"));
     }
 
     #[test]

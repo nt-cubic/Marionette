@@ -58,6 +58,8 @@ export type SpecAction = { label: string; prompt: string };
 export type SpecField = { name: string; value: string; hint?: string };
 export type SpecCell = string | { text: string; tone?: SpecTone };
 export type SpecPoint = { label?: string; value: number };
+export type CanvasItem = { id: string; title: string; text?: string; tags: string[] };
+export type CanvasGroup = { id: string; title: string; items: CanvasItem[] };
 
 export type SpecSpec =
   | {
@@ -86,9 +88,10 @@ export type SpecSpec =
       title?: string;
       series: { name?: string; points: SpecPoint[] }[];
       actions?: SpecAction[];
-    };
+    }
+  | { type: "canvas"; version: 1; title?: string; groups: CanvasGroup[] };
 
-export type SpecParseResult = { ok: true; spec: SpecSpec } | { ok: false; error: string };
+export type SpecParseResult = { ok: true; spec: SpecSpec } | { ok: false; error: string; invalidJson?: boolean };
 
 function fail(error: string): SpecParseResult {
   return { ok: false, error };
@@ -171,9 +174,83 @@ function readTitle(obj: Record<string, unknown>): string | undefined | "error" {
   return field.error ? "error" : field.value;
 }
 
+function hasOnlyKeys(obj: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(obj).every((key) => keys.includes(key));
+}
+
+function canvasId(value: string): boolean {
+  return /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/.test(value);
+}
+
+function validateCanvas(obj: Record<string, unknown>): SpecParseResult {
+  if (!hasOnlyKeys(obj, ["type", "version", "title", "groups"])) return fail(t("canvas.unsupportedField"));
+  if (obj.version !== 1) return fail(t("canvas.version"));
+  const title = readTitle(obj);
+  if (title === "error") return fail(t("spec.titleShape"));
+  if (!Array.isArray(obj.groups) || obj.groups.length === 0) return fail(t("canvas.groupsRequired"));
+  if (obj.groups.length > 12) return fail(t("canvas.groupsTooMany", { n: 12 }));
+
+  const groupIds = new Set<string>();
+  const itemIds = new Set<string>();
+  let totalItems = 0;
+  const groups: CanvasGroup[] = [];
+  for (const rawGroup of obj.groups) {
+    if (!isPlainObject(rawGroup) || !hasOnlyKeys(rawGroup, ["id", "title", "items"])) {
+      return fail(t("canvas.groupShape"));
+    }
+    const id = requireStr(rawGroup, "id", 48, "groups[].id");
+    if (!id.ok) return fail(id.error);
+    if (!canvasId(id.value) || groupIds.has(id.value)) return fail(t("canvas.idShape"));
+    groupIds.add(id.value);
+    const titleField = requireStr(rawGroup, "title", 120, "groups[].title");
+    if (!titleField.ok) return fail(titleField.error);
+    if (!Array.isArray(rawGroup.items) || rawGroup.items.length === 0) {
+      return fail(t("canvas.itemsRequired"));
+    }
+    totalItems += rawGroup.items.length;
+    if (totalItems > 120) return fail(t("canvas.itemsTooMany", { n: 120 }));
+
+    const items: CanvasItem[] = [];
+    for (const rawItem of rawGroup.items) {
+      if (!isPlainObject(rawItem) || !hasOnlyKeys(rawItem, ["id", "title", "text", "tags"])) {
+        return fail(t("canvas.itemShape"));
+      }
+      const itemId = requireStr(rawItem, "id", 48, "items[].id");
+      if (!itemId.ok) return fail(itemId.error);
+      if (!canvasId(itemId.value) || itemIds.has(itemId.value)) return fail(t("canvas.idShape"));
+      itemIds.add(itemId.value);
+
+      const itemTitle = requireStr(rawItem, "title", 160, "items[].title");
+      if (!itemTitle.ok) return fail(itemTitle.error);
+      const text = readStr(rawItem, "text", 2000);
+      if (text.error) return fail(text.error);
+      const rawTags = rawItem.tags;
+      if (rawTags !== undefined && (!Array.isArray(rawTags) || rawTags.length > 12)) {
+        return fail(t("canvas.tagsShape"));
+      }
+      const tags: string[] = [];
+      for (const tag of (rawTags ?? []) as unknown[]) {
+        if (typeof tag !== "string" || !tag.trim() || tag.length > 40) {
+          return fail(t("canvas.tagsShape"));
+        }
+        tags.push(tag);
+      }
+      items.push({
+        id: itemId.value,
+        title: itemTitle.value,
+        ...(text.value === undefined ? {} : { text: text.value }),
+        tags,
+      });
+    }
+    groups.push({ id: id.value, title: titleField.value, items });
+  }
+  return { ok: true, spec: { type: "canvas", version: 1, ...(title === undefined ? {} : { title }), groups } };
+}
+
 function validateSpec(obj: Record<string, unknown>): SpecParseResult {
   const type = obj.type;
   if (typeof type !== "string") return fail(t("spec.missingType"));
+  if (type === "canvas") return validateCanvas(obj);
 
   const title = readTitle(obj);
   if (title === "error") return fail(t("spec.titleShape"));
@@ -311,7 +388,7 @@ export function parseSpecSpec(raw: string): SpecParseResult {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    return fail(t("spec.invalidJson", { message: (error as Error).message }));
+    return { ok: false, invalidJson: true, error: t("spec.invalidJson", { message: (error as Error).message }) };
   }
   if (!isPlainObject(parsed)) return fail(t("spec.mustBeObject"));
   const treeError = checkTree(parsed, 0);

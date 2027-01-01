@@ -46,9 +46,9 @@ function cn(n: number): string {
   }
   if (n >= 1e8) {
     const v = Math.round((n / 1e8) * 100) / 100;
-    return `${v} 亿`;
+    return tr("usage.hundredMillion", { amount: v });
   }
-  if (n >= 1e4) return `${Math.round(n / 1e4).toLocaleString("en-US")} 万`;
+  if (n >= 1e4) return tr("usage.tenThousand", { amount: Math.round(n / 1e4).toLocaleString("en-US") });
   return Math.round(n).toLocaleString("en-US");
 }
 

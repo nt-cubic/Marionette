@@ -68,6 +68,10 @@ check("no wrap at the end", promptJumpTarget(prompts, 9, 1) === null);
 check("no wrap at the start", promptJumpTarget(prompts, 2, -1) === null);
 check("empty prompt list", promptJumpTarget([], 0, 1) === null);
 
+check("summary keeps a full surrogate pair at the boundary", promptSummary("  🐦  abc ", 2) === "🐦…");
+check("summary fits a normalized exact match", promptSummary("  A  \n 🐦  ", 3) === "A 🐦");
+check("summary discards trailing space before deciding to truncate", promptSummary("   燕子　　　 ", 2) === "燕子");
+check("summary bounds a long unbroken paste", promptSummary("🪶".repeat(200000), 3) === "🪶🪶…");
 check("summary collapses whitespace", promptSummary("  hello\n  world  ") === "hello world");
 check(
   "summary cuts at character boundary",

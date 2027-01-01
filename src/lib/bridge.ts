@@ -57,44 +57,64 @@ export function subscribeBridgeModels(listener: () => void): () => void {
   };
 }
 
+/** Non-interactive menus never start the engine to populate suggestions. */
+export function peekBridgeModels(agentId: string): BridgeModelsResult | null {
+  return lastResults.get(agentId) ?? null;
+}
+
+export function bridgeCatalogTime(agentId: string): number | null {
+  return cache.get(agentId)?.savedAt ?? null;
+}
+
+/** Bound the read before its cache write, so late IPC results cannot commit. */
+export async function withModelReadDeadline<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(t("composer.catalogTimeout"))), 8000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Cross-use catalog for one agent (cached after the first call). */
-export async function getBridgeModels(agentId: string): Promise<BridgeModelsResult> {
+export function getBridgeModels(agentId: string): Promise<BridgeModelsResult> {
   const hit = cache.get(agentId);
-  if (hit && Date.now() - hit.savedAt < 15_000) return { models: hit.models, sources: hit.sources, note: hit.note };
-  const inFlightRequest = inFlight.get(agentId);
-  if (inFlightRequest) return inFlightRequest;
-  const request = bridgeListModels(agentId).finally(() => {
-    inFlight.delete(agentId);
+  const previous = lastResults.get(agentId);
+  if (hit && previous && Date.now() - hit.savedAt < 15_000) return Promise.resolve(previous);
+  const active = inFlight.get(agentId);
+  if (active) return active;
+
+  // Credentials can change while the backend is still enumerating the old
+  // account. Even callers waiting on that read must see the new catalogue.
+  const request: Promise<BridgeModelsResult> = withModelReadDeadline(bridgeListModels(agentId)).then(result => {
+    if (inFlight.get(agentId) !== request) return getBridgeModels(agentId);
+    if (hit && previous && sameCatalog(hit, result)) {
+      hit.savedAt = Date.now();
+      return previous;
+    }
+    const stable = { models: result.models, sources: result.sources, note: result.note };
+    cache.set(agentId, { ...stable, sources: stable.sources ?? null, savedAt: Date.now() });
+    lastResults.set(agentId, stable);
+    return stable;
+  }, error => {
+    if (inFlight.get(agentId) !== request) return getBridgeModels(agentId);
+    throw error;
+  }).finally(() => {
+    if (inFlight.get(agentId) === request) inFlight.delete(agentId);
   });
   inFlight.set(agentId, request);
-  const result = await request;
-  // 内容级比较（2026-11-06）：TTL 过期后的重拉若与缓存等价，复用上次返回的
-  // 结果对象——setBridgeCatalog 拿到相同引用就不触发重渲，菜单不再闪变。
-  // （「引擎睡眠时 marionette 组整组消失」的大头已在 Rust 侧用磁盘缓存治了，
-  // 这里挡的是等价刷新换对象这一层。）
-  if (sameCatalog(cache.get(agentId), result)) {
-    const previous = lastResults.get(agentId);
-    if (previous) return previous;
-  }
-  cache.set(agentId, {
-    models: result.models,
-    sources: result.sources ?? null,
-    note: result.note,
-    savedAt: Date.now(),
-  });
-  const stable: BridgeModelsResult = {
-    models: result.models,
-    sources: result.sources,
-    note: result.note,
-  };
-  lastResults.set(agentId, stable);
-  return stable;
+  return request;
 }
 
 /** Drop cached catalogs (all agents, or one) — called after credential changes. */
 export function invalidateBridgeModels(agentId?: string): void {
-  if (agentId) { cache.delete(agentId); lastResults.delete(agentId); }
-  else { cache.clear(); lastResults.clear(); }
+  if (agentId) { cache.delete(agentId); lastResults.delete(agentId); inFlight.delete(agentId); }
+  else { cache.clear(); lastResults.clear(); inFlight.clear(); }
   for (const listener of [...listeners]) listener();
 }
 

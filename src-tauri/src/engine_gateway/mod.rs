@@ -359,6 +359,22 @@ fn outbound_proxy() -> Option<String> {
 #[cfg(test)]
 pub(crate) static TEST_SANDBOX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Windows reuses PIDs. Never reload a previous test run's providers or ledger.
+#[cfg(test)]
+pub(crate) fn fresh_test_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("marionette-{label}-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("could not create {label} test folder: {e}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
