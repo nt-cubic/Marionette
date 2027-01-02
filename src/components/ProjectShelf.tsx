@@ -1828,13 +1828,8 @@ export function ProjectShelf({
     {spaceTools.overlay}
     {dock}
     <section className="project-tree">
-      {/* Same height as center tabs / right Information — flush to window top like Zed. */}
-      <div className="sidebar-title titlebar-row">
-        {/* The whole brand row is draggable. Search has a separate, interactive row. */}
-        <div className="titlebar-drag-layer" data-tauri-drag-region />
-        <span className="shelf-brand" data-tauri-drag-region>Marionette</span>
-      </div>
-      <div className="shelf-quick">
+      {/* Flush to window top, aligned with the app-dock mark and center tabs. */}
+      <div className="shelf-quick" data-tauri-drag-region>
         <div className="sidebar-search sidebar-search--input sidebar-search--titlebar">
           {soft ? <SoftSearch /> : <Search size={14} aria-hidden />}
           <input

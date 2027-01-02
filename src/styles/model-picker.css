@@ -1,13 +1,16 @@
-/* Composer model selection. The agent and its active route stay visible while
-   the user browses providers. Keep even a short result list under the search. */
+/* Composer model selection. Tight, scannable Orca-style two-pane proportions:
+   compact 28px rows, tall viewport (up to 10 visible models), slim 118px source
+   rail, and streamlined header/footer chrome so the model list owns the space. */
 :root[data-style] :is(.composer,.space-picker) .composer-menu--models {
-  --picker-rule: color-mix(in srgb, var(--text-muted) 22%, transparent);
-  width: min(424px, 91vw);
+  --picker-rule: color-mix(in srgb, var(--text-muted) 20%, transparent);
+  display: flex;
+  flex-direction: column;
+  width: min(378px, 92vw);
   max-width: 94vw;
+  max-height: min(540px, calc(100vh - 96px));
   gap: 0;
   padding: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
 }
 :is(.composer,.space-picker) .composer-menu--models :is(.model-picker__head, .model-picker__custom > div) {
@@ -17,23 +20,23 @@
 }
 :is(.composer,.space-picker) .model-picker__head {
   flex: none;
-  padding: 5px 7px;
+  padding: 4px 6px;
   border-bottom: 1px solid var(--picker-rule);
 }
 :is(.composer,.space-picker) .model-picker__head .composer-menu__search {
   min-width: 0;
   flex: 1;
-  height: 32px;
+  height: 28px;
   padding: 0 4px;
-  gap: 8px;
+  gap: 7px;
   border: 0;
   background: transparent;
   box-shadow: none;
 }
 :is(.composer,.space-picker) .model-picker__head .composer-menu__search input {
-  height: 32px;
+  height: 28px;
   padding: 0;
-  font-size: var(--type-ui);
+  font-size: var(--type-secondary);
   color: var(--text-strong);
 }
 .composer .model-picker__problem {
@@ -41,35 +44,38 @@
   align-items: center;
   flex: none;
   gap: 8px;
-  padding: 6px 10px 6px 12px;
+  padding: 5px 8px 5px 10px;
   border-bottom: 1px solid var(--picker-rule);
   color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 .composer .model-picker__problem span { min-width: 0; flex: 1; }
 .composer .composer-menu--models .model-picker__problem button {
   width: auto;
   flex: none;
-  padding: 4px 8px;
+  padding: 3px 7px;
   color: var(--accent);
   font-size: inherit;
 }
 .composer .model-picker__problem [aria-disabled="true"],
-.composer .model-picker__list [role="option"]:disabled { opacity: .65; cursor: default; }
+.composer .model-picker__list [role="option"]:disabled { opacity: .6; cursor: default; }
 .model-picker__head input::-webkit-search-cancel-button { display: none; }
 :is(.composer,.space-picker) .model-picker__head .composer-menu__search:focus-within > svg { color: var(--accent); }
 :is(.composer,.space-picker) .model-picker__head button, :is(.composer,.space-picker) .model-picker__custom button {
   display: grid;
   place-items: center;
-  flex: 0 0 30px;
-  height: 30px;
+  flex: 0 0 26px;
+  height: 26px;
   padding: 0;
+  border-radius: var(--radius-sm);
 }
 :is(.composer,.space-picker) .model-picker__body {
   display: flex;
-  min-height: 104px;
+  min-height: 132px;
+  max-height: min(306px, 46vh);
   flex: 1 1 auto;
+  overflow: hidden;
   container-type: inline-size;
   color: var(--text);
 }
@@ -79,17 +85,18 @@
   overflow: hidden auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scroll-padding-block: 6px;
-  padding: 6px 5px;
+  scroll-padding-block: 5px;
+  padding: 4px;
 }
 .model-picker__sources {
-  flex: 0 0 32%;
+  flex: 0 0 118px;
   background: color-mix(in srgb, var(--text-muted) 4%, transparent);
   border-right: 1px solid var(--picker-rule);
 }
 .model-picker__content {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -100,22 +107,43 @@
   align-items: center;
   width: 100%;
   min-width: 0;
-  min-height: 36px;
-  gap: 8px;
-  padding: 3px 9px;
-  font-size: var(--type-ui);
-  line-height: 1.4;
+  min-height: 28px;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.35;
   color: var(--text);
 }
 :is(.composer,.space-picker) .composer-menu--models .model-picker__sources button {
   color: var(--text-muted);
-  font-size: var(--type-secondary);
-  padding-inline: 8px 5px;
+  font-size: 12px;
+  padding: 3px 6px 3px 7px;
+}
+:is(.composer,.space-picker) .composer-menu--models .model-picker__sources button:hover:not([aria-pressed="true"]),
+:is(.composer,.space-picker) .composer-menu--models .model-picker__list button:hover:not(:disabled):not(.is-cursor) {
+  background: var(--nav-hover);
+  color: var(--text-strong);
 }
 :is(.composer,.space-picker) .model-picker__sources button > :first-child {
-  flex: 0 0 17px;
+  flex: 0 0 15px;
   text-align: center;
   font-weight: 600;
+}
+.model-picker__source-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.model-picker__source-count {
+  flex: none;
+  margin-left: 2px;
+  font-size: 10.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
 }
 :is(.composer,.space-picker) .model-picker__sources button[aria-pressed="true"],
 :is(.composer,.space-picker) .model-picker__list button.is-cursor {
@@ -124,13 +152,17 @@
 }
 :is(.composer,.space-picker) .composer-menu--models .model-picker__sources button[aria-pressed="true"] {
   color: var(--text-strong);
-  box-shadow: inset 2px 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 :is(.composer,.space-picker) .model-picker__sources button[aria-pressed="true"] > :first-child,
 :is(.composer,.space-picker) .model-picker__list button[aria-selected="true"] svg { color: var(--accent); }
-:is(.composer,.space-picker) .model-picker__list button[aria-selected="true"] { font-weight: 550; }
+:is(.composer,.space-picker) .model-picker__list button[aria-selected="true"] {
+  color: var(--text-strong);
+  font-weight: 550;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
 :is(.composer,.space-picker) .model-picker__list button > svg { margin-left: auto; flex: none; }
-:is(.composer,.space-picker) .model-picker__sources button > span:last-child, .model-picker__meta,
+.model-picker__meta,
 .model-picker__name, :is(.composer,.space-picker) .composer-menu--models .composer-route > * {
   min-width: 0;
   overflow: hidden;
@@ -140,18 +172,18 @@
 .model-picker__meta {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 45%;
+  max-width: 42%;
   margin-left: auto;
-  font-size: var(--type-meta);
+  font-size: 11px;
   font-weight: 400;
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 .model-picker__name { flex: 1; }
 .model-picker__empty, .model-picker__custom {
   margin: auto 0;
-  padding: 16px;
+  padding: 14px;
   font-size: var(--type-secondary);
-  line-height: 1.55;
+  line-height: 1.5;
   color: var(--text-muted);
   text-align: center;
   overflow: auto;
@@ -161,10 +193,11 @@
 .model-picker__custom input {
   flex: 1;
   min-width: 0;
-  padding: 6px;
+  padding: 5px 7px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   font: inherit;
+  font-size: 12px;
   color: var(--text);
   background: var(--panel-soft);
 }
@@ -173,56 +206,66 @@
   margin: 4px;
   color: var(--accent);
   white-space: normal;
+  font-size: 12px;
 }
-:is(.composer,.space-picker) .composer-menu--models button:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+:is(.composer,.space-picker) .composer-menu--models button:focus:not(:focus-visible) { outline: none; }
+:is(.composer,.space-picker) .composer-menu--models button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 :root[data-style] :is(.composer,.space-picker) .composer-menu--models .composer-menu__divider { display: none; }
 :root[data-style] :is(.composer,.space-picker) .composer-menu--models .composer-menu__effort-inline {
   flex: none;
   flex-wrap: wrap;
   align-items: center;
   row-gap: 4px;
-  padding: 6px 10px;
+  padding: 4px 10px;
   border-top: 1px solid var(--picker-rule);
 }
 :root[data-style] :is(.composer,.space-picker) .composer-menu--models .composer-menu__effort-inline .composer-menu__label {
   flex: none;
-  padding: 0 5px 0 2px;
+  padding: 0 5px 0 0;
   width: auto;
   margin-right: auto;
-  font-size: var(--type-secondary);
+  font-size: 11.5px;
+}
+:root[data-style] :is(.composer,.space-picker) .composer-menu--models .composer-menu__effort-inline button {
+  min-height: 23px;
+  padding: 0 9px;
+  font-size: 11.5px;
 }
 :is(.composer,.space-picker) .composer-menu--models .composer-route {
   flex: none;
   align-items: center;
   flex-wrap: nowrap;
-  padding: 9px 12px;
-  gap: 7px;
+  padding: 5px 10px;
+  gap: 6px;
   border-top: 1px solid var(--picker-rule);
   background: color-mix(in srgb, var(--text-muted) 3%, transparent);
-}
-:is(.composer,.space-picker) .composer-menu--models .composer-route > :first-child { flex-shrink: 0; }
-:is(.composer,.space-picker) .composer-menu--models .composer-route > strong { color: var(--text-strong); flex: 1; }
-:is(.composer,.space-picker) .composer-menu--models .composer-route > span:last-child { max-width: 40%; }
-:is(.composer,.space-picker) .composer-menu--models .composer-menu__bridge-note {
-  flex: none;
-  max-height: 64px;
-  overflow: auto;
-  margin: 0;
-  padding: 6px 12px;
-  border-top: 1px solid var(--picker-rule);
-  font-size: var(--type-secondary);
+  font-size: 11.5px;
   color: var(--text-muted);
 }
-@container (max-width: 345px) {
-  .model-picker__sources { flex-basis: 44px; }
+:is(.composer,.space-picker) .composer-menu--models .composer-route > :first-child { flex-shrink: 0; }
+:is(.composer,.space-picker) .composer-menu--models .composer-route > strong { color: var(--text-strong); flex: 1; font-weight: 550; }
+:is(.composer,.space-picker) .composer-menu--models .composer-route > span:last-child { max-width: 40%; color: var(--text-faint); }
+:is(.composer,.space-picker) .composer-menu--models .composer-menu__bridge-note {
+  flex: none;
+  max-height: 56px;
+  overflow: auto;
+  margin: 0;
+  padding: 5px 10px;
+  border-top: 1px solid var(--picker-rule);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+@container (max-width: 315px) {
+  .model-picker__sources { flex-basis: 40px; }
   :is(.composer,.space-picker) .composer-menu--models .model-picker__sources button { padding: 0; justify-content: center; }
-  :is(.composer,.space-picker) .model-picker__sources button > span:last-child { display: none; }
+  .model-picker__source-name,
+  .model-picker__source-count { display: none; }
 }
 
 /* Both the model menu and the effort shortcut use this scale. The track's
    endpoints stay put while the value changes, including during a drag. */
 :root[data-style] :is(.composer,.space-picker) .composer-menu--effort {
-  width: min(352px, 92vw);
+  width: min(328px, 92vw);
   min-width: 0;
   padding: 0;
 }
@@ -233,10 +276,10 @@
   place-items: center stretch;
   gap: 8px;
   flex: none;
-  padding: 5px 12px;
+  padding: 3px 10px;
   color: var(--text-muted);
-  font-size: var(--type-secondary);
-  line-height: 1.45;
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 .composer-menu--models .effort-scale { border-top: 1px solid var(--picker-rule); }
 .effort-scale__value {
@@ -258,8 +301,8 @@
 .effort-scale__control {
   display: flex;
   align-items: center;
-  height: 32px;
-  padding-inline: 9px;
+  height: 26px;
+  padding-inline: 8px;
   touch-action: none;
   user-select: none;
   cursor: pointer;
@@ -273,7 +316,7 @@
   flex: 1;
   justify-content: space-between;
   align-items: center;
-  height: 16px;
+  height: 14px;
 }
 .effort-scale__track::before {
   content: "";
@@ -293,10 +336,10 @@
 .effort-scale__track > span::after {
   content: "";
   position: absolute;
-  width: 4px;
-  height: 4px;
-  left: -2px;
-  top: 6px;
+  width: 3.5px;
+  height: 3.5px;
+  left: -1.75px;
+  top: 5.25px;
   border-radius: 50%;
   background: currentColor;
 }
@@ -304,12 +347,12 @@
   position: absolute;
   left: var(--effort-position);
   transform: translateX(-50%);
-  width: 17px;
-  height: 17px;
-  border: 1px solid var(--effort-ink);
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--effort-ink);
   border-radius: 50%;
   background: var(--panel-raised);
-  box-shadow: 0 1px 3px #0002;
+  box-shadow: 0 1px 2px #0002;
 }
 :root[data-style="soft"] .effort-scale__track > i { box-shadow: var(--sh-raise); }
 .effort-scale__control:not([aria-disabled="true"]):hover i,

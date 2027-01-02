@@ -91,10 +91,14 @@ function normalize(value: Partial<ModelLibraryPreferences>): ModelLibraryPrefere
 const notify = () => subscribers.forEach(fn => fn());
 
 /** Initial opens share one scan. A deliberate refresh supersedes earlier
- * reads, including their menu invalidations and cross-window broadcasts. */
-export function refreshModelSources(): Promise<SourceScan> {
+ * reads, including their menu invalidations and cross-window broadcasts.
+ * Only explicit user "Scan local / Refresh" passes `force = true` so passive
+ * picker opens never bypass backend backoff on offline loopback sources. */
+export function refreshModelSources(force = false): Promise<SourceScan> {
   if (!isTauriRuntime()) return Promise.resolve(scan);
-  const request: Promise<SourceScan> = withModelReadDeadline(invoke<SourceScan>("model_library_scan")).then(async next => {
+  const request: Promise<SourceScan> = withModelReadDeadline(
+    invoke<SourceScan>("model_library_scan", { forceRefresh: force }),
+  ).then(async next => {
     if (scanPromise !== request) return scanPromise ?? scan;
     const changed = JSON.stringify(scan) !== JSON.stringify(next);
     scan = next;
@@ -112,7 +116,7 @@ export function refreshModelSources(): Promise<SourceScan> {
 export function ensureModelSources(): Promise<SourceScan> {
   if (scanPromise) return scanPromise;
   if (scannedAt && Date.now() - scannedAt < 15_000) return Promise.resolve(scan);
-  return refreshModelSources();
+  return refreshModelSources(false);
 }
 
 async function load(): Promise<void> {

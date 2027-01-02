@@ -253,7 +253,7 @@ const NAV: { title: DictKey; items: NavItem[] }[] = [
 ];
 
 /** Pages whose content brings its own two-column layout and scrolls itself. */
-const EMBED_PAGES = new Set<SettingsSection>(["models"]);
+const EMBED_PAGES = new Set<SettingsSection>();
 
 export function SettingsDialog({
   maintenance,
@@ -506,7 +506,7 @@ export function SettingsDialog({
           className={EMBED_PAGES.has(section) ? "prefs-dialog__page is-embed" : "prefs-dialog__page"}
           data-section={section}
         >
-          {current && !EMBED_PAGES.has(section) ? (
+          {current ? (
             <header className="prefs-page-head">
               <h2>{t(current.label)}</h2>
               <p>{t(current.sub)}</p>

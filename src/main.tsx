@@ -40,6 +40,7 @@ import "./styles/v2/pages.css";
 import "./styles/chief.css";
 import "./styles/staff-chat.css";
 import "./styles/desktop.css";
+import "./styles/classic.css";
 
 installDiagnosticCapture();
 seedSceneUiRestore();

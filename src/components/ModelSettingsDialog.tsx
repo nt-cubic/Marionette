@@ -1,7 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowDown, ArrowUp, ChevronRight, Image as ImageIcon, Plus, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Image as ImageIcon, Plus, RefreshCw, Search, X } from "lucide-react";
+import { BrandMark } from "./BrandMark";
+import "../styles/model-settings-page.css";
 import {
   agentSwitchAccount,
   bridgeAddKey,
@@ -88,6 +90,8 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [addingSource, setAddingSource] = useState(false);
   const [filter, setFilter] = useState<RowFilter>("all");
   // 订阅共享：开关即时落盘；pendingShare 记着待确认的族。
   const [pendingShare, setPendingShare] = useState<string | null>(null);
@@ -114,7 +118,7 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
 
   useEffect(() => { if (!dirty) setDraft(preferences); }, [preferences, dirty]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (force = false) => {
     setBusy(true); setError("");
     // 额度与订阅族的模型清单都是 advisory，绝不挡扫描：引擎没起就给空。
     void engineQuota(false).then(res => { if (res.entries.length > 0) setQuotas(res.entries); }).catch(() => undefined);
@@ -127,7 +131,7 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
       setFamilyNote(res.note ?? null);
     }).catch(() => undefined);
     try {
-      await refreshModelSources();
+      await refreshModelSources(force);
       invalidateBridgeModels();
       const [report, list, catalog] = await Promise.all([
         bridgeScan(), bridgeListEntries(), getBridgeModels("grok-build").catch(() => null),
@@ -140,7 +144,7 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }, []);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(false); }, [refresh]);
 
   // 引擎状态（诊断区）：快照 + 事件。
   useEffect(() => {
@@ -239,7 +243,9 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
   }
 
   // 选中订阅族时懒取它的模型清单（refresh 已并行拉过一轮；失败可单独重试）。
-  const selectedFamily = current.kind === "family" ? current.family : null;
+  const selectedFamily: SubscriptionFamily | null = embedded
+    ? (expanded?.startsWith("family:") ? expanded.slice("family:".length) as SubscriptionFamily : null)
+    : (current.kind === "family" ? current.family : null);
   useEffect(() => {
     if (!selectedFamily) return;
     if (familyModels[selectedFamily]) return;
@@ -418,12 +424,12 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
         {engine?.state === "running" && <span className="model-library-dialog__engine-dot" title={t("models.engineDotTitle")} aria-label={t("models.engineDotAria")} />}
         <span className="model-library-dialog__status">{busy ? t("models.scanning") : t("models.sourceCount", { count: groups.length })}</span>
         <span className="model-library-dialog__spacer" />
-        <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => void refresh()}>{t("models.rescan")}</button>
+        <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => void refresh(true)}>{t("models.rescan")}</button>
         {!embedded && <button type="button" className="model-library-dialog__close" aria-label={t("common.close")} onClick={onClose}><X size={14} /></button>}
       </div>
       {(error || loadError) && <p role="alert" className="model-library-dialog__error model-library-dialog__strip">{error || loadError}</p>}
       {warnings.length > 0 && <details className="model-library-dialog__warn">
-        <summary>{warnings.every(isRegisterFailedWarning) ? t("models.sourcesFailed", { count: warnings.length }) : t("models.sourceNotices", { count: warnings.length })}<span className="model-library-dialog__warn-more">{t("models.view")}</span><button type="button" className="model-library-dialog__link" disabled={busy} onClick={e => { e.preventDefault(); e.stopPropagation(); void refresh(); }}>{busy ? t("creds.refreshing") : t("models.refreshRetry")}</button></summary>
+        <summary>{warnings.every(isRegisterFailedWarning) ? t("models.sourcesFailed", { count: warnings.length }) : t("models.sourceNotices", { count: warnings.length })}<span className="model-library-dialog__warn-more">{t("models.view")}</span><button type="button" className="model-library-dialog__link" disabled={busy} onClick={e => { e.preventDefault(); e.stopPropagation(); void refresh(true); }}>{busy ? t("creds.refreshing") : t("models.refreshRetry")}</button></summary>
         {warnings.map(w => <div key={w}>{w}</div>)}
       </details>}
       <div className="model-library-dialog__body">
@@ -481,7 +487,7 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
           </div>
           <div className="model-library-dialog__actions">
             <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => setSelection({ kind: "add" })}><Plus size={12} aria-hidden /> {t("models.addSource")}</button>
-            <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => void refresh()}><RefreshCw size={12} aria-hidden /> {t("models.scanLocal")}</button>
+            <button type="button" className="model-library-dialog__text-btn" disabled={busy} onClick={() => void refresh(true)}><RefreshCw size={12} aria-hidden /> {t("models.scanLocal")}</button>
           </div>
           <details className="model-library-dialog__diagnostics">
             <summary>{t("models.diagnosticsTitle")}{soft && <span className="model-settings__diag-count">5</span>}</summary>
@@ -601,10 +607,448 @@ export function ModelSettingsBody({ agents, onClose, onUnsavedChange, embedded =
     {sourceDialog && <CustomSourceDialog initial={sourceDialog.draft} onClose={() => setSourceDialog(null)} onSaved={async () => { setSourceDialog(null); await refresh(); }} />}
   </>;
   if (embedded) {
-    return <div className="model-library-dialog model-settings-dialog is-embedded">
-      {content}
+    const visibleFamilies = SUBSCRIPTION_FAMILIES.filter(family => {
+      if (!q) return true;
+      const name = t(FAMILY_LABEL_KEY[family]).toLowerCase();
+      const loaded = Array.isArray(familyModels[family]) ? familyModels[family] : [];
+      return name.includes(q) || family.includes(q) || loaded.some(m => `${m.displayName || ""} ${m.id}`.toLowerCase().includes(q));
+    });
+    const toggleExpand = (key: string) => {
+      setExpanded(prev => (prev === key ? null : key));
+      setFilter("all");
+    };
+    return <section className="model-page">
+      <div className="model-page__tools">
+        <div className="model-page__search" role="search">
+          <Search size={15} aria-hidden />
+          <input
+            type="search"
+            value={query}
+            placeholder={t("models.searchPlaceholder")}
+            aria-label={t("models.searchPlaceholder")}
+            onKeyDown={event => {
+              if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            }}
+            onChange={e => setQuery(e.target.value)}
+          />
+          {query && (
+            <button type="button" className="model-page__clear" onClick={() => setQuery("")} aria-label={t("route.clear")}>
+              <X size={14} aria-hidden />
+            </button>
+          )}
+        </div>
+        <button type="button" className="model-page__btn" disabled={busy} onClick={() => void refresh(true)}>
+          <RefreshCw size={14} aria-hidden />
+          {busy ? t("models.scanning") : t("models.scanLocal")}
+        </button>
+        <button
+          type="button"
+          className={`model-page__btn${addingSource ? " is-active" : ""}`}
+          disabled={busy}
+          onClick={() => setAddingSource(prev => !prev)}
+        >
+          <Plus size={15} aria-hidden />
+          {t("models.addSource")}
+        </button>
+      </div>
+
+      {(error || loadError) && <p role="alert" className="model-page__alert">{error || loadError}</p>}
+
+      {warnings.length > 0 && (
+        <details className="model-page__warn">
+          <summary>
+            <span>{warnings.every(isRegisterFailedWarning) ? t("models.sourcesFailed", { count: warnings.length }) : t("models.sourceNotices", { count: warnings.length })}</span>
+            <span className="model-library-dialog__spacer" />
+            <button type="button" className="model-library-dialog__link" disabled={busy} onClick={e => { e.preventDefault(); e.stopPropagation(); void refresh(true); }}>
+              {busy ? t("creds.refreshing") : t("models.refreshRetry")}
+            </button>
+          </summary>
+          <div className="model-page__warn-body">
+            {warnings.map(w => <div key={w}>{w}</div>)}
+          </div>
+        </details>
+      )}
+
+      {addingSource && (
+        <div className="model-page__add-card">
+          <AddSourceDetail
+            sources={sources}
+            onSaved={async () => { setAddingSource(false); await refresh(false); }}
+            onCustom={() => setSourceDialog({ draft: null })}
+          />
+        </div>
+      )}
+
+      {visibleFamilies.length > 0 && (
+        <div className="model-page__group">
+          <h3>{t("models.softSubs")}<span>{visibleFamilies.length}</span></h3>
+          <div className="model-page__list">
+            {visibleFamilies.map(family => {
+              const rowKey = `family:${family}`;
+              const open = expanded === rowKey;
+              const on = subscriptionShareEnabled(preferences, family);
+              const logged = loggedFamilies.has(family);
+              const familyName = t(FAMILY_LABEL_KEY[family]);
+              const identities = familyAccounts[family] ?? [];
+              const defaultAccount = identities.find(account => account.isDefault) ?? identities[0];
+              const plan = planLabel(defaultAccount?.plan);
+              const statusText = logged
+                ? [plan ? t("models.planSubtitle", { plan }) : t("models.familySignedIn"), accountPrimary(defaultAccount ?? { email: "", displayName: "", plan: "", organization: "", project: "", accountRef: "", isDefault: false, expired: false })].filter(Boolean).join(" · ")
+                : t("models.familyNotSignedIn");
+              const famQuotas = quotasForFamily(family, quotas);
+              const quotaSummary = summarizeQuota(famQuotas[0] ?? null, t, true);
+              const signingIn = loginBusy === family;
+              const agent = agents.find(candidate => candidate.id === FAMILY_AGENT_ID[family]) ?? null;
+              const loaded = familyModels[family];
+              const modelList = Array.isArray(loaded) ? loaded : null;
+              return (
+                <div key={family} className={`model-page__row${open ? " is-open" : ""}`}>
+                  <div className="model-page__main">
+                    <button
+                      type="button"
+                      className="model-page__identity"
+                      aria-expanded={open}
+                      onClick={() => toggleExpand(rowKey)}
+                    >
+                      <BrandMark id={FAMILY_AGENT_ID[family]} label={familyName} size={18} tone="mono" />
+                      <span className="model-page__identity-copy">
+                        <strong>{familyName}</strong>
+                        <small>{statusText}</small>
+                      </span>
+                      <ChevronDown size={14} className="model-page__chevron" aria-hidden />
+                    </button>
+                    <div className="model-page__actions">
+                      {quotaSummary.label && (
+                        <span className={`model-page__quota-pill ${quotaSummary.tone}`}>{quotaSummary.label}</span>
+                      )}
+                      {!logged && (
+                        <button
+                          type="button"
+                          className="model-page__btn model-page__btn--primary"
+                          disabled={signingIn || busy || !agent}
+                          onClick={() => void loginFamily(family)}
+                        >
+                          {signingIn ? t("models.familyLoginStarting") : t("models.familyLogin")}
+                        </button>
+                      )}
+                      <label className="model-page__share-ctl" title={t("models.softShareLabel")}>
+                        <span>{t("models.shared")}</span>
+                        <button
+                          type="button"
+                          role="switch"
+                          className={`prefs-switch${on ? " is-on" : ""}`}
+                          aria-checked={on}
+                          aria-label={`${familyName} · ${t("models.shareSource")}`}
+                          disabled={shareBusy}
+                          onClick={() => { if (on) void applyShare(family, false); else setPendingShare(family); }}
+                        >
+                          <span className="prefs-switch__thumb" />
+                        </button>
+                      </label>
+                    </div>
+                  </div>
+                  {open && (
+                    <div className="model-page__detail">
+                      <QuotaStrip quotas={famQuotas} t={t} soft={soft} />
+                      {identities.length > 0 && (
+                        <div className="model-library-dialog__accounts" aria-label={t("models.accountHeading")}>
+                          {identities.map((account, index) => {
+                            const primary = accountPrimary(account) || t("models.accountUnknown");
+                            const details = [
+                              account.displayName && account.email && account.displayName !== account.email ? account.email : "",
+                              planLabel(account.plan),
+                              account.organization,
+                              account.project ? t("models.accountProject", { project: account.project }) : "",
+                            ].filter(Boolean);
+                            return (
+                              <div className={`model-library-dialog__account${account.isDefault ? " is-default" : ""}`} key={`${account.accountRef || account.email || account.project || "account"}:${index}`} title={details.join(" · ") || undefined}>
+                                <div className="model-library-dialog__account-head">
+                                  <span className="model-library-dialog__account-name">{primary}</span>
+                                  {account.isDefault && <span className="model-library-dialog__account-tag">{t("models.accountDefault")}</span>}
+                                  {account.expired && <span className="model-library-dialog__account-tag is-warn">{t("models.accountExpired")}</span>}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="model-page__detail-bar">
+                        <button
+                          type="button"
+                          className="model-page__btn model-page__btn--primary"
+                          disabled={signingIn || !agent}
+                          onClick={() => void (logged ? switchFamilyAccount(family) : loginFamily(family))}
+                        >
+                          {signingIn ? t("models.familyLoginStarting") : logged ? t("models.familySwitchAccount") : t("models.familyLogin")}
+                        </button>
+                        <span title={t(FAMILY_LOGIN_HOW_KEY[family])}>
+                          {loginNote[family] || (!agent ? t("models.familyLoginNoAgent") : t(logged ? "models.familySwitchHint" : "models.familyLoginHint"))}
+                        </span>
+                        <span className="model-library-dialog__spacer" />
+                        <button
+                          type="button"
+                          className="model-page__btn model-page__btn--ghost"
+                          onClick={() => {
+                            setFamilyModels(previous => { const next = { ...previous }; delete next[family]; return next; });
+                            void refresh(false);
+                          }}
+                        >
+                          <RefreshCw size={12} aria-hidden />
+                          {t("models.familyModelsRefresh")}
+                        </button>
+                      </div>
+                      {loaded === "loading" && <p className="model-page__empty">{t("models.familyModelsLoading")}</p>}
+                      {loaded === "error" && <p className="model-page__empty">{t("models.familyModelsFailed")}</p>}
+                      {modelList && modelList.length === 0 && <p className="model-page__empty">{familyNote || t("models.familyModelsEmpty")}</p>}
+                      {modelList && modelList.length > 0 && (
+                        <div className="model-page__family-models">
+                          {modelList.map(model => {
+                            const label = model.displayName || (model.id.includes("/") ? model.id.slice(model.id.lastIndexOf("/") + 1) : model.id);
+                            const meta = [
+                              model.contextWindow > 0 ? fmtTokens(model.contextWindow) : "",
+                              model.images ? t("models.familyModelVision") : "",
+                              model.levels.length > 0 ? t("models.familyModelThinking", { count: model.levels.length }) : "",
+                            ].filter(Boolean).join(" · ");
+                            return (
+                              <div className="model-page__family-model" key={model.id} title={meta ? `${model.id} · ${meta}` : model.id}>
+                                <span className="model-page__family-model-name">{label}</span>
+                                <span className="model-page__family-model-meta">
+                                  {model.contextWindow > 0 && <span>{fmtTokens(model.contextWindow)}</span>}
+                                  {model.images && <ImageIcon size={12} strokeWidth={1.5} aria-label={t("models.familyModelVision")} />}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="model-page__group">
+        <h3>{t("models.sectionSources")}<span>{filtered.length}</span></h3>
+        <div className="model-page__list">
+          {filtered.length === 0 && (
+            <p className="model-page__empty">{busy ? t("models.readingCatalog") : q ? t("models.noMatches") : t("models.noSourcesYet")}</p>
+          )}
+          {filtered.map(entry => {
+            const rowKey = `group:${entry.key}`;
+            const open = expanded === rowKey;
+            const memberSources = entry.members.map(member => sourceOf(member, sources, aliases));
+            const primarySource = memberSources.find((source): source is ModelSource => !!source);
+            const shared = entry.rows.filter(ref => isShown(ref.group, ref.row, draft)).length;
+            const needKey = memberSources.some(source => !!source?.missingEnv?.length);
+            const issueOnly = entry.rows.length === 0 && memberSources.some(source => !!source?.issue);
+            const protocol = [...new Set(memberSources.map(source => source?.protocol).filter((value): value is string => !!value))].join(" · ");
+            const subWarn = needKey || issueOnly;
+            const subText = needKey ? t("models.needKey")
+              : issueOnly ? t("models.sourceIssue")
+              : entry.rows.length === 0 ? t("models.noModelsYet")
+              : [
+                  shared === 0 ? t("models.unshared") : `${t("models.shared")} ${shared} / ${entry.rows.length}`,
+                  protocol,
+                ].filter(Boolean).join(" · ");
+            const entryQuota = entry.members
+              .map(member => quotaFor(member, sourceOf(member, sources, aliases), quotas))
+              .find((candidate): candidate is SourceQuota => !!candidate) ?? null;
+            const quotaSummary = summarizeQuota(entryQuota, t, true);
+            const labels = entry.members.map(member => memberLabel(member, sources, aliases, agents, t));
+            const showGroupMembers = labels.length > 1 && new Set(labels.map(plain)).size === labels.length;
+            const visibleRows = open ? entry.rows.filter(ref => {
+              const on = isShown(ref.group, ref.row, draft);
+              if (filter === "on" && !on) return false;
+              if (filter === "off" && on) return false;
+              return !q || entry.label.toLowerCase().includes(q) || `${ref.row.label} ${ref.row.modelId}`.toLowerCase().includes(q);
+            }) : [];
+            return (
+              <div key={entry.key} className={`model-page__row${open ? " is-open" : ""}`}>
+                <div className="model-page__main">
+                  <button
+                    type="button"
+                    className="model-page__identity"
+                    aria-expanded={open}
+                    onClick={() => toggleExpand(rowKey)}
+                  >
+                    <BrandMark label={entry.label} size={18} tone="mono" />
+                    <span className="model-page__identity-copy">
+                      <strong>{entry.label}</strong>
+                      <small className={subWarn ? "is-warn" : undefined}>{subText}</small>
+                    </span>
+                    <ChevronDown size={14} className="model-page__chevron" aria-hidden />
+                  </button>
+                  <div className="model-page__actions">
+                    {quotaSummary.label && (
+                      <span className={`model-page__quota-pill ${quotaSummary.tone}`}>{quotaSummary.label}</span>
+                    )}
+                    <button
+                      type="button"
+                      role="switch"
+                      className={`prefs-switch${shared > 0 ? " is-on" : ""}`}
+                      aria-checked={shared > 0}
+                      aria-label={`${entry.label} · ${t("models.shareSource")}`}
+                      disabled={!entry.rows.length}
+                      onClick={() => toggleDisplay(entry, shared === 0)}
+                    >
+                      <span className="prefs-switch__thumb" />
+                    </button>
+                  </div>
+                </div>
+                {open && (
+                  <div className="model-page__detail">
+                    <QuotaStrip quotas={entryQuota ? [entryQuota] : []} t={t} soft={soft} />
+                    {entry.members.map(member => {
+                      const source = sourceOf(member, sources, aliases);
+                      if (!source) return null;
+                      const credEntry = entryForSource(source, entries, aliases);
+                      if (!credEntry && !source.issue && !source.missingEnv?.length) return null;
+                      return (
+                        <Fragment key={`cred:${member.key}`}>
+                          <SourceCredential
+                            label={entry.members.length > 1 ? source.label : ""}
+                            entry={credEntry}
+                            source={source}
+                            check={checks[source.id]}
+                            busy={busy || deleting !== null}
+                            onCheck={() => void checkSource(source.id)}
+                            onEdit={() => { const d = credEntry ? draftOf(credEntry) : null; setSourceDialog({ draft: d }); }}
+                            confirming={confirming}
+                            deleting={deleting}
+                            onDelete={item => void deleteEntry(item)}
+                          />
+                          {(source.issue || source.missingEnv?.length) ? (
+                            <div className="model-library-dialog__issue">
+                              {source.issue && <div className="model-library-dialog__issue-text">{source.issue}</div>}
+                              {source.missingEnv?.map(name => <SourceEnvironmentInput key={name} sourceId={source.id} name={name} onSaved={() => refresh(false)} />)}
+                            </div>
+                          ) : null}
+                        </Fragment>
+                      );
+                    })}
+                    {entry.members.length === 1 && primarySource && (originAgents(primarySource, agents, t).length > 0 || primarySource.endpoint) && (
+                      <div className="model-library-dialog__lend">
+                        <span className="model-library-dialog__faint">{t("models.discoveredFrom")}</span>
+                        {originAgents(primarySource, agents, t).map(a => <span key={a.name} className="model-library-dialog__agent" style={agentInkStyle(a.id)}>{a.name}</span>)}
+                        <span className="model-library-dialog__endpoint" title={[primarySource.endpoint, ...primarySource.origins].join("\n")}>{primarySource.endpoint}</span>
+                      </div>
+                    )}
+                    {entry.rows.length > 0 && (
+                      <>
+                        <div className="model-library-dialog__filters" role="group">
+                          {([["all", t("models.all"), entry.rows.length], ["on", t("models.shared"), shared], ["off", t("models.unshared"), entry.rows.length - shared]] as const).map(([id, label, n]) => (
+                            <button
+                              type="button"
+                              key={id}
+                              className={`model-library-dialog__chip${filter === id ? " is-active" : ""}`}
+                              aria-pressed={filter === id}
+                              onClick={() => setFilter(id)}
+                            >
+                              {label} {n}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="model-page__models-list">
+                          {visibleRows.length === 0 && <p className="model-page__empty">{t("models.noModelsInView")}</p>}
+                          {visibleRows.map((ref, index) => {
+                            const { row, group } = ref;
+                            const memberIndex = group.rows.findIndex(candidate => candidate.key === row.key);
+                            const on = isShown(group, row, draft);
+                            const reorder = (delta: number) => change({
+                              ...draft,
+                              modelOrder: { ...draft.modelOrder, [group.key]: move(group.rows.map(candidate => candidate.key), row.key, delta) },
+                            });
+                            const { name, meta } = splitModelMeta(rowLabel(entry.label, row.label, row.modelId));
+                            const heading = showGroupMembers && visibleRows[index - 1]?.group !== group;
+                            return (
+                              <Fragment key={row.key}>
+                                {heading && <div className="model-library-dialog__member">{labels[entry.members.indexOf(group)]}</div>}
+                                <div className={`model-library-dialog__model${on ? " is-on" : ""}`}>
+                                  <label>
+                                    <input
+                                      type="checkbox"
+                                      checked={on}
+                                      onChange={() => { const next = expandHiddenProviders(draft, groups); change(toggleRow(next, row)); }}
+                                    />
+                                    <span className="model-library-dialog__name" title={row.modelId}>{name}{meta && <em>{meta}</em>}</span>
+                                    <small>{row.modelId}</small>
+                                  </label>
+                                  <div className="model-library-dialog__order">
+                                    <button type="button" aria-label={t("models.moveModelUp", { name: row.label })} disabled={memberIndex === 0} onClick={() => reorder(-1)}><ArrowUp size={13} /></button>
+                                    <button type="button" aria-label={t("models.moveModelDown", { name: row.label })} disabled={memberIndex === group.rows.length - 1} onClick={() => reorder(1)}><ArrowDown size={13} /></button>
+                                  </div>
+                                </div>
+                              </Fragment>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="model-page__group">
+        <details className="model-page__diag">
+          <summary>
+            {engine?.state === "running" && <span className="model-library-dialog__engine-dot" title={t("models.engineDotTitle")} aria-label={t("models.engineDotAria")} />}
+            <span>{t("models.diagnosticsTitle")}</span>
+            <span className="model-page__diag-count">{scanSources.length + (engine ? 1 : 0)}</span>
+          </summary>
+          <div className="model-page__diag-body">
+            <div className="credentials-dialog__scan">
+              {scanSources.length === 0 && <div className="provider-dialog__empty">{t("creds.scanNoResults")}</div>}
+              {scanSources.map(source => (
+                <div key={source.agent} className="credentials-dialog__scan-row" title={source.detail || undefined}>
+                  <span className={`credentials-dialog__scan-dot is-${source.status}`} aria-hidden />
+                  <span className="credentials-dialog__scan-name">{agentLabel(agents, source.agent)}</span>
+                  <span className="credentials-dialog__scan-status">{scanStatusText(source, entries, t)}</span>
+                </div>
+              ))}
+              {engine && (
+                <div className="credentials-dialog__scan-row" title={engine.state === "failed" ? engine.error : undefined}>
+                  <span className={`credentials-dialog__scan-dot is-${engine.state === "running" ? "found" : engine.state === "failed" ? "restricted" : "missing"}`} aria-hidden />
+                  <span className="credentials-dialog__scan-name">{t("creds.magpieEngine")}</span>
+                  <span className="credentials-dialog__scan-status">{engineStatusText(engine, t)}</span>
+                </div>
+              )}
+            </div>
+            {paths.length > 0 && (
+              <details>
+                <summary>{t("creds.scanPaths", { count: paths.length })}</summary>
+                {paths.map(path => (
+                  <div key={path.path} className="credentials-dialog__source-detail">
+                    <code>{path.path}</code>
+                    <div>{path.detail}</div>
+                  </div>
+                ))}
+              </details>
+            )}
+          </div>
+        </details>
+      </div>
+
+      {catalog?.note && <p className="model-library-dialog__note">{catalog.note}</p>}
+
+      <div className={`model-page__footer${unsaved ? " is-dirty" : ""}`}>
+        <span className="model-page__footer-sum">{t("models.shared")} <b>{totals.shared}</b> / {totals.total}</span>
+        {unsaved && <span className="model-page__footer-unsaved">· {t("models.unsavedCount", { count: Math.max(1, totals.changes) })}</span>}
+        <span className="model-page__footer-spacer" />
+        <button type="button" className="model-page__btn model-page__btn--ghost" disabled={busy} title={t("models.resetAll")} onClick={() => change(DEFAULT_MODEL_PREFERENCES)}>{t("models.resetShort")}</button>
+        <button type="button" className={`model-page__btn${unsaved ? " model-page__btn--solid" : ""}`} disabled={busy || shareBusy || !unsaved} onClick={() => void save()}>{t("workbench.saveSelection")}</button>
+      </div>
       {overlays}
-    </div>;
+    </section>;
   }
   return <div className="project-dialog-backdrop" onClick={onClose}>
     <div className="project-dialog model-library-dialog model-settings-dialog" role="dialog" aria-modal="true" aria-label={t("models.settingsTitle")} onClick={e => e.stopPropagation()}>

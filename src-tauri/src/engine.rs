@@ -2011,9 +2011,11 @@ fn sync_sources_at(exe: &Path, force_refresh: bool) -> Vec<String> {
                 kept.push(id.clone());
                 changed = true;
                 // 钉死的不解钉；从「填了 ID」改回留空（live）时指纹必变、必到这里，
-                // 由 refresh→all 把引擎里残留的旧清单解掉。
+                // 由 refresh→all 把引擎里残留的旧清单解掉。已在账本里的老来源在被动
+                // 扫描下继续遵守 10 分钟退避，不再每次启动/重扫都串行重撞离线端口。
                 if !pinned {
-                    maybe_refresh_source_live(exe, &id, true, &mut changed);
+                    let should_force = force_refresh || !ledger.contains(&id);
+                    maybe_refresh_source_live(exe, &id, should_force, &mut changed);
                 }
             }
             // 过旧的种子二进制还没有精简 provider 命令。新种子已经自带，

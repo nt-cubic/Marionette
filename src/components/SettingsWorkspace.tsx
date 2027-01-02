@@ -60,15 +60,13 @@ export function SettingsWorkspace({ previous, sidebarWidth, onClose, children }:
       style={{ "--shelf-width": sidebarWidth + "px" } as CSSProperties}
       className={"settings-workspace prefs-dialog" + (collapsed ? " is-collapsed" : "")}>
       <header className="settings-titlebar">
-        <div className="settings-titlebar__brand">
-          <span className="shelf-brand" data-tauri-drag-region>Marionette</span>
-          <button type="button" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}
+        <div className="settings-titlebar__brand" data-tauri-drag-region />
+        <div className="settings-titlebar__tabs">
+          <button className="settings-titlebar__toggle" type="button" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}
             title={t(collapsed ? "palette.expandLeft" : "palette.collapseLeft")}
             aria-label={t(collapsed ? "palette.expandLeft" : "palette.collapseLeft")}>
             <PanelLeft size={15} aria-hidden />
           </button>
-        </div>
-        <div className="settings-titlebar__tabs">
           <button className="settings-titlebar__return" type="button" title={previous || back}
             aria-label={back} onClick={onClose}>
             <ArrowLeft size={15} aria-hidden /><span>{previous || back}</span>

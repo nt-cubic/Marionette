@@ -188,13 +188,9 @@ pub fn model_library_family_models() -> serde_json::Value {
     crate::engine::subscription_family_models()
 }
 
-#[tauri::command(async)]
-pub fn model_library_scan() -> serde_json::Value {
+fn build_model_library_scan_payload(extra_warnings: Vec<String>) -> serde_json::Value {
     let mut discovery = crate::model_sources::discover();
-    // 手动面板刷新：强制 live 重抓 + 排队等锁（用户显式要新数据）。
-    discovery
-        .warnings
-        .extend(crate::engine::sync_discovered_sources(true));
+    discovery.warnings.extend(extra_warnings);
     // 来源别名（发现来源 / 凭据条目 → 引擎 provider）+ 同一账号的重复 provider
     // 别名（模型设置只列一个来源；providers.json 不删，已有绑定照旧解析）。
     let mut aliases = crate::engine::model_source_aliases(&discovery.sources);
@@ -204,7 +200,40 @@ pub fn model_library_scan() -> serde_json::Value {
     // （gemini = Antigravity 的 Code Assist 桥，2026-11-26 补齐），没有「暂不支持」的族。
     let signed_in = crate::engine::signed_in_families();
     let family_accounts = crate::engine::subscription_family_accounts();
-    serde_json::json!({ "sources": discovery.sources.into_iter().map(|s|s.view).collect::<Vec<_>>(), "warnings": discovery.warnings, "paths": discovery.paths, "aliases": aliases, "accounts": discovery.accounts, "signedIn": signed_in, "familyAccounts": family_accounts })
+    serde_json::json!({
+        "sources": discovery.sources.into_iter().map(|s| s.view).collect::<Vec<_>>(),
+        "warnings": discovery.warnings,
+        "paths": discovery.paths,
+        "aliases": aliases,
+        "accounts": discovery.accounts,
+        "signedIn": signed_in,
+        "familyAccounts": family_accounts,
+    })
+}
+
+#[tauri::command(async)]
+pub fn model_library_scan(app: AppHandle, force_refresh: Option<bool>) -> serde_json::Value {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Emitter;
+
+    static FORCE_REFRESH_ACTIVE: AtomicBool = AtomicBool::new(false);
+    // 默认被动扫描（打开模型菜单、首次挂载、后台自愈）走非强制路径，绝不绕过
+    // 10 分钟失败退避去串行等离线本地端口（多个 127.0.0.1 端口超时总计 >14s，
+    // 直接触发前端 8s 超时并把共享模型选择器永久锁死在「共享模型刷新失败」）。
+    let warnings = crate::engine::sync_discovered_sources(false);
+    if force_refresh.unwrap_or(false)
+        && FORCE_REFRESH_ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        std::thread::spawn(move || {
+            let bg_warnings = crate::engine::sync_discovered_sources(true);
+            let payload = build_model_library_scan_payload(bg_warnings);
+            let _ = app.emit("model-library-sources-changed", payload);
+            FORCE_REFRESH_ACTIVE.store(false, Ordering::Release);
+        });
+    }
+    build_model_library_scan_payload(warnings)
 }
 
 #[tauri::command(async)]

@@ -131,7 +131,7 @@
   width: min(100%, 440px);
   max-width: none;
   margin: auto;
-  padding: 0 10px;
+  padding: 10px;
   justify-items: center;
   gap: 9px;
   text-align: center;
@@ -242,11 +242,9 @@
 @container welcome (max-height: 86px) {
   .event-list .conversation-start { display: none; }
 }
-.session-pane .conversation-start { margin-top: 6px; gap: 5px; }
-.session-pane .conversation-start__mark { display: none; }
-.session-pane .conversation-start .clean-empty__title { font-size: var(--type-body); }
+.session-pane .conversation-start { gap: 6px; }
+.session-pane .conversation-start .clean-empty__title { font-size: 16px; line-height: 24px; }
 @media(max-height: 544px) {
-  .event-list .conversation-start { margin-top: 10px; }
   .conversation-start__mark { display: none; }
 }
 .event-list .activity-live.is-brief .clipped-body::before { max-height: 5px; }

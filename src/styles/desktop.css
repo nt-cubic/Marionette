@@ -88,20 +88,20 @@
   border-radius: 0 var(--radius-panel) var(--radius-panel) 0;
   box-shadow: none;
 }
-:root .has-app-dock .workspace-grid:not(.is-left-collapsed) .rail-toggle--left {
-  left: calc(var(--left-panel-width) - 36px);
+/* Keep the left-rail toggle anchored at the start of the center tab strip
+   whether the sidebar is open or collapsed, so the button never jumps. */
+:root .has-app-dock .workspace-grid:not(.is-detached) .rail-toggle--left {
+  left: calc(var(--shelf-slot) + 6px);
 }
-:root .has-app-dock .workspace-grid .project-tree .sidebar-title.titlebar-row {
-  display: flex;
-  align-items: center;
-  height: 36px;
-  padding: 0 36px 0 16px;
-  justify-content: start;
-  border: 0;
-  flex: none;
+:root[data-style="soft"] .has-app-dock .workspace-grid:not(.is-detached) .rail-toggle--left {
+  left: calc(var(--shelf-slot) + var(--soft-gap) + 7px);
 }
-:root[data-style="soft"] .has-app-dock .workspace-grid .project-tree .sidebar-title.titlebar-row {
-  height: 46px;
+:root .has-app-dock .workspace-grid:not(.is-detached) .workspace-titlebar {
+  padding-left: 36px;
+}
+:root[data-style="soft"] .has-app-dock .workspace-grid.is-split-lifted:not(.is-detached)
+  :is(.session-pane[data-window-start] .session-pane__tabs, .split-workspace__switch) {
+  padding-left: 36px;
 }
 .shelf-brand {
   position: relative;
@@ -110,7 +110,18 @@
   font: 650 17px/1.2 Georgia, "Times New Roman", serif;
   user-select: none;
 }
-.project-tree .shelf-quick { display: flex; align-items: center; gap: 4px; flex: none; padding: 6px 7px 7px 12px; }
+.project-tree .shelf-quick {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 36px;
+  padding: 0 7px 0 10px;
+}
+:root[data-style="soft"] .project-tree .shelf-quick {
+  height: 46px;
+  padding: 0 8px 0 10px;
+}
 :root .has-app-dock .project-tree .shelf-quick .sidebar-search.sidebar-search--titlebar {
   display: flex; flex: 1; min-width: 0; height: 32px; align-items: center;
   margin: 0; padding: 0 8px; gap: 6px; border-radius: var(--radius-ctl,var(--radius));
@@ -123,21 +134,7 @@
 .shelf-secondary { display: flex; flex: none; align-items: center; padding: 5px 10px 8px; gap: 6px; justify-content: flex-end; }
 .project-tree .shelf-secondary .sidebar-footer__button { width: 28px; height: 28px; color: var(--text-muted); }
 
-/* Classic separates shell, page and paper with a neutral value scale. */
-:root[data-style="classic"][data-theme="white"] .center-workspace,
-:root[data-style="classic"][data-theme="white"] .composer-slot {
-  background: var(--panel-muted);
-}
-:root[data-style="classic"][data-theme="white"] .project-tree .sidebar-title { background: var(--panel); }
-:root[data-style="classic"][data-theme="white"] .project-tree :is(.session-row,.chat-row).is-active {
-  background: var(--panel-raised);
-}
-:root[data-style="classic"][data-theme="white"] .event-list :is(.event-card,.subtask-card) {
-  box-shadow: 0 1px 2px rgba(34,49,66,.055);
-}
-:root[data-style="classic"][data-theme="white"] .composer-slot .composer {
-  box-shadow: 0 -3px 9px rgba(34,49,66,.045);
-}
+/* Classic styling lives in src/styles/classic.css (loaded after desktop.css). */
 :root[data-style="soft"] .event-list :is(.event-card--assistant_message,.event-card--user_message,.subtask-card) {
   box-shadow: 0 1px 2px var(--shadow), 0 4px 10px color-mix(in srgb, var(--shadow) 42%, transparent);
 }
@@ -180,14 +177,14 @@
   height: 36px;
 }
 .settings-titlebar__brand, .settings-titlebar__tabs, .settings-tab,
-.settings-titlebar__brand button, .settings-titlebar__return, .settings-workspace .prefs-return {
+.settings-titlebar__brand button, .settings-titlebar__toggle, .settings-titlebar__return, .settings-workspace .prefs-return {
   display: flex; align-items: center; min-width: 0;
 }
 .settings-titlebar__brand { justify-content: space-between; padding: 0 8px 0 16px; border-right: 1px solid var(--border); height: 100%; }
 .settings-titlebar__brand .shelf-brand { flex: 1; line-height: 34px; }
-.settings-titlebar__tabs { height: 100%; gap: 12px; padding-left: 11px; }
+.settings-titlebar__tabs { height: 100%; gap: 8px; padding-left: 7px; }
 .settings-titlebar__fill { align-self: stretch; flex: 1; min-width: 8px; }
-.settings-titlebar__brand button, .settings-titlebar__return, .settings-workspace .prefs-return {
+.settings-titlebar__brand button, .settings-titlebar__toggle, .settings-titlebar__return, .settings-workspace .prefs-return {
   background: transparent;
   padding: 6px; border: 0; gap: 9px; font: inherit; font-size: var(--type-ui); color: var(--text-muted);
   border-radius: var(--radius-ctl,var(--radius)); cursor: pointer;
@@ -215,7 +212,7 @@
   flex: none;
   border-radius: 0;
 }
-.settings-titlebar__brand button:hover, .settings-titlebar__return:hover, .settings-workspace .prefs-return:hover {
+.settings-titlebar__brand button:hover, .settings-titlebar__toggle:hover, .settings-titlebar__return:hover, .settings-workspace .prefs-return:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text-strong);
 }
 :root .settings-workspace .prefs-nav-column > .prefs-search { margin: 12px 10px 6px; }
@@ -242,9 +239,8 @@
   :root[data-style="soft"] .settings-workspace .model-settings-dialog .model-library-dialog__dial + .model-library-dialog__dial { margin-left: 10px; }
 }
 :root .settings-workspace.is-collapsed .prefs-dialog__body { grid-template-columns: minmax(0,1fr); }
-:root .settings-workspace.is-collapsed .prefs-nav-column, .settings-workspace.is-collapsed .shelf-brand { display: none; }
-.settings-workspace.is-collapsed .settings-titlebar { grid-template-columns: 44px minmax(0,1fr) auto; }
-.settings-workspace.is-collapsed .settings-titlebar__brand { padding-left: 9px; }
+:root .settings-workspace.is-collapsed .prefs-nav-column, .settings-workspace.is-collapsed .settings-titlebar__brand { display: none; }
+.settings-workspace.is-collapsed .settings-titlebar { grid-template-columns: minmax(0,1fr) auto; }
 .settings-workspace .prefs-dialog__page { min-width: 0; }
 .prefs-pending { padding: 20px; color: var(--text-muted); }
 :root[data-style="soft"] .has-app-dock .settings-workspace.prefs-dialog {
@@ -270,17 +266,57 @@
   box-shadow: var(--sh-raise, inset 3px 0 var(--accent), 0 1px 2px var(--shadow));
 }
 :root .prefs-dialog .prefs-dialog__nav-item { min-height: 33px; font-size: var(--type-ui); }
-:root .prefs-dialog .prefs-dialog__page:not(.is-embed) {
+:root .prefs-dialog :is(button, summary, a):focus:not(:focus-visible) { outline: none; }
+:root .prefs-dialog :is(button, summary, a):focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+:root .prefs-dialog .prefs-dialog__page:not(.is-embed),
+:root .settings-workspace .prefs-dialog__page.is-embed {
   background: var(--panel-muted);
   padding: clamp(28px, 5.5vh, 58px) max(22px, calc((100% - 750px) / 2)) 40px;
   border-top: 1px solid var(--border);
+  overflow-y: auto;
 }
-:root[data-style="soft"] .prefs-dialog .prefs-dialog__page:not(.is-embed) {
+:root[data-style="soft"] .prefs-dialog .prefs-dialog__page:not(.is-embed),
+:root[data-style="soft"] .settings-workspace .prefs-dialog__page.is-embed {
   background: var(--soft-paint-center);
+  border-top: 0;
 }
-:root .prefs-dialog .prefs-page-head { margin-bottom: 18px; border: 0; }
+/* Models page matches the exact 750px width, top alignment, and card elevation
+   of every other Settings page, with a bounded height instead of stretching
+   into an empty void on tall monitors. */
+:root .settings-workspace .prefs-dialog__page.is-embed > .model-settings-dialog.is-embedded {
+  flex: 0 1 auto;
+  height: clamp(460px, 64vh, 660px);
+  background: var(--panel-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card, var(--radius));
+  box-shadow: var(--sh-raise, 0 1px 2px var(--shadow));
+  overflow: hidden;
+}
+:root .settings-workspace .model-settings-dialog.is-embedded .model-library-dialog__body {
+  grid-template-columns: clamp(185px, 28%, 216px) minmax(0, 1fr);
+}
+:root .settings-workspace .model-settings-dialog.is-embedded .model-library-dialog__sources {
+  background: color-mix(in srgb, var(--panel-muted) 55%, var(--panel-raised));
+  border-right: 1px solid var(--hairline, var(--line));
+}
+:root[data-style="soft"] .settings-workspace .model-settings-dialog.is-embedded .model-library-dialog__sources {
+  background: color-mix(in srgb, var(--sunk) 38%, var(--panel-raised));
+  border-right: 1px solid var(--line);
+}
+:root .settings-workspace .model-settings-dialog.is-embedded .model-library-dialog__detail {
+  background: var(--panel-raised);
+}
+:root .settings-workspace .model-settings-dialog.is-embedded .model-library-dialog__footer {
+  border-top: 1px solid var(--hairline, var(--line));
+  background: color-mix(in srgb, var(--panel-muted) 40%, var(--panel-raised));
+  padding: 10px 18px;
+}
+:root[data-style="soft"] .settings-workspace .model-settings-dialog.is-embedded .model-library-dialog__model .model-library-dialog__order {
+  background: var(--panel-raised);
+}
+:root .prefs-dialog .prefs-page-head { flex: none; margin-bottom: 18px; border: 0; }
 :root .prefs-dialog .prefs-page-head h2 { font-size: 22px; line-height: 1.4; }
-:root .prefs-dialog .prefs-dialog__page:not(.is-embed) > .prefs-sec {
+:root .prefs-dialog .prefs-dialog__page:not(.is-embed) .prefs-sec {
   flex-shrink: 0;
   padding: 14px 18px;
   margin: 0 0 18px;
@@ -294,8 +330,9 @@
 :root .prefs-dialog .prefs-sec > .prefs-row + .prefs-row { border-top: 1px solid var(--hairline); }
 @media(max-width:820px){
   :root .has-app-dock .settings-workspace.prefs-dialog { --prefs-width: 166px; }
-  :root .prefs-dialog .prefs-dialog__page:not(.is-embed) { padding: 14px 10px; }
-  :root .prefs-dialog .prefs-dialog__page:not(.is-embed) > .prefs-sec { padding: 10px 12px; }
+  :root .prefs-dialog .prefs-dialog__page:not(.is-embed),
+  :root .settings-workspace .prefs-dialog__page.is-embed { padding: 14px 10px; }
+  :root .prefs-dialog .prefs-dialog__page:not(.is-embed) .prefs-sec { padding: 10px 12px; }
   :root .prefs-dialog .prefs-styles { flex-wrap: wrap; }
 }
 @media(max-height: 480px) {

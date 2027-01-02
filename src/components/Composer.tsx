@@ -1316,7 +1316,9 @@ export function Composer({
     const seq = ++bridgeLoadSeq.current;
     setBridgeProblem(prev => prev && !prev.retrying ? { ...prev, retrying: true } : prev);
     try {
-      if (checkSources) await ensureModelSources();
+      // Passive source metadata discovery is advisory: never let a slow CLI
+      // scan abort the live engine catalog read or lock the shared-model picker.
+      if (checkSources) await ensureModelSources().catch(() => undefined);
       const catalog = await getBridgeModels(agent.id);
       if (seq === bridgeLoadSeq.current) {
         setBridgeCatalog(catalog);

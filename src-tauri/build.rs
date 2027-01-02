@@ -7,6 +7,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MARIONETTE_ENGINE");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_ENGINE_RUST");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_EMBEDDED_ENGINE");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
     let rust_feature = std::env::var_os("CARGO_FEATURE_ENGINE_RUST").is_some();
     let embedded = std::env::var_os("CARGO_FEATURE_EMBEDDED_ENGINE").is_some();
     let explicit_magpie = std::env::var("MARIONETTE_ENGINE")

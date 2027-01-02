@@ -101,10 +101,11 @@ export function ComposerModelPicker({
   const highlight = activeIndex >= 0 ? activeIndex : term && options.length ? 0 : -1;
   const preview = highlight >= 0 ? highlight : selectedIndex;
   const showRail = sources.length > 1 && tabs.length > 0;
-  // Keep the anchor stable while searching and changing source. A small
-  // catalogue does not need six rows of blank space.
-  const pageRows = Math.min(6, sources.reduce((rows, source) => Math.max(rows, source.rows.length),
-    Math.max(3, sources.length + (recent.length ? 1 : 0), recent.length)));
+  // Keep the anchor stable while searching and changing source, with enough
+  // vertical room (up to 10 compact rows) so users scan models at a glance
+  // instead of peering through a narrow letterbox slit.
+  const pageRows = Math.min(10, sources.reduce((rows, source) => Math.max(rows, source.rows.length),
+    Math.max(5, sources.length + (recent.length ? 1 : 0), recent.length)));
   const customSource = current?.custom;
   const customText = custom.key === current?.key ? custom.text : "";
   const resultsName = current && !withOrigin
@@ -179,7 +180,7 @@ export function ComposerModelPicker({
     <>
       <div className="model-picker__head">
         <div className="composer-menu__search">
-          <Search size={15} aria-hidden />
+          <Search size={14} aria-hidden />
           <input ref={search} type="search" role="combobox" aria-expanded="true"
             aria-controls={id} aria-autocomplete="list" autoComplete="off" spellCheck={false}
             aria-activedescendant={highlight >= 0 ? id + "-" + highlight : undefined}
@@ -187,26 +188,32 @@ export function ComposerModelPicker({
             onFocus={() => setHasFocus(true)} onBlur={() => setHasFocus(false)}
             onChange={event => change(event.target.value)} onKeyDown={searchKey} />
           {query && <button type="button" aria-label={t("route.clear")} title={t("route.clear")}
-            onClick={() => { change(""); search.current?.focus(); }}><X size={14} /></button>}
+            onClick={() => { change(""); search.current?.focus(); }}><X size={13} /></button>}
         </div>
         {onAddKey && <button type="button" title={t("composer.addApiKeyTitle")} aria-label={t("composer.addApiKeyMenu")}
-          onClick={onAddKey}><KeyRound size={15} /></button>}
+          onClick={onAddKey}><KeyRound size={14} /></button>}
         {onConfigure && <button type="button" title={t("composer.configureModelsTitle")} aria-label={t("composer.configureModels")}
-          onClick={onConfigure}><Settings2 size={16} /></button>}
+          onClick={onConfigure}><Settings2 size={14} /></button>}
       </div>
-      <div className="model-picker__body" style={{ height: 12 + pageRows * 36 }}>
+      <div className="model-picker__body" style={{ height: 10 + pageRows * 28 }}>
         {showRail && <div className="model-picker__sources" ref={rail} role="group" aria-label={t("route.sources")}>
-          {tabs.map((source, index) => (
-            <button type="button" key={source.key} title={source.label} aria-label={source.label}
-              tabIndex={current?.key === source.key ? 0 : -1} aria-pressed={current?.key === source.key}
-              onKeyDown={event => sourceKey(event, index)} onClick={() => browse(source)}>
-              {source.key === RECENT ? <Clock size={16} aria-hidden />
-                : source.key === ALL ? <Layers size={16} aria-hidden />
-                : source.key.startsWith("local:") ? <Monitor size={16} aria-hidden />
-                : <BrandMark label={source.label} tone="mono" size={17} />}
-              <span>{source.label}</span>
-            </button>
-          ))}
+          {tabs.map((source, index) => {
+            const count = source.key === RECENT ? recent.length
+              : source.key === ALL ? visible.reduce((sum, item) => sum + item.rows.length, 0)
+              : source.rows.length;
+            return (
+              <button type="button" key={source.key} title={source.label} aria-label={source.label}
+                tabIndex={current?.key === source.key ? 0 : -1} aria-pressed={current?.key === source.key}
+                onKeyDown={event => sourceKey(event, index)} onClick={() => browse(source)}>
+                {source.key === RECENT ? <Clock size={14} aria-hidden />
+                  : source.key === ALL ? <Layers size={14} aria-hidden />
+                  : source.key.startsWith("local:") ? <Monitor size={14} aria-hidden />
+                  : <BrandMark label={source.label} tone="mono" size={15} />}
+                <span className="model-picker__source-name">{source.label}</span>
+                {count > 0 && <span className="model-picker__source-count">{count}</span>}
+              </button>
+            );
+          })}
         </div>}
         <div className="model-picker__content">
           <div className="model-picker__list" ref={list} role="listbox" aria-label={resultsName} id={id}>
@@ -226,7 +233,7 @@ export function ComposerModelPicker({
                   onMouseDown={event => event.preventDefault()} onClick={() => onPick(row)}>
                   <span className="model-picker__name">{name}</span>
                   {info && <span className="model-picker__meta">{info}</span>}
-                  {picked && <Check size={15} strokeWidth={2.2} aria-hidden />}
+                  {picked && <Check size={13} strokeWidth={2.2} aria-hidden />}
                 </button>
               );
             })}

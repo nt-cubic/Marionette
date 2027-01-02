@@ -1,0 +1,526 @@
+/* ==========================================================================
+ * Classic Skin — Authentic Zed-UI / Marionette v2 Restoration
+ * ==========================================================================
+ * Scope: strictly `:root[data-style="classic"]` (loaded last in src/main.tsx).
+ * Does not alter Soft (`[data-style="soft"]`).
+ *
+ * Design contract (docs/guides/ui-language.md & v0.8.14 baseline):
+ *   1. Neutral zinc grays on light (#f4f4f5 / #f7f7f8 / #e2e2e6 / #111113),
+ *      neutral charcoal on dark — zero muddy blue wash.
+ *   2. Orthogonal 1px hairline grid ("横平竖直"): one unbroken 34px top rule
+ *      spanning dock, sidebar search, and center tabs.
+ *   3. Flat surfaces, sharp 3px / 2px radii, ZERO shadows on cards, composer,
+ *      controls, and settings sections. Only floating overlays cast a shadow.
+ *   4. Clean interaction states: zero raw browser focus box on mouse click;
+ *      crisp 1px --accent keyboard focus ring only on :focus-visible.
+ */
+
+/* ── 1 · Authentic v0.8.14 Zed Neutral Tokens ──────────────────────────── */
+:root[data-style="classic"][data-theme="white"] {
+  --bg: #ffffff;
+  --panel: #f4f4f5;
+  --panel-raised: #ffffff;
+  --panel-soft: #ececee;
+  --panel-muted: #f7f7f8;
+  --border: #e2e2e6;
+  --border-strong: #c8c8ce;
+  --hairline: #ececee;
+  --text-strong: #111113;
+  --text: #2c2c30;
+  --text-muted: #5c5c63;
+  --text-faint: #8a8a92;
+  --workspace-bg: #f7f7f8;
+  --editor-bg: #ffffff;
+  --editor-toolbar-bg: #f4f4f5;
+  --composer-bg: #ffffff;
+  --nav-hover: #ececee;
+  --nav-active: #ffffff;
+  --nav-focus: var(--accent);
+  --shadow: rgba(17, 17, 19, 0.08);
+}
+
+:root[data-style="classic"]:not([data-theme="white"]) {
+  --border: #3d4650;
+  --border-strong: #515b67;
+  --hairline: color-mix(in srgb, var(--border) 70%, transparent);
+  --nav-hover: #343c45;
+  --nav-active: #2c333b;
+  --nav-focus: var(--accent);
+}
+
+:root[data-style="classic"] {
+  --radius: 3px;
+  --radius-sm: 2px;
+  --radius-panel: 0px;
+  --radius-card: 3px;
+  --radius-ctl: 3px;
+}
+
+/* ── 2 · Crisp Focus & Pressed States (Zero ugly click outlines) ───────── */
+:root[data-style="classic"] :is(button, a, summary, select, input[type="checkbox"], [role="tab"], [role="button"], [tabindex]):focus:not(:focus-visible) {
+  outline: none;
+}
+
+:root[data-style="classic"] :is(button, a, summary, select, input[type="checkbox"], [role="tab"], [role="button"], [tabindex]):focus-visible,
+:root[data-style="classic"] :is(.app-dock button, .shelf-quick__new, .rail-toggle, .project-tab-filter__trigger, .project-tab-filter__option, .pill-action, .prefs-dialog__nav-item, .prefs-dialog input[type="checkbox"]):focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+:root[data-style="classic"] :is(.app-dock button, .shelf-quick__new, .rail-toggle, .project-tab-filter__trigger, .window-controls__btn, .prefs-dialog__nav-item, .conversation-entry button, .prefs-btn):active:not(:disabled) {
+  transform: none;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+/* ── 3 · Orthogonal 34px Top Grid & Zed Activity Bar (app-dock) ────────── */
+:root[data-style="classic"] .app-dock {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  padding: 0 0 8px;
+  gap: 2px;
+}
+
+:root[data-style="classic"] .app-dock__brand {
+  height: 34px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .app-dock__brand img {
+  width: 24px;
+  height: 24px;
+}
+
+:root[data-style="classic"] .app-dock hr {
+  width: 20px;
+  margin: 4px 0;
+  background: var(--border);
+  opacity: 1;
+}
+
+:root[data-style="classic"] .app-dock.app-dock button {
+  width: 100%;
+  height: 32px;
+  border-radius: 0;
+  color: var(--text-muted);
+  transition: background-color var(--dur-fast, 120ms) ease, color var(--dur-fast, 120ms) ease;
+}
+
+:root[data-style="classic"] .app-dock.app-dock button svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.55;
+}
+
+:root[data-style="classic"] .app-dock.app-dock button:hover {
+  background: var(--panel-soft);
+  color: var(--text-strong);
+}
+
+/* Zed activity-bar active state: flat raised cell + 2px left accent rule, no rounded pill blob. */
+:root[data-style="classic"] .app-dock.app-dock button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  background: var(--panel-raised);
+  color: var(--text-strong);
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 1px 0 var(--hairline), inset 0 -1px 0 var(--hairline);
+}
+
+:root[data-style="classic"] .app-dock.app-dock button:is([aria-pressed="true"], [aria-expanded="true"]) svg {
+  color: var(--accent);
+}
+
+/* ── 4 · Sidebar Top Row: Flush 34px Zed Search (No Floating Pill Box) ─── */
+:root[data-style="classic"] .project-tree {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick {
+  height: 34px;
+  padding: 0 4px 0 0;
+  gap: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .has-app-dock .project-tree .shelf-quick .sidebar-search.sidebar-search--titlebar {
+  height: 100%;
+  padding: 0 8px 0 10px;
+  gap: 7px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick:focus-within .sidebar-search:focus-within {
+  outline: none;
+  box-shadow: inset 0 -1px 0 var(--accent);
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick .sidebar-search--titlebar > svg {
+  width: 13px;
+  height: 13px;
+  color: var(--text-faint);
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick .sidebar-search--titlebar:focus-within > svg {
+  color: var(--accent);
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick .sidebar-search--titlebar input {
+  font-size: 12px;
+  color: var(--text-strong);
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick .shelf-search__hint {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick .shelf-quick__new {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+}
+
+:root[data-style="classic"] .project-tree .shelf-quick .shelf-quick__new:hover {
+  background: var(--panel-soft);
+  color: var(--text-strong);
+}
+
+/* Sidebar body rows & subtle section rules */
+:root[data-style="classic"] .project-tree .session-row.is-active,
+:root[data-style="classic"] .project-tree .chat-row.is-active {
+  background: var(--panel-raised);
+  box-shadow: inset 0 1px 0 var(--border), inset 0 -1px 0 var(--border);
+  color: var(--text-strong);
+}
+
+:root[data-style="classic"] .shelf-secondary {
+  border-top: 1px solid var(--border);
+  padding: 4px 8px;
+}
+
+:root[data-style="classic"] .project-tree .shelf-secondary .sidebar-footer__button {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+}
+
+/* ── 5 · Center Titlebar, Project Switcher & Flat Zed Tabs ─────────────── */
+:root[data-style="classic"] .workspace-titlebar,
+:root[data-style="classic"] .session-pane__tabs {
+  height: 34px;
+  min-height: 34px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .rail-toggle--left {
+  top: 4px;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+}
+
+:root[data-style="classic"] .has-app-dock .workspace-grid.is-split-lifted:not(.is-detached)
+  :is(.session-pane[data-window-start] .session-pane__tabs, .split-workspace__switch) {
+  padding-left: 36px;
+}
+
+/* Full-height 1px vertical seam instead of a floating 15px dash next to tab 1. */
+:root[data-style="classic"] .project-tab-filter {
+  height: 100%;
+  padding: 0 4px;
+  border-right: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .project-tab-filter__trigger {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+:root[data-style="classic"] .project-tab-filter__trigger:hover,
+:root[data-style="classic"] .project-tab-filter__trigger[aria-expanded="true"] {
+  background: var(--panel-soft);
+  color: var(--text-strong);
+}
+
+:root[data-style="classic"] .project-tab-filter::after {
+  display: none;
+}
+
+:root[data-style="classic"] .editor-tabs__tablist .editor-tab {
+  height: 100%;
+  border-radius: 0;
+  border-right: 1px solid var(--border);
+  font-size: 12px;
+}
+
+:root[data-style="classic"] .editor-tabs__tablist .editor-tab.is-active {
+  background: var(--panel-muted);
+  color: var(--text-strong);
+  margin-bottom: -1px;
+  border-bottom: 1px solid var(--panel-muted);
+}
+
+:root[data-style="classic"] .editor-tabs__tablist .editor-tab__new {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  border-radius: var(--radius-sm);
+}
+
+:root[data-style="classic"] .window-controls .window-controls__btn {
+  height: 34px;
+  border-radius: 0;
+}
+
+/* ── 6 · Flat Conversation Ground, Cards, Welcome & Composer ───────────── */
+:root[data-style="classic"] .center-workspace,
+:root[data-style="classic"] .event-list {
+  background: var(--panel-muted);
+}
+
+/* Strictly zero shadow on Classic conversation cards and composer (ui-language Rule #1 & #3). */
+:root[data-style="classic"] .event-list :is(.event-card, .subtask-card) {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: none;
+}
+
+:root[data-style="classic"] .composer-slot {
+  background: var(--composer-bg);
+}
+
+:root[data-style="classic"] .composer-slot .composer,
+:root[data-style="classic"] .composer {
+  background: var(--composer-bg);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:root[data-style="classic"] .composer__field {
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--composer-bg);
+}
+
+/* Crisp compact welcome stage — no oversized 46px 14px-radius pastel box. */
+:root[data-style="classic"] .conversation-start__mark {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--panel-raised);
+  box-shadow: none;
+  margin-bottom: 4px;
+}
+
+:root[data-style="classic"] .event-list .conversation-start .clean-empty__title {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+:root[data-style="classic"] .conversation-entry button {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--panel-raised);
+  box-shadow: none;
+  font-size: 12px;
+  color: var(--text);
+}
+
+:root[data-style="classic"] .conversation-entry button:hover {
+  background: var(--panel-soft);
+  border-color: var(--border-strong);
+  color: var(--text-strong);
+}
+
+/* ── 7 · Classic Settings Workspace (Flat 1px Hairline Architecture) ───── */
+:root[data-style="classic"] .settings-titlebar {
+  height: 34px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .settings-titlebar__brand {
+  border-right: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .settings-tab {
+  height: 34px;
+  border-radius: 0;
+  border-inline: 1px solid var(--border);
+  background: var(--panel-muted);
+  box-shadow: inset 0 2px 0 var(--accent);
+  margin-bottom: -1px;
+  border-bottom: 1px solid var(--panel-muted);
+}
+
+:root[data-style="classic"] .settings-workspace .prefs-nav-column {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .settings-workspace .prefs-search {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: none;
+}
+
+:root[data-style="classic"] .settings-workspace .prefs-search:focus-within {
+  outline: none;
+  border-color: var(--accent);
+}
+
+:root[data-style="classic"] .prefs-dialog .prefs-dialog__nav-item {
+  border-radius: var(--radius-sm);
+  min-height: 30px;
+}
+
+:root[data-style="classic"] .prefs-dialog .prefs-nav-glide {
+  border-radius: var(--radius-sm);
+  background: var(--panel-raised);
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--border);
+}
+
+:root[data-style="classic"] .prefs-dialog .prefs-dialog__page:not(.is-embed),
+:root[data-style="classic"] .settings-workspace .prefs-dialog__page.is-embed {
+  background: var(--panel-muted);
+  border-top: 0;
+}
+
+:root[data-style="classic"] .prefs-dialog .prefs-dialog__page:not(.is-embed) .prefs-sec,
+:root[data-style="classic"] .settings-workspace .prefs-dialog__page.is-embed > .model-settings-dialog.is-embedded,
+:root[data-style="classic"] .agent-admin__list {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: none;
+}
+
+:root[data-style="classic"] .agent-admin__tools > button,
+:root[data-style="classic"] .agent-admin__actions > button,
+:root[data-style="classic"] .agent-admin__search,
+:root[data-style="classic"] .prefs-input,
+:root[data-style="classic"] .prefs-seg,
+:root[data-style="classic"] .prefs-seg__item[aria-checked="true"],
+:root[data-style="classic"] .prefs-switch,
+:root[data-style="classic"] .prefs-switch__thumb {
+  box-shadow: none;
+}
+
+:root[data-style="classic"] .prefs-input,
+:root[data-style="classic"] .prefs-seg {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-muted);
+}
+
+:root[data-style="classic"] .prefs-input:focus {
+  border-color: var(--accent);
+}
+
+:root[data-style="classic"] .prefs-seg__glide {
+  border-radius: var(--radius-sm);
+  background: var(--panel-raised);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+:root[data-style="classic"] .prefs-seg__item {
+  border-radius: var(--radius-sm);
+}
+
+:root[data-style="classic"] .prefs-seg__item[aria-checked="true"] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-style="classic"] .prefs-switch {
+  border: 1px solid var(--border-strong);
+  background: var(--panel-soft);
+}
+
+:root[data-style="classic"] .prefs-switch.is-on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+:root[data-style="classic"] .prefs-switch__thumb {
+  top: 1px;
+  left: 1px;
+  background: #ffffff;
+}
+
+:root[data-style="classic"] .prefs-dialog input[type="checkbox"] {
+  box-shadow: none;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-soft);
+}
+
+:root[data-style="classic"] .prefs-dialog input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+:root[data-style="classic"] .prefs-dialog input[type="checkbox"]::before {
+  top: 1px;
+  left: 1px;
+  box-shadow: none;
+}
+
+:root[data-style="classic"] .prefs-btn,
+:root[data-style="classic"] .agent-admin button {
+  border-radius: var(--radius);
+}
+
+/* ── 8 · Right Context Rail (Flat Zed 1px Borders) ─────────────────────── */
+:root[data-style="classic"] .context-panel {
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+
+:root[data-style="classic"] .context-panel .context-panel__header,
+:root[data-style="classic"] .context-panel .rail-tabs {
+  border-bottom-color: var(--border);
+}
+
+:root[data-style="classic"] .toast-stack .toast {
+  border-radius: var(--radius);
+  box-shadow: 0 4px 16px rgba(17, 17, 19, 0.08);
+}
+
+/* ── 9 · Classic Model Picker Popover (Crisp Zed 1px Borders) ──────────── */
+:root[data-style="classic"] :is(.composer, .space-picker) .composer-menu--models {
+  --picker-rule: var(--border);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: 0 10px 28px rgba(17, 17, 19, 0.12);
+}
+
+:root[data-style="classic"] .model-picker__sources {
+  background: var(--panel);
+}
+
+:root[data-style="classic"] :is(.composer, .space-picker) .composer-menu--models .composer-route {
+  background: var(--panel);
+}
